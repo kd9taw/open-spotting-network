@@ -19,7 +19,7 @@ use osn_companion::core::Core;
 use osn_companion::listener::{bind, listen, now};
 use osn_outcome::{LOG_GRACE_S, SUCCESS_S};
 use support::wsjtx::{qso_logged, status, Packet, StatusFields};
-use support::{Dir, T0};
+use support::{empty_score_reply, Dir, T0};
 
 const ME: &str = "W9XYZ";
 const MY_GRID: &str = "EN52wa";
@@ -217,6 +217,7 @@ fn over_udp(script: &dyn Fn(u64) -> Script) -> Vec<Out> {
     };
 
     let start = now();
+    core.lock().unwrap().score_done(start, empty_score_reply());
     let mut s = script(start);
     s.band(SENTINEL_HZ);
     let wsjtx = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -241,8 +242,14 @@ fn timed(script: &dyn Fn(u64) -> Script) -> Vec<Out> {
     let dir = Dir::new("session-timed");
     let mut core = core(&dir);
     let s = script(T0);
+    let mut last_reply = 0;
     for (ms, bytes) in &s.events {
         let t = T0 + ms / 1000;
+        // A score reply about once a minute, as the program asks, so every call has one.
+        if t >= last_reply + 60 {
+            core.score_done(t, empty_score_reply());
+            last_reply = t;
+        }
         core.datagram(t, bytes);
         core.tick(t);
     }

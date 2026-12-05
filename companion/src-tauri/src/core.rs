@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use osn_outcome::Score;
+use osn_outcome::{Record, Score, RECOUNT_S};
 use osn_wsjtx::Session;
 use serde::Serialize;
 
@@ -24,8 +24,21 @@ pub const UPLOAD_EVERY_S: u64 = 300;
 /// With nothing from WSJT-X for this long, the operator is told what to check.
 pub const QUIET_S: u64 = 60;
 
+/// A call record is kept only if a score reply arrived this long before it (decision 59).
+pub const REPLY_FRESH_S: u64 = 180;
+
 pub fn url(server: &str, path: &str) -> String {
     format!("{}{path}", server.trim_end_matches('/'))
+}
+
+/// Whether the server holds a score reply it can check `record` against: one of `replies`,
+/// the times of successful score replies, came in the three minutes before the call.
+/// Band-change records do not need one.
+pub fn has_fresh_reply(record: &Record, replies: &[u64]) -> bool {
+    match record {
+        Record::Call(c) => replies.iter().any(|&r| r <= c.t && c.t <= r + REPLY_FRESH_S),
+        Record::Qsy(_) => true,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -101,6 +114,8 @@ pub struct Core {
     score_note: String,
     backoff: Backoff,
     next_score_at: u64,
+    /// When each recent successful score reply came, for `has_fresh_reply`.
+    replies: Vec<u64>,
     upload_note: String,
     next_upload_at: u64,
     bound: Result<(), String>,
@@ -123,6 +138,7 @@ impl Core {
             score_note: String::new(),
             backoff: Backoff::default(),
             next_score_at: 0,
+            replies: Vec::new(),
             upload_note: String::new(),
             next_upload_at: 0,
             bound: Ok(()),
@@ -151,6 +167,9 @@ impl Core {
             }
             self.visible.clear();
             self.attribution.clear();
+        }
+        if !new.show_scores && !new.send_outcomes {
+            // No more requests, so the next one, whenever it comes, starts afresh.
             self.score_note.clear();
             self.backoff.ok();
             self.next_score_at = 0;
@@ -175,9 +194,13 @@ impl Core {
         self.session.feed(now, bytes);
     }
 
-    /// Settles finished attempts. Their records go to the outbox only if sending is on.
+    /// Settles finished attempts. Their records go to the outbox only if sending is on, and
+    /// a call only if a score reply came just before it.
     pub fn tick(&mut self, now: u64) {
-        let records = self.session.tick(now);
+        let mut records = self.session.tick(now);
+        records.retain(|r| has_fresh_reply(r, &self.replies));
+        // An attempt settles within RECOUNT_S of its first call, so older replies cannot matter.
+        self.replies.retain(|&r| now < r + RECOUNT_S + REPLY_FRESH_S);
         if let Err(e) = self.outbox.add(&records, self.settings.send_outcomes) {
             self.upload_note = format!("A record could not be written to the outbox: {e}");
         }
@@ -187,23 +210,34 @@ impl Core {
         self.outbox.clear().map_err(|e| format!("The outbox could not be emptied: {e}"))
     }
 
+    /// Whether records are still being written and sent: sending is on and the allowance of
+    /// 100 is not used up.
+    fn sending(&self) -> bool {
+        self.settings.send_outcomes && !self.outbox.full()
+    }
+
     /// The score request to make now, if one is due: where to post it and its body.
     pub fn score_request(&mut self, now: u64) -> Option<(String, String)> {
         if now < self.next_score_at {
             return None;
         }
-        let body = request_body(&self.settings, self.session.station(), self.session.recent_calls(now))?;
+        // Once the allowance is used up the server has no record left to check a copy against.
+        let settings = Settings { send_outcomes: self.sending(), ..self.settings.clone() };
+        let body = request_body(&settings, self.session.station(), self.session.recent_calls(now))?;
         self.next_score_at = now + self.backoff.delay();
         Some((url(&self.settings.server, "/v0/score"), body))
     }
 
     /// The answer to the request made at `sent_at`.
+    /// With "Show scores" off the reply is still used, so records carry their scores, and
+    /// nothing is displayed.
     pub fn score_done(&mut self, sent_at: u64, result: Result<Reply, String>) {
-        if !self.settings.show_scores {
+        let (show, sending) = (self.settings.show_scores, self.sending());
+        if !show && !sending {
             return; // switched off while the request was on its way
         }
         let applied = match result {
-            Ok(r) if r.ok() => apply_reply(&r.body, &mut self.session),
+            Ok(r) if r.ok() => apply_reply(&r.body, &mut self.session, show),
             Ok(r) => Err(r.refusal()),
             Err(e) => Err(format!("the server could not be reached ({e})")),
         };
@@ -211,13 +245,26 @@ impl Core {
             Ok(a) => {
                 self.scores.extend(a.all);
                 self.visible.extend(a.visible);
-                self.attribution = a.attribution;
+                if show {
+                    self.attribution = a.attribution;
+                }
                 self.score_note.clear();
                 self.backoff.ok();
+                self.replies.push(sent_at);
             }
             Err(e) => {
                 self.backoff.failed();
-                self.score_note = format!("No scores: {e}. Trying again in {} minutes.", self.backoff.delay() / 60);
+                let wait = self.backoff.delay() / 60;
+                self.score_note = if sending {
+                    // Told even with scores hidden: without a reply, calls make no record.
+                    let mut e = e;
+                    if let Some(first) = e.get_mut(..1) {
+                        first.make_ascii_uppercase();
+                    }
+                    format!("{e}. Calls made now make no record. Trying again in {wait} minutes.")
+                } else {
+                    format!("No scores: {e}. Trying again in {wait} minutes.")
+                };
             }
         }
         self.next_score_at = sent_at + self.backoff.delay();

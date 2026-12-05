@@ -14,7 +14,8 @@ pub const NOTE_MAX: usize = 80;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Ask the server for scores. Off until the operator turns it on.
+    /// Display scores. Off until the operator turns it on. Scores are asked for while this
+    /// or `send_outcomes` is on (decision 58).
     pub show_scores: bool,
     /// Keep and send contact-outcome records. On until the operator turns it off
     /// (decision 47); the window says so at the top.

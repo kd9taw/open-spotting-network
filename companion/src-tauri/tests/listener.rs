@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use osn_companion::core::Core;
 use osn_companion::listener::{bind, listen};
 use support::wsjtx::*;
-use support::{tx, Dir};
+use support::{empty_score_reply, tx, Dir};
 
 #[test]
 fn datagrams_sent_to_the_listener_over_loopback_become_an_outcome_record() {
@@ -27,6 +27,8 @@ fn datagrams_sent_to_the_listener_over_loopback_become_an_outcome_record() {
     };
 
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    // A call makes a record only after a score reply.
+    core.lock().unwrap().score_done(now, empty_score_reply());
     let wsjtx = UdpSocket::bind("127.0.0.1:0").unwrap();
     let mut packets = vec![status(StatusFields::default()), decode(0, -12, "CQ K1ABC FN42")];
     for on in [true, false, true, false] {

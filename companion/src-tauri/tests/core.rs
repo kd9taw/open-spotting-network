@@ -2,6 +2,7 @@ mod support;
 use std::sync::Mutex;
 
 use osn_companion::core::{network_pass, send_station, Core, SCORE_EVERY_S, UPLOAD_EVERY_S};
+use osn_companion::http::Reply;
 use osn_companion::settings::Settings;
 use support::wsjtx::*;
 use support::{tx, Dir, Fake, T0};
@@ -138,6 +139,9 @@ fn switching_scores_off_stops_the_requests_and_clears_the_scores() {
 #[test]
 fn an_outcome_is_shown_exactly_as_it_will_be_sent_and_goes_at_most_every_five_minutes() {
     let f = fixture(|s| s.send_outcomes = true);
+    // A scored call, so that it counts towards the 100.
+    let reply = Reply { status: 200, body: score_reply(&[("K1ABC", 0.5, false)]) };
+    f.core.lock().unwrap().score_done(T0, Ok(reply));
     contact(&f, T0);
     let shown = f.core.lock().unwrap().view(T0 + 82).outbox;
     assert!(shown.starts_with(r#"{"kind":"call","v":1,"call":"W9XYZ","#), "{shown}");
@@ -161,6 +165,7 @@ fn an_outcome_is_shown_exactly_as_it_will_be_sent_and_goes_at_most_every_five_mi
 #[test]
 fn switching_sending_off_leaves_unsent_records_unsent_until_deleted() {
     let f = fixture(|s| s.send_outcomes = true);
+    f.core.lock().unwrap().score_done(T0, support::empty_score_reply());
     contact(&f, T0);
     let fake = Fake::default();
     let mut core = f.core.lock().unwrap();
@@ -247,6 +252,139 @@ fn a_server_without_scores_is_named_as_such() {
     let note = f.core.lock().unwrap().view(T0).score_note;
     assert!(note.contains("does not offer this yet"), "{note}");
     assert!(!note.contains("404"), "{note}");
+}
+
+/// WSJT-X decodes K1ABC at `t`, and the server answers the score request with `fake`.
+fn ask_at(f: &Fixture, t: u64, fake: &Fake) {
+    hear(f, t, &["K1ABC"]);
+    network_pass(&f.core, fake, t);
+}
+
+#[test]
+fn sending_outcomes_alone_asks_for_scores_and_displays_none() {
+    let f = fixture(|s| s.send_outcomes = true);
+    let fake = Fake::default().body(200, &score_reply(&[("K1ABC", 0.62, true)]));
+    ask_at(&f, T0, &fake);
+    let sent = fake.requests();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].1, r#"{"v":1,"call":"W9XYZ","grid":"EN52","band":"20m","mode":"FT8","targets":["K1ABC"],"keep":true}"#);
+
+    let view = f.core.lock().unwrap().view(T0 + 1);
+    assert!(view.rows.iter().all(|r| r.p.is_none()), "{:?}", view.rows);
+    assert_eq!((view.attribution.as_str(), view.score_note.as_str()), ("", ""));
+    assert!(!serde_json::to_string(&view).unwrap().contains("0.62"));
+
+    contact(&f, T0 + 1);
+    let outbox = f.core.lock().unwrap().view(T0 + 90).outbox;
+    assert!(outbox.contains(r#""p":0.62,"shown":false"#), "the record carries the score, marked not shown: {outbox}");
+}
+
+#[test]
+fn with_scores_hidden_a_failed_request_still_backs_off_and_says_calls_make_no_record_until_the_next_success() {
+    let f = fixture(|s| s.send_outcomes = true);
+    let fake = Fake::default().unreachable().body(200, &score_reply(&[]));
+    let mut asked_at = Vec::new();
+    let mut notes = Vec::new();
+    for dt in 0..180 {
+        hear(&f, T0 + dt, &["K1ABC"]);
+        let before = fake.requests().len();
+        network_pass(&f.core, &fake, T0 + dt);
+        if fake.requests().len() > before {
+            asked_at.push(dt);
+            notes.push(f.core.lock().unwrap().view(T0 + dt).score_note);
+        }
+    }
+    assert_eq!(asked_at, [0, 120]);
+    assert_eq!(notes, ["The server could not be reached (no route). Calls made now make no record. Trying again in 2 minutes.", ""]);
+}
+
+#[test]
+fn with_scores_hidden_a_refusal_is_named_too() {
+    let f = fixture(|s| s.send_outcomes = true);
+    ask_at(&f, T0, &Fake::default().status(503));
+    let note = f.core.lock().unwrap().view(T0).score_note;
+    assert_eq!(note, "The server answered 503. Calls made now make no record. Trying again in 2 minutes.");
+}
+
+/// As if 100 counted records had already been sent.
+fn use_up_allowance(f: &Fixture) {
+    let data = f._dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("sent-counted"), "100").unwrap();
+}
+
+#[test]
+fn once_the_allowance_is_used_up_the_server_is_not_asked_to_keep_its_copy() {
+    let f = fixture(|s| {
+        s.send_outcomes = true;
+        s.show_scores = true;
+    });
+    use_up_allowance(&f);
+    let fake = Fake::default().body(200, &score_reply(&[]));
+    ask_at(&f, T0, &fake);
+    let sent = fake.requests();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].1.ends_with(r#""keep":false}"#), "{}", sent[0].1);
+}
+
+#[test]
+fn once_the_allowance_is_used_up_with_scores_hidden_nothing_is_asked() {
+    let f = fixture(|s| s.send_outcomes = true);
+    use_up_allowance(&f);
+    let fake = Fake::default();
+    for dt in [0, 61, 600] {
+        ask_at(&f, T0 + dt, &fake);
+    }
+    assert!(fake.requests().is_empty());
+}
+
+#[test]
+fn saving_settings_with_scores_hidden_does_not_cut_the_wait_short() {
+    let f = fixture(|s| s.send_outcomes = true);
+    ask_at(&f, T0, &Fake::default().unreachable());
+    let mut core = f.core.lock().unwrap();
+    let mut s = core.settings().clone();
+    s.power_w = Some(50.0);
+    core.save_settings(s).unwrap();
+    assert!(core.view(T0 + 1).score_note.contains("Calls made now make no record"), "the failure is still told");
+    assert_eq!(core.score_request(T0 + 1), None, "the next request is still two minutes off");
+    assert!(core.score_request(T0 + 120).is_some());
+}
+
+#[test]
+fn a_call_with_no_score_reply_in_the_three_minutes_before_it_makes_no_record() {
+    // `contact(f, t)` first calls at t + 15.
+    let outbox = |reply_at: Option<(u64, Fake)>, contact_at: u64| {
+        let f = fixture(|s| s.send_outcomes = true);
+        if let Some((t, fake)) = reply_at {
+            ask_at(&f, t, &fake);
+        }
+        contact(&f, contact_at);
+        let text = f.core.lock().unwrap().view(contact_at + 90).outbox;
+        text.lines().count()
+    };
+    let ok = || Fake::default().body(200, &score_reply(&[]));
+    assert_eq!(outbox(None, T0), 0, "no reply at all");
+    assert_eq!(outbox(Some((T0, ok())), T0 + 165), 1, "a reply 180 seconds before");
+    assert_eq!(outbox(Some((T0, ok())), T0 + 166), 0, "a reply 181 seconds before");
+    assert_eq!(outbox(Some((T0, Fake::default().unreachable())), T0), 0, "the server could not be reached");
+    assert_eq!(outbox(Some((T0, Fake::default().status(503))), T0), 0, "the server refused");
+    assert_eq!(outbox(Some((T0, Fake::default().body(200, "not json"))), T0), 0, "the reply was not a score reply");
+}
+
+#[test]
+fn a_band_change_record_needs_no_score_reply() {
+    use osn_companion::core::has_fresh_reply;
+    use osn_outcome::{QsyRecord, Record};
+    let call = support::call_record("K1ABC", osn_outcome::Init::Me);
+    let qsy = Record::Qsy(QsyRecord {
+        v: 1, call: "W9XYZ".into(), app: "companion/0.1.2".into(), t: T0, band: "20m".into(), mode: "FT8".into(), me: "EN52".into(),
+        dx: "K1ABC".into(), surface: "spots".into(), rule: "new".into(), p: None, shown: None, decoded: true, ok: false, logged: false,
+    });
+    assert!(has_fresh_reply(&qsy, &[]));
+    assert!(!has_fresh_reply(&call, &[]));
+    assert!(has_fresh_reply(&call, &[T0 - 180]));
+    assert!(!has_fresh_reply(&call, &[T0 - 181, T0 + 1]));
 }
 
 #[test]

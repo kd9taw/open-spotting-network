@@ -16,10 +16,13 @@
   <p id="sending-notice" class="notice" role="status" hidden>
     <strong>This program is sending your contact outcomes.</strong> Each time you call a station at
     least twice, it records your callsign, whom you called, the band, and whether a contact was
-    made, and sends that to the server. It started doing so when it was first opened. The full
-    list is under "What is sent" below.
+    made, and sends that to the server. About once a minute it also sends the server your
+    callsign, your four-character locator, your band and mode, and the callsigns your radio is
+    decoding, and the server keeps its own copy of each reply. It started doing so when it was
+    first opened. The full list is under "What is sent" below.
     <button type="button" id="stop-sending">Stop sending</button>
   </p>
+  <p id="reach-note" class="note" role="status"></p>
 
   <section aria-labelledby="h-stations">
     <h2 id="h-stations">Stations WSJT-X is decoding</h2>
@@ -28,10 +31,11 @@
 
     <label class="switch"><input type="checkbox" id="show-scores"> <strong>Show scores</strong></label>
     <div class="consent">
-      <p>Off unless you turn it on. While it is on, about once a minute this program sends the server:
+      <p>Off unless you turn it on. This switch only controls whether scores are displayed here.
+        While it or "Send contact outcomes" is on, about once a minute this program sends the server:
         your callsign, your four-character locator, your band and mode, and the callsigns your radio
         is decoding (no signal reports). The server sees your IP address, as any server does.
-        The server keeps none of this unless "Send contact outcomes" is also on.</p>
+        The server keeps none of this unless "Send contact outcomes" is on.</p>
       <p>The score is an estimate, from 0 to 100, of the chance that a call to that station ends in a
         contact. The server deliberately withholds a share of scores from each operator, so that contacts made
         with and without a score can be compared and the score checked honestly. A withheld score
@@ -58,9 +62,15 @@
         started the contact, the score you had for that station and whether you could see it, whether
         a contact was made within ten minutes and whether it was logged, and this program's
         name and version.</p>
-      <p>While this is on, the server also keeps its own copy of each score reply above: your
-        callsign, band and mode, the stations scored, and the time. The check of whether the score
-        predicts contacts uses that copy, so that nobody can alter a score afterwards.</p>
+      <p>While this is on, about once a minute this program also asks the server for scores,
+        even if "Show scores" is off. To ask, it sends your callsign, your four-character locator,
+        your band and mode, and the callsigns your radio is decoding. The server keeps its own copy
+        of each reply: your callsign, band and mode, the stations scored, and the time. The check of
+        whether the score predicts contacts uses that copy, so that nobody can alter a score
+        afterwards. With "Show scores" off, the scores are used only in the records and are not
+        displayed, and each record says you could not see them.</p>
+      <p>A call made when the server could not be reached makes no record, because the server
+        would have no copy to check it against.</p>
       <p>A contact counts when it is logged, or when the other station ends the exchange with
         RR73, RRR or 73 to you; the record says which. Each record is also stored with a scrambled
         marker of the internet address it came from. The marker is the same for one address on
@@ -70,7 +80,10 @@
         called. The server also sees your IP address. Your callsign is what lets one operator
         count once, however many programs or computers they use.</p>
       <p>Records are sent at most every five minutes. Sending stops for good after 100 records that
-        count towards the test. The box below is the file that will be sent, exactly as it is.</p>
+        count towards the test and carried a score. After that it stops asking for scores too,
+        unless "Show scores" is on, and then the server keeps no copy. While the server is still learning, it gives
+        no scores, so every record is sent and none of them count towards the 100. The box below
+        is the file that will be sent, exactly as it is.</p>
     </div>
     <pre id="outbox" tabindex="0" aria-label="Records waiting to be sent"></pre>
     <p id="outbox-empty" class="quiet">No records are waiting to be sent.</p>

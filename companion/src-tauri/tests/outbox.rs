@@ -1,6 +1,6 @@
 mod support;
 use osn_companion::outbox::{body, Outbox, BATCH, CAP};
-use osn_outcome::Init;
+use osn_outcome::{Init, Record};
 use support::{call_record, Dir, Fake};
 
 const SERVER: &str = "https://osn.example";
@@ -136,6 +136,29 @@ fn after_a_hundred_counted_records_are_sent_no_more_are_added() {
     fill(&o, 5, Init::Cq);
     assert_eq!(o.text(), "");
     assert_eq!(Outbox::new(dir.path()).sent_counted(), CAP);
+}
+
+#[test]
+fn records_without_a_score_do_not_count_towards_the_cap() {
+    let dir = Dir::new("outbox");
+    let o = Outbox::new(dir.path());
+    let unscored: Vec<_> = (0..CAP + 20)
+        .map(|i| {
+            let mut r = call_record(&format!("K1A{i:03}"), Init::Me);
+            if let Record::Call(c) = &mut r {
+                (c.p, c.shown) = (None, None);
+            }
+            r
+        })
+        .collect();
+    o.add(&unscored, true).unwrap();
+    while !o.text().is_empty() {
+        o.upload(&Fake::default().status(200), SERVER).unwrap();
+    }
+    assert_eq!(o.sent_counted(), 0);
+    assert!(!o.full());
+    fill(&o, 1, Init::Me);
+    assert_eq!(lines(&o).len(), 1, "sending goes on");
 }
 
 #[test]

@@ -36,8 +36,16 @@ fn the_finer_locator_never_goes_into_a_score_request() {
 }
 
 #[test]
-fn no_request_is_built_while_scores_are_off() {
-    assert_eq!(request_body(&Settings::default(), station(), vec!["K1ABC".into()]), None);
+fn no_request_is_built_while_scores_and_outcomes_are_both_off() {
+    let off = Settings { show_scores: false, send_outcomes: false, ..Default::default() };
+    assert_eq!(request_body(&off, station(), vec!["K1ABC".into()]), None);
+}
+
+#[test]
+fn a_request_is_built_while_outcomes_are_sent_even_with_scores_off() {
+    let settings = Settings { show_scores: false, send_outcomes: true, ..Default::default() };
+    let body = request_body(&settings, station(), vec!["K1ABC".into()]).unwrap();
+    assert_eq!(body, r#"{"v":1,"call":"W9XYZ","grid":"EN52","band":"20m","mode":"FT8","targets":["K1ABC"],"keep":true}"#);
 }
 
 #[test]
@@ -62,7 +70,7 @@ fn a_station_the_server_says_to_hide_is_withheld_from_the_ui_but_its_score_is_st
     let mut s = Session::new("companion/0.1.0");
     s.feed(T0, &status(StatusFields::default()));
     let reply = r#"{"v":1,"asOf":1796400000,"ttl":120,"scores":[{"call":"K1AAA","p":0.62,"show":true},{"call":"K1AAB","p":0.25,"show":false},{"call":"JA1XYZ","p":null,"show":true}],"attribution":"Spots from PSKReporter"}"#;
-    let applied = apply_reply(reply, &mut s).unwrap();
+    let applied = apply_reply(reply, &mut s, true).unwrap();
     assert_eq!(applied.visible, vec![(shown.clone(), 0.62)]);
     assert_eq!(applied.attribution, "Spots from PSKReporter");
 
@@ -89,15 +97,15 @@ fn a_station_the_server_says_to_hide_is_withheld_from_the_ui_but_its_score_is_st
 fn a_score_the_server_did_not_say_to_show_is_not_shown() {
     let mut s = Session::new("companion/0.1.0");
     let reply = r#"{"scores":[{"call":"K1ABC","p":0.5}],"attribution":""}"#;
-    assert_eq!(apply_reply(reply, &mut s).unwrap().visible, vec![]);
-    assert!(apply_reply("<html>gateway error</html>", &mut s).is_err());
+    assert_eq!(apply_reply(reply, &mut s, true).unwrap().visible, vec![]);
+    assert!(apply_reply("<html>gateway error</html>", &mut s, true).is_err());
 }
 
 #[test]
 fn scores_outside_zero_to_one_are_not_scores() {
     let mut s = Session::new("companion/0.1.0");
     let reply = r#"{"scores":[{"call":"K1ABC","p":1.7,"show":true},{"call":"K1ABD","p":-1,"show":true}],"attribution":""}"#;
-    assert_eq!(apply_reply(reply, &mut s).unwrap().visible, vec![]);
+    assert_eq!(apply_reply(reply, &mut s, true).unwrap().visible, vec![]);
 }
 
 #[test]

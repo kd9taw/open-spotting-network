@@ -10,7 +10,7 @@ use crate::http::{Http, Reply};
 
 /// Records in one request.
 pub const BATCH: usize = 50;
-/// Sending stops once this many records the gate counts have been sent.
+/// Sending stops once this many records the gate counts, each with a score, have been sent.
 pub const CAP: u32 = 100;
 
 /// What became of a batch the server answered for.
@@ -34,10 +34,12 @@ pub fn body(batch: &[String]) -> String {
     format!("{{\"records\":[{}]}}", batch.join(","))
 }
 
-/// Whether a line is a record the gate counts, by the same rule as `Record::counts`.
+/// Whether a line counts towards the cap: a record the gate counts, by the same rule as
+/// `Record::counts`, that carried a score (decision 59). While no scores are given nothing
+/// counts, so sending never stops.
 fn line_counts(line: &str) -> bool {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { return false };
-    v["kind"] == "qsy" || (v["kind"] == "call" && v["init"] != "cq")
+    !v["p"].is_null() && (v["kind"] == "qsy" || (v["kind"] == "call" && v["init"] != "cq"))
 }
 
 impl Outbox {

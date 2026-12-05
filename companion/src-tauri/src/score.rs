@@ -23,11 +23,13 @@ struct Request<'a> {
     keep: bool,
 }
 
-/// The body of a score request, or `None` when none is to be made: scores are off, WSJT-X
-/// has not yet said who and where the station is, or nothing has been decoded.
+/// The body of a score request, or `None` when none is to be made: scores are off and
+/// outcomes are not being sent, WSJT-X has not yet said who and where the station is, or
+/// nothing has been decoded. A program that sends outcomes asks whether or not scores are
+/// shown, since a record is usable only against the server's copy of a reply (decision 58).
 /// `station` is what `Session::station` gives: callsign, locator, band, mode.
 pub fn request_body(settings: &Settings, station: Option<(String, String, &'static str, String)>, mut targets: Vec<String>) -> Option<String> {
-    if !settings.show_scores {
+    if !settings.show_scores && !settings.send_outcomes {
         return None;
     }
     let (call, grid, band, mode) = station?;
@@ -80,15 +82,16 @@ pub struct Applied {
 }
 
 /// Gives every score in a reply to the session, marked shown or not, so that a call to a
-/// hidden station still records the score it had.
-pub fn apply_reply(body: &str, session: &mut Session) -> Result<Applied, String> {
+/// hidden station still records the score it had. With `show_scores` off nothing is shown.
+pub fn apply_reply(body: &str, session: &mut Session, show_scores: bool) -> Result<Applied, String> {
     let reply: Reply = serde_json::from_str(body).map_err(|e| format!("the reply was not a score reply ({e})"))?;
     let mut applied = Applied { all: Vec::new(), visible: Vec::new(), attribution: reply.attribution };
     for entry in reply.scores {
         let Some(p) = entry.p.filter(|p| (0.0..=1.0).contains(p)) else { continue };
         let call = base_call(&entry.call);
-        session.set_score(&call, Score { p, shown: entry.show });
-        if entry.show {
+        let shown = entry.show && show_scores;
+        session.set_score(&call, Score { p, shown });
+        if shown {
             applied.visible.push((call.clone(), p));
         }
         applied.all.push((call, p));

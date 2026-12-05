@@ -66,6 +66,12 @@ impl Http for Fake {
     }
 }
 
+/// A successful score reply with no scores in it. A call makes a record only if one came in
+/// the three minutes before it.
+pub fn empty_score_reply() -> Result<Reply, String> {
+    Ok(Reply { status: 200, body: r#"{"v":1,"scores":[],"attribution":""}"#.to_string() })
+}
+
 /// A call record as the tracker would make it.
 pub fn call_record(dx: &str, init: osn_outcome::Init) -> osn_outcome::Record {
     osn_outcome::Record::Call(osn_outcome::CallRecord {

@@ -92,7 +92,11 @@ function show(view) {
   });
   $("rows").replaceChildren(...rows);
   $("no-rows").hidden = rows.length > 0;
-  $("score-note").textContent = view.score_note;
+  // While records are being made, a failed score request means calls make no record, so
+  // the operator is told at the top whether or not scores are shown.
+  const sending = settings.send_outcomes && view.sent_counted < view.cap;
+  $("reach-note").textContent = sending ? view.score_note : "";
+  $("score-note").textContent = sending ? "" : view.score_note;
   $("attribution").textContent = view.attribution;
 
   // The file's text, untouched.
