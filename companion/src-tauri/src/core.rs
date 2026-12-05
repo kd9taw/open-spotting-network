@@ -1,0 +1,332 @@
+//! The program without its window: what it holds, what it does with each WSJT-X message,
+//! when it asks the server for scores, and when it sends what the operator has agreed to.
+
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use osn_outcome::Score;
+use osn_wsjtx::Session;
+use serde::Serialize;
+
+use crate::http::{Http, Reply};
+use crate::outbox::{Outbox, Sent, CAP};
+use crate::score::{apply_reply, request_body, Backoff};
+use crate::settings::{Settings, ANTENNA_KINDS};
+
+/// The name and version sent in every record.
+pub const APP: &str = concat!("companion/", env!("CARGO_PKG_VERSION"));
+/// Scores are asked for no more often than this.
+pub const SCORE_EVERY_S: u64 = 60;
+/// Outcome records are sent no more often than this.
+pub const UPLOAD_EVERY_S: u64 = 300;
+/// With nothing from WSJT-X for this long, the operator is told what to check.
+pub const QUIET_S: u64 = 60;
+
+pub fn url(server: &str, path: &str) -> String {
+    format!("{}{path}", server.trim_end_matches('/'))
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ListenerStatus {
+    pub ok: bool,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct StationView {
+    pub call: String,
+    pub grid: String,
+    pub band: String,
+    pub mode: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Row {
+    pub call: String,
+    /// Absent for a station with no score and for one this install is not shown. The two
+    /// are not told apart.
+    pub p: Option<f32>,
+}
+
+/// Everything the window shows.
+#[derive(Clone, Debug, Serialize)]
+pub struct View {
+    pub settings: Settings,
+    pub antenna_kinds: [&'static str; 7],
+    pub listener: ListenerStatus,
+    pub station: Option<StationView>,
+    pub rows: Vec<Row>,
+    pub attribution: String,
+    pub score_note: String,
+    /// The outbox file's text, exactly.
+    pub outbox: String,
+    pub upload_note: String,
+    pub sent_counted: u32,
+    pub cap: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StationDetails<'a> {
+    v: u8,
+    call: &'a str,
+    power_w: Option<f64>,
+    antenna: Option<Antenna<'a>>,
+    grid: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Antenna<'a> {
+    kind: &'a str,
+    note: &'a str,
+    height_m: Option<f64>,
+    direction: Option<&'a str>,
+    gain_dbi: Option<f64>,
+    mount: Option<&'a str>,
+    radials: Option<u32>,
+}
+
+pub struct Core {
+    settings: Settings,
+    settings_path: PathBuf,
+    session: Session,
+    outbox: Outbox,
+    /// Every score held, shown or not, so they can be marked unseen if scores are switched off.
+    scores: HashMap<String, f32>,
+    visible: HashMap<String, f32>,
+    attribution: String,
+    score_note: String,
+    backoff: Backoff,
+    next_score_at: u64,
+    upload_note: String,
+    next_upload_at: u64,
+    bound: Result<(), String>,
+    listening_since: u64,
+    last_heard: Option<u64>,
+}
+
+impl Core {
+    /// Reads the settings from `config_dir`. What is waiting to be sent lives in `data_dir`.
+    pub fn open(config_dir: &Path, data_dir: &Path) -> io::Result<Core> {
+        let settings_path = config_dir.join("settings.json");
+        Ok(Core {
+            settings: Settings::load(&settings_path),
+            settings_path,
+            session: Session::new(APP),
+            outbox: Outbox::new(data_dir),
+            scores: HashMap::new(),
+            visible: HashMap::new(),
+            attribution: String::new(),
+            score_note: String::new(),
+            backoff: Backoff::default(),
+            next_score_at: 0,
+            upload_note: String::new(),
+            next_upload_at: 0,
+            bound: Ok(()),
+            listening_since: 0,
+            last_heard: None,
+        })
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Checks and keeps new settings. Says whether the UDP address or port changed, which
+    /// means the listener has to be started again.
+    pub fn save_settings(&mut self, mut new: Settings) -> Result<bool, String> {
+        new.server = new.server.trim().to_string();
+        new.udp_addr = new.udp_addr.trim().to_string();
+        new.antenna_note = new.antenna_note.trim().to_string();
+        new.grid_fine = new.grid_fine.map(|g| g.trim().to_string()).filter(|g| !g.is_empty());
+        new.validate()?;
+        new.save(&self.settings_path).map_err(|e| format!("The settings could not be saved: {e}"))?;
+        if !new.show_scores {
+            // The operator can no longer see any score, and the records must say so.
+            for (call, p) in self.scores.drain() {
+                self.session.set_score(&call, Score { p, shown: false });
+            }
+            self.visible.clear();
+            self.attribution.clear();
+            self.score_note.clear();
+            self.backoff.ok();
+            self.next_score_at = 0;
+        }
+        let moved = (new.udp_addr.as_str(), new.udp_port) != (self.settings.udp_addr.as_str(), self.settings.udp_port);
+        self.settings = new;
+        Ok(moved)
+    }
+
+    /// The listener was started at `now`, or could not be.
+    pub fn listening(&mut self, now: u64, bound: Result<(), String>) {
+        self.bound = bound;
+        self.listening_since = now;
+        self.last_heard = None;
+    }
+
+    /// One datagram from the UDP socket.
+    pub fn datagram(&mut self, now: u64, bytes: &[u8]) {
+        if osn_wsjtx::parse(bytes).is_ok() {
+            self.last_heard = Some(now);
+        }
+        self.session.feed(now, bytes);
+    }
+
+    /// Settles finished attempts. Their records go to the outbox only if sending is on.
+    pub fn tick(&mut self, now: u64) {
+        let records = self.session.tick(now);
+        if let Err(e) = self.outbox.add(&records, self.settings.send_outcomes) {
+            self.upload_note = format!("A record could not be written to the outbox: {e}");
+        }
+    }
+
+    pub fn delete_unsent(&mut self) -> Result<(), String> {
+        self.outbox.clear().map_err(|e| format!("The outbox could not be emptied: {e}"))
+    }
+
+    /// The score request to make now, if one is due: where to post it and its body.
+    pub fn score_request(&mut self, now: u64) -> Option<(String, String)> {
+        if now < self.next_score_at {
+            return None;
+        }
+        let body = request_body(&self.settings, self.session.station(), self.session.recent_calls(now))?;
+        self.next_score_at = now + self.backoff.delay();
+        Some((url(&self.settings.server, "/v0/score"), body))
+    }
+
+    /// The answer to the request made at `sent_at`.
+    pub fn score_done(&mut self, sent_at: u64, result: Result<Reply, String>) {
+        if !self.settings.show_scores {
+            return; // switched off while the request was on its way
+        }
+        let applied = match result {
+            Ok(r) if r.ok() => apply_reply(&r.body, &mut self.session),
+            Ok(r) => Err(r.refusal()),
+            Err(e) => Err(format!("the server could not be reached ({e})")),
+        };
+        match applied {
+            Ok(a) => {
+                self.scores.extend(a.all);
+                self.visible.extend(a.visible);
+                self.attribution = a.attribution;
+                self.score_note.clear();
+                self.backoff.ok();
+            }
+            Err(e) => {
+                self.backoff.failed();
+                self.score_note = format!("No scores: {e}. Trying again in {} minutes.", self.backoff.delay() / 60);
+            }
+        }
+        self.next_score_at = sent_at + self.backoff.delay();
+    }
+
+    /// The outcome records to send now, if sending is on and a batch is due.
+    pub fn upload_request(&mut self, now: u64) -> Option<(String, Vec<String>)> {
+        if !self.settings.send_outcomes || now < self.next_upload_at {
+            return None;
+        }
+        let batch = self.outbox.batch();
+        if batch.is_empty() {
+            return None;
+        }
+        self.next_upload_at = now + UPLOAD_EVERY_S;
+        Some((url(&self.settings.server, "/v0/outcome"), batch))
+    }
+
+    pub fn upload_done(&mut self, batch: &[String], result: Result<Reply, String>) {
+        self.upload_note = match self.outbox.finish(batch, result) {
+            Ok(Sent::Nothing) => String::new(),
+            Ok(Sent::Accepted(n)) => format!("Sent {n} record(s)."),
+            Ok(Sent::Refused(n, status)) => format!("The server refused {n} record(s) as invalid ({status}). They were removed."),
+            Err(e) => format!("Not sent: {e}. The records are kept and will be tried again in {} minutes.", UPLOAD_EVERY_S / 60),
+        };
+    }
+
+    /// The station details as they would be posted, or why they cannot be.
+    pub fn station_request(&self) -> Result<(String, String), String> {
+        if !self.settings.send_outcomes {
+            return Err("Station details are sent only while \"Send contact outcomes\" is on.".into());
+        }
+        let Some((call, grid, _, _)) = self.session.station().filter(|s| !s.0.is_empty() && !s.1.is_empty()) else {
+            return Err("WSJT-X has not reported your callsign and locator yet. Start WSJT-X on FT8 or FT4 and try again.".into());
+        };
+        let s = &self.settings;
+        let details = StationDetails {
+            v: 1,
+            call: &call,
+            power_w: s.power_w,
+            antenna: (!s.antenna_kind.is_empty()).then_some(Antenna {
+                kind: &s.antenna_kind,
+                note: &s.antenna_note,
+                height_m: s.antenna_height_m,
+                direction: (!s.antenna_direction.is_empty()).then_some(s.antenna_direction.as_str()),
+                gain_dbi: s.antenna_gain_dbi,
+                mount: (!s.antenna_mount.is_empty()).then_some(s.antenna_mount.as_str()),
+                radials: s.antenna_radials,
+            }),
+            grid: s.grid_fine.as_deref().unwrap_or(&grid),
+        };
+        Ok((url(&s.server, "/v0/station"), serde_json::to_string(&details).expect("station details are plain data")))
+    }
+
+    fn listener_status(&self, now: u64) -> ListenerStatus {
+        let (addr, port) = (&self.settings.udp_addr, self.settings.udp_port);
+        let fix = format!("In WSJT-X, open Settings → Reporting → UDP Server and set the UDP Server address to {addr} and the UDP Server port number to {port}.");
+        if let Err(e) = &self.bound {
+            let text = format!(
+                "Could not listen on {addr} port {port}: {e}. Another program may already be using that port. \
+                 Close it, or choose a different address or port below. {fix} \
+                 To let several programs listen at once, use a multicast address such as 224.0.0.1 in both places."
+            );
+            return ListenerStatus { ok: false, text };
+        }
+        match self.last_heard {
+            Some(t) if now < t + QUIET_S => ListenerStatus { ok: true, text: format!("Hearing WSJT-X on {addr} port {port}.") },
+            None if now < self.listening_since + QUIET_S => ListenerStatus { ok: true, text: format!("Listening on {addr} port {port}. Nothing from WSJT-X yet.") },
+            _ => ListenerStatus { ok: false, text: format!("Nothing has arrived from WSJT-X on {addr} port {port} for a minute. Is WSJT-X running? {fix}") },
+        }
+    }
+
+    pub fn view(&self, now: u64) -> View {
+        View {
+            settings: self.settings.clone(),
+            antenna_kinds: ANTENNA_KINDS,
+            listener: self.listener_status(now),
+            station: self.session.station().map(|(call, grid, band, mode)| StationView { call, grid, band: band.to_string(), mode }),
+            rows: self.session.recent_calls(now).into_iter().map(|call| Row { p: self.visible.get(&call).copied(), call }).collect(),
+            attribution: self.attribution.clone(),
+            score_note: self.score_note.clone(),
+            outbox: self.outbox.text(),
+            upload_note: self.upload_note.clone(),
+            sent_counted: self.outbox.sent_counted(),
+            cap: CAP,
+        }
+    }
+}
+
+/// Makes whatever requests are due. The lock is not held while a request is on its way.
+pub fn network_pass(core: &Mutex<Core>, http: &dyn Http, now: u64) {
+    let request = core.lock().unwrap().score_request(now);
+    if let Some((url, body)) = request {
+        let result = http.post_json(&url, &body);
+        core.lock().unwrap().score_done(now, result);
+    }
+    let request = core.lock().unwrap().upload_request(now);
+    if let Some((url, batch)) = request {
+        let result = http.post_json(&url, &crate::outbox::body(&batch));
+        core.lock().unwrap().upload_done(&batch, result);
+    }
+}
+
+/// Posts the station details, when the operator presses the button.
+pub fn send_station(core: &Mutex<Core>, http: &dyn Http) -> Result<(), String> {
+    let (url, body) = core.lock().unwrap().station_request()?;
+    match http.post_json(&url, &body) {
+        Ok(r) if r.ok() => Ok(()),
+        Ok(r) => Err(format!("The server answered {}. Nothing was saved there.", r.status)),
+        Err(e) => Err(format!("The server could not be reached ({e}).")),
+    }
+}

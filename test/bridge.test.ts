@@ -1,0 +1,351 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { Bridge, type Conn, type Handlers, type MinuteRow } from "../src/bridge";
+import type { Spot } from "../src/spot";
+
+const CONNACK = Uint8Array.from([0x20, 2, 0, 0]);
+const SUBACK = Uint8Array.from([0x90, 3, 0, 1, 0]);
+const PINGRESP = Uint8Array.from([0xd0, 0]);
+
+function publish(spot: Record<string, unknown>): Uint8Array {
+  const topic = new TextEncoder().encode("t");
+  const payload = new TextEncoder().encode(JSON.stringify(spot));
+  const n = 2 + topic.length + payload.length;
+  return Uint8Array.from([0x30, (n % 128) | (n > 127 ? 0x80 : 0), ...(n > 127 ? [n >> 7] : []), 0, topic.length, ...topic, ...payload]);
+}
+const spot = (sq: number, t: number) => ({ sq, f: 14074000, md: "FT8", rp: -5, t, sc: "A", sl: "AA00", rc: "B", rl: "BB11", sa: 1, ra: 2, b: "20m" });
+
+class FakeBroker {
+  dials: number[] = [];
+  sent: Uint8Array[] = [];
+  closed = 0;
+  failDial = false;
+  h?: Handlers;
+  constructor(private now: () => number) {}
+  dial = async (h: Handlers): Promise<Conn> => {
+    this.dials.push(this.now());
+    if (this.failDial) throw new Error("refused");
+    this.h = h;
+    this.sent = [];
+    return { write: (b) => void this.sent.push(b), close: () => void this.closed++ };
+  };
+  accept() {
+    this.h!.onData(CONNACK);
+    this.h!.onData(SUBACK);
+  }
+  types() {
+    return this.sent.map((b) => b[0]! >> 4);
+  }
+}
+
+let now: number;
+let broker: FakeBroker;
+let batches: Spot[][];
+/** Rows as the storage would hold them: the latest write for each minute wins. */
+let saved_rows: Map<number, MinuteRow>;
+let minutes: MinuteRow[];
+const finished = () => minutes.filter((m) => m.minute + 60_000 <= now);
+let events: string[];
+let saved: { failures: number; lastAttemptAt: number }[];
+
+function make(restored?: { failures: number; lastAttemptAt: number }, row?: MinuteRow) {
+  return new Bridge({
+    dial: broker.dial,
+    now: () => now,
+    random: () => 1,
+    clientId: "osn-bridge-TEST-00000000",
+    topics: ["pskr/filter/v2/+/FT8/#", "pskr/filter/v2/+/FT4/#"],
+    backoff: restored,
+    row,
+    onBatch: (s) => void batches.push(s),
+    onMinute: (m) => {
+      saved_rows.set(m.minute, structuredClone(m));
+      minutes = [...saved_rows.values()];
+    },
+    onEvent: (kind) => void events.push(kind),
+    onBackoff: (b) => void saved.push({ ...b }),
+  });
+}
+
+/** Ticks whenever the bridge asks to be woken, until it has dialled `n` times. */
+async function untilDials(b: Bridge, n: number) {
+  while (broker.dials.length < n) {
+    now = b.nextTickAt();
+    await b.tick();
+  }
+}
+
+async function connected() {
+  const b = make();
+  await b.tick();
+  broker.accept();
+  return b;
+}
+
+beforeEach(() => {
+  now = 1_800_000_000_000; // on a minute boundary
+  broker = new FakeBroker(() => now);
+  batches = [];
+  minutes = [];
+  saved_rows = new Map();
+  events = [];
+  saved = [];
+});
+
+describe("connecting", () => {
+  it("sends CONNECT, then SUBSCRIBE once the broker accepts, and is then connected", async () => {
+    const b = make();
+    await b.tick();
+    expect(broker.types()).toEqual([1]);
+    expect(b.status().state).toBe("connecting");
+    broker.h!.onData(CONNACK);
+    expect(broker.types()).toEqual([1, 8]);
+    const subscribe = new TextDecoder().decode(broker.sent[1]);
+    expect(subscribe).toContain("pskr/filter/v2/+/FT8/#");
+    expect(subscribe).toContain("pskr/filter/v2/+/FT4/#");
+    broker.h!.onData(SUBACK);
+    expect(b.status().state).toBe("connected");
+    expect(events).toEqual(["connecting", "connected"]);
+  });
+
+  it("drops the connection when the broker refuses it", async () => {
+    const b = make();
+    await b.tick();
+    broker.h!.onData(Uint8Array.from([0x20, 2, 0, 2]));
+    expect(b.status().state).toBe("idle");
+    expect(broker.closed).toBe(1);
+  });
+
+  it("drops the connection when any one subscription is refused", async () => {
+    const b = make();
+    await b.tick();
+    broker.h!.onData(CONNACK);
+    broker.h!.onData(Uint8Array.from([0x90, 4, 0, 1, 0, 0x80]));
+    expect(b.status().state).toBe("idle");
+  });
+
+  it("gives up on a handshake that takes more than 30 seconds", async () => {
+    const b = make();
+    await b.tick();
+    now += 31_000;
+    await b.tick();
+    expect(b.status().state).toBe("idle");
+    expect(broker.closed).toBe(1);
+  });
+
+  it("ignores events from a connection it has already dropped", async () => {
+    const b = make();
+    await b.tick();
+    const old = broker.h!;
+    old.onClose("reset");
+    old.onData(CONNACK);
+    old.onClose("again");
+    expect(b.status().state).toBe("idle");
+    expect(events.filter((e) => e === "disconnected")).toHaveLength(1);
+  });
+});
+
+describe("staying connected", () => {
+  it("pings on every tick", async () => {
+    const b = await connected();
+    now += 30_000;
+    broker.h!.onData(PINGRESP);
+    await b.tick();
+    expect(broker.types()).toEqual([1, 8, 12]);
+    expect(b.status().state).toBe("connected");
+  });
+
+  it("declares the connection dead after 90 seconds of silence", async () => {
+    const b = await connected();
+    now += 60_000;
+    await b.tick();
+    expect(b.status().state).toBe("connected");
+    now += 31_000;
+    await b.tick();
+    expect(b.status().state).toBe("idle");
+    expect(broker.closed).toBe(1);
+  });
+});
+
+describe("backoff", () => {
+  it("waits 5 s after the first failure and doubles to a cap of 120 s", async () => {
+    broker.failDial = true;
+    const b = make();
+    await untilDials(b, 8);
+    const gaps = broker.dials.slice(1).map((t, i) => (t - broker.dials[i]!) / 1000);
+    expect(gaps).toEqual([5, 10, 20, 40, 80, 120, 120]);
+  });
+
+  it("never dials before the wait is over", async () => {
+    broker.failDial = true;
+    const b = make();
+    await b.tick();
+    now += 4_000;
+    await b.tick();
+    expect(broker.dials).toHaveLength(1);
+  });
+
+  it("shortens the wait by at most a quarter", async () => {
+    broker.failDial = true;
+    const b = new Bridge({ dial: broker.dial, now: () => now, random: () => 0, clientId: "c", topics: ["t"],
+      onBatch() {}, onMinute() {}, onEvent() {}, onBackoff() {} });
+    await b.tick();
+    expect(b.nextTickAt() - now).toBe(3_750);
+  });
+
+  it("starts again from 5 s once a connection has lasted 60 s", async () => {
+    broker.failDial = true;
+    const b = make();
+    await untilDials(b, 4);
+    broker.failDial = false;
+    await untilDials(b, 5);
+    broker.accept();
+    now += 30_000;
+    broker.h!.onData(PINGRESP);
+    await b.tick();
+    expect(saved.at(-1)!.failures).toBe(5);
+    now += 31_000;
+    broker.h!.onData(PINGRESP);
+    await b.tick();
+    expect(saved.at(-1)!.failures).toBe(0);
+    broker.h!.onClose("reset");
+    expect(b.nextTickAt() - now).toBe(5_000);
+  });
+
+  it("keeps slowing down when a connection drops before 60 s", async () => {
+    const b = make();
+    await b.tick();
+    broker.accept();
+    now += 10_000;
+    broker.h!.onClose("reset");
+    expect(b.nextTickAt() - now).toBe(5_000);
+    now = b.nextTickAt();
+    await b.tick();
+    broker.accept();
+    now += 10_000;
+    broker.h!.onClose("reset");
+    expect(b.nextTickAt() - now).toBe(10_000);
+  });
+
+  it("honours a wait that was in force before a restart", async () => {
+    const b = make({ failures: 3, lastAttemptAt: now - 5_000 });
+    await b.tick();
+    expect(broker.dials).toHaveLength(0);
+    expect(b.nextTickAt() - now).toBe(15_000);
+    now = b.nextTickAt();
+    await b.tick();
+    expect(broker.dials).toHaveLength(1);
+    expect(saved.at(-1)).toEqual({ failures: 4, lastAttemptAt: now });
+  });
+
+  it("asks to be woken within 30 s while connected", async () => {
+    const b = await connected();
+    expect(b.nextTickAt() - now).toBe(30_000);
+  });
+});
+
+describe("spots", () => {
+  it("hands spots on in one batch per tick", async () => {
+    const b = await connected();
+    broker.h!.onData(publish(spot(1, now / 1000)));
+    broker.h!.onData(publish(spot(2, now / 1000)));
+    expect(batches).toEqual([]);
+    await b.tick();
+    expect(batches).toHaveLength(1);
+    expect(batches[0]!.map((s) => s.sq)).toEqual([1, 2]);
+    await b.tick();
+    expect(batches).toHaveLength(1);
+  });
+
+  it("drops a repeated sequence number and counts it", async () => {
+    const b = await connected();
+    broker.h!.onData(publish(spot(1, now / 1000)));
+    broker.h!.onData(publish(spot(1, now / 1000)));
+    await b.tick();
+    expect(batches[0]).toHaveLength(1);
+    expect(b.status().totals).toMatchObject({ spots: 1, duplicates: 1 });
+  });
+
+  it("forgets sequence numbers after five minutes", async () => {
+    const b = await connected();
+    broker.h!.onData(publish(spot(1, now / 1000)));
+    for (let i = 0; i < 11; i++) {
+      now += 30_000;
+      broker.h!.onData(PINGRESP);
+      await b.tick();
+    }
+    expect(b.status().dedupSize).toBe(0);
+  });
+
+  it("counts a payload that is not a spot without failing", async () => {
+    const b = await connected();
+    broker.h!.onData(Uint8Array.from([0x30, 5, 0, 1, 0x74, 0x7b, 0x7b]));
+    expect(b.status().totals.malformed).toBe(1);
+    expect(b.status().state).toBe("connected");
+  });
+});
+
+describe("minute counters", () => {
+  it("writes one row per finished minute with spots, connected time and lag", async () => {
+    const b = await connected();
+    broker.h!.onData(publish(spot(1, now / 1000 - 3)));
+    broker.h!.onData(publish(spot(2, now / 1000 - 200)));
+    now += 30_000;
+    broker.h!.onData(PINGRESP);
+    await b.tick();
+    expect(finished()).toEqual([]);
+    now += 30_000;
+    broker.h!.onData(PINGRESP);
+    await b.tick();
+    expect(finished()).toHaveLength(1);
+    expect(minutes[0]).toMatchObject({ minute: 1_800_000_000_000, spots: 2, duplicates: 0, malformed: 0, connectedMs: 60_000 });
+    // Buckets end at 5, 15, 30, 60, 120, 300, 600 and 1800 seconds, then everything later.
+    expect(minutes[0]!.lag).toEqual([1, 0, 0, 0, 0, 1, 0, 0, 0]);
+  });
+
+  it("counts only the connected part of a minute", async () => {
+    const b = await connected();
+    now += 20_000;
+    broker.h!.onClose("reset");
+    now += 40_000;
+    await b.tick();
+    expect(minutes[0]).toMatchObject({ spots: 0, connectedMs: 20_000 });
+  });
+
+  it("writes a row for a minute spent entirely disconnected", async () => {
+    broker.failDial = true;
+    const b = make();
+    await b.tick();
+    now += 120_000;
+    await b.tick();
+    expect(finished().map((m) => m.connectedMs)).toEqual([0, 0]);
+  });
+
+  it("saves the minute in progress on every tick, so a restart loses little", async () => {
+    const b = await connected();
+    broker.h!.onData(publish(spot(1, now / 1000)));
+    now += 30_000;
+    broker.h!.onData(PINGRESP);
+    await b.tick();
+    expect(saved_rows.get(1_800_000_000_000)).toMatchObject({ spots: 1, connectedMs: 30_000 });
+  });
+
+  it("carries on from the saved row when restarted within the same minute", async () => {
+    now += 20_000;
+    const b = make(undefined, { minute: 1_800_000_000_000, spots: 7, duplicates: 1, malformed: 0, connectedMs: 15_000, lag: [7, 0, 0, 0, 0, 0, 0, 0, 0] });
+    await b.tick();
+    broker.accept();
+    broker.h!.onData(publish(spot(1, now / 1000)));
+    now += 40_000;
+    broker.h!.onData(PINGRESP);
+    await b.tick();
+    expect(saved_rows.get(1_800_000_000_000)).toMatchObject({ spots: 8, duplicates: 1, connectedMs: 55_000, lag: [8, 0, 0, 0, 0, 0, 0, 0, 0] });
+  });
+
+  it("ignores a saved row from an earlier minute", async () => {
+    now += 60_000;
+    const b = make(undefined, { minute: 1_800_000_000_000, spots: 7, duplicates: 0, malformed: 0, connectedMs: 15_000, lag: [7, 0, 0, 0, 0, 0, 0, 0, 0] });
+    now += 60_000;
+    await b.tick();
+    expect(saved_rows.get(1_800_000_060_000)).toMatchObject({ spots: 0, connectedMs: 0 });
+  });
+});

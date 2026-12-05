@@ -1,0 +1,450 @@
+// What clients may send in, and the limits on it: outcome records for Gate 0 (decisions
+// 15, 16 and 20), a station's own description (decision 23) and score requests. The record
+// shapes are those of crates/osn-outcome. Everything is checked field by field and rebuilt
+// from the known fields only, so nothing a client adds is ever stored.
+
+export const MAX_BODY_BYTES = 64 * 1024;
+export const MAX_RECORDS = 50;
+export const MAX_TARGETS = 100;
+const CALL_PER_HOUR = 200;
+const IP_PER_HOUR = 600;
+/** A description changes rarely. This only stops one address filling the table with made-up installs. */
+const STATIONS_PER_HOUR = 20;
+// A client asks once a minute.
+const SCORES_PER_HOUR = 240;
+// Decision 21: the share of stations each operator is kept from seeing. Half during the trial.
+const HIDDEN_SHARE = 0.5;
+const HOUR_MS = 3600_000;
+const DAY_MS = 86_400_000;
+/** The capture the records are scored against keeps seven days. */
+const OLDEST_S = 7 * 86400;
+/** Room for a client's clock running fast. */
+const AHEAD_S = 600;
+
+const ATTRIBUTION = "Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE.";
+
+interface Common {
+  v: 1;
+  /** The sender's callsign, as they give it. Nothing proves it in phase 0. */
+  call: string;
+  app: string;
+  t: number;
+  band: string;
+  mode: "FT8" | "FT4";
+  me: string;
+  dx: string;
+  p: number | null;
+  shown: boolean | null;
+  /** A contact was made: logged, or the other station ended the exchange with a 73. */
+  ok: boolean;
+  /** It went into the log (decision 40). */
+  logged: boolean;
+}
+export type CallOutcome = Common & { kind: "call"; snr: number | null; snrAge: number | null; ntx: number; init: "me" | "cq" | "tail" };
+export type QsyOutcome = Common & { kind: "qsy"; surface: string; rule: string; decoded: boolean };
+export type Outcome = CallOutcome | QsyOutcome;
+
+/** Self-declared and unverified: no callsign is proven in phase 0. */
+export interface Station {
+  v: 1;
+  call: string;
+  powerW: number | null;
+  antenna: { kind: string; note: string; heightM?: number | null; direction?: string | null; gainDbi?: number | null; mount?: string | null; radials?: number | null } | null;
+  grid: string | null;
+}
+
+export interface ScoreRequest {
+  v: 1;
+  call: string;
+  grid: string;
+  band: string;
+  mode: "FT8" | "FT4";
+  targets: string[];
+  /** True when the operator sends outcomes, and so has agreed to a copy of the reply being kept. */
+  keep: boolean;
+}
+
+/** The server's own copy of a reply (decision 31). */
+export interface ScoreNote {
+  call: string;
+  band: string;
+  mode: string;
+  /**
+   * `p` is what the reply carried. `h` is the chance, as the server saw it, that the
+   * station would decode the operator, and `basis` what it rested on: "own" when the
+   * station's own reception reports were used, "area" when only its area's were. `x`
+   * holds the inputs `h` was worked out from, so a different curve can be applied to
+   * the same request afterwards. All three are absent on copies made before the live
+   * score.
+   */
+  scores: { call: string; p: number | null; show: boolean; h?: number | null; basis?: "own" | "area" | null; x?: number[] }[];
+}
+
+export type Checked<T, K extends string = "record"> = ({ ok: true } & Record<K, T>) | { ok: false; why: string };
+
+interface Field {
+  test(v: unknown): boolean;
+  want: string;
+  /** A missing or null value is kept as null. */
+  nullable?: true;
+}
+
+const whole = (lo: number, hi: number): Field => ({
+  test: (v) => Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi,
+  want: `a whole number from ${lo} to ${hi}`,
+});
+const within = (lo: number, hi: number): Field => ({
+  test: (v) => typeof v === "number" && v >= lo && v <= hi,
+  want: `a number from ${lo} to ${hi}`,
+});
+const text = (max: number): Field => ({
+  test: (v) => typeof v === "string" && v.length >= 1 && v.length <= max && /^[\x20-\x7e]+$/.test(v),
+  want: `1 to ${max} printable characters`,
+});
+const oneOf = (...values: unknown[]): Field => ({ test: (v) => values.includes(v), want: `one of ${values.join(", ")}` });
+const matching = (re: RegExp, want: string): Field => ({ test: (v) => typeof v === "string" && re.test(v), want });
+const orNull = (f: Field): Field => ({ ...f, want: `null or ${f.want}`, nullable: true });
+const yesNo: Field = { test: (v) => typeof v === "boolean", want: "true or false" };
+
+const isCall = (v: unknown) => typeof v === "string" && /^(?=.*[A-Z])(?=.*\d)[A-Z0-9/]{3,11}$/.test(v);
+const callsign: Field = { test: isCall, want: "a callsign in capitals, at most 11 characters" };
+const version = oneOf(1);
+const mode = oneOf("FT8", "FT4");
+const band = text(8);
+// Six characters, about 5 by 8 km, is as fine as anyone may give. Finer points at a house.
+const locator = matching(/^[A-R]{2}\d{2}([A-Xa-x]{2})?$/, "a locator of 4 or 6 characters");
+const ANTENNAS = ["dipole", "vertical", "yagi", "loop", "endfed", "magloop", "other"];
+
+const COMMON = {
+  v: version, kind: oneOf("call", "qsy"), call: callsign, app: text(40), t: whole(0, Number.MAX_SAFE_INTEGER), band, mode,
+  me: matching(/^[A-R]{2}\d{2}$/, "a four-character locator"), dx: callsign,
+};
+const SCORED = { p: orNull(within(0, 1)), shown: orNull(yesNo), ok: yesNo, logged: yesNo };
+// The key order here is the order records are stored in, and matches the clients'.
+const FIELDS: Record<string, Record<string, Field>> = {
+  call: { ...COMMON, snr: orNull(whole(-40, 60)), snrAge: orNull(whole(0, 600)), ntx: whole(2, 500), init: oneOf("me", "cq", "tail"), ...SCORED },
+  qsy: { ...COMMON, surface: text(24), rule: text(24), ...SCORED, decoded: yesNo },
+};
+const STATION: Record<string, Field> = {
+  v: version, call: callsign, powerW: orNull(within(0.01, 2000)),
+  antenna: orNull({
+    test: (v) => check(v, {
+      kind: oneOf(...ANTENNAS),
+      note: { test: (n) => typeof n === "string" && n.length <= 80 && /^[\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}]*$/u.test(n), want: "" },
+      // Decision 38. Height above ground in metres; gain in dBi. All three may be left out.
+      heightM: orNull(within(0, 300)), direction: orNull(oneOf("omni", "fixed", "rotatable")), gainDbi: orNull(within(-30, 40)),
+      // For a vertical: on the ground or raised, and how many radials.
+      mount: orNull(oneOf("ground", "raised")), radials: orNull(whole(0, 500)),
+    }).ok,
+    want: `{kind: one of ${ANTENNAS.join(", ")}; note: at most 80 visible characters; heightM: 0 to 300; direction: omni, fixed or rotatable; gainDbi: -30 to 40; mount: ground or raised; radials: 0 to 500}`,
+  }),
+  grid: orNull(locator),
+};
+const SCORE: Record<string, Field> = {
+  v: version, call: callsign, grid: locator, band, mode,
+  targets: { test: (v) => Array.isArray(v) && v.length <= MAX_TARGETS && v.every(isCall), want: `a list of at most ${MAX_TARGETS} callsigns in capitals` },
+  keep: { test: (v) => typeof v === "boolean", want: "true or false" },
+};
+
+/** The known fields of `json` and nothing else, or the first thing wrong with it. */
+function check(json: unknown, fields: Record<string, Field>): Checked<Record<string, unknown>> {
+  if (typeof json !== "object" || json === null || Array.isArray(json)) return { ok: false, why: "not an object" };
+  const given = json as Record<string, unknown>;
+  for (const key of Object.keys(given)) if (!Object.hasOwn(fields, key)) return { ok: false, why: `${key}: not a known field` };
+  const record: Record<string, unknown> = {};
+  for (const [key, field] of Object.entries(fields)) {
+    const value = given[key] ?? null;
+    if (!(field.nullable && value === null) && !field.test(value)) return { ok: false, why: `${key}: must be ${field.want}` };
+    record[key] = value;
+  }
+  return { ok: true, record };
+}
+
+export function checkOutcome(json: unknown, nowS: number): Checked<Outcome> {
+  const kind = typeof json === "object" && json !== null ? (json as { kind?: unknown }).kind : undefined;
+  const got = check(json, FIELDS[kind === "qsy" ? "qsy" : "call"]!);
+  if (!got.ok) return got;
+  const record = got.record as unknown as Outcome;
+  if (record.t < nowS - OLDEST_S) return { ok: false, why: "t: more than seven days old" };
+  if (record.t > nowS + AHEAD_S) return { ok: false, why: "t: in the future" };
+  if (record.logged && !record.ok) return { ok: false, why: "logged: a logged contact is a contact, so ok must be true" };
+  return { ok: true, record };
+}
+
+export function checkStation(json: unknown): Checked<Station> {
+  const got = check(json, STATION);
+  return got.ok ? { ok: true, record: got.record as unknown as Station } : got;
+}
+
+export function checkScore(json: unknown): Checked<ScoreRequest, "request"> {
+  const got = check(json, SCORE);
+  return got.ok ? { ok: true, request: got.record as unknown as ScoreRequest } : got;
+}
+
+/**
+ * Whether `call` is shown the score for `station`. A fixed, public rule, so the answer
+ * never changes and needs no secret: what matters is that the server gives it, not that
+ * it cannot be guessed.
+ */
+export function shows(call: string, station: string): boolean {
+  // FNV-1a, then a final mix so that near-identical callsigns land far apart.
+  // The longest part between slashes is the station itself, as the clients take it.
+  const base = station.split("/").reduce((a, b) => (b.length > a.length ? b : a));
+  let h = 0x811c9dc5;
+  for (const c of `${call} ${base}`) h = Math.imul(h ^ c.charCodeAt(0), 0x01000193);
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return (h >>> 0) / 2 ** 32 >= HIDDEN_SHARE;
+}
+
+/** How likely a station is to decode the operator, and what that rests on. Null when unknown. */
+export type Estimate = { h: number; basis: "own" | "area"; x?: number[] } | null;
+
+/**
+ * The step from "the station hears you" to "the call ends in a contact", fitted on
+ * outcome records by tools/fit-contact.mjs and then frozen: contact = logistic(a + b *
+ * logit(h)), with its own a and b for each basis.
+ */
+export interface ContactCurve {
+  own: number[];
+  area: number[];
+}
+
+/** The frozen curve from the CONTACT_CURVE setting, or undefined while there is none. */
+export function parseContact(text: string | undefined): ContactCurve | undefined {
+  const pair = (v: unknown): v is number[] => Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === "number" && Number.isFinite(x));
+  try {
+    const got = JSON.parse(text ?? "") as { own?: unknown; area?: unknown } | null;
+    return got && pair(got.own) && pair(got.area) ? { own: got.own, area: got.area } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The reply to a score request, and the copy the server keeps of it. Without a frozen
+ * `contact` curve the score is still being learned: nothing is shown to anyone, and the
+ * copy holds what the server thought. With one, each station gets the chance of a
+ * contact, shown or hidden by the fixed rule.
+ */
+export function scoreReply(request: ScoreRequest, nowS: number, estimates: Estimate[] = [], contact?: ContactCurve) {
+  const kept = request.targets.map((call, i) => {
+    const est = estimates[i] ?? null;
+    let p: number | null = null;
+    if (est && contact) {
+      const [a, b] = contact[est.basis] as [number, number];
+      const h = Math.min(1 - 1e-6, Math.max(1e-6, est.h));
+      p = 1 / (1 + Math.exp(-(a + b * Math.log(h / (1 - h)))));
+    }
+    return { call, p, show: contact ? shows(request.call, call) : false, h: est?.h ?? null, basis: est?.basis ?? null, ...(est?.x && { x: est.x }) };
+  });
+  return {
+    reply: { v: 1, asOf: nowS, ttl: 120, me: null, scores: kept.map(({ call, p, show }) => ({ call, p, show })), attribution: ATTRIBUTION },
+    kept,
+  };
+}
+
+export interface Refusal {
+  status: 400 | 413 | 429;
+  why: string;
+}
+
+/** The body as JSON, read no further than `max` bytes whatever its declared length. */
+export async function readCapped(request: Request, max: number): Promise<{ json: unknown; error?: undefined } | { error: Refusal }> {
+  const tooBig = { error: { status: 413 as const, why: `body over ${max} bytes` } };
+  if (Number(request.headers.get("content-length")) > max) return tooBig;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = request.body?.getReader();
+  for (;;) {
+    const { value, done } = (await reader?.read()) ?? { done: true, value: undefined };
+    if (done || !value) break;
+    size += value.length;
+    if (size > max) {
+      void reader!.cancel().catch(() => {});
+      return tooBig;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    bytes.set(c, at);
+    at += c.length;
+  }
+  try {
+    return { json: JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes)) };
+  } catch {
+    return { error: { status: 400, why: "body is not JSON" } };
+  }
+}
+
+/**
+ * A record as text with its fields in a fixed order, so that two records are the same
+ * exactly when every field is. Nothing proves a callsign, so "a repeat" cannot mean "the
+ * same callsign, time and station": anyone could then send a false record first and have
+ * the real one dropped.
+ */
+export function canonical(record: Outcome | Station): string {
+  const sorted = (v: unknown): unknown =>
+    v !== null && typeof v === "object" && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, sorted(x)]))
+      : v;
+  return JSON.stringify(sorted(record));
+}
+
+/**
+ * A marker for where a request came from: the same for one address while `salt` lasts,
+ * and of no use for finding the address once the salt is gone. The salt is random, kept
+ * for one day and then deleted.
+ */
+export async function markerFor(salt: string, ip: string): Promise<string> {
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${salt} ${ip}`)));
+  return [...hash.subarray(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export interface StoredOutcome {
+  id: number;
+  at: number;
+  /** The day's marker for where it came from (decision 34). Not an address. */
+  from: string;
+  record: Outcome;
+}
+
+export interface IntakeRows {
+  /** Stores the record. False, and nothing stored, when one the same in every field is held. */
+  insertOutcome(at: number, record: Outcome, from: string): boolean;
+  /** Adds the declaration unless one the same in every field is held. Nothing is replaced. */
+  putStation(at: number, record: Station): void;
+  count(key: string, hour: number): number;
+  bump(key: string, hour: number): void;
+  dropCountsBefore(hour: number): void;
+  dropSaltsBefore(day: number): void;
+  /** Records with an id above `id`, in id order. */
+  outcomesAfter(id: number, limit: number): StoredOutcome[];
+  stations(): { at: number; record: Station }[];
+  insertScore(at: number, note: ScoreNote): void;
+  /** Notes with an id above `id`, in id order. */
+  scoresAfter(id: number, limit: number): { id: number; at: number; note: ScoreNote }[];
+}
+
+export interface AddResult {
+  accepted: number;
+  refused: { i: number; why: string }[];
+  /** Set when the body as a whole was refused, or a limit was reached part-way. */
+  error?: Refusal;
+}
+
+export class Intake {
+  /** `contact` is the frozen curve; without it every score is hidden and none is replied. */
+  constructor(private o: { now: () => number; rows: IntakeRows; contact?: ContactCurve }) {}
+
+  /**
+   * A repeat counts as accepted, so a client that never saw the reply can send again and
+   * then let go of the record. Past a limit the rest is refused, to be sent again later.
+   */
+  addOutcomes(records: unknown, ip: string, from = ""): AddResult {
+    const out: AddResult = { accepted: 0, refused: [] };
+    if (!Array.isArray(records)) return { ...out, error: { status: 400, why: "records: must be a list" } };
+    if (records.length > MAX_RECORDS) return { ...out, error: { status: 400, why: `records: at most ${MAX_RECORDS} in one request` } };
+    const now = this.o.now();
+    const hour = this.hour(now);
+    const { rows } = this.o;
+    records.forEach((json, i) => {
+      const got = checkOutcome(json, Math.floor(now / 1000));
+      if (!got.ok) return void out.refused.push({ i, why: got.why });
+      // Counted per callsign at one address, so that records sent under someone's callsign
+      // from elsewhere cannot use up what the operator may send.
+      const sender = `c:${got.record.call} ${ip}`;
+      const over =
+        rows.count(sender, hour) >= CALL_PER_HOUR ? `limit: ${CALL_PER_HOUR} records an hour from one callsign at one address`
+        : rows.count(`i:${ip}`, hour) >= IP_PER_HOUR ? `limit: ${IP_PER_HOUR} records an hour from one address`
+        : "";
+      if (over) {
+        out.refused.push({ i, why: over });
+        out.error = { status: 429, why: over };
+        return;
+      }
+      if (rows.insertOutcome(now, got.record, from)) {
+        rows.bump(sender, hour);
+        rows.bump(`i:${ip}`, hour);
+      }
+      out.accepted++;
+    });
+    return out;
+  }
+
+  setStation(json: unknown, ip: string): { error?: Refusal } {
+    const got = checkStation(json);
+    if (!got.ok) return { error: { status: 400, why: got.why } };
+    const now = this.o.now();
+    const hour = this.hour(now);
+    const { rows } = this.o;
+    if (rows.count(`s:${ip}`, hour) >= STATIONS_PER_HOUR) return { error: { status: 429, why: `limit: ${STATIONS_PER_HOUR} station updates an hour from one address` } };
+    rows.bump(`s:${ip}`, hour);
+    rows.putStation(now, got.record);
+    return {};
+  }
+
+  /**
+   * Whether a score request may be answered: it is well formed and its address is within
+   * the hour's limit. Counts it. This comes first, so that a refused request costs the
+   * bridge nothing.
+   */
+  admitScore(json: unknown, ip: string): { request?: ScoreRequest; error?: Refusal } {
+    const asked = checkScore(json);
+    if (!asked.ok) return { error: { status: 400, why: asked.why } };
+    const hour = this.hour(this.o.now());
+    const { rows } = this.o;
+    if (rows.count(`q:${ip}`, hour) >= SCORES_PER_HOUR) return { error: { status: 429, why: `limit: ${SCORES_PER_HOUR} score requests an hour from one address` } };
+    rows.bump(`q:${ip}`, hour);
+    return { request: asked.request };
+  }
+
+  /** The reply to an admitted request, keeping a copy of it if the request says to. */
+  answerScore(request: ScoreRequest, estimates: Estimate[] = []) {
+    const now = this.o.now();
+    const { reply, kept } = scoreReply(request, Math.floor(now / 1000), estimates, this.o.contact);
+    if (request.keep) this.o.rows.insertScore(now, { call: request.call, band: request.band, mode: request.mode, scores: kept });
+    return reply;
+  }
+
+  /** Both steps at once. */
+  score(json: unknown, ip: string, estimates: Estimate[] = []): { reply?: ReturnType<typeof scoreReply>["reply"]; error?: Refusal } {
+    const { request, error } = this.admitScore(json, ip);
+    return request ? { reply: this.answerScore(request, estimates) } : { error };
+  }
+
+  listScores(after: number, limit: number) {
+    return this.o.rows.scoresAfter(after, limit);
+  }
+
+  listOutcomes(after: number, limit: number): StoredOutcome[] {
+    return this.o.rows.outcomesAfter(after, limit);
+  }
+
+  listStations(): { at: number; record: Station }[] {
+    return this.o.rows.stations();
+  }
+
+  /**
+   * Drops the counts of hours that are over and the salts of days that are over, whether
+   * or not anything has been sent in since. Returns when it is next due: the next hour.
+   */
+  sweep(): number {
+    const now = this.o.now();
+    const hour = this.hour(now);
+    this.o.rows.dropSaltsBefore(Math.floor(now / DAY_MS));
+    return (hour + 1) * HOUR_MS;
+  }
+
+  /** The hour's number. Counts for earlier hours go here, and the addresses in their keys with them. */
+  private hour(now: number): number {
+    const hour = Math.floor(now / HOUR_MS);
+    this.o.rows.dropCountsBefore(hour);
+    return hour;
+  }
+}

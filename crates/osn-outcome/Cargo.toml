@@ -1,0 +1,15 @@
+[package]
+name = "osn-outcome"
+version = "0.1.0"
+description = "What counts as a contact attempt for the Open Spotting Network's Gate 0."
+license = "Apache-2.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The records are the wire format, so they are serialised here and nowhere else.
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

@@ -1,0 +1,96 @@
+import { MAX_BODY_BYTES, readCapped, type Refusal } from "./intake";
+
+export { FeedBridge } from "./feed-bridge";
+export { Outcomes } from "./outcomes";
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith("/v0/")) return v0(request, env, url);
+    // One bridge, one connection: always the same object.
+    const bridge = env.BRIDGE.getByName("feed");
+    if (url.pathname === "/health") return Response.json({ ok: true });
+    if (url.pathname === "/status") {
+      const hours = Math.min(Math.max(Number(url.searchParams.get("hours")) || 24, 1), 192);
+      return Response.json(await bridge.status(hours));
+    }
+
+    // Everything below returns spots. Whether spots from the feed may be served openly is
+    // a question for PSKReporter's maintainers first, so these need the token.
+    if (url.pathname === "/heard" || url.pathname.startsWith("/capture")) {
+      if (!(await authorised(request, env))) return new Response("Unauthorized", { status: 401 });
+    }
+    if (url.pathname === "/heard") {
+      const call = url.searchParams.get("call");
+      if (!call) return new Response("call is required", { status: 400 });
+      const minutes = Math.min(Math.max(Number(url.searchParams.get("minutes")) || 25, 1), 25);
+      return Response.json(await bridge.heard(call, minutes, url.searchParams.get("band") ?? undefined));
+    }
+    if (url.pathname === "/capture") {
+      const after = Number(url.searchParams.get("after")) || 0;
+      return Response.json(await bridge.captureList(after, 1000));
+    }
+    const one = url.pathname.match(/^\/capture\/(\d+)$/);
+    if (one) {
+      const data = await bridge.captureGet(Number(one[1]));
+      if (!data) return new Response("Not found", { status: 404 });
+      return new Response(data, { headers: { "content-type": "application/gzip" } });
+    }
+    return new Response("Not found", { status: 404 });
+  },
+} satisfies ExportedHandler<Env>;
+
+/** What clients send in and ask for. None of it reaches the bridge. */
+async function v0(request: Request, env: Env, url: URL): Promise<Response> {
+  const posts = ["/v0/outcome", "/v0/station", "/v0/score"];
+  const gets = ["/v0/outcomes", "/v0/stations", "/v0/scores"];
+  const method = posts.includes(url.pathname) ? "POST" : gets.includes(url.pathname) ? "GET" : null;
+  if (!method) return new Response("Not found", { status: 404 });
+  if (request.method !== method) return new Response("Method not allowed", { status: 405, headers: { allow: method } });
+  // One object holds everything sent in.
+  const outcomes = env.OUTCOMES.getByName("log");
+
+  if (method === "GET") {
+    // What was sent in is read back only by the owner, for the Gate 0 analysis.
+    if (!(await authorised(request, env))) return new Response("Unauthorized", { status: 401 });
+    if (url.pathname === "/v0/stations") return Response.json(await outcomes.listStations());
+    const after = Number(url.searchParams.get("after")) || 0;
+    const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 1000, 1), 5000);
+    if (url.pathname === "/v0/scores") return Response.json(await outcomes.listScores(after, limit));
+    return Response.json(await outcomes.listOutcomes(after, limit));
+  }
+
+  const body = await readCapped(request, MAX_BODY_BYTES);
+  if (body.error) return refuse(body.error);
+  // The address is used to count requests for the hour and is not kept with anything.
+  const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
+  if (url.pathname === "/v0/outcome") {
+    const records = typeof body.json === "object" && body.json !== null ? (body.json as { records?: unknown }).records : undefined;
+    const { error, ...counts } = await outcomes.addOutcomes(records, ip);
+    return Response.json(error ? { ...counts, why: error.why } : counts, { status: error?.status ?? 200 });
+  }
+  if (url.pathname === "/v0/station") {
+    const { error } = await outcomes.setStation(body.json, ip);
+    return error ? refuse(error) : new Response(null, { status: 204 });
+  }
+  // Checked and counted against the hour's limit first, so a refused request never
+  // reaches the bridge. The bridge holds the recent reports and says how likely each
+  // station is to hear the operator; if it cannot answer, the reply carries no scores.
+  const { request: asked, error } = await outcomes.admitScore(body.json, ip);
+  if (!asked) return refuse(error!);
+  const estimates = await env.BRIDGE.getByName("feed").hearsYou(asked).catch(() => []);
+  return Response.json(await outcomes.answerScore(asked, estimates));
+}
+
+const refuse = (r: Refusal) => Response.json({ why: r.why }, { status: r.status });
+
+async function authorised(request: Request, env: Env): Promise<boolean> {
+  if (!env.QUERY_TOKEN) return false;
+  const utf8 = new TextEncoder();
+  // Hashing first gives two values of equal length to compare in constant time.
+  const [given, wanted] = await Promise.all([
+    crypto.subtle.digest("SHA-256", utf8.encode(request.headers.get("authorization") ?? "")),
+    crypto.subtle.digest("SHA-256", utf8.encode(`Bearer ${env.QUERY_TOKEN}`)),
+  ]);
+  return crypto.subtle.timingSafeEqual(given, wanted);
+}

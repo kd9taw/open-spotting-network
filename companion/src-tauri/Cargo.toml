@@ -1,0 +1,28 @@
+[package]
+name = "osn-companion"
+version = "0.1.1"
+license = "Apache-2.0"
+description = "Listens to WSJT-X, shows the Open Spotting Network score beside decoded stations, and, if the operator opts in, sends contact-outcome records. It never sends WSJT-X anything."
+edition = "2021"
+rust-version = "1.92"
+publish = false
+
+# Its own workspace, so it builds apart from the repository's library workspace.
+[workspace]
+
+[lib]
+name = "osn_companion"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+osn-outcome = { path = "../../crates/osn-outcome" }
+osn-wsjtx = { path = "../../crates/osn-wsjtx" }
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# SO_REUSEADDR has to be set before bind, which std's UdpSocket cannot do.
+socket2 = { version = "0.6", features = ["all"] }
+# Small blocking HTTP client with rustls, run on a background thread.
+ureq = "3"

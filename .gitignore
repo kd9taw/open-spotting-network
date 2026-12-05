@@ -1,0 +1,10 @@
+node_modules/
+.wrangler/
+.dev.vars
+worker-configuration.d.ts
+*.zip
+*:Zone.Identifier
+tasks/SHIFT-*.md
+data/
+target/
+.claude/

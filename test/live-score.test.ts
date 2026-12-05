@@ -1,0 +1,86 @@
+import { describe, expect, it } from "vitest";
+import { cell, corrected, correction, hearsYou, inputs, summarise, type Heard } from "../src/live-score";
+
+const h = (sender: string, senderCell: string, receiver: string, receiverCell: string): Heard => ({ sender, senderCell, receiver, receiverCell });
+
+// Two areas. From EN to JO every pair decodes; from JO to EN none does.
+const rows: Heard[] = [
+  h("W1", "EN00", "DL1", "JO00"), h("W1", "EN00", "DL2", "JO00"),
+  h("W2", "EN00", "DL1", "JO00"), h("W2", "EN00", "DL2", "JO00"),
+  h("DL9", "JO00", "DL1", "JO00"),
+  h("W1", "EN00", "DL1", "JO00"), // a second report of the same pair counts once
+];
+
+describe("cell", () => {
+  it("halves a four-character square each way", () => {
+    expect(cell("EN52")).toBe("EN10");
+    expect(cell("JO01")).toBe("JO00");
+  });
+});
+
+describe("summarise", () => {
+  const s = summarise(rows);
+  it("counts each pair of stations once", () => {
+    expect(s.pairs.size).toBe(5);
+    expect(s.rate).toBeCloseTo(5 / (3 * 2));
+  });
+  it("gives a path its share of pairs that decoded, pulled towards the overall rate", () => {
+    // 4 of 4 pairs from EN00 to JO00, with 20 pairs' worth of the overall rate.
+    expect(s.path("EN00", "JO00")).toBeCloseTo((4 + 20 * s.rate) / (4 + 20));
+    expect(s.path("JO00", "EN00")).toBeCloseTo(s.rate);
+  });
+  it("gives a station its own record, or the overall rate if it has none", () => {
+    expect(s.heardBy("W1")).toBeCloseTo((2 + 20 * s.rate) / (2 + 20));
+    expect(s.heardBy("K9NEW")).toBeCloseTo(s.rate);
+    expect(s.hears("DL1")).toBeCloseTo((3 + 20 * s.rate) / (3 + 20));
+    expect(s.hears("W1")).toBeCloseTo(s.rate);
+  });
+});
+
+describe("hearsYou", () => {
+  const s = summarise(rows);
+  // Constant 0, then weight 1 on each input: easy to check by hand.
+  const straight = Array.from({ length: 21 }, (_, i) => i / 20);
+  const curves = { own: { weights: [0, 1, 1, 1], table: straight }, area: { weights: [0, 1, 1], table: straight } };
+  const logit = (p: number) => Math.log(p / (1 - p));
+  const inv = (z: number) => 1 / (1 + Math.exp(-z));
+
+  it("uses the station's own reception record when it reports", () => {
+    const got = hearsYou(s, curves, { call: "W1", cell: "EN00" }, "DL1");
+    expect(got?.basis).toBe("own");
+    expect(got?.h).toBeCloseTo(inv(logit(s.path("EN00", "JO00")) + logit(s.heardBy("W1")) + logit(s.hears("DL1"))));
+  });
+  it("falls back to the station's area when it only transmits", () => {
+    const got = hearsYou(s, curves, { call: "W1", cell: "EN00" }, "DL9");
+    expect(got?.basis).toBe("area");
+    expect(got?.h).toBeCloseTo(inv(logit(s.path("EN00", "JO00")) + logit(s.heardBy("W1"))));
+  });
+  it("hands back the inputs it used, so another curve can be applied to them later", () => {
+    expect(hearsYou(s, curves, { call: "W1", cell: "EN00" }, "DL1")?.x).toEqual(inputs(s, "W1", "EN00", "DL1", "JO00"));
+  });
+  it("has nothing to say about a station nobody has reported", () => {
+    expect(hearsYou(s, curves, { call: "W1", cell: "EN00" }, "ZZ9ZZ")).toBeNull();
+  });
+  it("takes callsigns in any case", () => {
+    expect(hearsYou(s, curves, { call: "w1", cell: "EN00" }, "dl1")?.basis).toBe("own");
+  });
+});
+
+describe("the correction table", () => {
+  it("reads between its points", () => {
+    const table = Array.from({ length: 21 }, (_, i) => i / 40); // says half of everything
+    expect(corrected(table, 0.5)).toBeCloseTo(0.25);
+    expect(corrected(table, 0.525)).toBeCloseTo(0.2625);
+    expect(corrected(table, 1)).toBeCloseTo(0.5);
+  });
+  it("is built from what happened at each level of confidence, and never goes down", () => {
+    // Said 0.1: 1 in 10 happened. Said 0.9: only half did. Nothing in between.
+    const said = [...Array(10).fill(0.1), ...Array(10).fill(0.9)];
+    const happened = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0];
+    const table = correction(said, happened);
+    expect(table).toHaveLength(21);
+    expect(corrected(table, 0.1)).toBeCloseTo(0.1);
+    expect(corrected(table, 0.9)).toBeCloseTo(0.5);
+    for (let i = 1; i < table.length; i++) expect(table[i]!).toBeGreaterThanOrEqual(table[i - 1]!);
+  });
+});

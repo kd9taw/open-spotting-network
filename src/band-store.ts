@@ -1,0 +1,326 @@
+// Recent spots on every band the bridge takes, and the capture kept for offline modelling.
+// The hot store answers "who heard this station lately?" from memory. It keeps 25 minutes
+// because PSKReporter passes on a given receiver's report of a given sender at most once
+// in 20: a shorter window would miss receivers that are still hearing the station.
+// The capture is one gzip row of spots per batch.
+
+import { cell, hearsYou, summarise, type Curves, type Heard, type Summary } from "./live-score";
+import type { Spot } from "./spot";
+
+export interface CaptureRows {
+  insert(at: number, spots: number, data: Uint8Array): void;
+  oldest(): { at: number; bytes: number } | undefined;
+  delete(at: number): void;
+  totalBytes(): number;
+  /** Every row written at or after `at`, oldest first. */
+  since(at: number): { at: number; data: Uint8Array }[];
+}
+
+export interface BandStoreOptions {
+  now: () => number;
+  rows: CaptureRows;
+  maxBytes: number;
+  /**
+   * The most spots held in memory. Past it the oldest go early. Default 1,500,000, about
+   * 65 MB of the 128 MB one object may use. The busiest 25 minutes measured on 2026-12-04,
+   * a weekday, held 1,050,000.
+   */
+  maxHotSpots?: number;
+  /** The most spots in one capture row. Default 20,000, to stay well under the row size limit. */
+  maxRowSpots?: number;
+  /** How many callsigns and locators may be remembered before unused ones are dropped. */
+  maxNames?: number;
+  /**
+   * A second, long-term home for each capture row, if there is one. It is not waited
+   * for, and its failures cost the archive a row and the capture nothing.
+   */
+  archive?: (at: number, data: Uint8Array) => Promise<unknown>;
+  onEvent(kind: string, detail: string): void;
+}
+
+/** How long one band's picture of who decoded whom is reused before it is built again. */
+const SUMMARY_MS = 60_000;
+const LOCATOR = /^[A-R]{2}\d{2}/i;
+
+export const HOT_MS = 25 * 60_000;
+const KEEP_MS = 7 * 24 * 3600_000;
+
+/**
+ * Text that repeats across spots, held once and referred to by number. `drop` forgets
+ * everything not in use and returns how the old numbers map to the new.
+ */
+class Names {
+  private ids = new Map<string, number>();
+  private list: string[] = [];
+
+  get size(): number {
+    return this.list.length;
+  }
+  id(name: string): number {
+    let id = this.ids.get(name);
+    if (id === undefined) {
+      id = this.list.length;
+      this.list.push(name);
+      this.ids.set(name, id);
+    }
+    return id;
+  }
+  find(name: string): number | undefined {
+    return this.ids.get(name);
+  }
+  name(id: number): string {
+    return this.list[id]!;
+  }
+  keepOnly(used: Uint8Array): Uint32Array {
+    const remap = new Uint32Array(this.list.length);
+    const kept: string[] = [];
+    this.ids.clear();
+    this.list.forEach((name, old) => {
+      if (!used[old]) return;
+      remap[old] = kept.length;
+      this.ids.set(name, kept.length);
+      kept.push(name);
+    });
+    this.list = kept;
+    return remap;
+  }
+}
+
+export class BandStore {
+  // The hot store is a fixed block of columns, reused in a circle: about 43 bytes a spot,
+  // where a spot held as an object costs about 220. `first` is the oldest spot held and
+  // `count` how many follow it, in arrival order.
+  private size: number;
+  private first = 0;
+  private count = 0;
+  private sender: Uint32Array;
+  private receiver: Uint32Array;
+  private senderGrid: Uint32Array;
+  private receiverGrid: Uint32Array;
+  private senderDxcc: Uint16Array;
+  private receiverDxcc: Uint16Array;
+  private freqHz: Float64Array;
+  private rxTime: Uint32Array;
+  private arrivedS: Uint32Array;
+  private snrDb: Int8Array;
+  private band: Uint8Array;
+  private mode: Uint8Array;
+  /** Callsigns and locators. */
+  private names = new Names();
+  /** Bands and modes: a handful, never dropped. */
+  private kinds = new Names();
+  private nameLimit: number;
+
+  private captureBytes: number;
+  private saidFull = false;
+  private archiveFailing = false;
+  private saidTrimmed = false;
+  private maxRowSpots: number;
+  /** One picture per band and mode asked about, each dropped a minute after it was built. */
+  private summaries = new Map<string, { at: number; summary: Omit<Summary, "pairs"> }>();
+
+  constructor(private o: BandStoreOptions) {
+    this.captureBytes = o.rows.totalBytes();
+    this.maxRowSpots = o.maxRowSpots ?? 20_000;
+    this.nameLimit = o.maxNames ?? 600_000;
+    const n = (this.size = o.maxHotSpots ?? 1_500_000);
+    this.sender = new Uint32Array(n);
+    this.receiver = new Uint32Array(n);
+    this.senderGrid = new Uint32Array(n);
+    this.receiverGrid = new Uint32Array(n);
+    this.senderDxcc = new Uint16Array(n);
+    this.receiverDxcc = new Uint16Array(n);
+    this.freqHz = new Float64Array(n);
+    this.rxTime = new Uint32Array(n);
+    this.arrivedS = new Uint32Array(n);
+    this.snrDb = new Int8Array(n);
+    this.band = new Uint8Array(n);
+    this.mode = new Uint8Array(n);
+  }
+
+  /** Refills the hot store from the capture after a restart. */
+  async load(): Promise<void> {
+    for (const row of this.o.rows.since(this.o.now() - HOT_MS)) {
+      for (const spot of await gunzipSpots(row.data)) this.hold(spot, row.at);
+    }
+  }
+
+  async add(spots: Spot[]): Promise<void> {
+    const now = this.o.now();
+    for (const spot of spots) this.hold(spot, now);
+    this.forget(now);
+    // Rows are keyed by time, so the parts of a split batch take successive milliseconds.
+    for (let i = 0; i * this.maxRowSpots < spots.length; i++) {
+      const part = spots.slice(i * this.maxRowSpots, (i + 1) * this.maxRowSpots);
+      const data = await gzip(new TextEncoder().encode(part.map((s) => JSON.stringify(s)).join("\n")));
+      this.o.rows.insert(now + i, part.length, data);
+      this.captureBytes += data.length;
+      this.o.archive?.(now + i, data).then(
+        () => void (this.archiveFailing = false),
+        (e) => {
+          if (!this.archiveFailing) this.o.onEvent("archive-failed", e instanceof Error ? e.message : String(e));
+          this.archiveFailing = true;
+        },
+      );
+    }
+    if (spots.length > 0) this.trim(now);
+  }
+
+  /**
+   * Reports of `call` as sender and as receiver, received in the last `minutes`, newest
+   * first. `band` narrows it to one band, written as the feed writes it: "20m".
+   */
+  heard(call: string, minutes: number, band?: string) {
+    const key = call.toUpperCase();
+    const since = this.o.now() / 1000 - minutes * 60;
+    const id = this.names.find(key);
+    const bandId = band === undefined ? undefined : (this.kinds.find(band) ?? -1);
+    const asSender: number[] = [];
+    const asReceiver: number[] = [];
+    if (id !== undefined) {
+      // A plain pass over the columns: a million rows take about a millisecond, so there
+      // is no index to keep in step.
+      for (let k = 0; k < this.count; k++) {
+        const i = (this.first + k) % this.size;
+        if (this.rxTime[i]! < since || (bandId !== undefined && this.band[i] !== bandId)) continue;
+        if (this.sender[i] === id) asSender.push(i);
+        if (this.receiver[i] === id) asReceiver.push(i);
+      }
+    }
+    const newestFirst = (a: number, b: number) => this.rxTime[b]! - this.rxTime[a]!;
+    const common = (i: number) => ({
+      band: this.kinds.name(this.band[i]!), mode: this.kinds.name(this.mode[i]!),
+      snrDb: this.snrDb[i]!, freqHz: this.freqHz[i]!, rxTime: this.rxTime[i]!,
+    });
+    return {
+      call: key,
+      minutes,
+      heardBy: asSender.sort(newestFirst).map((i) => ({
+        receiverCall: this.names.name(this.receiver[i]!), receiverGrid: this.names.name(this.receiverGrid[i]!),
+        receiverDxcc: this.receiverDxcc[i]!, ...common(i),
+      })),
+      heardStations: asReceiver.sort(newestFirst).map((i) => ({
+        senderCall: this.names.name(this.sender[i]!), senderGrid: this.names.name(this.senderGrid[i]!),
+        senderDxcc: this.senderDxcc[i]!, ...common(i),
+      })),
+    };
+  }
+
+  /**
+   * For each of `targets`, how likely it is to decode `me` on that band and mode, and on
+   * what basis, from the reports held; null where there is nothing to go on. The picture
+   * of a band is built in one pass and reused for a minute.
+   */
+  hearsYou(curves: Curves, me: { call: string; grid: string }, band: string, mode: string, targets: string[]) {
+    if (!LOCATOR.test(me.grid)) return targets.map(() => null);
+    const summary = this.summary(band, mode);
+    return targets.map((dx) => (summary ? hearsYou(summary, curves, { call: me.call, cell: cell(me.grid) }, dx) : null));
+  }
+
+  private summary(band: string, mode: string): Omit<Summary, "pairs"> | undefined {
+    const now = this.o.now(), key = `${band} ${mode}`;
+    for (const [k, v] of this.summaries) if (now - v.at >= SUMMARY_MS) this.summaries.delete(k);
+    const held = this.summaries.get(key);
+    if (held) return held.summary;
+    const bandId = this.kinds.find(band), modeId = this.kinds.find(mode);
+    if (bandId === undefined || modeId === undefined) return undefined;
+    const self = this;
+    function* rows(): Generator<Heard> {
+      for (let k = 0; k < self.count; k++) {
+        const i = (self.first + k) % self.size;
+        if (self.band[i] !== bandId || self.mode[i] !== modeId) continue;
+        const senderGrid = self.names.name(self.senderGrid[i]!), receiverGrid = self.names.name(self.receiverGrid[i]!);
+        if (!LOCATOR.test(senderGrid) || !LOCATOR.test(receiverGrid)) continue;
+        yield { sender: self.names.name(self.sender[i]!), receiver: self.names.name(self.receiver[i]!), senderCell: cell(senderGrid), receiverCell: cell(receiverGrid) };
+      }
+    }
+    // The list of pairs is the bulk of a summary and is not needed once it is counted.
+    const { pairs: _, ...summary } = summarise(rows());
+    this.summaries.set(key, { at: now, summary });
+    return summary;
+  }
+
+  stats() {
+    return {
+      hotSpots: this.count,
+      hotOldest: this.count > 0 ? this.arrivedS[this.first]! * 1000 : null,
+      names: this.names.size,
+      captureBytes: this.captureBytes,
+      captureOldest: this.o.rows.oldest()?.at ?? null,
+    };
+  }
+
+  private hold(spot: Spot, arrivedAt: number): void {
+    if (this.count === this.size) {
+      if (!this.saidTrimmed) {
+        this.saidTrimmed = true;
+        this.o.onEvent("hot-trimmed", `more than ${this.size} spots in 25 minutes; the oldest are leaving early`);
+      }
+      this.first = (this.first + 1) % this.size;
+      this.count--;
+    }
+    const i = (this.first + this.count++) % this.size;
+    this.sender[i] = this.names.id(String(spot.senderCall).toUpperCase());
+    this.receiver[i] = this.names.id(String(spot.receiverCall).toUpperCase());
+    this.senderGrid[i] = this.names.id(String(spot.senderGrid ?? ""));
+    this.receiverGrid[i] = this.names.id(String(spot.receiverGrid ?? ""));
+    this.senderDxcc[i] = spot.senderDxcc;
+    this.receiverDxcc[i] = spot.receiverDxcc;
+    this.freqHz[i] = spot.freqHz;
+    this.rxTime[i] = spot.rxTime;
+    this.arrivedS[i] = Math.floor(arrivedAt / 1000);
+    this.snrDb[i] = Math.max(-128, Math.min(127, Math.round(spot.snrDb)));
+    this.band[i] = this.kinds.id(String(spot.band));
+    this.mode[i] = this.kinds.id(String(spot.mode));
+  }
+
+  private forget(now: number): void {
+    while (this.count > 0 && now - this.arrivedS[this.first]! * 1000 >= HOT_MS) {
+      this.first = (this.first + 1) % this.size;
+      this.count--;
+    }
+    if (this.names.size > this.nameLimit) this.dropUnusedNames();
+  }
+
+  private dropUnusedNames(): void {
+    const columns = [this.sender, this.receiver, this.senderGrid, this.receiverGrid];
+    const used = new Uint8Array(this.names.size);
+    for (let k = 0; k < this.count; k++) {
+      const i = (this.first + k) % this.size;
+      for (const c of columns) used[c[i]!] = 1;
+    }
+    const remap = this.names.keepOnly(used);
+    for (let k = 0; k < this.count; k++) {
+      const i = (this.first + k) % this.size;
+      for (const c of columns) c[i] = remap[c[i]!]!;
+    }
+    // If nearly everything is still in use, wait for the table to double before trying again.
+    this.nameLimit = Math.max(this.o.maxNames ?? 600_000, this.names.size * 2);
+  }
+
+  private trim(now: number): void {
+    for (let r = this.o.rows.oldest(); r; r = this.o.rows.oldest()) {
+      const old = now - r.at > KEEP_MS;
+      const full = this.captureBytes > this.o.maxBytes;
+      if (!old && !full) break;
+      if (full && !old && !this.saidFull) {
+        this.saidFull = true;
+        this.o.onEvent("capture-full", `over ${this.o.maxBytes} bytes; dropping the oldest spots from ${new Date(r.at).toISOString()}`);
+      }
+      this.o.rows.delete(r.at);
+      this.captureBytes -= r.bytes;
+    }
+  }
+}
+
+async function pipe(bytes: Uint8Array, through: CompressionStream | DecompressionStream): Promise<Uint8Array> {
+  const stream = new Blob([bytes]).stream().pipeThrough(through);
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+const gzip = (bytes: Uint8Array) => pipe(bytes, new CompressionStream("gzip"));
+
+export async function gunzipSpots(data: Uint8Array): Promise<Spot[]> {
+  const text = new TextDecoder().decode(await pipe(data, new DecompressionStream("gzip")));
+  return text.split("\n").map((line) => JSON.parse(line) as Spot);
+}

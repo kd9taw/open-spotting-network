@@ -1,0 +1,139 @@
+//! What the operator has chosen. Kept as JSON in the program's configuration folder.
+
+use std::net::IpAddr;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+pub const ANTENNA_KINDS: [&str; 7] = ["dipole", "vertical", "yagi", "loop", "endfed", "magloop", "other"];
+pub const ANTENNA_DIRECTIONS: [&str; 3] = ["omni", "fixed", "rotatable"];
+pub const ANTENNA_MOUNTS: [&str; 2] = ["ground", "raised"];
+pub const HEIGHT_UNITS: [&str; 2] = ["ft", "m"];
+pub const NOTE_MAX: usize = 80;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Ask the server for scores. Off until the operator turns it on.
+    pub show_scores: bool,
+    /// Keep and send contact-outcome records. On until the operator turns it off
+    /// (decision 47); the window says so at the top.
+    pub send_outcomes: bool,
+    pub server: String,
+    pub udp_addr: String,
+    pub udp_port: u16,
+    /// Self-declared station details. Empty until the operator fills them in.
+    pub power_w: Option<f64>,
+    /// One of [`ANTENNA_KINDS`], or empty for "not given".
+    pub antenna_kind: String,
+    pub antenna_note: String,
+    /// Height above ground in metres, where it points, and gain in dBi. Each optional.
+    pub antenna_height_m: Option<f64>,
+    /// One of [`ANTENNA_DIRECTIONS`], or empty for "not given".
+    pub antenna_direction: String,
+    pub antenna_gain_dbi: Option<f64>,
+    /// For a vertical: one of [`ANTENNA_MOUNTS`], or empty, and how many radials.
+    pub antenna_mount: String,
+    pub antenna_radials: Option<u32>,
+    /// The unit the window shows heights in: one of [`HEIGHT_UNITS`], or empty to go by
+    /// the callsign. What is kept and sent is always metres.
+    pub height_unit: String,
+    /// A finer locator the operator chooses to give. Without it only the four-character
+    /// locator from WSJT-X is ever used.
+    pub grid_fine: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            show_scores: false,
+            send_outcomes: true,
+            server: "https://osn.hamradiotools.io".to_string(),
+            udp_addr: "127.0.0.1".to_string(),
+            udp_port: 2237,
+            power_w: None,
+            antenna_kind: String::new(),
+            antenna_note: String::new(),
+            antenna_height_m: None,
+            antenna_direction: String::new(),
+            antenna_gain_dbi: None,
+            antenna_mount: String::new(),
+            antenna_radials: None,
+            height_unit: String::new(),
+            grid_fine: None,
+        }
+    }
+}
+
+/// A Maidenhead locator of four or six characters, which is what the server takes.
+fn is_locator(s: &str) -> bool {
+    let b = s.as_bytes();
+    let field = |c: &u8| c.to_ascii_uppercase().is_ascii_uppercase() && c.to_ascii_uppercase() <= b'R';
+    let sub = |c: &u8| c.to_ascii_uppercase().is_ascii_uppercase() && c.to_ascii_uppercase() <= b'X';
+    matches!(b.len(), 4 | 6)
+        && b[..2].iter().all(field)
+        && b[2..4].iter().all(u8::is_ascii_digit)
+        && b.get(4..6).is_none_or(|p| p.iter().all(sub))
+}
+
+impl Settings {
+    /// The saved settings, or the defaults if there are none or the file cannot be read as
+    /// settings.
+    pub fn load(path: &Path) -> Settings {
+        std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, serde_json::to_string_pretty(self).expect("settings are plain data"))
+    }
+
+    /// Why these settings cannot be kept, in words for the operator.
+    pub fn validate(&self) -> Result<(), String> {
+        if !(self.server.starts_with("https://") || self.server.starts_with("http://")) {
+            return Err("The server address must start with https:// or http://.".into());
+        }
+        if self.udp_addr.parse::<IpAddr>().is_err() {
+            return Err("The UDP address must be an IP address, such as 127.0.0.1 or 224.0.0.1.".into());
+        }
+        if self.udp_port == 0 {
+            return Err("The UDP port must be between 1 and 65535.".into());
+        }
+        if self.power_w.is_some_and(|w| !w.is_finite() || w <= 0.0 || w > 10_000.0) {
+            return Err("Power must be a number of watts above 0.".into());
+        }
+        if !self.antenna_kind.is_empty() && !ANTENNA_KINDS.contains(&self.antenna_kind.as_str()) {
+            return Err(format!("The antenna kind must be one of: {}.", ANTENNA_KINDS.join(", ")));
+        }
+        if self.antenna_note.chars().count() > NOTE_MAX {
+            return Err(format!("The antenna note can be at most {NOTE_MAX} characters."));
+        }
+        if self.antenna_note.chars().any(char::is_control) {
+            return Err("The antenna note must be a single line of plain text.".into());
+        }
+        if self.antenna_height_m.is_some_and(|h| !(0.0..=300.0).contains(&h)) {
+            return Err("Antenna height must be between 0 and 300 metres.".into());
+        }
+        if !self.antenna_direction.is_empty() && !ANTENNA_DIRECTIONS.contains(&self.antenna_direction.as_str()) {
+            return Err(format!("The antenna direction must be one of: {}.", ANTENNA_DIRECTIONS.join(", ")));
+        }
+        if self.antenna_gain_dbi.is_some_and(|g| !(-30.0..=40.0).contains(&g)) {
+            return Err("Antenna gain must be between -30 and 40 dBi.".into());
+        }
+        if !self.antenna_mount.is_empty() && !ANTENNA_MOUNTS.contains(&self.antenna_mount.as_str()) {
+            return Err(format!("The antenna mounting must be one of: {}.", ANTENNA_MOUNTS.join(", ")));
+        }
+        if self.antenna_radials.is_some_and(|n| n > 500) {
+            return Err("The number of radials must be between 0 and 500.".into());
+        }
+        if !self.height_unit.is_empty() && !HEIGHT_UNITS.contains(&self.height_unit.as_str()) {
+            return Err(format!("The height unit must be one of: {}.", HEIGHT_UNITS.join(", ")));
+        }
+        if self.grid_fine.as_deref().is_some_and(|g| !is_locator(g)) {
+            return Err("The finer locator must be a locator of 4 or 6 characters, such as EN52wa.".into());
+        }
+        Ok(())
+    }
+}

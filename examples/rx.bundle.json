@@ -1,0 +1,20 @@
+{
+  "v": 1,
+  "kind": "rx.bundle",
+  "pub": "<32-byte key>",
+  "ts": 1796342400000,
+  "body": {
+    "band": "20m",
+    "dial": 14074000,
+    "mode": "FT8",
+    "rxgrid": "FN31",
+    "nf": -62.0,
+    "txing": false,
+    "dec": [
+      {"df": 1234, "snr": -12, "dt": 0.3, "msg": "CQ K1ABC FN42"},
+      {"df": 1712, "snr": -19, "dt": 0.1, "msg": "W9XYZ JA1ZZZ -15"}
+    ]
+  },
+  "id": "<32-byte hash>",
+  "sig": "<64-byte signature>"
+}

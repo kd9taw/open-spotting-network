@@ -1,0 +1,37 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "osn-phase0",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // The service's address. The account's default workers.dev address is off.
+  "routes": [{ "pattern": "osn.hamradiotools.io", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "durable_objects": {
+    "bindings": [
+      { "name": "BRIDGE", "class_name": "FeedBridge" },
+      { "name": "OUTCOMES", "class_name": "Outcomes" }
+    ]
+  },
+  "r2_buckets": [{ "binding": "ARCHIVE", "bucket_name": "osn-capture" }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["FeedBridge"] },
+    { "tag": "v2", "new_sqlite_classes": ["Outcomes"] }
+  ],
+  "vars": {
+    "FEED_HOST": "mqtt.pskreporter.info",
+    "FEED_PORT": "1884",
+    "FEED_TLS": "on",
+    // What the bridge takes: FT8 and FT4 on every band. Comma-separated topic filters that
+    // must not overlap. For local development .dev.vars swaps in the 1% sample,
+    // pskr/filter/v2raw_1pc/#.
+    "FEED_TOPICS": "pskr/filter/v2/+/FT8/#,pskr/filter/v2/+/FT4/#",
+    // The feed asks for a contact in the client ID. The bridge will not connect while
+    // this is empty.
+    "CLIENT_CONTACT": "KD9TAW",
+    // The frozen step from "the station hears you" to "contact", as tools/fit-contact.mjs
+    // prints it. Empty while the score is being learned: every score is then hidden.
+    "CONTACT_CURVE": ""
+  }
+}

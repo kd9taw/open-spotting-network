@@ -1,0 +1,263 @@
+mod support;
+use std::sync::Mutex;
+
+use osn_companion::core::{network_pass, send_station, Core, SCORE_EVERY_S, UPLOAD_EVERY_S};
+use osn_companion::settings::Settings;
+use support::wsjtx::*;
+use support::{tx, Dir, Fake, T0};
+
+struct Fixture {
+    _dir: Dir,
+    core: Mutex<Core>,
+}
+
+fn fixture(change: impl FnOnce(&mut Settings)) -> Fixture {
+    let dir = Dir::new("core");
+    let mut core = Core::open(&dir.path().join("config"), &dir.path().join("data")).unwrap();
+    let mut settings = core.settings().clone();
+    settings.server = "https://osn.example/".into();
+    // Each test turns on what it is about.
+    settings.send_outcomes = false;
+    change(&mut settings);
+    core.save_settings(settings).unwrap();
+    assert!(!dir.path().join("data").join("install-secret").exists(), "no secret is made or kept");
+    Fixture { _dir: dir, core: Mutex::new(core) }
+}
+
+/// WSJT-X says who I am and decodes two stations.
+fn hear(f: &Fixture, now: u64, calls: &[&str]) {
+    let mut core = f.core.lock().unwrap();
+    core.datagram(now, &status(StatusFields::default()));
+    for call in calls {
+        core.datagram(now, &decode(0, -12, &format!("CQ {call} FN42")));
+    }
+}
+
+/// A whole contact with K1ABC, logged.
+fn contact(f: &Fixture, t: u64) {
+    let mut core = f.core.lock().unwrap();
+    core.datagram(t, &status(StatusFields::default()));
+    for (dt, on) in [(15, true), (28, false), (45, true), (58, false)] {
+        core.datagram(t + dt, &tx("K1ABC W9XYZ EN52", on));
+    }
+    core.datagram(t + 80, &qso_logged(t + 75, "K1ABC", 14_074_000, "FT8", "", t + 15));
+    core.tick(t + 81);
+}
+
+/// Each score with whether the server says to show it.
+fn score_reply(scores: &[(&str, f32, bool)]) -> String {
+    let scores: Vec<String> = scores.iter().map(|(c, p, show)| format!(r#"{{"call":"{c}","p":{p},"show":{show}}}"#)).collect();
+    format!(r#"{{"v":1,"scores":[{}],"attribution":"Spots from PSKReporter"}}"#, scores.join(","))
+}
+
+#[test]
+fn a_first_run_sends_nothing_to_anyone() {
+    let f = fixture(|_| {});
+    hear(&f, T0, &["K1ABC", "DL1XYZ"]);
+    contact(&f, T0);
+    let fake = Fake::default();
+    for dt in [0, 61, 301, 3600] {
+        network_pass(&f.core, &fake, T0 + 100 + dt);
+    }
+    assert!(fake.requests().is_empty());
+    let view = f.core.lock().unwrap().view(T0 + 100);
+    assert_eq!(view.outbox, "");
+    assert!(send_station(&f.core, &fake).is_err());
+    assert!(fake.requests().is_empty());
+}
+
+#[test]
+fn scores_are_asked_for_once_a_minute_at_most() {
+    let f = fixture(|s| s.show_scores = true);
+    hear(&f, T0, &["K1ABC", "DL1XYZ"]);
+    let fake = Fake::default().body(200, &score_reply(&[])).body(200, &score_reply(&[]));
+    for dt in [0, 1, 30, SCORE_EVERY_S - 1, SCORE_EVERY_S, SCORE_EVERY_S + 5] {
+        network_pass(&f.core, &fake, T0 + dt);
+    }
+    let sent = fake.requests();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].0, "https://osn.example/v0/score");
+    assert_eq!(sent[0].1, r#"{"v":1,"call":"W9XYZ","grid":"EN52","band":"20m","mode":"FT8","targets":["DL1XYZ","K1ABC"],"keep":false}"#);
+}
+
+#[test]
+fn failed_score_requests_are_spaced_further_and_further_apart() {
+    let f = fixture(|s| s.show_scores = true);
+    let fake = Fake::default().unreachable().status(503).body(200, "not json").body(200, &score_reply(&[])).body(200, &score_reply(&[]));
+    let mut asked_at = Vec::new();
+    for dt in 0..950 {
+        hear(&f, T0 + dt, &["K1ABC"]);
+        let before = fake.requests().len();
+        network_pass(&f.core, &fake, T0 + dt);
+        if fake.requests().len() > before {
+            asked_at.push(dt);
+        }
+    }
+    assert_eq!(asked_at, [0, 120, 360, 840, 900]);
+}
+
+#[test]
+fn the_ui_gets_scores_only_for_stations_the_server_says_to_show() {
+    let f = fixture(|s| s.show_scores = true);
+    let (shown, hid) = ("K1AAA".to_string(), "K1AAB".to_string());
+    hear(&f, T0, &[&shown, &hid, "JA1XYZ"]);
+    let fake = Fake::default().body(200, &score_reply(&[(&shown, 0.62, true), (&hid, 0.25, false)]));
+    network_pass(&f.core, &fake, T0 + 1);
+
+    let view = f.core.lock().unwrap().view(T0 + 2);
+    let p = |call: &str| view.rows.iter().find(|r| r.call == call).unwrap().p;
+    assert_eq!(view.rows.len(), 3);
+    assert_eq!(p(&shown), Some(0.62));
+    assert_eq!(p(&hid), None, "a hidden station looks the same as one with no score yet");
+    assert_eq!(p("JA1XYZ"), None);
+    assert_eq!(view.attribution, "Spots from PSKReporter");
+    let json = serde_json::to_string(&view).unwrap();
+    assert!(!json.contains("0.25"));
+}
+
+#[test]
+fn switching_scores_off_stops_the_requests_and_clears_the_scores() {
+    let f = fixture(|s| s.show_scores = true);
+    let shown = "K1AAA".to_string();
+    hear(&f, T0, &[&shown]);
+    let fake = Fake::default().body(200, &score_reply(&[(&shown, 0.62, true)]));
+    network_pass(&f.core, &fake, T0 + 1);
+    {
+        let mut core = f.core.lock().unwrap();
+        let mut s = core.settings().clone();
+        s.show_scores = false;
+        core.save_settings(s).unwrap();
+        let view = core.view(T0 + 2);
+        assert!(view.rows.iter().all(|r| r.p.is_none()));
+        assert_eq!(view.attribution, "");
+    }
+    network_pass(&f.core, &fake, T0 + 1000);
+    assert_eq!(fake.requests().len(), 1);
+}
+
+#[test]
+fn an_outcome_is_shown_exactly_as_it_will_be_sent_and_goes_at_most_every_five_minutes() {
+    let f = fixture(|s| s.send_outcomes = true);
+    contact(&f, T0);
+    let shown = f.core.lock().unwrap().view(T0 + 82).outbox;
+    assert!(shown.starts_with(r#"{"kind":"call","v":1,"call":"W9XYZ","#), "{shown}");
+    assert!(shown.ends_with("\"ok\":true,\"logged\":true}\n"));
+    assert_eq!(shown.lines().count(), 1);
+
+    let fake = Fake::default().unreachable().status(200);
+    network_pass(&f.core, &fake, T0 + 100);
+    assert_eq!(f.core.lock().unwrap().view(T0 + 101).outbox, shown, "kept after a failure");
+    network_pass(&f.core, &fake, T0 + 100 + UPLOAD_EVERY_S - 1);
+    assert_eq!(fake.requests().len(), 1);
+    network_pass(&f.core, &fake, T0 + 100 + UPLOAD_EVERY_S);
+    let sent = fake.requests();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].0, "https://osn.example/v0/outcome");
+    assert_eq!(sent[1].1, format!("{{\"records\":[{}]}}", shown.trim_end()));
+    let view = f.core.lock().unwrap().view(T0 + 500);
+    assert_eq!((view.outbox.as_str(), view.sent_counted), ("", 1));
+}
+
+#[test]
+fn switching_sending_off_leaves_unsent_records_unsent_until_deleted() {
+    let f = fixture(|s| s.send_outcomes = true);
+    contact(&f, T0);
+    let fake = Fake::default();
+    let mut core = f.core.lock().unwrap();
+    let mut s = core.settings().clone();
+    s.send_outcomes = false;
+    core.save_settings(s).unwrap();
+    drop(core);
+    network_pass(&f.core, &fake, T0 + 1000);
+    assert!(fake.requests().is_empty());
+    let mut core = f.core.lock().unwrap();
+    assert_eq!(core.view(T0 + 1001).outbox.lines().count(), 1);
+    core.delete_unsent().unwrap();
+    assert_eq!(core.view(T0 + 1002).outbox, "");
+}
+
+#[test]
+fn station_details_go_only_when_sending_is_on_and_say_what_the_operator_declared() {
+    let f = fixture(|s| {
+        s.send_outcomes = true;
+        s.power_w = Some(25.0);
+        s.antenna_kind = "endfed".into();
+        s.antenna_note = "sloping".into();
+        s.antenna_height_m = Some(8.0);
+        s.antenna_direction = "fixed".into();
+    });
+    let fake = Fake::default().status(200).status(200).status(500);
+    assert!(send_station(&f.core, &fake).is_err(), "WSJT-X has not said the callsign yet");
+    hear(&f, T0, &[]);
+    send_station(&f.core, &fake).unwrap();
+    let sent = fake.requests();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "https://osn.example/v0/station");
+    assert_eq!(sent[0].1, r#"{"v":1,"call":"W9XYZ","powerW":25.0,"antenna":{"kind":"endfed","note":"sloping","heightM":8.0,"direction":"fixed","gainDbi":null,"mount":null,"radials":null},"grid":"EN52"}"#);
+
+    let mut core = f.core.lock().unwrap();
+    let mut s = core.settings().clone();
+    s.power_w = None;
+    s.antenna_kind = String::new();
+    s.grid_fine = Some("EN52wa".into());
+    core.save_settings(s).unwrap();
+    drop(core);
+    send_station(&f.core, &fake).unwrap();
+    assert_eq!(fake.requests()[1].1, r#"{"v":1,"call":"W9XYZ","powerW":null,"antenna":null,"grid":"EN52wa"}"#);
+    assert!(send_station(&f.core, &fake).is_err(), "a server error is reported");
+}
+
+#[test]
+fn settings_that_fail_the_checks_are_not_saved() {
+    let f = fixture(|_| {});
+    let mut core = f.core.lock().unwrap();
+    let mut s = core.settings().clone();
+    s.antenna_kind = "longwire".into();
+    assert!(core.save_settings(s).is_err());
+    assert_eq!(core.settings().antenna_kind, "");
+}
+
+#[test]
+fn the_ui_is_told_what_to_change_in_wsjtx_when_nothing_arrives() {
+    let f = fixture(|_| {});
+    let mut core = f.core.lock().unwrap();
+    core.listening(T0, Ok(()));
+    assert!(core.view(T0 + 59).listener.ok);
+    let quiet = core.view(T0 + 60).listener;
+    assert!(!quiet.ok);
+    assert!(quiet.text.contains("Settings → Reporting") && quiet.text.contains("127.0.0.1") && quiet.text.contains("2237"), "{}", quiet.text);
+
+    core.datagram(T0 + 70, b"not wsjt-x");
+    assert!(!core.view(T0 + 71).listener.ok, "only WSJT-X's own messages count as hearing it");
+    core.datagram(T0 + 70, &status(StatusFields::default()));
+    assert!(core.view(T0 + 71).listener.ok);
+    assert!(!core.view(T0 + 131).listener.ok);
+
+    core.listening(T0 + 200, Err("Address already in use".into()));
+    let failed = core.view(T0 + 201).listener;
+    assert!(!failed.ok);
+    assert!(failed.text.contains("Address already in use") && failed.text.contains("Settings → Reporting"), "{}", failed.text);
+}
+
+#[test]
+fn a_server_without_scores_is_named_as_such() {
+    let f = fixture(|s| s.show_scores = true);
+    hear(&f, T0, &["K1ABC"]);
+    network_pass(&f.core, &Fake::default().status(404), T0);
+    let note = f.core.lock().unwrap().view(T0).score_note;
+    assert!(note.contains("does not offer this yet"), "{note}");
+    assert!(!note.contains("404"), "{note}");
+}
+
+#[test]
+fn a_vertical_sends_its_mounting_and_radials() {
+    let f = fixture(|s| {
+        s.send_outcomes = true;
+        s.antenna_kind = "vertical".into();
+        s.antenna_mount = "ground".into();
+        s.antenna_radials = Some(16);
+    });
+    hear(&f, T0, &[]);
+    let (_, body) = f.core.lock().unwrap().station_request().unwrap();
+    assert!(body.contains(r#""antenna":{"kind":"vertical","note":"","heightM":null,"direction":null,"gainDbi":null,"mount":"ground","radials":16}"#), "{body}");
+}

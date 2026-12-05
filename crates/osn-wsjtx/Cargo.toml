@@ -1,0 +1,11 @@
+[package]
+name = "osn-wsjtx"
+version = "0.1.0"
+license = "Apache-2.0"
+description = "Reads the UDP messages WSJT-X broadcasts, and turns a session into Gate 0 outcome records. Listens only: it has no code to send WSJT-X anything."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+osn-outcome = { path = "../osn-outcome" }

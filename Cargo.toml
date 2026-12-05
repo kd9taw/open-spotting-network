@@ -1,0 +1,8 @@
+[workspace]
+resolver = "2"
+members = ["crates/osn-outcome", "crates/osn-wsjtx"]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.91"
+publish = false

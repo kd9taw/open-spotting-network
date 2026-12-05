@@ -1,0 +1,275 @@
+// The Durable Object around the bridge: the socket, the alarm and the storage.
+
+import { connect } from "cloudflare:sockets";
+import { DurableObject } from "cloudflare:workers";
+import { BandStore, type CaptureRows } from "./band-store";
+import { CURVES, SCORED_BANDS, SCORED_MODES } from "./score-curves";
+import { Bridge, LAG_BUCKETS_S, TICK_MS, type BackoffState, type Dial, type MinuteRow } from "./bridge";
+import type { Spot } from "./spot";
+
+const KEEP_MS = 8 * 24 * 3600_000;
+const MINUTE = 60_000;
+/** About two minutes of batches. */
+const MAX_WAITING_BATCHES = 4;
+/** The capture's ceiling, kept under the 10 GB one object may hold. Past it the oldest spots go first. */
+const CAPTURE_MAX_BYTES = 8_500_000_000;
+
+export class FeedBridge extends DurableObject<Env> {
+  private bridge?: Bridge;
+  private store: BandStore;
+  /** Store work, strictly in order: the reload after a restart, then each batch. */
+  private storing: Promise<void> = Promise.resolve();
+  private loading = true;
+  /** Batches waiting on the store. Capped, so a slow store costs spots, not memory. */
+  private waiting = 0;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    const sql = ctx.storage.sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS minutes (
+      minute INTEGER PRIMARY KEY, spots INTEGER, duplicates INTEGER, malformed INTEGER,
+      connected_ms INTEGER, lag TEXT)`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, kind TEXT, detail TEXT)`);
+    sql.exec("CREATE TABLE IF NOT EXISTS capture (at INTEGER PRIMARY KEY, spots INTEGER, data BLOB)");
+    this.event("started", "object constructed");
+
+    const rows: CaptureRows = {
+      insert: (at, spots, data) => void sql.exec("INSERT OR REPLACE INTO capture (at, spots, data) VALUES (?, ?, ?)", at, spots, data.buffer as ArrayBuffer),
+      oldest: () => sql.exec<{ at: number; bytes: number }>("SELECT at, LENGTH(data) AS bytes FROM capture ORDER BY at LIMIT 1").toArray()[0],
+      delete: (at) => void sql.exec("DELETE FROM capture WHERE at = ?", at),
+      totalBytes: () => sql.exec<{ n: number }>("SELECT COALESCE(SUM(LENGTH(data)), 0) AS n FROM capture").one().n,
+      since: (at) =>
+        sql.exec<{ at: number; data: ArrayBuffer }>("SELECT at, data FROM capture WHERE at >= ? ORDER BY at", at)
+          .toArray()
+          .map((r) => ({ at: r.at, data: new Uint8Array(r.data) })),
+    };
+    // The capture here holds seven days. Each row also goes to the bucket, one folder a
+    // day, where it stays (decision 52).
+    const archive = (at: number, data: Uint8Array) => env.ARCHIVE.put(`capture/${new Date(at).toISOString().slice(0, 10)}/${at}.gz`, data);
+    this.store = new BandStore({ now: Date.now, rows, maxBytes: CAPTURE_MAX_BYTES, archive, onEvent: (kind, detail) => this.event(kind, detail) });
+
+    // The feed asks for a contact in the client ID, so without one the bridge stays off.
+    if (env.CLIENT_CONTACT) {
+      const kv = ctx.storage.kv;
+      // Made once and kept, so a restart takes over the old connection's ID.
+      let suffix = kv.get<string>("clientSuffix");
+      if (!suffix) {
+        suffix = [...crypto.getRandomValues(new Uint8Array(4))].map((b) => b.toString(16).padStart(2, "0")).join("");
+        kv.put("clientSuffix", suffix);
+      }
+      this.bridge = new Bridge({
+        dial: this.dial,
+        now: Date.now,
+        random: Math.random,
+        clientId: `osn-bridge-${env.CLIENT_CONTACT}-${suffix}`,
+        topics: env.FEED_TOPICS.split(",").map((t) => t.trim()),
+        backoff: kv.get<BackoffState>("backoff"),
+        row: this.savedRow(),
+        onBatch: (spots) => this.handOn(spots),
+        onMinute: (row) => this.minute(row),
+        onEvent: (kind, detail) => {
+          this.event(kind, detail);
+          // A drop between alarms should not wait for the next regular one.
+          if (kind === "disconnected" && this.bridge) void ctx.storage.setAlarm(this.bridge.nextTickAt());
+        },
+        onBackoff: (state) => kv.put("backoff", state),
+      });
+    }
+    // The reload can take a while at full volume, so the bridge connects without waiting
+    // for it. Batches that arrive meanwhile queue behind it.
+    this.storing = this.store
+      .load()
+      .catch((e) => this.event("error", `reload: ${e instanceof Error ? e.message : String(e)}`))
+      .then(() => {
+        this.loading = false;
+        this.event("reloaded", `${this.store.stats().hotSpots} spots back in memory`);
+      });
+    ctx.blockConcurrencyWhile(async () => {
+      if ((await ctx.storage.getAlarm()) === null) await ctx.storage.setAlarm(Date.now() + 1_000);
+    });
+  }
+
+  async alarm(): Promise<void> {
+    // Set the next alarm before anything that could fail, so the cycle cannot stop.
+    await this.ctx.storage.setAlarm(Date.now() + TICK_MS);
+    if (!this.bridge) return;
+    try {
+      await this.bridge.tick();
+    } catch (e) {
+      this.event("error", `tick: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    await this.ctx.storage.setAlarm(this.bridge.nextTickAt());
+  }
+
+  /** Called once per tick, outside the read loop. */
+  private handOn(spots: Spot[]): void {
+    if (this.waiting >= MAX_WAITING_BATCHES) {
+      this.event("store-behind", `dropped a batch of ${spots.length} spots: ${this.waiting} batches already waiting`);
+      return;
+    }
+    this.waiting++;
+    this.storing = this.storing
+      .then(() => this.store.add(spots))
+      .catch((e) => this.event("error", `store: ${e instanceof Error ? e.message : String(e)}`))
+      .finally(() => void this.waiting--);
+  }
+
+  /** For a score request: how likely each target is to decode the operator. See BandStore.hearsYou. */
+  hearsYou(q: { call: string; grid: string; band: string; mode: string; targets: string[] }) {
+    if (!SCORED_BANDS.has(q.band) || !SCORED_MODES.has(q.mode)) return q.targets.map(() => null);
+    return this.store.hearsYou(CURVES, q, q.band, q.mode, q.targets);
+  }
+
+  heard(call: string, minutes: number, band?: string) {
+    return this.store.heard(call, minutes, band);
+  }
+
+  /** Capture rows written after `after`, without their data. */
+  captureList(after: number, limit: number) {
+    return this.ctx.storage.sql
+      .exec<{ at: number; spots: number; bytes: number }>(
+        "SELECT at, spots, LENGTH(data) AS bytes FROM capture WHERE at > ? ORDER BY at LIMIT ?", after, limit)
+      .toArray();
+  }
+
+  /** One capture row: gzip, one JSON spot per line. */
+  captureGet(at: number): Uint8Array | null {
+    const row = this.ctx.storage.sql.exec<{ data: ArrayBuffer }>("SELECT data FROM capture WHERE at = ?", at).toArray()[0];
+    return row ? new Uint8Array(row.data) : null;
+  }
+
+  private dial: Dial = async (handlers) => {
+    const socket = connect(
+      { hostname: this.env.FEED_HOST, port: Number(this.env.FEED_PORT) },
+      { secureTransport: (this.env.FEED_TLS as string) === "off" ? "off" : "on", allowHalfOpen: false },
+    );
+    await socket.opened;
+    const writer = socket.writable.getWriter();
+    const reader = socket.readable.getReader();
+    let over = false;
+    const closed = (reason: string) => {
+      if (over) return;
+      over = true;
+      handlers.onClose(reason);
+    };
+    // This loop only passes bytes on. Nothing in it waits on storage or the network, which
+    // is what keeps the bridge from falling behind the feed.
+    void (async () => {
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          handlers.onData(value);
+        }
+        closed("closed by the far end");
+      } catch (e) {
+        closed(`read failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    })();
+    return {
+      write: (bytes) => void writer.write(bytes).catch((e) => closed(`write failed: ${e instanceof Error ? e.message : String(e)}`)),
+      close: () => {
+        over = true;
+        void socket.close().catch(() => {});
+      },
+    };
+  };
+
+  /** The row already written for the minute now in progress, if any. */
+  private savedRow(): MinuteRow | undefined {
+    const r = this.ctx.storage.sql
+      .exec<{ minute: number; spots: number; duplicates: number; malformed: number; connected_ms: number; lag: string }>(
+        "SELECT * FROM minutes WHERE minute = ?", Math.floor(Date.now() / MINUTE) * MINUTE)
+      .toArray()[0];
+    return r && { minute: r.minute, spots: r.spots, duplicates: r.duplicates, malformed: r.malformed, connectedMs: r.connected_ms, lag: JSON.parse(r.lag) };
+  }
+
+  private event(kind: string, detail: string): void {
+    this.ctx.storage.sql.exec("INSERT INTO events (at, kind, detail) VALUES (?, ?, ?)", Date.now(), kind, detail);
+  }
+
+  private minute(row: MinuteRow): void {
+    const sql = this.ctx.storage.sql;
+    sql.exec(
+      "INSERT OR REPLACE INTO minutes (minute, spots, duplicates, malformed, connected_ms, lag) VALUES (?, ?, ?, ?, ?, ?)",
+      row.minute, row.spots, row.duplicates, row.malformed, row.connectedMs, JSON.stringify(row.lag),
+    );
+    sql.exec("DELETE FROM minutes WHERE minute < ?", row.minute - KEEP_MS);
+    sql.exec("DELETE FROM events WHERE at < ?", row.minute - KEEP_MS);
+  }
+
+  /** Counts, gaps and the connection log. No spots. */
+  status(hours = 24) {
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    // A minute's last write comes at the tick after it ends, so judge only minutes that
+    // ended more than one tick ago.
+    const thisMinute = Math.floor((now - TICK_MS - 5_000) / MINUTE) * MINUTE;
+    const rows = sql
+      .exec<{ minute: number; spots: number; duplicates: number; malformed: number; connected_ms: number; lag: string }>(
+        "SELECT * FROM minutes WHERE minute >= ? ORDER BY minute", now - hours * 3600_000)
+      .toArray();
+    const byMinute = new Map(rows.map((r) => [r.minute, r]));
+    const first = rows[0]?.minute ?? thisMinute;
+
+    // A gap is a finished minute with no row, less than a full minute connected, or no spots.
+    const gaps: { from: string; to: string; minutes: number; why: string }[] = [];
+    let spots = 0, duplicates = 0, malformed = 0, connectedMs = 0;
+    const lag = new Array<number>(LAG_BUCKETS_S.length + 1).fill(0);
+    for (let m = first; m < thisMinute; m += MINUTE) {
+      const r = byMinute.get(m);
+      const why = !r ? "no record" : r.connected_ms < MINUTE ? "not connected" : r.spots === 0 ? "connected, no spots" : "";
+      if (r) {
+        spots += r.spots;
+        duplicates += r.duplicates;
+        malformed += r.malformed;
+        connectedMs += r.connected_ms;
+        (JSON.parse(r.lag) as number[]).forEach((n, i) => (lag[i]! += n));
+      }
+      if (!why) continue;
+      const last = gaps.at(-1);
+      if (last && last.to === iso(m) && last.why === why) {
+        last.to = iso(m + MINUTE);
+        last.minutes++;
+      } else gaps.push({ from: iso(m), to: iso(m + MINUTE), minutes: 1, why });
+    }
+    const span = thisMinute - first;
+    return {
+      now: iso(now),
+      configured: !!this.bridge,
+      live: this.bridge?.status() ?? null,
+      // databaseBytes is what the object really holds, indexes and free pages included;
+      // captureBytes is only the capture's own data.
+      store: { loading: this.loading, databaseBytes: sql.databaseSize, ...this.store.stats() },
+      window: {
+        from: iso(first),
+        minutes: span / MINUTE,
+        connectedShare: span > 0 ? connectedMs / span : null,
+        spots, duplicates, malformed,
+        spotsPerMinute: span > 0 ? Math.round((spots / span) * MINUTE) : null,
+        lagSeconds: { median: percentile(lag, 0.5), p99: percentile(lag, 0.99), bucketLimits: LAG_BUCKETS_S, counts: lag },
+        gaps,
+      },
+      lastMinutes: rows.slice(-10).map((r) => ({ minute: iso(r.minute), spots: r.spots, connectedMs: r.connected_ms })),
+      events: sql
+        .exec<{ at: number; kind: string; detail: string }>("SELECT at, kind, detail FROM events ORDER BY id DESC LIMIT 40")
+        .toArray()
+        .map((e) => ({ at: iso(e.at), kind: e.kind, detail: e.detail })),
+    };
+  }
+}
+
+const iso = (ms: number) => new Date(ms).toISOString();
+
+/** The bucket limit below which the given share of spots arrived; null past the last limit. */
+function percentile(counts: number[], share: number): number | null {
+  const total = counts.reduce((a, b) => a + b, 0);
+  if (total === 0) return null;
+  let seen = 0;
+  for (let i = 0; i < counts.length; i++) {
+    seen += counts[i]!;
+    if (seen >= total * share) return LAG_BUCKETS_S[i] ?? null;
+  }
+  return null;
+}

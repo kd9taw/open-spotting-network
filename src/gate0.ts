@@ -1,0 +1,338 @@
+// The Gate 0 analysis (docs/gate-0-proposal.md; decisions 11 to 16, 20, 21, 28, 29, 31, 32,
+// 34, 37, 40 and 43). Pure functions over what GET /v0/outcomes and GET /v0/scores return.
+// Only type imports from ./intake, so tools can load this file under plain Node.
+import type { CallOutcome, Outcome, QsyOutcome, ScoreNote, StoredOutcome } from "./intake";
+
+export interface StoredNote {
+  id: number;
+  /** Milliseconds. */
+  at: number;
+  note: ScoreNote;
+}
+
+/** How far back a score note may be from the call it scores. A client asks once a minute and a reply lives 120 s. */
+const WINDOW_S = 180;
+const CAP = 100;
+const MIN_ATTEMPTS = 1000;
+const MIN_USERS = 25;
+const MIN_SKILL = 0.05;
+/** The proposal: no pass if the model gave no score for more than 20% of attempts. */
+const MIN_COVERAGE = 0.8;
+const RESAMPLES = 2000;
+const SEED = 20261204;
+/** Decision 34: more distinct daily markers than this for one callsign on one day is listed. */
+const MANY_PLACES = 3;
+const DAY_MS = 86400_000;
+
+/** The longest part between slashes is the station itself, as the clients and the server take it. */
+const base = (call: string) => call.split("/").reduce((a, b) => (b.length > a.length ? b : a));
+/** Identifies one call: decision 43's "same callsign, station, band, mode and time". */
+export const attemptKey = (r: Outcome) => `${r.call} ${r.dx} ${r.band} ${r.mode} ${r.t}`;
+
+/** One entry of a server's score note: the score it gave one station. */
+export type NoteScore = ScoreNote["scores"][number];
+
+interface Attempt {
+  user: string;
+  band: string;
+  t: number;
+  snr: number | null;
+  p: number;
+  show: boolean;
+  ok: boolean;
+  logged: boolean;
+  key: string;
+  basis: NoteScore["basis"];
+}
+
+export interface Arm {
+  attempts: number;
+  users: number;
+  okRate: number;
+  /** Brier scores, each user weighing the same. */
+  scoreBrier: number;
+  baseRateBrier: number;
+  snrBrier: number;
+  baseline: "base rate" | "decode strength";
+  baselineBrier: number;
+  /** 1 - score / baseline. */
+  skill: number;
+  /** One-sided 95% bootstrap lower bound, over users, of the mean per-user Brier gain. */
+  lower: number;
+  /** Skill of at least 5% and a lower bound above zero. Sample size and leave-one-out are judged apart. */
+  pass: boolean;
+}
+
+export interface Result {
+  verdict: "pass" | "fail" | "too few";
+  reasons: string[];
+  conflicting: number;
+  notCounted: number;
+  noNote: number;
+  noScore: number;
+  disagree: number;
+  coverage: number;
+  capped: number;
+  gate: Arm;
+  gateLogged: Arm;
+  /** The calls whose score the operator could not see, and those where they could. */
+  hidden: Arm;
+  shown: Arm;
+  /** The calls whose score rested on the station's own reception reports, and those on its area's. */
+  own: Arm;
+  area: Arm;
+  confirmed: Arm | null;
+  leaveOneOut: { pass: boolean; worst: { user: string; skill: number; lower: number } | null };
+  bands: { band: string; attempts: number; okRate: number; scoreBrier: number; baselineBrier: number }[];
+  manyPlaces: { call: string; day: string; places: number }[];
+  testB: {
+    events: number; users: number; okRate: number; decodedRate: number; thin: boolean;
+    rules: Record<string, { events: number; okRate: number; decodedRate: number }>;
+  };
+}
+
+export function analyse(outcomes: StoredOutcome[], notes: StoredNote[], o: { confirmed?: Set<string>; since?: number } = {}): Result {
+  const { kept, matched, conflicting, notCounted, noNote } = matchCalls(outcomes, notes, o.since);
+  let noScore = 0, disagree = 0;
+  const attempts: Attempt[] = [];
+  for (const { record: r, score: s } of matched) {
+    if (r.p !== s.p || r.shown !== s.show) disagree++;
+    if (s.p === null) { noScore++; continue; }
+    attempts.push({ user: r.call, band: r.band, t: r.t, snr: r.snr, p: s.p, show: s.show, ok: r.ok, logged: r.logged, key: attemptKey(r), basis: s.basis });
+  }
+  const coverage = attempts.length / (attempts.length + noScore);
+
+  // Decision 44: hidden and shown scores are tested together.
+  const counted = cap(attempts);
+  const gate = judge(counted, (a) => a.ok);
+  const confirmed = o.confirmed ? judge(cap(attempts.filter((a) => o.confirmed!.has(a.key))), (a) => a.ok).arm : null;
+
+  let worst: Result["leaveOneOut"]["worst"] = null;
+  let looPass = true;
+  for (const user of new Set(counted.map((a) => a.user))) {
+    const { arm } = judge(counted.filter((a) => a.user !== user), (a) => a.ok);
+    looPass &&= arm.pass;
+    if (!worst || arm.lower < worst.lower) worst = { user, skill: arm.skill, lower: arm.lower };
+  }
+  if (!worst) looPass = false;
+
+  const bands = [...group(counted.map((a, i) => ({ a, b: gate.baselinePred[i]! })), (x) => x.a.band)]
+    .sort(([x], [y]) => (x < y ? -1 : 1))
+    .map(([band, xs]) => ({
+      band,
+      attempts: xs.length,
+      okRate: mean(xs.map((x) => +x.a.ok)),
+      scoreBrier: mean(xs.map((x) => (x.a.p - +x.a.ok) ** 2)),
+      baselineBrier: mean(xs.map((x) => (x.b - +x.a.ok) ** 2)),
+    }));
+
+  const reasons: string[] = [];
+  const enough = gate.arm.attempts >= MIN_ATTEMPTS && gate.arm.users >= MIN_USERS;
+  if (!enough) reasons.push(`${gate.arm.attempts} counted attempts from ${gate.arm.users} users; at least ${MIN_ATTEMPTS} from ${MIN_USERS} are needed`);
+  if (!(coverage >= MIN_COVERAGE)) reasons.push(`the model gave a score for ${pct(coverage)} of attempts; at least ${pct(MIN_COVERAGE)} is needed`);
+  if (!(gate.arm.skill >= MIN_SKILL)) reasons.push(`the score is ${pct(gate.arm.skill)} better than the baseline; at least ${pct(MIN_SKILL)} is needed`);
+  if (!(gate.arm.lower > 0)) reasons.push("the score is not better than the baseline with 95% confidence");
+  if (!looPass) reasons.push(worst ? `it does not pass with ${worst.user} removed` : "leave-one-out had no users");
+  const verdict = !enough ? "too few" : reasons.length === 0 ? "pass" : "fail";
+
+  return {
+    verdict, reasons, conflicting, notCounted, noNote, noScore, disagree, coverage,
+    capped: attempts.length - counted.length,
+    gate: gate.arm,
+    gateLogged: judge(counted, (a) => a.logged).arm,
+    hidden: judge(cap(attempts.filter((a) => !a.show)), (a) => a.ok).arm,
+    shown: judge(cap(attempts.filter((a) => a.show)), (a) => a.ok).arm,
+    own: judge(cap(attempts.filter((a) => a.basis === "own")), (a) => a.ok).arm,
+    area: judge(cap(attempts.filter((a) => a.basis === "area")), (a) => a.ok).arm,
+    confirmed,
+    leaveOneOut: { pass: looPass, worst },
+    bands,
+    manyPlaces: manyPlaces(outcomes),
+    testB: testB(kept.filter((r): r is QsyOutcome => r.kind === "qsy")),
+  };
+}
+
+/**
+ * The calls Gate 0 counts, each with the server's copy of its score: test callsign and
+ * records before `since` left out, disagreeing records dropped (decision 43), uncounted
+ * calls set aside, and the note matched (decisions 31 and 32). `kept` is every record left
+ * after decision 43, calls and band changes. Shared with src/contact.ts.
+ */
+export function matchCalls(outcomes: StoredOutcome[], notes: StoredNote[], since?: number) {
+  // Q0TEST is the callsign docs/deploy-checklist.md files its check record under. Q is
+  // never issued as a prefix.
+  const records = outcomes.map((s) => s.record).filter((r) => r.call !== "Q0TEST" && (since === undefined || r.t >= since));
+
+  // Decision 43. The server already refuses a record the same in every field, so any
+  // second record with the same key disagrees.
+  const groups = new Map<string, Outcome[]>();
+  for (const r of records) push(groups, `${r.kind} ${attemptKey(r)}`, r);
+  let conflicting = 0;
+  const kept: Outcome[] = [];
+  for (const g of groups.values()) {
+    if (new Set(g.map((r) => JSON.stringify(r, Object.keys(r).sort()))).size > 1) conflicting += g.length;
+    else kept.push(g[0]!);
+  }
+
+  const index = new Map<string, StoredNote[]>();
+  for (const n of notes) push(index, `${n.note.call} ${n.note.band} ${n.note.mode}`, n);
+  for (const list of index.values()) list.sort((a, b) => b.at - a.at);
+
+  let notCounted = 0, noNote = 0;
+  const matched: { record: CallOutcome; score: NoteScore }[] = [];
+  for (const r of kept) {
+    if (r.kind !== "call") continue;
+    if (r.ntx < 2 || r.init === "cq") { notCounted++; continue; }
+    const score = scoreFor(index, r);
+    if (!score) { noNote++; continue; }
+    matched.push({ record: r, score });
+  }
+  return { kept, matched, conflicting, notCounted, noNote };
+}
+
+/** Decisions 31 and 32: the latest note at or before the call, within the window, that scored this station. */
+function scoreFor(index: Map<string, StoredNote[]>, r: CallOutcome) {
+  const dx = base(r.dx);
+  for (const n of index.get(`${r.call} ${r.band} ${r.mode}`) ?? []) {
+    if (n.at > r.t * 1000) continue;
+    if (n.at < (r.t - WINDOW_S) * 1000) break;
+    const s = n.note.scores.find((x) => base(x.call) === dx);
+    if (s) return s;
+  }
+  return null;
+}
+
+/** Each user's earliest attempts by time, at most CAP of them. */
+export function cap<T extends { user: string; t: number }>(list: T[]): T[] {
+  const seen = new Map<string, number>();
+  return [...list].sort((a, b) => a.t - b.t).filter((a) => {
+    const n = seen.get(a.user) ?? 0;
+    seen.set(a.user, n + 1);
+    return n < CAP;
+  });
+}
+
+function judge(list: Attempt[], success: (a: Attempt) => boolean): { arm: Arm; baselinePred: number[] } {
+  const y = list.map((a) => +success(a));
+  const rate = mean(y);
+  const byUser = group(list.map((a, i) => ({ a, i })), (x) => x.a.user);
+  const users = [...byUser.keys()];
+  const snrPred = Array<number>(list.length);
+  for (const user of users) {
+    const train = list.flatMap((a, i) => (a.user === user ? [] : [i]));
+    const predict = snrRule(train.map((i) => list[i]!.snr), train.map((i) => y[i]!));
+    for (const { a, i } of byUser.get(user)!) snrPred[i] = predict(a.snr);
+  }
+  // Per-user mean squared error, so that each user weighs the same.
+  const perUser = (pred: (i: number) => number) =>
+    users.map((u) => mean(byUser.get(u)!.map(({ i }) => (pred(i) - y[i]!) ** 2)));
+  const score = perUser((i) => list[i]!.p);
+  const rateB = perUser(() => rate);
+  const snrB = perUser((i) => snrPred[i]!);
+  const useSnr = mean(snrB) < mean(rateB);
+  const baseB = useSnr ? snrB : rateB;
+  const gain = users.map((_, k) => baseB[k]! - score[k]!);
+  const skill = 1 - mean(score) / mean(baseB);
+  const lower = bootstrapLower(gain);
+  return {
+    arm: {
+      attempts: list.length, users: users.length, okRate: rate,
+      scoreBrier: mean(score), baseRateBrier: mean(rateB), snrBrier: mean(snrB),
+      baseline: useSnr ? "decode strength" : "base rate", baselineBrier: mean(baseB),
+      skill, lower, pass: skill >= MIN_SKILL && lower > 0,
+    },
+    baselinePred: useSnr ? snrPred : list.map(() => rate),
+  };
+}
+
+/**
+ * The operator's rule of thumb, "the louder I hear them, the likelier the contact": a
+ * logistic curve in the user's own decode SNR. A call with no decode strength gets the
+ * success rate of such calls.
+ */
+function snrRule(snr: (number | null)[], y: number[]): (snr: number | null) => number {
+  const all = mean(y);
+  const nulls = y.filter((_, i) => snr[i] === null);
+  const nullRate = nulls.length ? mean(nulls) : all;
+  const x = snr.flatMap((s) => (s === null ? [] : [s / 10]));
+  const yx = y.filter((_, i) => snr[i] !== null);
+  if (x.length === 0) return (s) => (s === null ? nullRate : all);
+  // Newton's method with a light ridge, so that perfectly separated data still gives finite terms.
+  const RIDGE = 1;
+  let a = 0, b = 0;
+  for (let it = 0; it < 100; it++) {
+    let ga = -RIDGE * a, gb = -RIDGE * b, haa = RIDGE, hab = 0, hbb = RIDGE;
+    x.forEach((xi, i) => {
+      const p = sigmoid(a + b * xi);
+      const w = p * (1 - p);
+      ga += yx[i]! - p;
+      gb += (yx[i]! - p) * xi;
+      haa += w;
+      hab += w * xi;
+      hbb += w * xi * xi;
+    });
+    const det = haa * hbb - hab * hab;
+    const da = (hbb * ga - hab * gb) / det, db = (haa * gb - hab * ga) / det;
+    a += da;
+    b += db;
+    if (Math.abs(da) + Math.abs(db) < 1e-10) break;
+  }
+  return (s) => (s === null ? nullRate : sigmoid(a + (b * s) / 10));
+}
+
+/** The 5th percentile of the mean over users, resampling users with replacement. Fixed seed, so a rerun agrees. */
+function bootstrapLower(gain: number[]): number {
+  if (gain.length === 0) return NaN;
+  let state = SEED;
+  // mulberry32
+  const rnd = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+  };
+  const means = Array.from({ length: RESAMPLES }, () => {
+    let sum = 0;
+    for (let k = 0; k < gain.length; k++) sum += gain[Math.floor(rnd() * gain.length)]!;
+    return sum / gain.length;
+  }).sort((p, q) => p - q);
+  return means[Math.floor(0.05 * RESAMPLES)]!;
+}
+
+/** Decision 34: a callsign whose records came from many places on one day. Listed, not dropped. */
+function manyPlaces(outcomes: StoredOutcome[]): Result["manyPlaces"] {
+  const places = new Map<string, Set<string>>();
+  for (const s of outcomes) {
+    if (!s.from) continue;
+    const day = new Date(Math.floor(s.at / DAY_MS) * DAY_MS).toISOString().slice(0, 10);
+    const key = `${s.record.call} ${day}`;
+    (places.get(key) ?? places.set(key, new Set()).get(key)!).add(s.from);
+  }
+  return [...places]
+    .filter(([, set]) => set.size > MANY_PLACES)
+    .map(([key, set]) => ({ call: key.split(" ")[0]!, day: key.split(" ")[1]!, places: set.size }));
+}
+
+/** Test B, reported simply: success and decode rates, overall and per admission rule. */
+function testB(list: QsyOutcome[]): Result["testB"] {
+  const rates = (xs: QsyOutcome[]) => ({ events: xs.length, okRate: mean(xs.map((r) => +r.ok)), decodedRate: mean(xs.map((r) => +r.decoded)) });
+  const users = new Set(list.map((r) => r.call)).size;
+  return {
+    ...rates(list), users,
+    // Decision 15: too thin to judge below 300 events from 15 users.
+    thin: list.length < 300 || users < 15,
+    rules: Object.fromEntries([...group(list, (r) => r.rule)].map(([rule, xs]) => [rule, rates(xs)])),
+  };
+}
+
+const sigmoid = (z: number) => 1 / (1 + Math.exp(-z));
+const mean = (xs: number[]) => xs.reduce((a, x) => a + x, 0) / xs.length;
+const pct = (x: number) => `${(100 * x).toFixed(1)}%`;
+function push<K, V>(m: Map<K, V[]>, k: K, v: V) {
+  (m.get(k) ?? m.set(k, []).get(k)!).push(v);
+}
+function group<T>(xs: T[], key: (x: T) => string): Map<string, T[]> {
+  const m = new Map<string, T[]>();
+  for (const x of xs) push(m, key(x), x);
+  return m;
+}
