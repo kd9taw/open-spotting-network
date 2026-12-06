@@ -131,6 +131,51 @@ fn it_lists_the_stations_lately_decoded_for_scoring() {
 }
 
 #[test]
+fn each_listed_station_carries_the_db_of_its_latest_decode_at_most_300_seconds_old() {
+    let mut s = Session::new("companion/0.1");
+    s.feed(T0, &status(StatusFields::default()));
+    s.feed(T0, &decode(0, -12, "CQ K1ABC FN42"));
+    s.feed(T0 + 30, &decode(0, -3, "K9ZZZ K1ABC/P R-05"));
+    s.feed(T0 + 60, &decode(0, 7, "JA1ZZZ DL1XYZ JO62"));
+    assert_eq!(s.recent_decodes(T0 + 61), [("DL1XYZ".to_string(), 7), ("K1ABC".to_string(), -3)]);
+    assert_eq!(s.recent_decodes(T0 + 330), [("DL1XYZ".to_string(), 7), ("K1ABC".to_string(), -3)], "300 seconds old");
+    assert_eq!(s.recent_decodes(T0 + 331), [("DL1XYZ".to_string(), 7)], "301 seconds old");
+    s.tick(T0 + 331);
+    assert_eq!(s.recent_calls(T0 + 331), ["DL1XYZ"]);
+}
+
+#[test]
+fn a_band_or_mode_change_lists_only_stations_decoded_on_the_new_band_and_mode() {
+    let mut s = Session::new("companion/0.1");
+    s.feed(T0, &status(StatusFields::default()));
+    s.feed(T0 + 1, &decode(0, -12, "CQ K1ABC FN42"));
+    s.feed(T0 + 10, &status(StatusFields { dial_hz: 7_074_000, ..Default::default() }));
+    assert_eq!(s.recent_decodes(T0 + 11), [], "nothing heard on 40 m yet");
+    s.feed(T0 + 20, &decode(0, -20, "CQ DL1XYZ JO62"));
+    s.feed(T0 + 20, &decode(0, -21, "CQ K1ABC FN42"));
+    assert_eq!(s.recent_decodes(T0 + 21), [("DL1XYZ".to_string(), -20), ("K1ABC".to_string(), -21)]);
+    s.feed(T0 + 30, &status(StatusFields { mode: "FT4", dial_hz: 7_047_500, ..Default::default() }));
+    assert_eq!(s.recent_calls(T0 + 31), Vec::<String>::new(), "nothing heard on 40 m FT4 yet");
+    s.feed(T0 + 40, &status(StatusFields::default()));
+    assert_eq!(s.recent_decodes(T0 + 41), [("K1ABC".to_string(), -12)], "back on 20 m FT8: its own dB, not 40 m's");
+}
+
+#[test]
+fn the_station_being_called_is_the_one_the_transmit_message_is_addressed_to() {
+    let mut s = Session::new("companion/0.1");
+    s.feed(T0, &status(StatusFields::default()));
+    assert_eq!(s.calling(), None);
+    s.feed(T0 + 1, &status(StatusFields { dx_call: "K1ABC/P", tx_enabled: true, tx_message: Some("K1ABC/P W9XYZ EN52"), ..Default::default() }));
+    assert_eq!(s.calling().as_deref(), Some("K1ABC"));
+    s.feed(T0 + 2, &status(StatusFields { dx_call: "K1ABC", tx_enabled: true, tx_message: Some("CQ W9XYZ EN52"), ..Default::default() }));
+    assert_eq!(s.calling(), None, "calling CQ with an old DX call still set");
+    s.feed(T0 + 3, &status(StatusFields { dx_call: "DL1XYZ", tx_message: None, ..Default::default() }));
+    assert_eq!(s.calling().as_deref(), Some("DL1XYZ"), "a WSJT-X too old to say: the DX call");
+    s.feed(T0 + 4, &status(StatusFields { mode: "WSPR", dx_call: "DL1XYZ", tx_message: Some("DL1XYZ W9XYZ EN52"), ..Default::default() }));
+    assert_eq!(s.calling(), None);
+}
+
+#[test]
 fn rubbish_on_the_port_is_ignored() {
     let mut s = Session::new("companion/0.1");
     s.feed(T0, b"not wsjt-x");

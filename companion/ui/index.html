@@ -15,9 +15,15 @@
       <h1>This program sends your contact outcomes.</h1>
       <ul>
         <li>Each time you call a station at least twice, it records your callsign, whom you called, the band, and whether a contact was made, and sends that to the server.</li>
-        <li>About once a minute it also sends the server your callsign, your four-character locator, your band and mode, and the callsigns your radio is decoding, and the server keeps its own copy of each reply.</li>
+        <li>A record contains: when you first called, the band and mode, your four-character locator, the station you called, how strongly your radio last decoded it, how many times you transmitted, who started the contact, the score you had for that station and whether you could see it, whether a contact was made within ten minutes and whether it was logged, and this program's name and version.</li>
+        <li>About once a minute it also sends the server your callsign, your four-character locator, your band and mode, and the callsigns your radio is decoding with how strongly it hears each, and the server keeps them with its own copy of each reply for eight days, then only for a station you called.</li>
+        <li>The server sees your internet address, as any server does.</li>
         <li>Each record carries your callsign, so it says when you were on the air and whom you called.</li>
+        <li>No audio and no logbook are sent.</li>
+        <li>To have your records removed, write to hello@openspotting.org and name the callsign.</li>
+        <li>The full detail is at https://openspotting.org/your-data.</li>
         <li>It starts when you press "Carry on".</li>
+        <li>To stop everything it sends, press "Stop sending" now, or later turn off both switches under "What is sent": "Send contact outcomes" and "Show scores".</li>
         <li>The full list is under "What is sent", in the side bar of the main window.</li>
       </ul>
       <div class="choice">
@@ -46,7 +52,8 @@
           least twice, it records your callsign, whom you called, the band, and whether a contact was
           made, and sends that to the server. About once a minute it also sends the server your
           callsign, your four-character locator, your band and mode, and the callsigns your radio is
-          decoding, and the server keeps its own copy of each reply. It started when you pressed
+          decoding with how strongly it hears each, and the server keeps them with its own copy of
+          each reply for eight days, then only for a station you called. It started when you pressed
           "Carry on" or turned on "Send contact outcomes". The full list is under "What is sent" in the side bar.</p>
         <label class="switch"><span class="lbl">Send contact outcomes</span><input type="checkbox" id="send-outcomes-top"><span class="track" aria-hidden="true"></span><span class="state"></span></label>
       </section>
@@ -82,8 +89,11 @@
             name and version.</p>
           <p>While this is on, about once a minute this program also asks the server for scores,
             even if "Show scores" is off. To ask, it sends your callsign, your four-character locator,
-            your band and mode, and the callsigns your radio is decoding. The server keeps its own copy
-            of each reply: your callsign, band and mode, the stations scored, and the time. The check of
+            your band and mode, and the callsigns your radio is decoding, each with how strongly your
+            radio heard it (its signal report in dB). The server keeps its own copy of each reply: your
+            callsign, band and mode, the stations scored with their signal reports, and the time. After
+            eight days it keeps only the part for a station you called, for as long as that call's
+            record. The check of
             whether the score predicts contacts uses that copy, so that nobody can alter a score
             afterwards. With "Show scores" off, the scores are used only in the records and are not
             displayed, and each record says you could not see them.</p>
@@ -103,13 +113,15 @@
           <p>Records are sent at most every five minutes, for as long as "Send contact outcomes" is on.
             The trial's test counts at most 100 of one operator's calls, so that no one station decides
             the result; the rest still help the score learn. The "Records waiting to be sent" box is the file that will be sent, exactly as it is.</p>
+          <p>No audio and no logbook are sent. To have your records removed, write to hello@openspotting.org
+            and name the callsign. The full detail is at https://openspotting.org/your-data.</p>
         </div>
         <label class="switch row"><span class="lbl">Show scores</span><input type="checkbox" id="show-scores"><span class="track" aria-hidden="true"></span><span class="state"></span></label>
         <div class="consent">
           <p>On unless you turn it off. This switch only controls whether scores are displayed under "Stations".
             While it or "Send contact outcomes" is on, about once a minute this program sends the server:
             your callsign, your four-character locator, your band and mode, and the callsigns your radio
-            is decoding (no signal reports). The server sees your internet address, as any server does.
+            is decoding, each with how strongly your radio heard it (its signal report in dB). The server sees your internet address, as any server does.
             Unless "Send contact outcomes" is on, the server keeps none of this beyond a scrambled
             marker of your address, held for up to an hour to limit how often one address can ask,
             and Cloudflare's request logs, described on this page.</p>

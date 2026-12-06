@@ -8,7 +8,7 @@
 /// Words about position that the side-bar layout made untrue, and what replaces each
 /// (the owner, 2026-12-05: only these, and the owner approves the exact text before merge).
 /// Each is applied to the fixture's text before comparing; any other difference fails.
-const REPLACEMENTS: [(&str, &str); 9] = [
+const REPLACEMENTS: [(&str, &str); 12] = [
     // The notice, on the main view and the first-run screen.
     (r#"The full list is under "What is sent" below."#, r#"The full list is under "What is sent" in the side bar."#),
     // "What is sent": the record box is beside the text, not below it.
@@ -31,6 +31,23 @@ const REPLACEMENTS: [(&str, &str); 9] = [
     // Owner's decision 2026-12-06: hold until answered. Nothing is sent before the first-run
     // screen is answered, so on the main view sending began with that answer or the switch.
     ("It started doing so when it was first opened.", r#"It started when you pressed "Carry on" or turned on "Send contact outcomes"."#),
+    // Decision 117, Companion 0.2.4 (owner-approved 2026-12-06): score requests carry the dB,
+    // the server keeps it with its copy of each reply, and "no signal reports" goes.
+    (
+        "and the callsigns your radio is decoding, and the server keeps its own copy of each reply.",
+        "and the callsigns your radio is decoding with how strongly it hears each, and the server keeps them with its own copy of each reply for eight days, then only for a station you called.",
+    ),
+    (
+        "and the callsigns your radio is decoding. The server keeps its own copy of each reply: your callsign, band and mode, the stations scored, and the time.",
+        "and the callsigns your radio is decoding, each with how strongly your radio heard it (its signal report in dB). The server keeps its own copy of each reply: your callsign, band and mode, the stations scored with their signal reports, and the time. After eight days it keeps only the part for a station you called, for as long as that call's record.",
+    ),
+    ("and the callsigns your radio is decoding (no signal reports).", "and the callsigns your radio is decoding, each with how strongly your radio heard it (its signal report in dB)."),
+];
+
+/// Whole paragraphs added to the decided text (Companion 0.2.4, so that the window states all
+/// seven points of INTEGRATING.md Task F, in the Your data page's words).
+const NEW_PARAGRAPHS: [&str; 1] = [
+    "No audio and no logbook are sent. To have your records removed, write to hello@openspotting.org and name the callsign. The full detail is at https://openspotting.org/your-data.",
 ];
 
 /// On the first-run screen only, which has no side bar (the owner, 2026-12-05).
@@ -39,6 +56,12 @@ const FIRST_RUN_REPLACEMENTS: [(&str, &str); 3] = [
     // Owner's decision 2026-12-06: hold until answered. On this screen nothing has been sent yet.
     ("This program is sending your contact outcomes.", "This program sends your contact outcomes."),
     (r#"It started when you pressed "Carry on" or turned on "Send contact outcomes"."#, r#"It starts when you press "Carry on"."#),
+];
+
+/// Sentences the first-run screen adds (Task F point 5): the site's published words, "the
+/// first time it opens" made "now" (the owner, via the lead, 2026-12-06).
+const FIRST_RUN_NEW_SENTENCES: [&str; 1] = [
+    r#"To stop everything it sends, press "Stop sending" now, or later turn off both switches under "What is sent": "Send contact outcomes" and "Show scores"."#,
 ];
 
 /// Words the rebuilt window adds that are not prose: the program's sub-title, section names,
@@ -152,7 +175,7 @@ fn sentences(paragraph: &str) -> Vec<String> {
     out
 }
 
-/// The fixture's paragraphs with the allowed replacements made.
+/// The fixture's paragraphs with the allowed replacements made, and the added ones.
 fn decided() -> Vec<String> {
     texts(DECIDED, &["p", "small"])
         .into_iter()
@@ -162,6 +185,7 @@ fn decided() -> Vec<String> {
             }
             p
         })
+        .chain(NEW_PARAGRAPHS.map(String::from))
         .collect()
 }
 
@@ -228,6 +252,7 @@ fn first_run_sentences() -> Vec<String> {
             }
             s
         })
+        .chain(FIRST_RUN_NEW_SENTENCES.map(String::from))
         .collect()
 }
 
@@ -394,4 +419,49 @@ fn the_controls_the_decided_text_names_keep_their_labels() {
     for (label, n) in LABELS {
         assert_eq!(labels.iter().filter(|l| *l == label).count(), n, "{label}: {labels:?}");
     }
+}
+
+/// INTEGRATING.md Task F: what every program must tell the operator. Each point, in the
+/// words the window uses for it.
+#[test]
+fn the_window_states_the_seven_points_of_the_guide_and_no_longer_says_no_signal_reports() {
+    let window = texts(WINDOW, &["p", "small", "li", "h1"]).join("\n");
+    let points: [(&str, &[&str]); 7] = [
+        ("1. a record per station called twice, and what it holds", &["Each time you call a station at least twice", "how strongly your radio last decoded it", "how many times you transmitted", "whether a contact was made"]),
+        ("2. once a minute: the callsigns decoded, each with its dB, kept eight days", &["the callsigns your radio is decoding with how strongly it hears each", "each with how strongly your radio heard it (its signal report in dB)", "for eight days, then only for a station you called"]),
+        ("3. the internet address", &["The server sees your internet address, as any server does."]),
+        ("4. not sent", &["No audio and no logbook are sent."]),
+        ("5. how to stop", &["Stop sending", "Send contact outcomes", "Show scores", "in the side bar"]),
+        ("6. the full detail", &["https://openspotting.org/your-data"]),
+        ("7. removal", &["To have your records removed, write to hello@openspotting.org and name the callsign."]),
+    ];
+    for (point, phrases) in points {
+        for phrase in phrases {
+            assert!(window.contains(phrase) || WINDOW.contains(phrase), "Task F point {point}: {phrase:?} not in the window");
+        }
+    }
+    assert!(!WINDOW.to_lowercase().contains("no signal reports"));
+}
+
+/// Task F says "before anything is sent": the first-run screen, shown before anything is,
+/// states all seven points too (review of 0.2.4, finding 6). Point 5 there is its own
+/// "Stop sending" button and where the switches are.
+#[test]
+fn the_first_run_screen_states_the_seven_points_of_the_guide() {
+    let screen = texts(first_run(), &["h1", "li"]).join("\n");
+    let points: [(&str, &[&str]); 7] = [
+        ("1. a record per station called twice, and what it holds", &["Each time you call a station at least twice", "the band and mode, your four-character locator", "how strongly your radio last decoded it", "how many times you transmitted", "whether a contact was made"]),
+        ("2. once a minute: the callsigns decoded, each with its dB, kept eight days", &["the callsigns your radio is decoding with how strongly it hears each", "for eight days, then only for a station you called"]),
+        ("3. the internet address", &["The server sees your internet address, as any server does."]),
+        ("4. not sent", &["No audio and no logbook are sent."]),
+        ("5. how to stop", &[r#"under "What is sent": "Send contact outcomes" and "Show scores"."#, "in the side bar of the main window"]),
+        ("6. the full detail", &["The full detail is at https://openspotting.org/your-data."]),
+        ("7. removal", &["To have your records removed, write to hello@openspotting.org and name the callsign."]),
+    ];
+    for (point, phrases) in points {
+        for phrase in phrases {
+            assert!(screen.contains(phrase), "Task F point {point}: {phrase:?} not on the first-run screen");
+        }
+    }
+    assert!(first_run().contains(">Stop sending</button>"), "Task F point 5: the screen's own way to stop");
 }

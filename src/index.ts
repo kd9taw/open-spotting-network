@@ -115,7 +115,9 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   // Workers Logs.
   const { request: asked, error } = await outcomes.admitScore(body.json, ip, userAgent);
   if (!asked) return refuse(error!);
-  const estimates = await env.BRIDGE.getByName("feed").hearsYou(asked).catch((e: unknown) => {
+  // The bridge is given what it needs and no more: never the operator's dB (decision 117).
+  const { call, grid, band, mode, targets } = asked;
+  const estimates = await env.BRIDGE.getByName("feed").hearsYou({ call, grid, band, mode, targets }).catch((e: unknown) => {
     console.error("score: hearsYou failed:", e instanceof Error ? e.message : String(e));
     return [];
   });

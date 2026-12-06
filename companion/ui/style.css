@@ -151,7 +151,7 @@ button[type=submit] { background: var(--action); color: var(--action-ink); borde
 
 /* First run */
 .window.bare { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
-.first { display: grid; align-content: center; gap: 12px; padding: 22px clamp(28px, 9vw, 120px); min-height: 0; }
+.first { display: grid; align-content: center; align-content: safe center; gap: 12px; padding: 22px clamp(28px, 9vw, 120px); min-height: 0; overflow-y: auto; }
 .first-id { padding: 0; }
 .first-id .mark { width: 38px; height: 38px; }
 .first-id .for { color: var(--muted); }

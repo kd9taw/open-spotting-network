@@ -546,6 +546,67 @@ describe("a score request", () => {
   it("refuses keys it does not know", () => {
     expect(why(checkScore(ask({ snr: -5 })))).toBe("snr: not a known field");
   });
+
+  // Decision 117: an item is a callsign, or {call, snr} with the operator's own decode strength.
+  it("takes callsigns, {call, snr} objects, and the two mixed", () => {
+    const got = checkScore(ask({ targets: [{ call: "K1ABC", snr: -12 }, "JA1XYZ", { call: "DL1AA", snr: null }, { call: "VK2BB" }, { call: "ZL3CC", snr: 60 }, { call: "W1AW", snr: -40 }] }));
+    expect(got).toEqual({ ok: true, request: {
+      v: 1, call: "KD9TAW", grid: "EN52", band: "20m", mode: "FT8", keep: false,
+      targets: ["K1ABC", "JA1XYZ", "DL1AA", "VK2BB", "ZL3CC", "W1AW"], snr: [-12, null, null, null, 60, -40],
+    } });
+    expect(checkScore(ask({ targets: [{ call: "K1ABC", snr: 3 }, { call: "JA1XYZ", snr: 0 }] }))).toMatchObject({ ok: true, request: { targets: ["K1ABC", "JA1XYZ"], snr: [3, 0] } });
+  });
+
+  it("gives a request with no dB the same shape as before", () => {
+    expect(checkScore(ask())).toEqual({ ok: true, request: ask() });
+    expect(checkScore(ask({ targets: [{ call: "K1ABC" }, { call: "JA1XYZ", snr: null }] }))).toEqual({ ok: true, request: ask() });
+  });
+
+  const BAD_ITEM = "targets: must be a list of at most 100 items, each a callsign in capitals or {call, snr} with snr a whole number from -40 to 60";
+  it.each([
+    ["a decimal", { call: "K1ABC", snr: -12.5 }],
+    ["a number as text", { call: "K1ABC", snr: "-12" }],
+    ["below -40", { call: "K1ABC", snr: -41 }],
+    ["above 60", { call: "K1ABC", snr: 61 }],
+    ["true", { call: "K1ABC", snr: true }],
+    ["another key", { call: "K1ABC", snr: -12, age: 30 }],
+    ["no call", { snr: -12 }],
+    ["a bad call", { call: "k1abc", snr: -12 }],
+    ["a list", ["K1ABC", -12]],
+    ["null", null],
+  ] as [string, unknown][])("refuses the whole request for one item with %s", (_, item) => {
+    expect(why(checkScore(ask({ targets: ["JA1XYZ", { call: "DL1AA", snr: -3 }, item] })))).toBe(BAD_ITEM);
+  });
+
+  it("takes up to 100 items as objects", () => {
+    const targets = Array.from({ length: 101 }, (_, i) => ({ call: `K1A${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(65 + Math.floor(i / 26))}`, snr: -24 + (i % 40) }));
+    expect(why(checkScore(ask({ targets: targets.slice(0, 100) })))).toBe("accepted");
+    expect(why(checkScore(ask({ targets })))).toBe(BAD_ITEM);
+  });
+
+  // contact = logistic(a + b * logit(h) + c * dB / 10) where the request carried a dB, and
+  // today's form where it did not.
+  it("uses the dB in the frozen step when the curve has a dB term and the request carried one", () => {
+    const r = checkScore(ask({ targets: [{ call: "K1ABC", snr: -10 }, "JA1XYZ"] }));
+    if (!r.ok) throw new Error(r.why);
+    const contact = { own: [0, 1], area: [0, 1], snr: { own: [0.5, 1, 2], area: [0, 1, 2] } };
+    const est = [{ h: 0.5, basis: "own" as const }, { h: 0.5, basis: "own" as const }];
+    const { reply } = scoreReply(r.request, 1_800_000_000, est, contact);
+    // logit(0.5) = 0: K1ABC is logistic(0.5 + 2 * -1), JA1XYZ (no dB) logistic(0).
+    expect(reply.scores[0]!.p).toBeCloseTo(1 / (1 + Math.exp(1.5)), 9);
+    expect(reply.scores[1]!.p).toBeCloseTo(0.5, 9);
+    // No dB term in the curve: today's form for everyone.
+    expect(scoreReply(r.request, 1_800_000_000, est, { own: [0, 1], area: [0, 1] }).reply.scores[0]!.p).toBeCloseTo(0.5, 9);
+  });
+
+  it("reads a frozen curve with a dB term, and takes a malformed one as not frozen", () => {
+    expect(parseContact('{"v":1,"own":[0.1,0.9],"area":[-0.2,0.8],"snr":{"own":[0.1,0.9,0.4],"area":[-0.2,0.8,0.4]}}')).toEqual({
+      own: [0.1, 0.9], area: [-0.2, 0.8], snr: { own: [0.1, 0.9, 0.4], area: [-0.2, 0.8, 0.4] },
+    });
+    for (const bad of ['{"own":[1,2],"area":[1,2],"snr":{"own":[1,2],"area":[1,2,3]}}', '{"own":[1,2],"area":[1,2],"snr":null}', '{"own":[1,2],"area":[1,2],"snr":{"own":[1,2,"3"],"area":[1,2,3]}}']) {
+      expect(parseContact(bad)).toBeUndefined();
+    }
+  });
 });
 
 describe("answering a score request", () => {
@@ -583,6 +644,29 @@ describe("answering a score request", () => {
     const reply = intake.score(ask(), "1.2.3.4", [{ h: 0.31, basis: "own", x: [-1.5, -2, 0.25] }, null]).reply!;
     expect(intake.listScores(0, 10)[0]!.note.scores[0]).toMatchObject({ h: 0.31, x: [-1.5, -2, 0.25] });
     expect(JSON.stringify(reply)).not.toContain("-1.5");
+  });
+
+  // Decision 117: the dB is kept with its entry, and only where one was sent.
+  it("keeps the dB sent with each station in its copy, and never puts it in the reply", () => {
+    const reply = intake.score(ask({ targets: [{ call: "K1ABC", snr: -17 }, "JA1XYZ", { call: "DL1AA", snr: null }] }), "1.2.3.4", [{ h: 0.31, basis: "own", x: [1, 2] }, null, null]).reply!;
+    expect(intake.listScores(0, 10)[0]!.note.scores).toEqual([
+      { call: "K1ABC", p: null, show: false, h: 0.31, basis: "own", x: [1, 2], snr: -17 },
+      { call: "JA1XYZ", p: null, show: false, h: null, basis: null },
+      { call: "DL1AA", p: null, show: false, h: null, basis: null },
+    ]);
+    expect(JSON.stringify(reply)).not.toContain("-17");
+  });
+
+  it("answers a request with a dB exactly as the same request without one", () => {
+    const est = [{ h: 0.31, basis: "own" as const }, { h: 0.12, basis: "area" as const }];
+    const plain = JSON.stringify(intake.score(ask(), "1.2.3.4", est).reply);
+    const withDb = JSON.stringify(intake.score(ask({ targets: [{ call: "K1ABC", snr: -12 }, { call: "JA1XYZ", snr: 3 }] }), "1.2.3.4", est).reply);
+    expect(withDb).toBe(plain);
+  });
+
+  it("keeps no dB for an operator who only takes scores", () => {
+    expect(intake.score(ask({ keep: false, targets: [{ call: "K1ABC", snr: -12 }] }), "1.2.3.4").reply).toBeDefined();
+    expect(rows.notes).toEqual([]);
   });
 
   it("keeps nothing about an operator who only takes scores", () => {

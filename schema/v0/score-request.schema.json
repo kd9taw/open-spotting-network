@@ -14,11 +14,24 @@
     "band": { "description": "The band, such as 20m; 1 to 8 printable ASCII characters.", "type": "string", "minLength": 1, "maxLength": 8, "pattern": "^[ -~]+$" },
     "mode": { "description": "The mode.", "enum": ["FT8", "FT4"] },
     "targets": {
-      "description": "The stations to score, at most 100; may be empty.",
+      "description": "The stations to score, at most 100; may be empty. Each is a callsign, or an object with the callsign and the signal report of the program's latest decode of that station on this band and mode, at most 300 seconds old. One bad item refuses the whole request.",
       "type": "array",
       "maxItems": 100,
-      "items": { "type": "string", "pattern": "^(?=.*[A-Z])(?=.*\\d)[A-Z0-9/]{3,11}$" }
+      "items": {
+        "oneOf": [
+          { "type": "string", "pattern": "^(?=.*[A-Z])(?=.*\\d)[A-Z0-9/]{3,11}$" },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["call"],
+            "properties": {
+              "call": { "description": "The station's callsign, as a plain item is.", "type": "string", "pattern": "^(?=.*[A-Z])(?=.*\\d)[A-Z0-9/]{3,11}$" },
+              "snr": { "description": "The operator's signal report of the station, in whole dB from -40 to 60, or null. Optional.", "type": ["integer", "null"], "minimum": -40, "maximum": 60 }
+            }
+          }
+        ]
+      }
     },
-    "keep": { "description": "True when the operator also sends outcome records and has agreed that the server keeps a copy of this reply, to check the score against what happened.", "type": "boolean" }
+    "keep": { "description": "True when the operator also sends outcome records and has agreed that the server keeps a copy of this reply, with any snr sent, to check the score against what happened.", "type": "boolean" }
   }
 }

@@ -1,7 +1,7 @@
 {
   "api": "v0",
   "policy": "This file is the one record of the changes to the Open Spotting Network's public API, its schemas, its examples and the shared rules library that a program would notice. During the trial (API v0) no notice period is promised: a change, including one that breaks a program, may take effect on the day the server is deployed. Every such change gets an entry here, numbered by rev, which counts up from 1 and is never reused. Note the rev your program was built against and read the entries after it. kind is added, changed, deprecated, removed, fixed or notice. applies names the public calls concerned. do says what a program must change, or Nothing. effective is the day the live server does it, or null when the entry is not about the server or the server does not do it yet; the entry says which. sunset is the day an old form stops, given only on a deprecation. surface is the digest of the schemas, the examples, the public calls and the limits as they stood with that entry, or null on entries written before the digest existed.",
-  "crates": { "osn-outcome": "0.2.0", "osn-wsjtx": "0.1.0" },
+  "crates": { "osn-outcome": "0.2.0", "osn-wsjtx": "0.2.0" },
   "entries": [
     {
       "rev": 1, "date": "2026-12-06", "kind": "notice", "applies": [],
@@ -184,6 +184,20 @@
       "what": "The Gate 0 analysis, and so gate.operators and gate.calls, now counts an operator by base callsign, as every other count of operators does: a callsign sent with and without a suffix or prefix (such as /P) is one operator, for the count, for the cap of 100 calls per operator and for the floor. The test callsign Q0TEST is left out in any form. The server already stores new records under the base callsign, so only records stored before it began doing so can change either figure, and only downwards. The server does this from its next deploy; effective is null until then.",
       "do": "Nothing, unless a program counted the gate's operators itself by full callsign: count them by base callsign.",
       "effective": null, "sunset": null, "surface": "sha256:23afe26f0e3599135475c7ce2378318ee2d6716d28cb08ba618c37953197e8c3"
+    },
+    {
+      "rev": 27, "date": "2026-12-06", "kind": "added", "applies": ["POST /v0/score"],
+      "title": "A score request may carry the operator's decode strength for each station",
+      "what": "Each item of targets may now be a callsign, as before, or an object {call, snr}; the two forms mix freely. snr is the signal report in whole dB (-40 to 60) of the program's latest decode of that station on the request's band and mode, at most 300 seconds old; it may be null or left out. One bad item refuses the whole request with a 400 whose why names targets. A request of plain callsigns is answered as before. The reply is unchanged. While the request's keep is true the server keeps the snr with its copy of the reply, for as long as it keeps that entry (eight days; the called station's as long as its record). A server that has not been updated refuses the object form with a 400. examples/v0/score-request-snr.json shows the new form. The server does this from its next deploy; effective is null until then.",
+      "do": "To get a score that uses your decode strength, send {call, snr} for each station you decoded and a plain callsign for any other. Round to a whole number; send the plain callsign rather than a value outside -40 to 60. Before your program first sends snr, change what you tell the operator (Task F points 2 and 4 of INTEGRATING.md) and say so in its release notes. A program that sends plain callsigns need do nothing.",
+      "effective": null, "sunset": null, "surface": "sha256:6e9f69b73b3642bf80befb1d4d55b301c9280bcba4795e6ceafb25924e1d663d"
+    },
+    {
+      "rev": 28, "date": "2026-12-06", "kind": "changed", "applies": ["POST /v0/score"],
+      "title": "Ask for scores at once when the operator starts calling a new station; osn-wsjtx 0.2.0 lists stations per band and mode",
+      "what": "A call with no successful score reply in the 180 seconds before it makes no record, and a station decoded since the last request has no score yet. INTEGRATING.md Task B now says: when the operator starts calling a station that the last request on this band and mode did not name, make one request at once rather than waiting for the minute, with that station among the targets; at most one such early request for each station, none sooner than 20 seconds after the request before it, none while a failure's wait or a 429's Retry-After is running, and none with nothing decoded. Checklist item 10 allows it. The shared crate osn-wsjtx 0.2.0 keeps the stations it lists for scoring per band and mode, so a request never names a station, or gives a dB, from another band or mode; it adds recent_decodes (each station with the dB of its latest decode, at most 300 seconds old) and calling. The server is unchanged; its limits already allow this.",
+      "do": "Nothing is required. To have more calls count, make the early request described in Task B. A program on osn-wsjtx 0.1.0 that read recent_calls gets only this band and mode's stations from 0.2.0.",
+      "effective": null, "sunset": null, "surface": "sha256:6e9f69b73b3642bf80befb1d4d55b301c9280bcba4795e6ceafb25924e1d663d"
     }
   ]
 }

@@ -73,6 +73,11 @@ export interface ScoreRequest {
   targets: string[];
   /** True when the operator sends outcomes, and so has agreed to a copy of the reply being kept. */
   keep: boolean;
+  /**
+   * Decision 117: the operator's own decode strength of each target, in whole dB, by index,
+   * null where none was sent. Absent when the request sent none at all.
+   */
+  snr?: (number | null)[];
 }
 
 /** The server's own copy of a reply (decision 31). */
@@ -86,9 +91,10 @@ export interface ScoreNote {
    * station's own reception reports were used, "area" when only its area's were. `x`
    * holds the inputs `h` was worked out from, so a different curve can be applied to
    * the same request afterwards. All three are absent on copies made before the live
-   * score.
+   * score. `snr` is the dB the request sent for the station (decision 117), absent when
+   * it sent none.
    */
-  scores: { call: string; p: number | null; show: boolean; h?: number | null; basis?: "own" | "area" | null; x?: number[] }[];
+  scores: { call: string; p: number | null; show: boolean; h?: number | null; basis?: "own" | "area" | null; x?: number[]; snr?: number }[];
   /** Set once the hourly sweep has cut a kept copy to the stations called (decision 78). */
   cut?: true;
 }
@@ -157,9 +163,18 @@ const STATION: Record<string, Field> = {
   }),
   grid: orNull(locator),
 };
+// Decision 117: a target is a callsign, or {call, snr} with the operator's own decode strength.
+const decodeDb = orNull(whole(-40, 60));
+const target = (v: unknown) =>
+  isCall(v) ||
+  (typeof v === "object" && v !== null && !Array.isArray(v) && Object.keys(v).every((k) => k === "call" || k === "snr") &&
+    isCall((v as { call?: unknown }).call) && (((v as { snr?: unknown }).snr ?? null) === null || decodeDb.test((v as { snr: unknown }).snr)));
 const SCORE: Record<string, Field> = {
   v: version, call: callsign, grid: locator, band, mode,
-  targets: { test: (v) => Array.isArray(v) && v.length <= MAX_TARGETS && v.every(isCall), want: `a list of at most ${MAX_TARGETS} callsigns in capitals` },
+  targets: {
+    test: (v) => Array.isArray(v) && v.length <= MAX_TARGETS && v.every(target),
+    want: `a list of at most ${MAX_TARGETS} items, each a callsign in capitals or {call, snr} with snr a whole number from -40 to 60`,
+  },
   keep: { test: (v) => typeof v === "boolean", want: "true or false" },
 };
 
@@ -207,6 +222,11 @@ export function checkScore(json: unknown): Checked<ScoreRequest, "request"> {
   const got = check(json, { ...SCORE, ...APP });
   if (!got.ok) return got;
   delete got.record.app;
+  // The callsigns go on as before; the dB, where any was sent, is held beside them.
+  const items = got.record.targets as (string | { call: string; snr?: number | null })[];
+  got.record.targets = items.map((t) => (typeof t === "string" ? t : t.call));
+  const snr = items.map((t) => (typeof t === "string" ? null : t.snr ?? null));
+  if (snr.some((s) => s !== null)) got.record.snr = snr;
   return { ok: true, request: got.record as unknown as ScoreRequest };
 }
 
@@ -235,19 +255,26 @@ export type Estimate = { h: number; basis: "own" | "area"; x?: number[] } | null
 /**
  * The step from "the station hears you" to "the call ends in a contact", fitted on
  * outcome records by tools/fit-contact.mjs and then frozen: contact = logistic(a + b *
- * logit(h)), with its own a and b for each basis.
+ * logit(h)), with its own a and b for each basis. Decision 117: where the request sent the
+ * operator's dB for the station and the curve has `snr`, contact = logistic(a + b *
+ * logit(h) + c * dB / 10) with `snr`'s [a, b, c] for the basis instead.
  */
 export interface ContactCurve {
   own: number[];
   area: number[];
+  snr?: { own: number[]; area: number[] };
 }
 
 /** The frozen curve from the CONTACT_CURVE setting, or undefined while there is none. */
 export function parseContact(text: string | undefined): ContactCurve | undefined {
-  const pair = (v: unknown): v is number[] => Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === "number" && Number.isFinite(x));
+  const terms = (n: number) => (v: unknown): v is number[] => Array.isArray(v) && v.length === n && v.every((x) => typeof x === "number" && Number.isFinite(x));
+  const pair = terms(2), triple = terms(3);
   try {
-    const got = JSON.parse(text ?? "") as { own?: unknown; area?: unknown } | null;
-    return got && pair(got.own) && pair(got.area) ? { own: got.own, area: got.area } : undefined;
+    const got = JSON.parse(text ?? "") as { own?: unknown; area?: unknown; snr?: { own?: unknown; area?: unknown } | null } | null;
+    if (!got || !pair(got.own) || !pair(got.area)) return undefined;
+    if (!("snr" in got)) return { own: got.own, area: got.area };
+    const snr = got.snr;
+    return snr && triple(snr.own) && triple(snr.area) ? { own: got.own, area: got.area, snr: { own: snr.own, area: snr.area } } : undefined;
   } catch {
     return undefined;
   }
@@ -262,13 +289,15 @@ export function parseContact(text: string | undefined): ContactCurve | undefined
 export function scoreReply(request: ScoreRequest, nowS: number, estimates: Estimate[] = [], contact?: ContactCurve) {
   const kept = request.targets.map((call, i) => {
     const est = estimates[i] ?? null;
+    const db = request.snr?.[i] ?? null;
     let p: number | null = null;
     if (est && contact) {
-      const [a, b] = contact[est.basis] as [number, number];
+      const withDb = db !== null && contact.snr;
+      const [a, b, c] = (withDb ? contact.snr![est.basis] : contact[est.basis]) as [number, number, number?];
       const h = Math.min(1 - 1e-6, Math.max(1e-6, est.h));
-      p = 1 / (1 + Math.exp(-(a + b * Math.log(h / (1 - h)))));
+      p = 1 / (1 + Math.exp(-(a + b * Math.log(h / (1 - h)) + (withDb ? c! * db / 10 : 0))));
     }
-    return { call, p, show: contact ? shows(request.call, call) : false, h: est?.h ?? null, basis: est?.basis ?? null, ...(est?.x && { x: est.x }) };
+    return { call, p, show: contact ? shows(request.call, call) : false, h: est?.h ?? null, basis: est?.basis ?? null, ...(est?.x && { x: est.x }), ...(db !== null && { snr: db }) };
   });
   return {
     reply: { v: 1, asOf: nowS, ttl: 120, me: null, scores: kept.map(({ call, p, show }) => ({ call, p, show })), attribution: ATTRIBUTION },

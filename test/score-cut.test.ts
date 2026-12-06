@@ -216,3 +216,59 @@ describe("the Gate 0 analysis", () => {
     expect(analyse(outsAfter, notesAfter)).toEqual(analyse(outsBefore, notesBefore));
   });
 });
+
+// Decision 117: the dB a request sent is kept with its entry and goes exactly as the entry does.
+describe("the dB sent with a score request", () => {
+  const ask = (targets: unknown[]) => ({ v: 1, call: "W9XYZ", grid: "EN52", band: "20m", mode: "FT8", targets, keep: true });
+  const MIXED = [{ call: "JA1XYZ", snr: -12 }, { call: "K1ABC", snr: 3 }, "DL1AA", { call: "VK2BB", snr: -20 }];
+
+  it("is kept with each entry, cut with the rest at eight days, and the called station's stays", async () => {
+    await json(await call("POST", "/v0/score", ask(MIXED)));
+    expect((await scores())[0].note.scores.map((s: any) => [s.call, s.snr])).toEqual([["JA1XYZ", -12], ["K1ABC", 3], ["DL1AA", undefined], ["VK2BB", -20]]);
+    await called("W9XYZ", "K1ABC");
+    later(8 * DAY + HOUR);
+    await outcomes.alarm();
+    const [after] = await scores();
+    expect(after.note.scores).toEqual([{ call: "K1ABC", p: null, show: false, h: null, basis: null, snr: 3 }]);
+    expect(JSON.stringify(after)).not.toMatch(/-12|-20/);
+  });
+
+  it("goes with the whole copy when no call followed", async () => {
+    await json(await call("POST", "/v0/score", ask(MIXED)));
+    later(8 * DAY + HOUR);
+    await outcomes.alarm();
+    expect(await scores()).toEqual([]);
+  });
+
+  it("is set aside with its copy on a removal, and deleted with it 30 days later", async () => {
+    await json(await call("POST", "/v0/score", ask(MIXED)));
+    await called("W9XYZ", "K1ABC");
+    expect((await json(await call("GET", "/v0/export?call=W9XYZ"))).scores[0].note.scores[1].snr).toBe(3);
+    await json(await call("POST", "/v0/removal", { call: "W9XYZ" }));
+    expect(await scores()).toEqual([]);
+    later(30 * DAY + HOUR);
+    await outcomes.alarm();
+    expect(await json(await call("GET", "/v0/export?call=W9XYZ"))).toEqual({ call: "W9XYZ", outcomes: [], stations: [], scores: [] });
+    expect(await json(await call("DELETE", "/v0/removal", { call: "W9XYZ" }))).toEqual({ outcomes: 0, stations: 0, scores: 0 });
+  });
+
+  it("leaves a request without one answered and kept byte for byte as before", async () => {
+    const r = await call("POST", "/v0/score", ask(["JA1XYZ", "K1ABC"]));
+    expect(await r.text()).toBe(
+      `{"v":1,"asOf":${nowS()},"ttl":120,"me":null,"scores":[{"call":"JA1XYZ","p":null,"show":false},{"call":"K1ABC","p":null,"show":false}],` +
+      `"attribution":"Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE."}`,
+    );
+    const r2 = await call("POST", "/v0/score", ask([{ call: "JA1XYZ", snr: -12 }, { call: "K1ABC", snr: 3 }]));
+    expect(await r2.text()).toBe(await (await call("POST", "/v0/score", ask(["JA1XYZ", "K1ABC"]))).text());
+    expect(JSON.stringify((await scores())[0].note)).toBe(
+      '{"call":"W9XYZ","band":"20m","mode":"FT8","scores":[{"call":"JA1XYZ","p":null,"show":false,"h":null,"basis":null},{"call":"K1ABC","p":null,"show":false,"h":null,"basis":null}]}',
+    );
+  });
+
+  it("never reaches the bridge", async () => {
+    const asked: unknown[] = [];
+    env = { ...env, BRIDGE: { getByName: () => ({ hearsYou: async (q: unknown) => (asked.push(q), []) }) } } as unknown as Env;
+    await json(await call("POST", "/v0/score", ask(MIXED)));
+    expect(asked).toEqual([{ call: "W9XYZ", grid: "EN52", band: "20m", mode: "FT8", targets: ["JA1XYZ", "K1ABC", "DL1AA", "VK2BB"] }]);
+  });
+});

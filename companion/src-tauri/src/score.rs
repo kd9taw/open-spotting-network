@@ -17,18 +17,31 @@ struct Request<'a> {
     grid: &'a str,
     band: &'a str,
     mode: &'a str,
-    targets: &'a [String],
+    targets: &'a [Target],
     /// Whether the server may keep its own copy of the reply: only while the operator
     /// sends outcomes, which is what the copy is checked against.
     keep: bool,
 }
 
+/// One station asked about: with the signal report of a decode behind it, or plain.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Target {
+    Plain(String),
+    Heard { call: String, snr: i32 },
+}
+
+/// The server's range for `snr`, the same as in a record.
+const SNR_RANGE: std::ops::RangeInclusive<i32> = -40..=60;
+
 /// The body of a score request, or `None` when none is to be made: scores are off and
 /// outcomes are not being sent, WSJT-X has not yet said who and where the station is, or
 /// nothing has been decoded. A program that sends outcomes asks whether or not scores are
 /// shown, since a record is usable only against the server's copy of a reply (decision 58).
-/// `station` is what `Session::station` gives: callsign, locator, band, mode.
-pub fn request_body(settings: &Settings, station: Option<(String, String, &'static str, String)>, mut targets: Vec<String>) -> Option<String> {
+/// `station` is what `Session::station` gives: callsign, locator, band, mode. Each target
+/// is a callsign with the dB of its latest decode on this band and mode, at most 300 seconds
+/// old, or none; a dB outside the server's range is left off and the callsign sent plain.
+pub fn request_body(settings: &Settings, station: Option<(String, String, &'static str, String)>, mut targets: Vec<(String, Option<i32>)>) -> Option<String> {
     if !settings.show_scores && !settings.send_outcomes {
         return None;
     }
@@ -36,11 +49,18 @@ pub fn request_body(settings: &Settings, station: Option<(String, String, &'stat
     // Only ever the four-character locator, whatever finer one the operator has declared.
     let grid: String = grid.chars().take(4).collect();
     // The server refuses the whole request if any target is not shaped like a callsign.
-    targets.retain(|t| is_callsign(t));
+    targets.retain(|(t, _)| is_callsign(t));
     if call.is_empty() || grid.chars().count() != 4 || targets.is_empty() {
         return None;
     }
     targets.truncate(MAX_TARGETS);
+    let targets: Vec<Target> = targets
+        .into_iter()
+        .map(|(call, snr)| match snr.filter(|s| SNR_RANGE.contains(s)) {
+            Some(snr) => Target::Heard { call, snr },
+            None => Target::Plain(call),
+        })
+        .collect();
     Some(serde_json::to_string(&Request { v: 1, call: &call, grid: &grid, band, mode: &mode, targets: &targets, keep: settings.send_outcomes }).expect("a request is plain data"))
 }
 

@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "call": "Q0TEST",
+  "grid": "EN52",
+  "band": "20m",
+  "mode": "FT8",
+  "targets": [{ "call": "Q1DX", "snr": -12 }, "Q2DX"],
+  "keep": true
+}

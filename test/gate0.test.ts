@@ -316,6 +316,33 @@ describe("the basis of the score", () => {
   });
 });
 
+// Decision 117 (open point 4, a): a call scored without a dB counts as any other, and the
+// report shows the two kinds side by side, as it does hidden and shown.
+describe("the dB the score request carried", () => {
+  it("reports calls scored with and without a dB beside the verdict, and gates on both", () => {
+    const outcomes = [1, 2, 3, 4].map((i) => stored(call({ dx: `JA${i}XYZ`, t: T0 + i }), i));
+    const notes = [note(T0, [
+      { call: "JA1XYZ", p: 0.4, show: false, h: 0.3, basis: "own", snr: -12 },
+      { call: "JA2XYZ", p: 0.6, show: true, h: 0.5, basis: "own", snr: 0 },
+      { call: "JA3XYZ", p: 0.2, show: false, h: 0.1, basis: "area", snr: -20 },
+      { call: "JA4XYZ", p: 0.2, show: false, h: 0.1, basis: "area" },
+    ])];
+    const r = analyse(outcomes, notes);
+    expect(r.gate.attempts).toBe(4);
+    expect(r.withDb.attempts).toBe(3);
+    expect(r.withoutDb.attempts).toBe(1);
+  });
+
+  it("leaves the baseline on the record's own dB, whatever the request carried", () => {
+    const { outcomes, notes } = trial({ users: 30, per: 40, seed: 5, score: (z) => sigmoid(z) });
+    const withDb = notes.map((n) => ({ ...n, note: { ...n.note, scores: n.note.scores.map((s) => ({ ...s, snr: 30 })) } }));
+    const a = analyse(outcomes, notes), b = analyse(outcomes, withDb);
+    expect(b.gate).toEqual(a.gate);
+    expect(b.withDb).toEqual(a.withoutDb);
+    expect(a.withDb.attempts).toBe(0);
+  });
+});
+
 import { initRule } from "../src/gate0";
 
 // Decision 112: records made under the old "who called first" rule (decision 110 changed it)

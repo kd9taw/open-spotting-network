@@ -71,13 +71,22 @@ curl -X POST https://api.openspotting.org/v0/station -H 'content-type: applicati
 ## score-request.json
 
 Asks how likely a contact is with `Q1DX` and `Q2DX` on 20m FT8 from EN52. `targets` holds at
-most 100 callsigns. `keep: true` says the operator also sends outcome records and agrees
+most 100 items, each a callsign or `{call, snr}` (see `score-request-snr.json`). `keep: true` says the operator also sends outcome records and agrees
 that the server keeps a copy of the reply to check the score against what happened; send
 `false` otherwise. Ask about once a minute at most.
 
 ```
 curl -X POST https://api.openspotting.org/v0/score -H 'content-type: application/json' --data @score-request.json
 ```
+
+## score-request-snr.json
+
+The same request with the operator's own signal report for `Q1DX`: `{"call": "Q1DX", "snr": -12}`.
+`snr` is the report, in whole dB from -40 to 60, of the program's latest decode of that station
+on this band and mode, sent only when that decode is at most 300 seconds old. `Q2DX` goes as
+a plain callsign, as for a station not decoded. The two forms mix freely; `snr` may be null
+or left out. One bad item refuses the whole request. The reply is exactly `score-reply.json`.
+With `keep: true` the server keeps each `snr` with its copy of the reply.
 
 ## score-reply.json
 

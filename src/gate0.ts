@@ -1,5 +1,5 @@
 // The Gate 0 analysis (docs/gate-0-proposal.md; decisions 11 to 16, 20, 21, 28, 29, 31, 32,
-// 34, 37, 40, 43, 112 and 116). Pure functions over what GET /v0/outcomes and GET /v0/scores return.
+// 34, 37, 40, 43, 112, 116 and 117). Pure functions over what GET /v0/outcomes and GET /v0/scores return.
 // Only type imports from ./intake, so tools can load this file under plain Node.
 import type { CallOutcome, Outcome, QsyOutcome, ScoreNote, StoredOutcome } from "./intake";
 
@@ -43,6 +43,8 @@ interface Attempt {
   logged: boolean;
   key: string;
   basis: NoteScore["basis"];
+  /** Decision 117: the score request carried the operator's dB for this station. */
+  withDb: boolean;
 }
 
 export interface Arm {
@@ -81,6 +83,14 @@ export interface Result {
   /** The calls whose score rested on the station's own reception reports, and those on its area's. */
   own: Arm;
   area: Arm;
+  /**
+   * Decision 117: the calls whose score request carried the operator's dB for the station,
+   * and those whose did not. Both count toward the gate; these are reported beside it.
+   * "With dB" is what the request carried, not what the score used: under a curve with no
+   * dB term those calls were scored without it.
+   */
+  withDb: Arm;
+  withoutDb: Arm;
   confirmed: Arm | null;
   leaveOneOut: { pass: boolean; worst: { user: string; skill: number; lower: number } | null };
   bands: { band: string; attempts: number; okRate: number; scoreBrier: number; baselineBrier: number }[];
@@ -200,6 +210,8 @@ function judgeReading(
     shown: judge(cap(attempts.filter((a) => a.show)), (a) => a.ok).arm,
     own: judge(cap(attempts.filter((a) => a.basis === "own")), (a) => a.ok).arm,
     area: judge(cap(attempts.filter((a) => a.basis === "area")), (a) => a.ok).arm,
+    withDb: judge(cap(attempts.filter((a) => a.withDb)), (a) => a.ok).arm,
+    withoutDb: judge(cap(attempts.filter((a) => !a.withDb)), (a) => a.ok).arm,
     confirmed,
     leaveOneOut: { pass: looPass, worst },
     bands,
@@ -221,7 +233,7 @@ export function countCalls(outcomes: StoredOutcome[], notes: StoredNote[], since
     if (r.p !== s.p || r.shown !== s.show) disagree++;
     if (s.p === null) { noScore++; continue; }
     // Decision 116: a user is a base callsign, so K1ABC and K1ABC/P are one operator.
-    attempts.push({ user: base(r.call), band: r.band, t: r.t, snr: r.snr, p: s.p, show: s.show, ok: r.ok, logged: r.logged, key: attemptKey(r), basis: s.basis });
+    attempts.push({ user: base(r.call), band: r.band, t: r.t, snr: r.snr, p: s.p, show: s.show, ok: r.ok, logged: r.logged, key: attemptKey(r), basis: s.basis, withDb: typeof s.snr === "number" });
   }
   // Decision 44: hidden and shown scores are tested together.
   return { ...m, noScore, disagree, attempts, counted: cap(attempts) };

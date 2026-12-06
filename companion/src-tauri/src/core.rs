@@ -1,7 +1,7 @@
 //! The program without its window: what it holds, what it does with each WSJT-X message,
 //! when it asks the server for scores, and when it sends what the operator has agreed to.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -19,8 +19,11 @@ use crate::settings::{Settings, ANTENNA_KINDS};
 /// The name and version sent in every record and as the User-Agent, under the name the
 /// server lists the program by.
 pub const APP: &str = concat!("osn-companion/", env!("CARGO_PKG_VERSION"));
-/// Scores are asked for no more often than this.
+/// Scores are asked for no more often than this...
 pub const SCORE_EVERY_S: u64 = 60;
+/// ...except once for each decoded station the operator starts calling that the last request on this
+/// band and mode did not name, and then never sooner than this after the request before.
+pub const EARLY_GAP_S: u64 = 20;
 /// Outcome records are sent no more often than this.
 pub const UPLOAD_EVERY_S: u64 = 300;
 /// With nothing from WSJT-X for this long, the operator is told what to check.
@@ -113,6 +116,15 @@ pub struct Core {
     score_note: String,
     backoff: Backoff,
     next_score_at: u64,
+    /// When the last score request went.
+    last_score_at: Option<u64>,
+    /// No score request at all before this, even an early one: a failure's wait or a 429's
+    /// Retry-After.
+    score_held_until: u64,
+    /// The stations named in the last score request on each band and mode.
+    asked: HashMap<(&'static str, String), HashSet<String>>,
+    /// The stations, by band and mode, an early request has already been made for.
+    asked_early: HashSet<(&'static str, String, String)>,
     /// When each recent successful score reply came, for `has_fresh_reply`.
     replies: Vec<u64>,
     upload_note: String,
@@ -154,6 +166,10 @@ impl Core {
             score_note: String::new(),
             backoff: Backoff::default(),
             next_score_at: 0,
+            last_score_at: None,
+            score_held_until: 0,
+            asked: HashMap::new(),
+            asked_early: HashSet::new(),
             replies: Vec::new(),
             upload_note: String::new(),
             last_sent: None,
@@ -268,12 +284,49 @@ impl Core {
 
     /// The score request to make now, if one is due: where to post it and its body.
     /// Nothing leaves the computer, by any route, until the first-run screen is answered
-    /// (decision 102).
+    /// (decision 102). One is due once a minute, and at once when the operator starts calling
+    /// a station decoded here lately that the last request on this band and mode did not
+    /// name, so that the call has a
+    /// score reply before it (the 180-second rule).
     pub fn score_request(&mut self, now: u64) -> Option<(String, String)> {
-        if !self.settings.first_run_seen || now < self.next_score_at {
+        if !self.settings.first_run_seen {
             return None;
         }
-        let body = request_body(&self.settings, self.session.station(), self.session.recent_calls(now))?;
+        let station = self.session.station();
+        let mut targets: Vec<(String, Option<i32>)> = self.session.recent_decodes(now).into_iter().map(|(call, snr)| (call, Some(snr))).collect();
+        // The station being called is sent only if it was decoded on this band and mode in the
+        // last 300 seconds (owner, 2026-12-06), and then first, so the cut below never drops it.
+        let calling = self.session.calling().and_then(|call| targets.iter().position(|(t, _)| *t == call));
+        let calling = calling.map(|i| {
+            let target = targets.remove(i);
+            targets.insert(0, target);
+            targets[0].0.clone()
+        });
+        targets.truncate(crate::score::MAX_TARGETS);
+        let early = match (&station, &calling) {
+            (Some((_, _, band, mode)), Some(call)) => {
+                now >= self.score_held_until
+                    && self.last_score_at.is_none_or(|t| now >= t + EARLY_GAP_S)
+                    && !self.asked.get(&(*band, mode.clone())).is_some_and(|asked| asked.contains(call))
+                    && !self.asked_early.contains(&(*band, mode.clone(), call.clone()))
+            }
+            _ => false,
+        };
+        if now < self.next_score_at && !early {
+            return None;
+        }
+        // With nothing decoded there is no request at all, whatever is selected.
+        let named: HashSet<String> = targets.iter().map(|(call, _)| call.clone()).collect();
+        let body = request_body(&self.settings, station.clone(), targets)?;
+        if let Some((_, _, band, mode)) = station {
+            if now < self.next_score_at {
+                if let Some(call) = calling {
+                    self.asked_early.insert((band, mode.clone(), call));
+                }
+            }
+            self.asked.insert((band, mode), named);
+        }
+        self.last_score_at = Some(now);
         self.next_score_at = now + self.backoff.delay();
         Some((url(&self.settings.server, "/v0/score"), body))
     }
@@ -288,8 +341,9 @@ impl Core {
         if !show && !sending {
             return; // switched off while the request was on its way
         }
+        let mut failed = true;
         let applied = match result {
-            Ok(r) if r.ok() => apply_reply(&r.body, &mut self.session, show),
+            Ok(r) if r.ok() => apply_reply(&r.body, &mut self.session, show).inspect(|_| failed = false),
             Ok(r) => Err(r.refusal()),
             Err(e) => Err(format!("the server could not be reached ({e})")),
         };
@@ -321,6 +375,8 @@ impl Core {
             }
         }
         self.next_score_at = sent_at.saturating_add(self.backoff.delay().max(held));
+        // A failure's wait holds early requests too; after a success only a Retry-After would.
+        self.score_held_until = if failed { self.next_score_at } else { sent_at.saturating_add(held) };
     }
 
     /// The outcome records to send now, if sending is on and a batch is due.

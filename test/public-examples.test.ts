@@ -9,6 +9,7 @@ import refusedRequest from "../examples/v0/outcome-refused-request.json";
 import refusedReply from "../examples/v0/outcome-refused-reply.json";
 import stationRequest from "../examples/v0/station-request.json";
 import scoreRequest from "../examples/v0/score-request.json";
+import scoreRequestSnr from "../examples/v0/score-request-snr.json";
 import scoreReply from "../examples/v0/score-reply.json";
 import statsReply from "../examples/v0/stats-reply.json";
 import outcomeRequestSchema from "../schema/v0/outcome-request.schema.json";
@@ -57,6 +58,12 @@ describe("the public examples", () => {
     expect(intake().score(scoreRequest, "m")).toEqual({ reply: scoreReply });
   });
 
+  // Decision 117: the dB changes nothing in the reply.
+  it("score-request-snr, with a dB for one station, gets exactly the same score-reply", () => {
+    expect(checkScore(scoreRequestSnr)).toMatchObject({ ok: true, request: { targets: ["Q1DX", "Q2DX"], snr: [-12, null] } });
+    expect(intake().score(scoreRequestSnr, "m")).toEqual({ reply: scoreReply });
+  });
+
   it("each example is valid against its schema", () => {
     expect(valid(outcomeRequestSchema, outcomeRequest)).toBe(true);
     expect(valid(outcomeReplySchema, outcomeReply)).toBe(true);
@@ -64,6 +71,7 @@ describe("the public examples", () => {
     expect(valid(outcomeReplySchema, { why: "body is not JSON" })).toBe(true);
     expect(valid(stationRequestSchema, stationRequest)).toBe(true);
     expect(valid(scoreRequestSchema, scoreRequest)).toBe(true);
+    expect(valid(scoreRequestSchema, scoreRequestSnr)).toBe(true);
     expect(valid(scoreReplySchema, scoreReply)).toBe(true);
     expect(valid(statsReplySchema, statsReply)).toBe(true);
   });
@@ -205,6 +213,18 @@ describe("the schemas agree with the server's validation", () => {
     ["a lower-case target", { ...score, targets: ["q1dx"] }],
     ["101 targets", { ...score, targets: Array.from({ length: 101 }, (_, i) => `Q${i % 10}DX${i}`) }],
     ["targets not a list", { ...score, targets: "Q1DX" }],
+    ["targets with a dB", { ...score, targets: [{ call: "Q1DX", snr: -12 }, "Q2DX"] }],
+    ["a target with a null dB", { ...score, targets: [{ call: "Q1DX", snr: null }] }],
+    ["a target object with no dB", { ...score, targets: [{ call: "Q1DX" }] }],
+    ["a target with a dB of -40 and 60", { ...score, targets: [{ call: "Q1DX", snr: -40 }, { call: "Q2DX", snr: 60 }] }],
+    ["a target dB below -40", { ...score, targets: [{ call: "Q1DX", snr: -41 }] }],
+    ["a target dB above 60", { ...score, targets: [{ call: "Q1DX", snr: 61 }] }],
+    ["a target dB not whole", { ...score, targets: [{ call: "Q1DX", snr: -12.5 }] }],
+    ["a target dB as text", { ...score, targets: [{ call: "Q1DX", snr: "-12" }] }],
+    ["a target object with another key", { ...score, targets: [{ call: "Q1DX", snr: -12, age: 30 }] }],
+    ["a target object with no call", { ...score, targets: [{ snr: -12 }] }],
+    ["a target object with a lower-case call", { ...score, targets: [{ call: "q1dx", snr: -12 }] }],
+    ["a null target", { ...score, targets: [null] }],
     ["keep left out", drop(score, "keep")],
     ["keep as text", { ...score, keep: "yes" }],
     ["grid left out", drop(score, "grid")],

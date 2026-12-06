@@ -60,6 +60,11 @@ How sure: the slope b is ${num(r.own[1])}, 95% interval ${num(r.slope.lo)} to ${
 
 Brier score, on the calls it was fitted to (lower is better): the curve ${num(r.brier.fit)}, one curve for both ${num(r.brier.pooled)}, the plain contact rate ${num(r.brier.rate)}.
 
+With the operator's dB (decision 117), on the ${r.snr.calls} calls whose score request carried one:
+  own reports   contact = logistic(${num(r.snr.own[0])} + ${num(r.snr.own[1])} * logit(h) + ${num(r.snr.own[2])} * dB / 10)
+  area only     contact = logistic(${num(r.snr.area[0])} + ${num(r.snr.area[1])} * logit(h) + ${num(r.snr.area[2])} * dB / 10)
+  Brier score on those calls: with the dB ${num(r.snr.brier.fit)}, the curve above without it ${num(r.snr.brier.withoutDb)}.
+
 Said against happened:
 ${r.table.map((b) => `  ${pct(b.from).padStart(6)} to ${pct(b.from + 0.1).padStart(6)}  ${String(b.calls).padStart(5)} calls, said ${pct(b.said).padStart(6)}, happened ${pct(b.happened).padStart(6)}`).join("\n")}
 
@@ -72,7 +77,8 @@ Calls set aside:
   ${r.dropped.capped} beyond a user's first 100
 
 Frozen curve:`);
-console.log(JSON.stringify({ v: 1, own: r.own, area: r.area, fittedAt: Math.floor(Date.now() / 1000), calls: r.calls }));
+// The dB curve goes in only when some request carried a dB; calls without one keep own and area.
+console.log(JSON.stringify({ v: 1, own: r.own, area: r.area, ...(r.snr.calls > 0 && { snr: { own: r.snr.own, area: r.snr.area } }), fittedAt: Math.floor(Date.now() / 1000), calls: r.calls }));
 
 /** 40 users calling with every score hidden; contact follows TRUE in logit(h). A few copies are missing or have no h. */
 function demo() {

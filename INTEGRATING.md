@@ -50,8 +50,8 @@ Records are made for FT8 and FT4 only. The program listens and reports. It never
 5. **Location is a four-character locator.** Records and score requests MUST carry four characters
    (such as `EN52`). A six-character locator MAY be sent only in the station description, and only
    when the operator typed one for that purpose. Never finer.
-6. **Send only what the schemas name.** No audio, no IQ, no logbook, no signal reports of stations
-   the operator did not call. The server refuses any key it does not know.
+6. **Send only what the schemas name.** No audio, no IQ, no logbook. A signal report is sent only
+   as `snr`, in a record or in a score request. The server refuses any key it does not know.
 7. **Respect 429.** After a 429 the program MUST NOT make that kind of request again until the
    `Retry-After` seconds have passed. If it cannot read the header, it waits until the next whole
    hour of Unix time, which is the same moment.
@@ -127,15 +127,35 @@ station is on the list. Otherwise make no request.
 `examples/v0/score-request.json`.
 
 ```json
-{"v":1,"call":"Q0TEST","grid":"EN52","band":"20m","mode":"FT8","targets":["Q1DX","Q2DX"],"keep":true,"app":"yourlogger/1.2.3"}
+{"v":1,"call":"Q0TEST","grid":"EN52","band":"20m","mode":"FT8","targets":[{"call":"Q1DX","snr":-12},"Q2DX"],"keep":true,"app":"yourlogger/1.2.3"}
 ```
 
 - `grid`: the first four characters of the locator. `band`: as in section 4. `mode`: `FT8` or `FT4`.
-- `targets`: the plain callsigns of the stations decoded on this band in the last five minutes, and
-  the station the operator has selected to call if it is not among them. At most 100. Drop anything
-  that is not shaped like a callsign first: one bad entry refuses the whole request.
+- `targets`: the stations decoded on this band and mode in the last five minutes, and the station
+  the operator has selected to call if it is not among them. At most 100. Each item is a plain
+  callsign, or `{"call":"Q1DX","snr":-12}`. `snr` is the signal report, in whole dB, of your latest
+  decode of that station on this band and mode: the number in WSJT-X's UDP Decode message, or the
+  one your own decoder gives. Send it for every station you decoded in those five minutes; send a
+  plain callsign for a station you did not decode. `snr` must be a whole number from -40 to 60:
+  round a decimal, and send the plain callsign rather than a value outside that range. Drop
+  anything that is not shaped like a callsign first: one bad item refuses the whole request. The
+  reply is the same either way. A program with no signal reports sends plain callsigns and is
+  answered as before, with a less accurate score. Before your program first sends `snr`, change
+  what the operator is told (Task F, points 2 and 4) and say in its release notes that signal
+  reports are now sent.
 - `keep`: required. `true` while the operator sends records, `false` otherwise. With `true` the
-  server keeps its own copy of the reply, to check records against.
+  server keeps its own copy of the reply, with the signal reports sent, for eight days, to check
+  records against. After that it keeps only the entry for a station the operator called, with
+  its signal report, for as long as that call's record.
+
+**When the operator starts calling.** A call with no successful score reply in the 180 seconds
+before it makes no record (Task C, rule 11), and a station decoded since the last request has no
+score yet. So when the operator starts calling a station that the last request on this band and
+mode did not name (WSJT-X's Status shows it as the DX call, or the message ready to send is
+addressed to it), make a request at once rather than waiting for the minute, with that station
+among the targets. Make at most one such early request for each station, none sooner than 20
+seconds after the request before it, and none while a failure's wait or a 429's `Retry-After` is
+running. The next request then follows 60 seconds after it. With nothing decoded, make none.
 
 **Reply.** Status 200. Schema `schema/v0/score-reply.schema.json`, example
 `examples/v0/score-reply.json`.
@@ -168,7 +188,7 @@ address was reached: follow rule 7.
 
 **Check.** Against a mock that answers `p: 0.62, show: true`, `p: 0.4, show: false` and `p: null`:
 the first station shows 62%, the other two look identical. No more than one request goes out in any
-60 seconds. After the mock is stopped, the waits are 120, 240, 480, 600, 600.
+60 seconds, apart from one early request for each station the operator starts calling. After the mock is stopped, the waits are 120, 240, 480, 600, 600.
 
 ### Task C. Track calls and make records
 
@@ -336,10 +356,12 @@ operator's language. Leave none of these out:
    four-character locator, which station, how strongly the radio heard it, how many times they
    transmitted, and whether it ended in a contact.
 2. About once a minute the program also sends their callsign, four-character locator, band and mode,
-   and the callsigns the radio is decoding. While records are being sent, the server keeps its own
-   copy of each reply.
+   and the callsigns the radio is decoding, each with how strongly the radio heard it (the dB
+   figure). While records are being sent, the server keeps its own copy of each reply, with the
+   signal reports sent, for eight days; after that, only the part for a station they called, for
+   as long as that call's record.
 3. The server sees their internet address, as any server does.
-4. Not sent: audio, the logbook, or signal reports of stations they only decode.
+4. Not sent: audio or the logbook.
 5. How to stop: the names of the switches, and where they are.
 6. The full detail is at <https://openspotting.org/your-data>. Link to it.
 7. To have records removed, write to hello@openspotting.org and name the callsign.
@@ -386,8 +408,11 @@ The developer, or the agent, ticks each item. Each can be shown to be true or fa
 8. `call` in every request is the callsign from the program's settings. No release build can send
    `Q0TEST` or any fixed callsign.
 9. Every request carries `app` as `name/version`, and `User-Agent` equals it.
-10. Score requests: at most one in 60 seconds; none when there is nothing decoded, when the mode is
+10. Score requests: at most one in 60 seconds, plus at most one early request for each station the
+    operator starts calling, never within 20 seconds of the one before; none when there is nothing decoded, when the mode is
     not FT8 or FT4, or when the band is unknown. `keep` is true exactly while record sending is on.
+    Every `snr` in one is a whole number from a decode of that station on that band and mode at
+    most 300 seconds old.
 11. With a mock answering `show: false` and a number in `p`: that number appears nowhere in the
     interface, and the station looks the same as one with `p: null`.
 12. The attribution text from the reply is visible wherever a score is.

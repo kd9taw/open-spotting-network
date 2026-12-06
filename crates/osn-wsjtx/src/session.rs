@@ -6,7 +6,8 @@ use osn_outcome::{base_call, Record, Score, Tracker};
 
 use crate::{band_of, parse, parse_text, Message, Text};
 
-/// How long a decoded station stays on the list sent for scoring.
+/// How long a decoded station stays on the list sent for scoring, in seconds: a decode at
+/// most this old counts.
 const RECENT_S: u64 = 300;
 
 struct Station {
@@ -22,7 +23,12 @@ pub struct Session {
     station: Option<Station>,
     transmitting: bool,
     scores: HashMap<String, Score>,
-    recent: HashMap<String, u64>,
+    /// Each station decoded lately, by band, mode and base callsign: when it was last
+    /// decoded there, and its signal report then. Kept per band and mode, so that a request
+    /// never lists, or gives a dB for, a station heard on another.
+    recent: HashMap<(&'static str, String, String), (u64, i32)>,
+    /// The station the operator is calling or has picked to call, from WSJT-X's Status.
+    calling: Option<String>,
 }
 
 impl Session {
@@ -35,6 +41,7 @@ impl Session {
             transmitting: false,
             scores: HashMap::new(),
             recent: HashMap::new(),
+            calling: None,
         }
     }
 
@@ -54,6 +61,7 @@ impl Session {
             Ok(Message::Status(s)) => {
                 let (Some(band), true) = (band_of(s.dial_hz), matches!(s.mode.as_str(), "FT8" | "FT4")) else {
                     self.station = None;
+                    self.calling = None;
                     self.transmitting = s.transmitting;
                     return;
                 };
@@ -64,6 +72,12 @@ impl Session {
                     self.tracker = Some(Tracker::new(&s.de_call, &grid, &app));
                 }
                 self.station = Some(Station { call: base_call(&s.de_call), grid, band, mode: s.mode.clone() });
+                // The message ready to send says whom; a WSJT-X too old to say gives the DX call.
+                self.calling = match s.tx_message.as_deref().map(parse_text) {
+                    Some(Text::Directed { to, .. }) => Some(base_call(&to)),
+                    Some(Text::Cq { .. }) => None,
+                    Some(Text::Unknown) | None => Some(base_call(&s.dx_call)).filter(|c| !c.is_empty()),
+                };
                 let started = s.transmitting && !self.transmitting;
                 self.transmitting = s.transmitting;
                 let Some(tracker) = self.tracker.as_mut().filter(|_| started) else { return };
@@ -86,7 +100,7 @@ impl Session {
                 if to_me && end {
                     tracker.on_sign_off(now, &from, station.band, &station.mode);
                 }
-                self.recent.insert(base_call(&from), now);
+                self.recent.insert((station.band, station.mode.clone(), base_call(&from)), (now, d.snr));
             }
             Ok(Message::QsoLogged(q)) => {
                 if let (Some(band), Some(tracker)) = (band_of(q.dial_hz), self.tracker.as_mut()) {
@@ -99,15 +113,32 @@ impl Session {
 
     /// Finished records, each given once.
     pub fn tick(&mut self, now: u64) -> Vec<Record> {
-        self.recent.retain(|_, t| now < *t + RECENT_S);
+        self.recent.retain(|_, (t, _)| now <= *t + RECENT_S);
         self.tracker.as_mut().map(|t| t.tick(now)).unwrap_or_default()
     }
 
-    /// The stations decoded in the last few minutes, in order, for a score request.
-    pub fn recent_calls(&self, now: u64) -> Vec<String> {
-        let mut calls: Vec<String> = self.recent.iter().filter(|(_, t)| now < **t + RECENT_S).map(|(c, _)| c.clone()).collect();
+    /// The stations decoded on the current band and mode in the last five minutes, in
+    /// order, each with the signal report of its latest decode there.
+    pub fn recent_decodes(&self, now: u64) -> Vec<(String, i32)> {
+        let Some(station) = &self.station else { return Vec::new() };
+        let mut calls: Vec<(String, i32)> = self
+            .recent
+            .iter()
+            .filter(|((band, mode, _), (t, _))| *band == station.band && *mode == station.mode && now <= t + RECENT_S)
+            .map(|((_, _, call), (_, snr))| (call.clone(), *snr))
+            .collect();
         calls.sort();
         calls
+    }
+
+    /// The callsigns of `recent_decodes`.
+    pub fn recent_calls(&self, now: u64) -> Vec<String> {
+        self.recent_decodes(now).into_iter().map(|(call, _)| call).collect()
+    }
+
+    /// The base callsign of the station the operator is calling or has picked to call.
+    pub fn calling(&self) -> Option<String> {
+        self.calling.clone()
     }
 
     /// My callsign, four-character locator, band and mode, once WSJT-X has said.

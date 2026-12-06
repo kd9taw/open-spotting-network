@@ -58,6 +58,8 @@ Reported beside it:
   ${arm("shown scores only", r.shown)}
   ${arm("scored on own reports", r.own)}
   ${arm("scored on area only", r.area)}
+  ${arm("request carried a dB", r.withDb)}
+  ${arm("request carried no dB", r.withoutDb)}
   ${r.confirmed ? arm("feed-confirmed only", r.confirmed) : "feed check: no list of confirmed attempts given"}
 
 By band:

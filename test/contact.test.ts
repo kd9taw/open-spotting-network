@@ -92,6 +92,66 @@ describe("the fit", () => {
   });
 });
 
+// Decision 117: where the request carried the operator's dB, the step takes it as a second
+// input: contact = logistic(a + b * logit(h) + c * dB / 10), fitted on those calls only.
+describe("the fit with the dB", () => {
+  function withDb(o: { users: number; per: number; seed: number; a: number; b: number; c: number; share: number }) {
+    let x = o.seed;
+    const rnd = () => {
+      x = (x + 0x6d2b79f5) | 0;
+      let t = Math.imul(x ^ (x >>> 15), 1 | x);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+    };
+    const outcomes: StoredOutcome[] = [];
+    const notes: StoredNote[] = [];
+    let id = 0;
+    for (let u = 0; u < o.users; u++)
+      for (let i = 0; i < o.per; i++) {
+        const h = 0.02 + 0.96 * rnd();
+        const db = Math.round(-30 + 40 * rnd());
+        const sent = rnd() < o.share;
+        const ok = rnd() < sigmoid(o.a + o.b * logit(h) + o.c * db / 10);
+        const t = T0 + i * 900;
+        id++;
+        // The record's own dB is not what the step is fitted on: the request's is.
+        outcomes.push(stored(call({ call: `K${u}ABC`, t, dx: `JA${i}XYZ`, snr: 0, ok, logged: ok }), id));
+        notes.push(note(t - 30, [entry({ call: `JA${i}XYZ`, h, ...(sent && { snr: db }) })], { call: `K${u}ABC` }, id));
+      }
+    return { outcomes, notes };
+  }
+
+  it("recovers the dB term on the calls whose request carried one", () => {
+    const { outcomes, notes } = withDb({ users: 60, per: 100, seed: 3, a: -0.3, b: 1, c: 0.8, share: 0.7 });
+    const r = fitContact(outcomes, notes);
+    expect(r.calls).toBe(6000);
+    expect(r.snr.calls).toBeGreaterThan(4000);
+    expect(r.snr.calls).toBeLessThan(r.calls);
+    expect(r.snr.own[2]).toBeCloseTo(0.8, 0);
+    expect(Math.abs(r.snr.own[2] - 0.8)).toBeLessThan(0.15);
+    expect(r.snr.own[1]).toBeCloseTo(1, 0);
+    expect(r.snr.area[1]).toBe(r.snr.own[1]);
+    expect(r.snr.area[2]).toBe(r.snr.own[2]);
+    // On the same calls, h with the dB beats h alone.
+    expect(r.snr.brier.fit).toBeLessThan(r.snr.brier.withoutDb);
+  });
+
+  // The dB starts mid-trial, when each program updates: an operator's earliest 100 calls
+  // may carry none. The cap is taken on the calls that carry a dB, not on all of them.
+  it("caps each operator's calls that carry a dB, not their earliest calls", () => {
+    const { outcomes, notes } = withDb({ users: 3, per: 150, seed: 5, a: -0.3, b: 1, c: 0.8, share: 1 });
+    const later = notes.map((n, i) => (i % 150 < 120 ? { ...n, note: { ...n.note, scores: n.note.scores.map(({ snr: _, ...s }) => s) } } : n));
+    const r = fitContact(outcomes, later);
+    expect(r.calls).toBe(300);
+    expect(r.snr.calls).toBe(90);
+  });
+
+  it("has no dB fit when no request carried one", () => {
+    const { outcomes, notes } = withDb({ users: 5, per: 10, seed: 3, a: 0, b: 1, c: 0.8, share: 0 });
+    expect(fitContact(outcomes, notes).snr.calls).toBe(0);
+  });
+});
+
 describe("which calls it uses (Gate 0's matching)", () => {
   it("takes h and basis from the note's entry for the station called, by base callsign", () => {
     const outcomes = [stored(call({ dx: "JA1XYZ/P" }))];

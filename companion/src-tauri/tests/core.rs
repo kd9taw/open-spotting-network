@@ -83,7 +83,7 @@ fn scores_are_asked_for_once_a_minute_at_most() {
     let sent = fake.requests();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[0].0, "https://osn.example/v0/score");
-    assert_eq!(sent[0].1, r#"{"v":1,"call":"W9XYZ","grid":"EN52","band":"20m","mode":"FT8","targets":["DL1XYZ","K1ABC"],"keep":false}"#);
+    assert_eq!(sent[0].1, r#"{"v":1,"call":"W9XYZ","grid":"EN52","band":"20m","mode":"FT8","targets":[{"call":"DL1XYZ","snr":-12},{"call":"K1ABC","snr":-12}],"keep":false}"#);
 }
 
 #[test]
@@ -495,7 +495,7 @@ fn sending_outcomes_alone_asks_for_scores_and_displays_none() {
     ask_at(&f, T0, &fake);
     let sent = fake.requests();
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].1, r#"{"v":1,"call":"W9XYZ","grid":"EN52","band":"20m","mode":"FT8","targets":["K1ABC"],"keep":true}"#);
+    assert_eq!(sent[0].1, r#"{"v":1,"call":"W9XYZ","grid":"EN52","band":"20m","mode":"FT8","targets":[{"call":"K1ABC","snr":-12}],"keep":true}"#);
 
     let view = f.core.lock().unwrap().view(T0 + 1);
     assert!(view.rows.iter().all(|r| r.p.is_none()), "{:?}", view.rows);
@@ -780,4 +780,180 @@ fn records_dropped_from_the_outbox_are_counted_in_the_status_line() {
     assert!(!view.outbox.contains("K1A000"), "the oldest went");
     assert!(view.outbox.lines().last().unwrap().contains("\"dx\":\"K1ABC\""), "the newest stayed");
     assert!(view.upload_note.contains("1 waiting record(s) were dropped"), "{}", view.upload_note);
+}
+
+/// The operator picks `call` in WSJT-X: the DX call is set and the first message is ready.
+fn select(f: &Fixture, now: u64, call: &str) {
+    let text = format!("{call} W9XYZ EN52");
+    f.core.lock().unwrap().datagram(now, &status(StatusFields { dx_call: call, tx_enabled: true, tx_message: Some(&text), ..Default::default() }));
+}
+
+fn decoded(f: &Fixture, now: u64, call: &str, snr: i32) {
+    f.core.lock().unwrap().datagram(now, &decode(0, snr, &format!("CQ {call} FN42")));
+}
+
+/// Runs a network pass each second from `T0` to `T0 + until`, `script` first, and gives the
+/// seconds at which a score request went out.
+fn asked_at(f: &Fixture, fake: &Fake, until: u64, mut script: impl FnMut(&Fixture, u64)) -> Vec<u64> {
+    let mut at = Vec::new();
+    for dt in 0..=until {
+        script(f, T0 + dt);
+        let before = fake.requests().len();
+        network_pass(&f.core, fake, T0 + dt);
+        if fake.requests().len() > before {
+            at.push(dt);
+        }
+    }
+    at
+}
+
+fn targets(body: &str) -> serde_json::Value {
+    serde_json::from_str::<serde_json::Value>(body).unwrap()["targets"].clone()
+}
+
+// Decision 117, Companion 0.2.4: the dB of a decode on this band and mode, at most 300 s old.
+#[test]
+fn a_request_carries_the_db_of_decodes_on_its_own_band_and_mode_only() {
+    let f = fixture(|s| s.show_scores = true);
+    let fake = Fake::default().body(200, &score_reply(&[])).body(200, &score_reply(&[]));
+    f.core.lock().unwrap().datagram(T0, &status(StatusFields::default()));
+    decoded(&f, T0, "K1ABC", -12);
+    f.core.lock().unwrap().datagram(T0 + 10, &status(StatusFields { dial_hz: 7_074_000, ..Default::default() }));
+    decoded(&f, T0 + 10, "DL1XYZ", -20);
+    network_pass(&f.core, &fake, T0 + 11);
+    f.core.lock().unwrap().datagram(T0 + 20, &status(StatusFields { mode: "FT4", dial_hz: 7_047_500, ..Default::default() }));
+    decoded(&f, T0 + 20, "JA1XYZ", 4);
+    network_pass(&f.core, &fake, T0 + 71);
+    let sent = fake.requests();
+    assert_eq!(sent[0].1, r#"{"v":1,"call":"W9XYZ","grid":"EN52","band":"40m","mode":"FT8","targets":[{"call":"DL1XYZ","snr":-20}],"keep":false}"#);
+    assert_eq!(targets(&sent[1].1), serde_json::json!([{"call": "JA1XYZ", "snr": 4}]), "FT4 lists FT4 decodes only");
+    let rows: Vec<String> = f.core.lock().unwrap().view(T0 + 71).rows.into_iter().map(|r| r.call).collect();
+    assert_eq!(rows, ["JA1XYZ"], "the window lists this band and mode too");
+}
+
+#[test]
+fn calling_a_station_not_in_the_last_request_asks_at_once_and_only_once() {
+    let f = fixture(|s| s.show_scores = true);
+    let fake = Fake::default();
+    let fake = (0..4).fold(fake, |fake, _| fake.body(200, &score_reply(&[])));
+    let at = asked_at(&f, &fake, 110, |f, t| match t - T0 {
+        0 => {
+            f.core.lock().unwrap().datagram(t, &status(StatusFields::default()));
+            decoded(f, t, "K1ABC", -12);
+        }
+        20 => {
+            decoded(f, t, "DL1XYZ", -7);
+            select(f, t, "DL1XYZ");
+        }
+        30 => select(f, t, "K1ABC"), // in the last request: no need to ask
+        35 => select(f, t, "JA1XYZ"), // not decoded here: never sent, so no early request either
+        _ => {}
+    });
+    assert_eq!(at, [0, 20, 80], "then once a minute again");
+    let sent = fake.requests();
+    assert_eq!(targets(&sent[1].1), serde_json::json!([{"call": "DL1XYZ", "snr": -7}, {"call": "K1ABC", "snr": -12}]));
+    assert_eq!(targets(&sent[2].1), serde_json::json!([{"call": "DL1XYZ", "snr": -7}, {"call": "K1ABC", "snr": -12}]), "the undecoded station is not sent");
+}
+
+/// `n` stations that all sort before any W call, decoded at `now` on the default band.
+fn hear_many(f: &Fixture, now: u64, n: usize) {
+    let calls: Vec<String> = (0..n).map(|i| format!("K1A{i:03}")).collect();
+    hear(f, now, &calls.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_station_already_asked_for_early_is_not_asked_for_early_again() {
+    let f = fixture(|s| s.show_scores = true);
+    let fake = (0..4).fold(Fake::default(), |fake, _| fake.body(200, &score_reply(&[])));
+    let at = asked_at(&f, &fake, 150, |f, t| match t - T0 {
+        0 => hear_many(f, t, 100),
+        20 => {
+            decoded(f, t, "W1ZZZ", -5);
+            select(f, t, "W1ZZZ");
+        }
+        21 => f.core.lock().unwrap().datagram(t, &tx("CQ W9XYZ EN52", false)),
+        100 => select(f, t, "W1ZZZ"), // cut from the request at 80, but asked for early once already
+        _ => {}
+    });
+    assert_eq!(at, [0, 20, 80, 140]);
+    let at_80 = targets(&fake.requests()[2].1);
+    assert_eq!(at_80.as_array().unwrap().len(), 100);
+    assert!(!at_80.to_string().contains("W1ZZZ"), "sorted last, past the 100");
+}
+
+// Review of 0.2.4, finding 4: the station being called is never cut by the 100-target limit.
+#[test]
+fn the_station_being_called_goes_first_with_its_db_and_is_never_cut_by_the_limit() {
+    let f = fixture(|s| s.show_scores = true);
+    hear_many(&f, T0, 150);
+    decoded(&f, T0, "W1ZZZ", -5);
+    select(&f, T0, "W1ZZZ");
+    let (_, body) = f.core.lock().unwrap().score_request(T0).unwrap();
+    let sent = targets(&body);
+    assert_eq!(sent.as_array().unwrap().len(), 100);
+    assert_eq!(sent[0], serde_json::json!({"call": "W1ZZZ", "snr": -5}));
+    assert_eq!(sent[1], serde_json::json!({"call": "K1A000", "snr": -12}));
+}
+
+#[test]
+fn a_station_cut_by_the_limit_still_gets_its_early_request() {
+    let f = fixture(|s| s.show_scores = true);
+    let fake = (0..2).fold(Fake::default(), |fake, _| fake.body(200, &score_reply(&[])));
+    let at = asked_at(&f, &fake, 30, |f, t| match t - T0 {
+        0 => hear_many(f, t, 150),
+        20 => select(f, t, "K1A120"), // decoded at 0, but past the 100 the request at 0 named
+        _ => {}
+    });
+    assert_eq!(at, [0, 20]);
+    assert_eq!(targets(&fake.requests()[1].1)[0], serde_json::json!({"call": "K1A120", "snr": -12}));
+}
+
+// Review of 0.2.4, finding 5 (owner, 2026-12-06: "send it only when decoded"): the station
+// being called goes only if decoded on this band and mode within 300 s, never plain or stale.
+#[test]
+fn the_station_being_called_is_sent_only_while_decoded_here_in_the_last_300_seconds() {
+    let f = fixture(|s| s.show_scores = true);
+    hear(&f, T0, &["K1ABC"]);
+    decoded(&f, T0, "JA1XYZ", -3);
+    assert!(f.core.lock().unwrap().score_request(T0).is_some());
+    decoded(&f, T0 + 300, "K1ABC", -12);
+    select(&f, T0 + 300, "JA1XYZ");
+    let (_, body) = f.core.lock().unwrap().score_request(T0 + 300).unwrap();
+    assert_eq!(targets(&body), serde_json::json!([{"call": "JA1XYZ", "snr": -3}, {"call": "K1ABC", "snr": -12}]), "300 s old is still in");
+    let (_, body) = f.core.lock().unwrap().score_request(T0 + 360).unwrap();
+    assert_eq!(targets(&body), serde_json::json!([{"call": "K1ABC", "snr": -12}]), "360 s old: a stale DX call is not sent");
+}
+
+#[test]
+fn an_undecoded_station_being_called_brings_no_early_request() {
+    let f = fixture(|s| s.show_scores = true);
+    hear(&f, T0, &["K1ABC"]);
+    assert!(f.core.lock().unwrap().score_request(T0).is_some());
+    select(&f, T0 + 30, "JA1XYZ");
+    assert!(f.core.lock().unwrap().score_request(T0 + 30).is_none());
+    let (_, body) = f.core.lock().unwrap().score_request(T0 + 60).unwrap();
+    assert_eq!(targets(&body), serde_json::json!([{"call": "K1ABC", "snr": -12}]));
+}
+
+#[test]
+fn calling_a_new_station_does_not_cut_short_a_retry_after_or_a_failure_wait() {
+    for (reply, wait) in [(support::limited(Some("1200")), 1200), (Err("no route".to_string()), 120)] {
+        let f = fixture(|s| s.show_scores = true);
+        hear(&f, T0, &["K1ABC"]);
+        assert!(f.core.lock().unwrap().score_request(T0).is_some());
+        f.core.lock().unwrap().score_done(T0, reply);
+        for dt in [30, 60, wait - 1] {
+            decoded(&f, T0 + dt, "DL1XYZ", -7);
+            select(&f, T0 + dt, "DL1XYZ");
+            assert!(f.core.lock().unwrap().score_request(T0 + dt).is_none(), "held at +{dt} of {wait}");
+        }
+        assert!(f.core.lock().unwrap().score_request(T0 + wait).is_some());
+    }
+}
+
+#[test]
+fn a_station_picked_with_nothing_decoded_asks_for_nothing() {
+    let f = fixture(|s| s.show_scores = true);
+    select(&f, T0, "K1ABC");
+    assert!(f.core.lock().unwrap().score_request(T0).is_none());
 }
