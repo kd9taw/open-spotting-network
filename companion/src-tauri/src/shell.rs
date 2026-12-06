@@ -78,7 +78,7 @@ fn answer_first_run(shared: State<Shared>, stop: bool) -> Result<View, String> {
 #[tauri::command]
 async fn save_station(shared: State<'_, Shared>, settings: Settings) -> Result<(View, StationSaved), String> {
     let (core, http) = (shared.core.clone(), shared.http.clone());
-    let (moved, saved) = tauri::async_runtime::spawn_blocking(move || core::save_station(&core, &*http, settings)).await.map_err(|e| e.to_string())??;
+    let (moved, saved) = tauri::async_runtime::spawn_blocking(move || core::save_station(&core, &*http, settings, now())).await.map_err(|e| e.to_string())??;
     if moved {
         shared.start_listener();
     }

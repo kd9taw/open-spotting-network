@@ -26,8 +26,8 @@ pub const MIN_TX: u32 = 2;
 pub const SNR_FRESH_S: u64 = 120;
 /// A station that addresses me within this long of my last CQ is taken to be answering it.
 pub const CQ_ANSWER_S: u64 = 120;
-/// Being addressed counts towards "they started it" only if it was this recent when I
-/// first transmit to them.
+/// Being addressed counts towards "they started it" only if the latest time was this recent
+/// when I first transmit to them (decision 110).
 pub const ADDRESSED_FRESH_S: u64 = 300;
 /// Test B: no decode of the station in this long before the click.
 pub const QSY_UNHEARD_S: u64 = 120;
@@ -175,7 +175,7 @@ struct Qsy {
 struct Heard {
     t: u64,
     snr: i32,
-    /// When they first addressed me, and whether that was soon after a CQ of mine.
+    /// When they last addressed me, and whether that was soon after a CQ of mine.
     addressed_me: Option<(u64, bool)>,
 }
 
@@ -240,7 +240,7 @@ impl Tracker {
         let h = self.heard.entry((dx.clone(), band.to_string())).or_insert(Heard { t, snr, addressed_me: None });
         h.t = t;
         h.snr = snr;
-        if to_me && h.addressed_me.is_none() {
+        if to_me {
             h.addressed_me = Some((t, after_cq));
         }
         for (key, q) in self.qsys.iter_mut() {

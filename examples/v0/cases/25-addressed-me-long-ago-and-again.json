@@ -1,0 +1,69 @@
+{
+  "proves": "A station that addressed me long ago and again within the five minutes before my first call called me: the latest time counts, not the first.",
+  "station": {
+    "call": "Q0TEST",
+    "locator": "EN52",
+    "app": "cases/1"
+  },
+  "events": [
+    {
+      "t": 1000,
+      "event": "decode",
+      "from": "Q1DX",
+      "snr": -5,
+      "toMe": true,
+      "band": "20m"
+    },
+    {
+      "t": 1595,
+      "event": "decode",
+      "from": "Q1DX",
+      "snr": -5,
+      "toMe": true,
+      "band": "20m"
+    },
+    {
+      "t": 1598,
+      "event": "scoreReply"
+    },
+    {
+      "t": 1600,
+      "event": "tx",
+      "to": "Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 1630,
+      "event": "tx",
+      "to": "Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 2600,
+      "event": "tick",
+      "expect": [
+        {
+          "v": 1,
+          "kind": "call",
+          "call": "Q0TEST",
+          "app": "cases/1",
+          "t": 1600,
+          "band": "20m",
+          "mode": "FT8",
+          "me": "EN52",
+          "dx": "Q1DX",
+          "snr": -5,
+          "snrAge": 5,
+          "ntx": 2,
+          "init": "tail",
+          "p": null,
+          "shown": null,
+          "ok": false,
+          "logged": false
+        }
+      ]
+    }
+  ]
+}

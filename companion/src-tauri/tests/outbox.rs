@@ -139,7 +139,60 @@ fn a_record_the_server_refused_inside_an_accepted_batch_is_removed_with_the_rest
     let dir = Dir::new("outbox");
     let o = Outbox::new(dir.path());
     fill(&o, 3, Init::Me);
-    let reply = Reply { status: 200, body: r#"{"accepted":2,"refused":[{"i":1,"why":"t: too old"}]}"#.into() };
+    let reply = Reply { status: 200, body: r#"{"accepted":2,"refused":[{"i":1,"why":"t: too old"}]}"#.into(), retry_after: None };
     assert_eq!(o.finish(&o.batch(), Ok(reply)), Ok(osn_companion::outbox::Sent::Accepted(2)));
     assert_eq!(o.text(), "", "refused records are still removed: sending them again would change nothing");
+}
+
+const SIX_DAYS: u64 = 6 * 86_400;
+
+/// A call record to `dx` whose first transmission was at `t`.
+fn record_at(dx: &str, t: u64) -> osn_outcome::Record {
+    let mut r = call_record(dx, Init::Me);
+    if let osn_outcome::Record::Call(c) = &mut r {
+        c.t = t;
+    }
+    r
+}
+
+#[test]
+fn at_most_500_records_are_kept_dropping_the_oldest_first() {
+    let dir = Dir::new("outbox");
+    let o = Outbox::new(dir.path());
+    let records: Vec<_> = (0..503).map(|i| record_at(&format!("K1A{i:03}"), support::T0 + i)).collect();
+    o.add(&records, true).unwrap();
+    let before = lines(&o);
+    assert_eq!(o.trim(support::T0 + 600).unwrap(), 3);
+    assert_eq!(lines(&o), before[3..], "the three oldest went, and nothing else");
+    assert_eq!(o.trim(support::T0 + 600).unwrap(), 0);
+}
+
+#[test]
+fn records_more_than_six_days_old_are_dropped_and_nothing_else() {
+    let dir = Dir::new("outbox");
+    let o = Outbox::new(dir.path());
+    let now = support::T0 + SIX_DAYS;
+    let records = [
+        record_at("K1AAA", now - SIX_DAYS - 1),
+        record_at("K1AAB", now - SIX_DAYS),
+        record_at("K1AAC", now - SIX_DAYS - 3600),
+        record_at("K1AAD", now),
+    ];
+    o.add(&records, true).unwrap();
+    let before = lines(&o);
+    assert_eq!(o.trim(now).unwrap(), 2);
+    assert_eq!(lines(&o), [before[1].clone(), before[3].clone()], "exactly six days old is kept");
+}
+
+#[test]
+fn an_outbox_within_both_bounds_is_left_exactly_as_it_is() {
+    let dir = Dir::new("outbox");
+    let o = Outbox::new(dir.path());
+    fill(&o, 500, Init::Me);
+    let before = o.text();
+    assert_eq!(o.trim(support::T0 + SIX_DAYS).unwrap(), 0);
+    assert_eq!(o.text(), before);
+    let empty = Outbox::new(&dir.path().join("none"));
+    assert_eq!(empty.trim(support::T0).unwrap(), 0);
+    assert!(!dir.path().join("none").exists(), "trimming makes no file");
 }

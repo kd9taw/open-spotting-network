@@ -6,7 +6,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use osn_outcome::{Record, Score, RECOUNT_S};
+pub use osn_outcome::{has_fresh_reply, REPLY_FRESH_S};
+use osn_outcome::{Score, RECOUNT_S};
 use osn_wsjtx::Session;
 use serde::Serialize;
 
@@ -25,21 +26,8 @@ pub const UPLOAD_EVERY_S: u64 = 300;
 /// With nothing from WSJT-X for this long, the operator is told what to check.
 pub const QUIET_S: u64 = 60;
 
-/// A call record is kept only if a score reply arrived this long before it (decision 59).
-pub const REPLY_FRESH_S: u64 = 180;
-
 pub fn url(server: &str, path: &str) -> String {
     format!("{}{path}", server.trim_end_matches('/'))
-}
-
-/// Whether the server holds a score reply it can check `record` against: one of `replies`,
-/// the times of successful score replies, came in the three minutes before the call.
-/// Band-change records do not need one.
-pub fn has_fresh_reply(record: &Record, replies: &[u64]) -> bool {
-    match record {
-        Record::Call(c) => replies.iter().any(|&r| r <= c.t && c.t <= r + REPLY_FRESH_S),
-        Record::Qsy(_) => true,
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -130,6 +118,10 @@ pub struct Core {
     upload_note: String,
     last_sent: Option<u64>,
     next_upload_at: u64,
+    /// Records the outbox's bounds have dropped since the program was opened.
+    dropped: usize,
+    /// No station details are sent before this, after a 429 that said how long to wait.
+    station_held_until: u64,
     bound: Result<(), String>,
     listening_since: u64,
     last_heard: Option<u64>,
@@ -166,6 +158,8 @@ impl Core {
             upload_note: String::new(),
             last_sent: None,
             next_upload_at: 0,
+            dropped: 0,
+            station_held_until: 0,
             bound: Ok(()),
             listening_since: 0,
             last_heard: None,
@@ -255,6 +249,17 @@ impl Core {
         if let Err(e) = self.outbox.add(&records, self.settings.send_outcomes) {
             self.upload_note = format!("A record could not be written to the outbox: {e}");
         }
+        if !records.is_empty() {
+            self.trim_outbox(now);
+        }
+    }
+
+    /// Keeps the outbox within its bounds, counting what that drops.
+    fn trim_outbox(&mut self, now: u64) {
+        match self.outbox.trim(now) {
+            Ok(n) => self.dropped += n,
+            Err(e) => self.upload_note = format!("A record could not be written to the outbox: {e}"),
+        }
     }
 
     pub fn delete_unsent(&mut self) -> Result<(), String> {
@@ -278,6 +283,8 @@ impl Core {
     /// nothing is displayed.
     pub fn score_done(&mut self, sent_at: u64, result: Result<Reply, String>) {
         let (show, sending) = (self.settings.show_scores, self.settings.send_outcomes);
+        // After a 429, no score request until Retry-After has passed (decision 109).
+        let held = result.as_ref().ok().and_then(Reply::wait_s).unwrap_or(0);
         if !show && !sending {
             return; // switched off while the request was on its way
         }
@@ -300,7 +307,7 @@ impl Core {
             }
             Err(e) => {
                 self.backoff.failed();
-                let wait = self.backoff.delay() / 60;
+                let wait = self.backoff.delay().max(held).div_ceil(60);
                 self.score_note = if sending {
                     // Told even with scores hidden: without a reply, calls make no record.
                     let mut e = e;
@@ -313,7 +320,7 @@ impl Core {
                 };
             }
         }
-        self.next_score_at = sent_at + self.backoff.delay();
+        self.next_score_at = sent_at.saturating_add(self.backoff.delay().max(held));
     }
 
     /// The outcome records to send now, if sending is on and a batch is due.
@@ -321,6 +328,7 @@ impl Core {
         if !self.settings.first_run_seen || !self.settings.send_outcomes || now < self.next_upload_at {
             return None;
         }
+        self.trim_outbox(now);
         let batch = self.outbox.batch();
         if batch.is_empty() {
             return None;
@@ -330,6 +338,9 @@ impl Core {
     }
 
     pub fn upload_done(&mut self, now: u64, batch: &[String], result: Result<Reply, String>) {
+        // After a 429, no upload until Retry-After has passed (decision 109).
+        let wait = result.as_ref().ok().and_then(Reply::wait_s).map_or(UPLOAD_EVERY_S, |s| s.max(UPLOAD_EVERY_S));
+        self.next_upload_at = self.next_upload_at.max(now.saturating_add(wait));
         self.upload_note = match self.outbox.finish(batch, result) {
             Ok(Sent::Nothing) => String::new(),
             Ok(Sent::Accepted(n)) => {
@@ -337,7 +348,7 @@ impl Core {
                 format!("Sent {n} record(s).")
             }
             Ok(Sent::Refused(n, status)) => format!("The server refused {n} record(s) as invalid ({status}). They were removed."),
-            Err(e) => format!("Not sent: {e}. The records are kept and will be tried again in {} minutes.", UPLOAD_EVERY_S / 60),
+            Err(e) => format!("Not sent: {e}. The records are kept and will be tried again in {} minutes.", wait.div_ceil(60)),
         };
     }
 
@@ -404,7 +415,10 @@ impl Core {
             attribution: self.attribution.clone(),
             score_note: self.score_note.clone(),
             outbox: self.outbox.text(),
-            upload_note: self.upload_note.clone(),
+            upload_note: match self.dropped {
+                0 => self.upload_note.clone(),
+                n => format!("{n} waiting record(s) were dropped: the outbox keeps at most {}, none older than six days. {}", crate::outbox::MAX_RECORDS, self.upload_note).trim_end().to_string(),
+            },
             last_sent: self.last_sent,
         }
     }
@@ -428,7 +442,7 @@ pub fn network_pass(core: &Mutex<Core>, http: &dyn Http, now: u64) {
 /// on and the details differ from those the server last took, posts them once. A failed post
 /// leaves the save standing and is not tried again until the next "Save". `Err` means
 /// nothing was saved. Also says whether the listener must be started again.
-pub fn save_station(core: &Mutex<Core>, http: &dyn Http, settings: Settings) -> Result<(bool, StationSaved), String> {
+pub fn save_station(core: &Mutex<Core>, http: &dyn Http, settings: Settings, now: u64) -> Result<(bool, StationSaved), String> {
     let moved = core.lock().unwrap().save_settings(settings)?;
     let not_sent = |why: &str, good| Ok((moved, StationSaved { note: format!("Saved on this computer but not sent. {why}"), good }));
     let request = core.lock().unwrap().station_request();
@@ -439,12 +453,22 @@ pub fn save_station(core: &Mutex<Core>, http: &dyn Http, settings: Settings) -> 
     if core.lock().unwrap().station_sent.as_ref() == Some(&request) {
         return not_sent("Nothing has changed since they were last sent.", true);
     }
+    // After a 429, no station details until Retry-After has passed (decision 109).
+    let held_until = core.lock().unwrap().station_held_until;
+    if now < held_until {
+        return not_sent(&format!("The server asked to wait {} more minutes.", (held_until - now).div_ceil(60)), false);
+    }
     match http.post_json(&request.0, &request.1) {
         Ok(r) if r.ok() => {
             core.lock().unwrap().station_sent = Some(request);
             Ok((moved, StationSaved { note: "Saved on this computer and sent to the server.".into(), good: true }))
         }
-        Ok(r) => not_sent(&format!("T{}. Nothing was saved there.", &r.refusal()[1..]), false),
+        Ok(r) => {
+            if let Some(s) = r.wait_s() {
+                core.lock().unwrap().station_held_until = now.saturating_add(s);
+            }
+            not_sent(&format!("T{}. Nothing was saved there.", &r.refusal()[1..]), false)
+        }
         Err(e) => not_sent(&format!("The server could not be reached ({e})."), false),
     }
 }

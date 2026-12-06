@@ -169,7 +169,7 @@ the first station shows 62%, the other two look identical. No more than one requ
 same events.
 
 **Two ways.** Use the Rust library `osn-outcome` (`crates/osn-outcome`, Apache-2.0, no radio,
-network, file or clock access), or port the rules below to your language. A port MUST pass all 24
+network, file or clock access), or port the rules below to your language. A port MUST pass all 25
 cases in `examples/v0/cases/`.
 
 The library's calls, after the dependency line for `Cargo.toml`:
@@ -209,9 +209,10 @@ reads WSJT-X's UDP messages can use `crates/osn-wsjtx`, which feeds the library 
 7. `snr` is the signal report of the last decode of the station on that band, if that decode was at
    most 120 seconds before `t`, and `snrAge` is how many seconds before. Otherwise both are null. A
    decode after `t` does not change them.
-8. `init`: `cq` if the station first addressed the operator within 120 seconds after the operator's
-   last CQ, and that was at most 300 seconds before `t`. `tail` if it first addressed the operator
-   at most 300 seconds before `t`, and not within 120 seconds after a CQ. Otherwise `me`.
+8. `init`: take the last time the station addressed the operator before `t`, not the first.
+   `cq` if that was at most 300 seconds before `t` and within 120 seconds after the operator's
+   latest CQ before it. `tail` if it was at most 300 seconds before `t` and not within 120
+   seconds after a CQ. Otherwise `me`.
 9. `p` and `shown` are the score held at `t`, or both null. A later score changes nothing.
 10. `call` is the operator's plain callsign. `me` is the first four characters of the locator.
 11. **The 180-second rule.** Keep a call record only if a successful score request was made at a
@@ -340,7 +341,7 @@ After both switches are turned off: no request.
 
 ### Task G. Test end to end
 
-1. **The rules and the replies.** Run the 24 cases (Task C). Test Tasks B and D against a mock server
+1. **The rules and the replies.** Run the 25 cases (Task C). Test Tasks B and D against a mock server
    of your own. The live server withholds every score today, so only a mock can test the display.
 2. **The records your program makes.** In a test build, set the callsign to `Q0TEST`. Take records
    the program produced and send them to `POST /v0/check`. It takes the same body as `/v0/outcome`,
@@ -367,7 +368,7 @@ The developer, or the agent, ticks each item. Each can be shown to be true or fa
    seen the text of Task F and accepted or switched OSN on.
 3. That text covers all seven points of Task F and links to `https://openspotting.org/your-data`.
 4. With both switches off: no request in ten minutes of decoding, and no record written.
-5. All 24 files in `examples/v0/cases/` pass. A program that uses `osn-outcome` instead shows that
+5. All 25 files in `examples/v0/cases/` pass. A program that uses `osn-outcome` instead shows that
    `cargo test -p osn-outcome` passes at the commit it depends on.
 6. A batch of records the program itself produced, under `Q0TEST`, sent to `POST /v0/check`, answers
    200 with `"refused": []`.
@@ -441,8 +442,8 @@ Paths in this file are paths in the public repository,
 | The record of changes, and a short reference for AI tools | `api-changes.json`, `llms.txt` |
 | JSON Schemas (draft 2020-12) | `schema/v0/` |
 | Worked requests and replies | `examples/v0/`, explained in `examples/v0/README.md` |
-| The 24 rule cases | `examples/v0/cases/` |
+| The 25 rule cases | `examples/v0/cases/` |
 | The shared rules library | `crates/osn-outcome`, and `crates/osn-wsjtx` for WSJT-X's UDP messages |
-| A complete client to read | `companion/src-tauri/src/` (`core.rs`, `score.rs`, `outbox.rs`). Two gaps in it are not to be copied: it does not yet wait for `Retry-After`, and its queue has no bound. |
+| A complete client to read | `companion/src-tauri/src/` (`core.rs`, `score.rs`, `outbox.rs`). |
 | The server's own checks | `src/intake.ts`, `src/index.ts` |
 | The public totals by program | `GET /v0/programs` |

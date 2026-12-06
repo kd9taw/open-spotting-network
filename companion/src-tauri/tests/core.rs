@@ -67,7 +67,7 @@ fn a_first_run_sends_nothing_to_anyone() {
     let view = f.core.lock().unwrap().view(T0 + 100);
     assert_eq!(view.outbox, "");
     let settings = f.core.lock().unwrap().settings().clone();
-    let (_, saved) = save_station(&f.core, &fake, settings).unwrap();
+    let (_, saved) = save_station(&f.core, &fake, settings, T0).unwrap();
     assert!(!saved.good);
     assert!(fake.requests().is_empty());
 }
@@ -145,7 +145,7 @@ fn switching_scores_off_stops_the_requests_and_clears_the_scores() {
 fn an_outcome_is_shown_exactly_as_it_will_be_sent_and_goes_at_most_every_five_minutes() {
     let f = fixture(|s| s.send_outcomes = true);
     // A scored call, so that it counts towards the 100.
-    let reply = Reply { status: 200, body: score_reply(&[("K1ABC", 0.5, false)]) };
+    let reply = Reply { status: 200, body: score_reply(&[("K1ABC", 0.5, false)]), retry_after: None };
     f.core.lock().unwrap().score_done(T0, Ok(reply));
     contact(&f, T0);
     let shown = f.core.lock().unwrap().view(T0 + 82).outbox;
@@ -188,9 +188,14 @@ fn switching_sending_off_leaves_unsent_records_unsent_until_deleted() {
 
 /// Presses "Save" on "Station details" with `change` made to the settings held.
 fn save_with(f: &Fixture, fake: &Fake, change: impl FnOnce(&mut Settings)) -> Result<osn_companion::core::StationSaved, String> {
+    save_at(f, fake, T0, change)
+}
+
+/// Presses "Save" on "Station details" at `now`.
+fn save_at(f: &Fixture, fake: &Fake, now: u64, change: impl FnOnce(&mut Settings)) -> Result<osn_companion::core::StationSaved, String> {
     let mut s = f.core.lock().unwrap().settings().clone();
     change(&mut s);
-    save_station(&f.core, fake, s).map(|(_, saved)| saved)
+    save_station(&f.core, fake, s, now).map(|(_, saved)| saved)
 }
 
 /// The settings as kept in the file, as the program would read them when next opened.
@@ -319,7 +324,7 @@ fn nothing_leaves(core: &Mutex<Core>) {
         network_pass(core, &fake, T0 + dt);
     }
     let settings = core.lock().unwrap().settings().clone();
-    let (_, saved) = save_station(core, &fake, settings).unwrap();
+    let (_, saved) = save_station(core, &fake, settings, T0).unwrap();
     assert!(!saved.good, "{}", saved.note);
     for dt in [3700, 4000] {
         network_pass(core, &fake, T0 + dt);
@@ -456,7 +461,7 @@ fn the_first_run_screen_is_only_for_a_first_opening_with_sending_on() {
 #[test]
 fn the_window_is_told_when_records_were_last_taken_by_the_server() {
     let f = fixture(|s| s.send_outcomes = true);
-    let reply = Reply { status: 200, body: score_reply(&[("K1ABC", 0.5, false)]) };
+    let reply = Reply { status: 200, body: score_reply(&[("K1ABC", 0.5, false)]), retry_after: None };
     f.core.lock().unwrap().score_done(T0, Ok(reply));
     contact(&f, T0);
     assert_eq!(f.core.lock().unwrap().view(T0 + 90).last_sent, None);
@@ -648,4 +653,131 @@ fn a_score_older_than_the_replys_ttl_is_neither_shown_nor_recorded() {
     };
     assert!(recorded(T0 + 105).contains(r#""p":0.62,"shown":true"#), "a call 120 s after the reply carries its score");
     assert!(recorded(T0 + 106).contains(r#""p":null,"shown":null"#), "a call 121 s after it carries none");
+}
+
+/// Puts records waiting to be sent straight into the outbox file.
+fn waiting(f: &Fixture, records: &[osn_outcome::Record]) {
+    let text: String = records.iter().map(|r| serde_json::to_string(r).unwrap() + "\n").collect();
+    let data = f._dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("outbox.jsonl"), text).unwrap();
+}
+
+/// A call record whose first transmission was at `t`.
+fn record_at(dx: &str, t: u64) -> osn_outcome::Record {
+    let mut r = support::call_record(dx, osn_outcome::Init::Me);
+    if let osn_outcome::Record::Call(c) = &mut r {
+        c.t = t;
+    }
+    r
+}
+
+/// Sending on, WSJT-X heard, one record waiting: every kind of request is ready to go.
+fn all_due() -> Fixture {
+    let f = fixture(|s| {
+        s.send_outcomes = true;
+        s.show_scores = true;
+    });
+    hear(&f, T0, &["K1ABC"]);
+    waiting(&f, &[record_at("K1ABC", T0)]);
+    f
+}
+
+/// Whether a score request would go at `now`, with WSJT-X heard just then.
+fn score_due(f: &Fixture, now: u64) -> bool {
+    hear(f, now, &["K1ABC"]);
+    f.core.lock().unwrap().score_request(now).is_some()
+}
+
+// Decision 109: after a 429, nothing of that kind until Retry-After has passed.
+#[test]
+fn a_429_on_a_score_request_holds_score_requests_for_its_retry_after_and_nothing_else() {
+    let f = all_due();
+    assert!(f.core.lock().unwrap().score_request(T0).is_some());
+    f.core.lock().unwrap().score_done(T0, support::limited(Some("1200")));
+    for dt in [1, 120, 600, 1199] {
+        assert!(!score_due(&f, T0 + dt), "held at +{dt}");
+    }
+    assert!(score_due(&f, T0 + 1200));
+    let note = f.core.lock().unwrap().view(T0).score_note;
+    assert!(note.contains("20 minutes"), "{note}");
+
+    let f = all_due();
+    f.core.lock().unwrap().score_done(T0, support::limited(Some("1200")));
+    assert!(f.core.lock().unwrap().upload_request(T0 + 1).is_some(), "uploads are not held");
+    let fake = Fake::default().status(200);
+    assert!(save_at(&f, &fake, T0 + 1, |s| s.power_w = Some(10.0)).unwrap().good, "station details are not held");
+    assert_eq!(fake.requests().len(), 1);
+}
+
+#[test]
+fn a_429_on_an_upload_holds_uploads_for_its_retry_after_and_nothing_else() {
+    let f = all_due();
+    let (_, batch) = f.core.lock().unwrap().upload_request(T0).unwrap();
+    f.core.lock().unwrap().upload_done(T0, &batch, support::limited(Some("1200")));
+    for dt in [1, 300, 600, 1199] {
+        assert!(f.core.lock().unwrap().upload_request(T0 + dt).is_none(), "held at +{dt}");
+    }
+    let note = f.core.lock().unwrap().view(T0).upload_note;
+    assert!(note.contains("20 minutes"), "{note}");
+    assert!(score_due(&f, T0 + 1), "score requests are not held");
+    let fake = Fake::default().status(200);
+    assert!(save_at(&f, &fake, T0 + 2, |s| s.power_w = Some(10.0)).unwrap().good, "station details are not held");
+    assert!(f.core.lock().unwrap().upload_request(T0 + 1200).is_some());
+}
+
+#[test]
+fn a_429_on_station_details_holds_them_for_its_retry_after_and_nothing_else() {
+    let f = all_due();
+    let fake = Fake::default().limited(Some("1200")).status(200);
+    assert!(!save_at(&f, &fake, T0, |s| s.power_w = Some(10.0)).unwrap().good);
+    let saved = save_at(&f, &fake, T0 + 600, |s| s.power_w = Some(20.0)).unwrap();
+    assert!(!saved.good);
+    assert_eq!(fake.requests().len(), 1, "nothing posted while held: {}", saved.note);
+    assert!(score_due(&f, T0 + 1), "score requests are not held");
+    assert!(f.core.lock().unwrap().upload_request(T0 + 1).is_some(), "uploads are not held");
+    assert!(save_at(&f, &fake, T0 + 1200, |_| {}).unwrap().good);
+    assert_eq!(fake.requests().len(), 2);
+}
+
+#[test]
+fn a_429_with_no_or_a_bad_retry_after_falls_back_to_the_usual_waits() {
+    for header in [None, Some(""), Some("soon"), Some("-5"), Some("Wed, 21 Oct 2026 07:28:00 GMT")] {
+        let f = all_due();
+        assert!(f.core.lock().unwrap().score_request(T0).is_some());
+        f.core.lock().unwrap().score_done(T0, support::limited(header));
+        assert!(!score_due(&f, T0 + 119), "{header:?}");
+        assert!(score_due(&f, T0 + 120), "{header:?}: the usual doubling, from 60 to 120 seconds");
+
+        let (_, batch) = f.core.lock().unwrap().upload_request(T0).unwrap();
+        f.core.lock().unwrap().upload_done(T0, &batch, support::limited(header));
+        assert!(f.core.lock().unwrap().upload_request(T0 + UPLOAD_EVERY_S - 1).is_none(), "{header:?}");
+        assert!(f.core.lock().unwrap().upload_request(T0 + UPLOAD_EVERY_S).is_some(), "{header:?}");
+
+        let fake = Fake::default().limited(header).status(200);
+        save_at(&f, &fake, T0, |s| s.power_w = Some(10.0)).unwrap();
+        assert!(save_at(&f, &fake, T0 + 1, |_| {}).unwrap().good, "{header:?}: station details are sent on the next Save, as before");
+    }
+}
+
+#[test]
+fn records_dropped_from_the_outbox_are_counted_in_the_status_line() {
+    let f = all_due();
+    let six_days = 6 * 86_400;
+    waiting(&f, &[record_at("K1AAA", T0 - six_days - 1), record_at("K1AAB", T0 - six_days - 5), record_at("K1ABC", T0)]);
+    let (_, batch) = f.core.lock().unwrap().upload_request(T0).unwrap();
+    assert_eq!(batch.len(), 1, "records more than six days old are dropped before an upload");
+    let note = f.core.lock().unwrap().view(T0).upload_note;
+    assert!(note.contains("2 waiting record(s) were dropped"), "{note}");
+
+    let f = fixture(|s| s.send_outcomes = true);
+    let full: Vec<_> = (0..500).map(|i| record_at(&format!("K1A{i:03}"), T0)).collect();
+    waiting(&f, &full);
+    f.core.lock().unwrap().score_done(T0, support::empty_score_reply());
+    contact(&f, T0);
+    let view = f.core.lock().unwrap().view(T0 + 90);
+    assert_eq!(view.outbox.lines().count(), 500, "at most 500 are kept");
+    assert!(!view.outbox.contains("K1A000"), "the oldest went");
+    assert!(view.outbox.lines().last().unwrap().contains("\"dx\":\"K1ABC\""), "the newest stayed");
+    assert!(view.upload_note.contains("1 waiting record(s) were dropped"), "{}", view.upload_note);
 }

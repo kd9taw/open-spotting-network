@@ -6,6 +6,8 @@ use std::time::Duration;
 pub struct Reply {
     pub status: u16,
     pub body: String,
+    /// The Retry-After header as the server sent it, if it sent one.
+    pub retry_after: Option<String>,
 }
 
 impl Reply {
@@ -22,6 +24,16 @@ impl Reply {
                 None => format!("the server answered {status}"),
             },
         }
+    }
+
+    /// After a 429, how many seconds the server asked to be left alone: Retry-After as a whole
+    /// number of seconds. `None` for any other reply, and for a header missing or in any other
+    /// form, in which case the usual wait applies.
+    pub fn wait_s(&self) -> Option<u64> {
+        if self.status != 429 {
+            return None;
+        }
+        self.retry_after.as_deref()?.trim().parse().ok()
     }
 
     /// The server's own reason for a refusal, when it gave one: plain text, kept short.
@@ -54,7 +66,8 @@ impl Http for Ureq {
     fn post_json(&self, url: &str, body: &str) -> Result<Reply, String> {
         let mut response = self.0.post(url).header("content-type", "application/json").send(body).map_err(|e| e.to_string())?;
         let status = response.status().as_u16();
+        let retry_after = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).map(str::to_string);
         let body = response.body_mut().read_to_string().map_err(|e| e.to_string())?;
-        Ok(Reply { status, body })
+        Ok(Reply { status, body, retry_after })
     }
 }

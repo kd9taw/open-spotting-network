@@ -1,7 +1,7 @@
 {
   "api": "v0",
   "policy": "This file is the one record of the changes to the Open Spotting Network's public API, its schemas, its examples and the shared rules library that a program would notice. During the trial (API v0) no notice period is promised: a change, including one that breaks a program, may take effect on the day the server is deployed. Every such change gets an entry here, numbered by rev, which counts up from 1 and is never reused. Note the rev your program was built against and read the entries after it. kind is added, changed, deprecated, removed, fixed or notice. applies names the public calls concerned. do says what a program must change, or Nothing. effective is the day the live server does it, or null when the entry is not about the server or the server does not do it yet; the entry says which. sunset is the day an old form stops, given only on a deprecation. surface is the digest of the schemas, the examples, the public calls and the limits as they stood with that entry, or null on entries written before the digest existed.",
-  "crates": { "osn-outcome": "0.1.0", "osn-wsjtx": "0.1.0" },
+  "crates": { "osn-outcome": "0.2.0", "osn-wsjtx": "0.1.0" },
   "entries": [
     {
       "rev": 1, "date": "2026-12-06", "kind": "notice", "applies": [],
@@ -97,9 +97,9 @@
     {
       "rev": 14, "date": "2026-12-06", "kind": "fixed", "applies": ["POST /v0/outcome", "POST /v0/check", "POST /v0/score", "POST /v0/station"],
       "title": "The schemas, the examples and the server agree on app, antenna notes, p and shown, and a 429",
-      "what": "Five places where the schemas, the examples and the server did not agree. (1) Programs are counted by the name in app: the OSN Companion 0.1.0 to 0.2.2 sent companion/<version>, which the server now counts as osn-companion, and later versions send osn-companion/<version>; calls counted before the change stay under other. (2) The score and station request schemas now take app as null, as the server always has. (3) The server now counts an antenna note's 80 characters as the schema does, so an emoji counts as one, not two; notes of up to 80 emoji are taken. (4) The outcome examples now carry shown null where p is null, as the shared library sends: p and shown are both null or both set. (5) The outcome reply schema now says what a 429 does: each record is judged on its own, only the records over a limit are refused (each with a why starting limit:), and the rest of the batch is taken or refused as usual. The server already did this. The server changes in (1) and (3) take effect at its next deploy; effective is null until then.",
+      "what": "Five places where the schemas, the examples and the server did not agree. (1) Programs are counted by the name in app: the OSN Companion 0.1.0 to 0.2.2 sent companion/<version>, which the server now counts as osn-companion, and later versions send osn-companion/<version>; calls counted before the change stay under other. (2) The score and station request schemas now take app as null, as the server always has. (3) The server now counts an antenna note's 80 characters as the schema does, so an emoji counts as one, not two; notes of up to 80 emoji are taken. (4) The outcome examples now carry shown null where p is null, as the shared library sends: p and shown are both null or both set. (5) The outcome reply schema now says what a 429 does: each record is judged on its own, only the records over a limit are refused (each with a why starting limit:), and the rest of the batch is taken or refused as usual. The server already did this. The server changes in (1) and (3) took effect when it was deployed at 08:03 UTC.",
       "do": "Nothing, unless your program relied on a whole batch being refused after a 429: resend only the records listed as refused with a why starting limit:.",
-      "effective": null, "sunset": null, "surface": "sha256:4b4027797b9c3c792822d7d85c1c19223c3a72d325368673f2ecde64a25603fc"
+      "effective": "2026-12-06", "sunset": null, "surface": "sha256:4b4027797b9c3c792822d7d85c1c19223c3a72d325368673f2ecde64a25603fc"
     },
     {
       "rev": 15, "date": "2026-12-06", "kind": "changed", "applies": ["POST /v0/outcome", "POST /v0/check", "POST /v0/score", "POST /v0/station"],
@@ -107,6 +107,13 @@
       "what": "Until now a program might wait as long as Retry-After says, or use its own backoff (rev 6). Waiting is now required: after a 429, a program makes no request of that kind until the seconds in Retry-After have passed. A program that cannot read the header, as in a web page, waits until the next clock hour begins, which is the same moment. This is a rule for programs, in force from the effective date. The server is unchanged: it already sends the header, and already refuses what is over a limit.",
       "do": "After a 429, send nothing of that kind until the time Retry-After gives.",
       "effective": "2026-12-06", "sunset": null, "surface": "sha256:4b4027797b9c3c792822d7d85c1c19223c3a72d325368673f2ecde64a25603fc"
+    },
+    {
+      "rev": 16, "date": "2026-12-06", "kind": "changed", "applies": ["POST /v0/outcome", "POST /v0/check"],
+      "title": "Who called first (init) uses the latest time the station addressed the operator",
+      "what": "A station counts as having called the operator (init tail, or cq after a CQ) if it addressed the operator in the five minutes before the operator's first call to it. That is now judged by the latest time it did so, not the first: a station that addressed the operator long ago and again just now is tail or cq, where before it was me. The shared rules library osn-outcome does this from 0.2.0, and examples/v0/cases gains case 25 for it. Records already sent keep the value they were sent with. The server is unchanged.",
+      "do": "Use the latest time the station addressed the operator within the five minutes before the first call: take up osn-outcome 0.2.0, or change your port and run all 25 cases.",
+      "effective": null, "sunset": null, "surface": "sha256:3ac143b05dc220b6d74e890c700cd6b30d44173113fa306e15e62b8baf90adc1"
     }
   ]
 }

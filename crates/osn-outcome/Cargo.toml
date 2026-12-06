@@ -1,6 +1,6 @@
 [package]
 name = "osn-outcome"
-version = "0.1.0"
+version = "0.2.0"
 description = "What counts as a contact attempt for the Open Spotting Network's Gate 0."
 license = "Apache-2.0"
 edition.workspace = true

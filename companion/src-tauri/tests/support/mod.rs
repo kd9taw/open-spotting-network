@@ -47,7 +47,12 @@ impl Fake {
         self.body(status, "{}")
     }
     pub fn body(self, status: u16, body: &str) -> Self {
-        self.replies.lock().unwrap().push_back(Ok(Reply { status, body: body.to_string() }));
+        self.replies.lock().unwrap().push_back(Ok(Reply { status, body: body.to_string(), retry_after: None }));
+        self
+    }
+    /// A 429 carrying `retry_after` as its Retry-After header, or no such header.
+    pub fn limited(self, retry_after: Option<&str>) -> Self {
+        self.replies.lock().unwrap().push_back(limited(retry_after));
         self
     }
     pub fn unreachable(self) -> Self {
@@ -69,7 +74,12 @@ impl Http for Fake {
 /// A successful score reply with no scores in it. A call makes a record only if one came in
 /// the three minutes before it.
 pub fn empty_score_reply() -> Result<Reply, String> {
-    Ok(Reply { status: 200, body: r#"{"v":1,"ttl":120,"scores":[],"attribution":""}"#.to_string() })
+    Ok(Reply { status: 200, body: r#"{"v":1,"ttl":120,"scores":[],"attribution":""}"#.to_string(), retry_after: None })
+}
+
+/// A 429 carrying `retry_after` as its Retry-After header, or no such header.
+pub fn limited(retry_after: Option<&str>) -> Result<Reply, String> {
+    Ok(Reply { status: 429, body: r#"{"why":"limit: try again later"}"#.to_string(), retry_after: retry_after.map(str::to_string) })
 }
 
 /// A call record as the tracker would make it.

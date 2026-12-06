@@ -10,6 +10,11 @@ use crate::http::{Http, Reply};
 
 /// Records in one request.
 pub const BATCH: usize = 50;
+/// The most records kept waiting; past it the oldest are dropped.
+pub const MAX_RECORDS: usize = 500;
+/// A record whose first transmission is older than this is dropped: the server refuses
+/// anything over seven days.
+pub const MAX_AGE_S: u64 = 6 * 86_400;
 
 /// What became of a batch the server answered for.
 #[derive(Debug, PartialEq)]
@@ -22,7 +27,8 @@ pub enum Sent {
 }
 
 /// There is no limit on how many records are sent (the owner, 2026-12-06): the analysis
-/// counts at most 100 of one operator's, and the rest still help the score learn.
+/// counts at most 100 of one operator's, and the rest still help the score learn. What waits
+/// is bounded by `MAX_RECORDS` and `MAX_AGE_S`.
 pub struct Outbox {
     file: PathBuf,
 }
@@ -57,6 +63,26 @@ impl Outbox {
             std::fs::create_dir_all(dir)?;
         }
         std::fs::OpenOptions::new().create(true).append(true).open(&self.file)?.write_all(text.as_bytes())
+    }
+
+    /// Drops records more than six days old at `now`, then the oldest past 500. Says how many
+    /// went. Every other line stays as it is.
+    pub fn trim(&self, now: u64) -> io::Result<usize> {
+        let text = self.text();
+        let lines: Vec<&str> = text.lines().collect();
+        let too_old = |line: &&str| serde_json::from_str::<serde_json::Value>(line).ok().and_then(|v| v["t"].as_u64()).is_some_and(|t| now.saturating_sub(t) > MAX_AGE_S);
+        let fresh: Vec<&str> = lines.iter().filter(|l| !too_old(l)).copied().collect();
+        let keep = &fresh[fresh.len().saturating_sub(MAX_RECORDS)..];
+        let dropped = lines.len() - keep.len();
+        if dropped == 0 {
+            return Ok(0);
+        }
+        if keep.is_empty() {
+            self.clear()?;
+        } else {
+            std::fs::write(&self.file, keep.iter().flat_map(|l| [*l, "\n"]).collect::<String>())?;
+        }
+        Ok(dropped)
     }
 
     /// Deletes every unsent record.
