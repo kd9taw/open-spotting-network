@@ -1,0 +1,8 @@
+// The secrets this Worker is given. `wrangler types` learns them only from a local
+// `.dev.vars`, which CI and a fresh clone do not have, so they are declared here too.
+interface Env {
+  QUERY_TOKEN: string;
+  // The contact named in the feed's client ID. Absent in a copy of this code, and then
+  // the bridge does not connect (see wrangler.jsonc).
+  CLIENT_CONTACT?: string;
+}

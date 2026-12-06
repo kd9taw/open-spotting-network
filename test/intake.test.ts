@@ -15,6 +15,12 @@ class FakeRows implements IntakeRows {
   scoresAfter(id: number, limit: number) {
     return this.notes.filter((n) => n.id > id).slice(0, limit);
   }
+  dropScoresBefore(before: number, windowMs: number) {
+    const used = (n: { at: number; note: ScoreNote }) =>
+      this.held.some(({ record: r }) =>
+        r.kind === "call" && r.call === n.note.call && r.band === n.note.band && r.mode === n.note.mode && r.t * 1000 >= n.at && r.t * 1000 <= n.at + windowMs);
+    this.notes = this.notes.filter((n) => n.at >= before || used(n));
+  }
   insertOutcome(at: number, r: Outcome, from: string) {
     if (this.held.some(({ record: h }) => canonical(h) === canonical(r))) return false;
     this.held.push({ id: this.held.length + 1, at, from, record: r });
@@ -101,7 +107,6 @@ describe("one outcome record", () => {
     ["band", { band: "twenty metres" }],
     ["mode", { mode: "CW" }],
     ["me", { me: "EN52td" }],
-    ["me", { me: "en52" }],
     ["me", { me: "SS52" }],
     ["dx", { dx: "JA1XYZ/QRP/P" }],
     ["dx", { dx: "ja1xyz" }],
@@ -184,6 +189,18 @@ describe("a station's own description", () => {
     expect(checkStation(empty)).toEqual({ ok: true, record: empty });
   });
 
+  it("accepts a locator in capitals or lower case and stores it in the standard form", () => {
+    for (const grid of ["en52", "En52", "eN52TD", "en52td", "EN52TD"]) {
+      const got = checkStation(station({ grid }));
+      expect(got.ok && got.record.grid).toBe(grid.length === 4 ? "EN52" : "EN52td");
+    }
+    const asked = checkScore({ v: 1, call: "KD9TAW", grid: "en52TD", band: "20m", mode: "FT8", targets: [], keep: false });
+    expect(asked.ok && asked.request.grid).toBe("EN52td");
+    const told = checkOutcome(call({ me: "en52" }), nowS());
+    expect(told.ok && told.record.me).toBe("EN52");
+    expect(why(checkStation(station({ grid: "sn52" })))).toMatch(/^grid: /);
+  });
+
   it("accepts four and six character locators, and nothing finer", () => {
     for (const grid of ["EN52", "EN52td"]) expect(why(checkStation(station({ grid })))).toBe("accepted");
     // Eight characters is a few hundred metres: enough to point at a house.
@@ -256,8 +273,8 @@ describe("taking outcome records in", () => {
   });
 
   it("takes a record sent twice as accepted but stores it once", () => {
-    expect(intake.addOutcomes([call(), call()], "1.2.3.4")).toEqual({ accepted: 2, refused: [] });
-    expect(intake.addOutcomes([call()], "1.2.3.4")).toEqual({ accepted: 1, refused: [] });
+    expect(intake.addOutcomes([call(), call()], "1.2.3.4")).toEqual({ accepted: 2, refused: [], repeats: [1] });
+    expect(intake.addOutcomes([call()], "1.2.3.4")).toEqual({ accepted: 1, refused: [], repeats: [0] });
     expect(rows.held).toHaveLength(1);
     // A difference in any field makes a different record.
     intake.addOutcomes([call({ ntx: 9 }), call({ band: "40m" }), call({ call: "K9ZZZ" }), qsy({ t: call().t, band: "20m" })], "1.2.3.4");
@@ -295,8 +312,8 @@ describe("taking outcome records in", () => {
 
   // Decision 34: enough to see that a callsign's records came from many places, and no more.
   it("stores each record with the marker it was given, and never the address", () => {
-    intake.addOutcomes([call()], "1.2.3.4", "aaaa");
-    intake.addOutcomes([call({ ntx: 5 })], "5.6.7.8", "bbbb");
+    intake.addOutcomes([call()], "aaaa");
+    intake.addOutcomes([call({ ntx: 5 })], "bbbb");
     expect(rows.held.map((h) => h.from)).toEqual(["aaaa", "bbbb"]);
     expect(JSON.stringify(rows.held)).not.toMatch(/1\.2\.3\.4|5\.6\.7\.8/);
   });
@@ -309,9 +326,9 @@ describe("taking outcome records in", () => {
     expect(await markerFor("salt-tuesday", "203.0.113.7")).not.toBe(a);
   });
 
-  it("does not count a repeat against the limits", () => {
+  it("counts a repeat against the limits, so resending is not free", () => {
     for (let i = 0; i < 5; i++) intake.addOutcomes([call()], "1.2.3.4");
-    expect(rows.count("c:W9XYZ 1.2.3.4", Math.floor(now / HOUR))).toBe(1);
+    expect(rows.count("c:W9XYZ 1.2.3.4", Math.floor(now / HOUR))).toBe(5);
   });
 
   const send = (n: number, from1: string, ip: string, from = 0) => {
@@ -377,10 +394,24 @@ describe("taking outcome records in", () => {
     expect(rows.salts.size).toBe(0);
   });
 
-  it("never stores the address with a record", () => {
-    intake.addOutcomes([call()], "1.2.3.4");
-    intake.setStation(station(), "1.2.3.4");
-    expect(JSON.stringify([rows.held, rows.declared])).not.toContain("1.2.3.4");
+  it("drops a score copy after eight days unless a call followed it within three minutes", () => {
+    const ask = (band: string) => intake.score({ v: 1, call: "W9XYZ", grid: "EN52", band, mode: "FT8", targets: ["JA1XYZ"], keep: true }, "1.2.3.4");
+    ask("20m"); // a call follows this one
+    ask("15m"); // nothing follows this one
+    const asked = now;
+    now += 60_000;
+    ask("20m"); // the call below was made before this one, so it is not what the call is checked against
+    now = asked + 900_000;
+    expect(intake.addOutcomes([call({ t: asked / 1000 + 30 })], "1.2.3.4").accepted).toBe(1);
+
+    // A record may arrive up to seven days late, so nothing goes before then.
+    now = asked + 7.9 * 86_400_000;
+    intake.sweep();
+    expect(rows.notes.map((n) => n.note.band)).toEqual(["20m", "15m", "20m"]);
+
+    now = asked + 8.1 * 86_400_000;
+    intake.sweep();
+    expect(rows.notes.map((n) => [n.note.band, n.at])).toEqual([["20m", asked]]);
   });
 
   it("reads records back in order, a page at a time", () => {

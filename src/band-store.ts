@@ -8,12 +8,34 @@ import { cell, hearsYou, summarise, type Curves, type Heard, type Summary } from
 import type { Spot } from "./spot";
 
 export interface CaptureRows {
-  insert(at: number, spots: number, data: Uint8Array): void;
+  /** Writes a row at `at`, or the first free millisecond after it; returns where it went. */
+  insert(at: number, spots: number, data: Uint8Array): number;
   oldest(): { at: number; bytes: number } | undefined;
   delete(at: number): void;
   totalBytes(): number;
-  /** Every row written at or after `at`, oldest first. */
-  since(at: number): { at: number; data: Uint8Array }[];
+  /** The first row written after `at`. */
+  after(at: number): { at: number; data: Uint8Array } | undefined;
+}
+
+/** The capture rows in a Durable Object's SQLite storage. */
+export function captureRows(sql: SqlStorage): CaptureRows {
+  sql.exec("CREATE TABLE IF NOT EXISTS capture (at INTEGER PRIMARY KEY, spots INTEGER, data BLOB)");
+  return {
+    insert: (at, spots, data) => {
+      // Never over another row: two batches on one millisecond would lose the first.
+      while (sql.exec("SELECT 1 FROM capture WHERE at = ?", at).toArray().length > 0) at++;
+      // Exactly the bytes of `data`, which is what the running total counts.
+      sql.exec("INSERT INTO capture (at, spots, data) VALUES (?, ?, ?)", at, spots, data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+      return at;
+    },
+    oldest: () => sql.exec<{ at: number; bytes: number }>("SELECT at, LENGTH(data) AS bytes FROM capture ORDER BY at LIMIT 1").toArray()[0],
+    delete: (at) => void sql.exec("DELETE FROM capture WHERE at = ?", at),
+    totalBytes: () => sql.exec<{ n: number }>("SELECT COALESCE(SUM(LENGTH(data)), 0) AS n FROM capture").one().n,
+    after: (at) => {
+      const r = sql.exec<{ at: number; data: ArrayBuffer }>("SELECT at, data FROM capture WHERE at > ? ORDER BY at LIMIT 1", at).toArray()[0];
+      return r && { at: r.at, data: new Uint8Array(r.data) };
+    },
+  };
 }
 
 export interface BandStoreOptions {
@@ -21,9 +43,10 @@ export interface BandStoreOptions {
   rows: CaptureRows;
   maxBytes: number;
   /**
-   * The most spots held in memory. Past it the oldest go early. Default 1,500,000, about
-   * 65 MB of the 128 MB one object may use. The busiest 25 minutes measured on 2026-12-04,
-   * a weekday, held 1,050,000.
+   * The most spots held in memory. Past it the oldest go early. Default 1,000,000, about
+   * 43 MB of the 128 MB one object may use. The busiest 25 minutes measured on 2026-12-04,
+   * a weekday, held 1,050,000. It was 1,500,000 for three hours on 2026-12-05: the object
+   * then restarted twice while score requests were being answered.
    */
   maxHotSpots?: number;
   /** The most spots in one capture row. Default 20,000, to stay well under the row size limit. */
@@ -123,7 +146,7 @@ export class BandStore {
     this.captureBytes = o.rows.totalBytes();
     this.maxRowSpots = o.maxRowSpots ?? 20_000;
     this.nameLimit = o.maxNames ?? 600_000;
-    const n = (this.size = o.maxHotSpots ?? 1_500_000);
+    const n = (this.size = o.maxHotSpots ?? 1_000_000);
     this.sender = new Uint32Array(n);
     this.receiver = new Uint32Array(n);
     this.senderGrid = new Uint32Array(n);
@@ -138,9 +161,12 @@ export class BandStore {
     this.mode = new Uint8Array(n);
   }
 
-  /** Refills the hot store from the capture after a restart. */
+  /**
+   * Refills the hot store from the capture after a restart, one row at a time: 25 minutes
+   * of rows read and parsed at once can be more than the object may use.
+   */
   async load(): Promise<void> {
-    for (const row of this.o.rows.since(this.o.now() - HOT_MS)) {
+    for (let row = this.o.rows.after(this.o.now() - HOT_MS - 1); row; row = this.o.rows.after(row.at)) {
       for (const spot of await gunzipSpots(row.data)) this.hold(spot, row.at);
     }
   }
@@ -150,12 +176,13 @@ export class BandStore {
     for (const spot of spots) this.hold(spot, now);
     this.forget(now);
     // Rows are keyed by time, so the parts of a split batch take successive milliseconds.
-    for (let i = 0; i * this.maxRowSpots < spots.length; i++) {
+    for (let i = 0, next = now; i * this.maxRowSpots < spots.length; i++) {
       const part = spots.slice(i * this.maxRowSpots, (i + 1) * this.maxRowSpots);
       const data = await gzip(new TextEncoder().encode(part.map((s) => JSON.stringify(s)).join("\n")));
-      this.o.rows.insert(now + i, part.length, data);
+      const at = this.o.rows.insert(next, part.length, data);
+      next = at + 1;
       this.captureBytes += data.length;
-      this.o.archive?.(now + i, data).then(
+      this.o.archive?.(at, data).then(
         () => void (this.archiveFailing = false),
         (e) => {
           if (!this.archiveFailing) this.o.onEvent("archive-failed", e instanceof Error ? e.message : String(e));
@@ -225,17 +252,27 @@ export class BandStore {
     const bandId = this.kinds.find(band), modeId = this.kinds.find(mode);
     if (bandId === undefined || modeId === undefined) return undefined;
     const self = this;
+    // A locator's area is worked out once, not for each of the reports that carry it.
+    const cells = new Map<number, string | null>();
+    const cellOf = (gridId: number) => {
+      let c = cells.get(gridId);
+      if (c === undefined) {
+        const grid = self.names.name(gridId);
+        cells.set(gridId, (c = LOCATOR.test(grid) ? cell(grid) : null));
+      }
+      return c;
+    };
     function* rows(): Generator<Heard> {
       for (let k = 0; k < self.count; k++) {
         const i = (self.first + k) % self.size;
         if (self.band[i] !== bandId || self.mode[i] !== modeId) continue;
-        const senderGrid = self.names.name(self.senderGrid[i]!), receiverGrid = self.names.name(self.receiverGrid[i]!);
-        if (!LOCATOR.test(senderGrid) || !LOCATOR.test(receiverGrid)) continue;
-        yield { sender: self.names.name(self.sender[i]!), receiver: self.names.name(self.receiver[i]!), senderCell: cell(senderGrid), receiverCell: cell(receiverGrid) };
+        const senderCell = cellOf(self.senderGrid[i]!), receiverCell = cellOf(self.receiverGrid[i]!);
+        if (senderCell === null || receiverCell === null) continue;
+        yield { sender: self.names.name(self.sender[i]!), receiver: self.names.name(self.receiver[i]!), senderCell, receiverCell };
       }
     }
-    // The list of pairs is the bulk of a summary and is not needed once it is counted.
-    const { pairs: _, ...summary } = summarise(rows());
+    // The list of pairs is the bulk of a summary and is never read here, so it is not made.
+    const { pairs: _, ...summary } = summarise(rows(), false);
     this.summaries.set(key, { at: now, summary });
     return summary;
   }

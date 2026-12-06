@@ -9,7 +9,7 @@ fn a_first_run_sends_outcomes_shows_no_scores_and_uses_only_the_coarse_locator()
     // Decision 47: outcomes are sent unless the operator turns them off.
     assert!(!s.show_scores);
     assert!(s.send_outcomes);
-    assert_eq!(s.server, "https://osn.hamradiotools.io");
+    assert_eq!(s.server, "https://api.openspotting.org");
     assert_eq!((s.udp_addr.as_str(), s.udp_port), ("127.0.0.1", 2237));
     assert_eq!((s.power_w, s.antenna_kind.as_str(), s.antenna_note.as_str(), s.grid_fine.clone()), (None, "", "", None));
     assert_eq!(s, Settings::default());
@@ -23,6 +23,7 @@ fn settings_come_back_as_they_were_saved() {
         show_scores: true, send_outcomes: true, server: "http://127.0.0.1:8787".into(), udp_addr: "224.0.0.1".into(), udp_port: 2240,
         power_w: Some(25.0), antenna_kind: "endfed".into(), antenna_note: "sloping, 8 m up".into(),
         antenna_height_m: Some(8.0), antenna_direction: "fixed".into(), antenna_gain_dbi: Some(2.0), antenna_mount: "raised".into(), antenna_radials: Some(4), height_unit: "ft".into(), grid_fine: Some("EN52wa".into()),
+        first_run_seen: true,
     };
     s.save(&path).unwrap();
     assert_eq!(Settings::load(&path), s);
@@ -47,6 +48,22 @@ fn a_file_from_an_older_version_keeps_what_it_has_and_defaults_the_rest() {
 }
 
 #[test]
+fn the_first_run_screen_counts_as_unseen_until_the_operator_answers_it() {
+    let dir = Dir::new("settings");
+    let path = dir.path().join("settings.json");
+    // A new install, and an install from before the screen existed, have not seen it.
+    assert!(!Settings::default().first_run_seen);
+    std::fs::write(&path, "{\"send_outcomes\": true, \"udp_port\": 2238}").unwrap();
+    assert!(!Settings::load(&path).first_run_seen);
+    // Seeing it changes nothing else: sending stays as it was (decision 87).
+    let seen = Settings { first_run_seen: true, ..Settings::load(&path) };
+    seen.save(&path).unwrap();
+    let back = Settings::load(&path);
+    assert!(back.first_run_seen && back.send_outcomes);
+    assert_eq!(back, Settings { first_run_seen: true, udp_port: 2238, ..Settings::default() });
+}
+
+#[test]
 fn station_details_are_checked_before_they_are_kept() {
     let ok = Settings { power_w: Some(100.0), antenna_kind: "yagi".into(), antenna_note: "x".repeat(80), antenna_height_m: Some(12.0), antenna_direction: "rotatable".into(), antenna_gain_dbi: Some(7.5), grid_fine: Some("EN52wa".into()), ..Default::default() };
     assert_eq!(ok.validate(), Ok(()));
@@ -64,6 +81,8 @@ fn station_details_are_checked_before_they_are_kept() {
         Settings { antenna_gain_dbi: Some(f64::INFINITY), ..Default::default() },
         Settings { power_w: Some(-5.0), ..Default::default() },
         Settings { power_w: Some(f64::NAN), ..Default::default() },
+        Settings { power_w: Some(0.005), ..Default::default() },
+        Settings { power_w: Some(2000.5), ..Default::default() },
         Settings { grid_fine: Some("5252".into()), ..Default::default() },
         Settings { grid_fine: Some("EN5".into()), ..Default::default() },
         Settings { grid_fine: Some("EN52wa37".into()), ..Default::default() },
@@ -90,4 +109,21 @@ fn a_saved_choice_to_send_nothing_is_kept() {
     let path = dir.path().join("settings.json");
     std::fs::write(&path, "{\"send_outcomes\": false}").unwrap();
     assert!(!Settings::load(&path).send_outcomes);
+}
+
+#[test]
+fn a_locator_saved_in_lower_case_by_an_earlier_version_loads_in_the_usual_form() {
+    let dir = std::env::temp_dir().join(format!("osn-locator-case-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("settings.json");
+    Settings { grid_fine: Some("en52WA".into()), ..Default::default() }.save(&path).unwrap();
+    assert_eq!(Settings::load(&path).grid_fine.as_deref(), Some("EN52wa"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn power_is_accepted_over_the_range_the_server_takes() {
+    for w in [0.01, 5.0, 2000.0] {
+        assert!(Settings { power_w: Some(w), ..Default::default() }.validate().is_ok(), "{w} W");
+    }
 }

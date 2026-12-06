@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://api.openspotting.org/schema/v0/score-reply.schema.json",
+  "title": "POST /v0/score reply",
+  "description": "The scores, one per requested station, in the request's order. While the score is being learned every p is null and every show is false.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["v", "asOf", "ttl", "me", "scores", "attribution"],
+  "properties": {
+    "v": { "description": "Reply version; always 1.", "const": 1 },
+    "asOf": { "description": "Unix time in whole seconds when the reply was made.", "type": "integer", "minimum": 0 },
+    "ttl": { "description": "How many seconds the reply stays good; ask again after that.", "type": "integer", "minimum": 0 },
+    "me": { "description": "Reserved; always null for now.", "type": "null" },
+    "scores": {
+      "description": "One entry per requested station, in the request's order.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["call", "p", "show"],
+        "properties": {
+          "call": { "description": "The station, as requested.", "type": "string" },
+          "p": { "description": "The chance from 0 to 1 that a call to the station ends in a contact, or null when there is none.", "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+          "show": { "description": "Whether the client may show this score to the operator. When false, do not display it.", "type": "boolean" }
+        }
+      }
+    },
+    "attribution": { "description": "Credit the data sources ask for; show it wherever scores are shown.", "type": "string" }
+  }
+}

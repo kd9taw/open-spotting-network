@@ -1,0 +1,366 @@
+//! The window's notice, consent and "What is sent" text is the owner's decided wording.
+//! `fixtures/decided-index.html` is the window as the owner approved that wording; every
+//! paragraph of it has to appear in the window, unchanged and whole. A change of layout may
+//! move a paragraph; it may not rewrite, shorten, reorder or drop one. The only changes
+//! allowed are those in `REPLACEMENTS` (and `FIRST_RUN_REPLACEMENTS` on the first-run
+//! screen). New words of any other kind are limited to the short lists `NEW_UI` and `NEW_JS`.
+
+/// Words about position that the side-bar layout made untrue, and what replaces each
+/// (the owner, 2026-12-05: only these, and the owner approves the exact text before merge).
+/// Each is applied to the fixture's text before comparing; any other difference fails.
+const REPLACEMENTS: [(&str, &str); 5] = [
+    // The notice, on the main view and the first-run screen.
+    (r#"The full list is under "What is sent" below."#, r#"The full list is under "What is sent" in the side bar."#),
+    // "What is sent": the record box is beside the text, not below it.
+    ("one record is written below and later sent", r#"one record is written to "Records waiting to be sent" and later sent"#),
+    ("The box below is the file that will be sent", r#"The "Records waiting to be sent" box is the file that will be sent"#),
+    // "Show scores" now sits under "What is sent"; the scores show under "Stations".
+    ("This switch only controls whether scores are displayed here.", r#"This switch only controls whether scores are displayed under "Stations"."#),
+    (r#"described under "What is sent""#, "described on this page"),
+];
+
+/// On the first-run screen only, which has no side bar (the owner, 2026-12-05).
+const FIRST_RUN_REPLACEMENTS: [(&str, &str); 1] = [
+    (r#"The full list is under "What is sent" in the side bar."#, r#"The full list is under "What is sent", in the side bar of the main window."#),
+];
+
+/// Words the rebuilt window adds that are not prose: the program's sub-title, section names,
+/// and labels for screen readers. Anything else new in the window's HTML fails.
+const NEW_UI: [&str; 9] = [
+    "for WSJT-X",
+    // The first-run screen's other button (decision 87).
+    "Carry on",
+    "Stations",
+    "Station details",
+    "Settings",
+    "Sections",
+    "Sending notice",
+    "Stations decoded in the last five minutes",
+    "Records waiting to be sent",
+];
+
+/// Words the window's script adds: switch states and the status strip. `{}` stands for a
+/// value filled in. Anything else new in app.js that reads as words fails.
+const NEW_JS: [&str; 12] = [
+    // Matched against the program's own message, never shown.
+    "Hearing",
+    "On",
+    "Off",
+    "Hearing WSJT-X",
+    "Waiting for WSJT-X",
+    "Not hearing WSJT-X",
+    "Sending on",
+    "Sending off",
+    "Sending stopped",
+    "No records sent since opened",
+    "Records last sent {} UTC",
+    "{} of {} counted records sent",
+];
+
+/// The labels of the controls the decided text names. Each must read exactly so.
+const LABELS: [(&str, usize); 5] =
+    [("Send contact outcomes", 2), ("Show scores", 1), ("Stop sending", 1), ("Carry on", 1), ("Delete unsent records", 1)];
+
+const DECIDED: &str = include_str!("fixtures/decided-index.html");
+const DECIDED_JS: &str = include_str!("fixtures/decided-app.js");
+const WINDOW: &str = include_str!("../../ui/index.html");
+const WINDOW_JS: &str = include_str!("../../ui/app.js");
+
+/// The text of every element named in `tags`, tags inside it stripped, buttons and their
+/// labels dropped, entities decoded and white space collapsed. Empty ones are left out.
+fn texts(html: &str, tags: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    for tag in tags {
+        let (open, close) = (format!("<{tag}"), format!("</{tag}>"));
+        let mut rest = html;
+        while let Some(at) = rest.find(&open) {
+            let after = &rest[at + open.len()..];
+            // `<p` must not match `<pre`, nor `<small` match anything longer.
+            if !after.starts_with([' ', '>']) {
+                rest = after;
+                continue;
+            }
+            let body_at = after.find('>').unwrap() + 1;
+            let end = after.find(&close).unwrap_or_else(|| panic!("no {close}"));
+            let text = visible(&after[body_at..end]);
+            if !text.is_empty() {
+                out.push(text);
+            }
+            rest = &after[end..];
+        }
+    }
+    out
+}
+
+fn visible(html: &str) -> String {
+    let mut html = html.to_string();
+    while let (Some(a), Some(b)) = (html.find("<button"), html.find("</button>")) {
+        html.replace_range(a..b + "</button>".len(), " ");
+    }
+    let mut text = String::new();
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    let text = text.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A paragraph's sentences, for saying which ones are missing.
+fn sentences(paragraph: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let b = paragraph.as_bytes();
+    for i in 0..b.len() {
+        if matches!(b[i], b'.' | b'?') && b.get(i + 1) == Some(&b' ') && b.get(i + 2).is_some_and(|c| c.is_ascii_uppercase() || *c == b'"') {
+            out.push(paragraph[start..=i].to_string());
+            start = i + 2;
+        }
+    }
+    out.push(paragraph[start..].to_string());
+    out
+}
+
+/// The fixture's paragraphs with the allowed replacements made.
+fn decided() -> Vec<String> {
+    texts(DECIDED, &["p", "small"])
+        .into_iter()
+        .map(|mut p| {
+            for (old, new) in REPLACEMENTS {
+                p = p.replace(old, new);
+            }
+            p
+        })
+        .collect()
+}
+
+#[test]
+fn each_allowed_replacement_matches_the_decided_text_exactly_once() {
+    let fixture = texts(DECIDED, &["p", "small"]).join("\n");
+    for (old, new) in REPLACEMENTS {
+        assert_eq!(fixture.matches(old).count(), 1, "{old}");
+        assert!(!fixture.contains(new), "{new}");
+    }
+    let window = texts(WINDOW, &["p", "small", "li"]).join("\n");
+    for (old, _) in REPLACEMENTS {
+        assert!(!window.contains(old), "still in the window: {old}");
+    }
+}
+
+#[test]
+fn the_fixture_holds_the_decided_notice_and_consent_text() {
+    let d = decided().join("\n");
+    for must in [
+        "This program is sending your contact outcomes.",
+        "Off unless you turn it on.",
+        "On unless you turn it off.",
+        "These are what you declare about your own station.",
+        "Listens to WSJT-X on this computer.",
+    ] {
+        assert!(d.contains(must), "{must}");
+    }
+}
+
+#[test]
+fn every_decided_paragraph_is_in_the_window_unchanged_and_whole() {
+    let window = texts(WINDOW, &["p", "small"]);
+    let mut missing = Vec::new();
+    for paragraph in decided() {
+        if !window.contains(&paragraph) {
+            let all = window.join("\n");
+            let lost: Vec<String> = sentences(&paragraph).into_iter().filter(|s| !all.contains(s.as_str())).collect();
+            missing.push(format!("PARAGRAPH: {paragraph}\n  sentences not found anywhere: {lost:?}"));
+        }
+    }
+    assert!(missing.is_empty(), "decided text missing or changed:\n{}", missing.join("\n"));
+}
+
+/// The first-run screen, from its opening tag to the comment that closes it.
+fn first_run() -> &'static str {
+    let at = WINDOW.find("id=\"first-run\"").expect("a first-run screen");
+    let end = WINDOW[at..].find("<!-- /first-run -->").expect("the first-run screen's closing comment");
+    &WINDOW[at..at + end]
+}
+
+/// The sentences the first-run screen may show: decided ones, with its own replacement.
+fn first_run_sentences() -> Vec<String> {
+    decided()
+        .iter()
+        .flat_map(|p| sentences(p))
+        .map(|mut s| {
+            for (old, new) in FIRST_RUN_REPLACEMENTS {
+                s = s.replace(old, new);
+            }
+            s
+        })
+        .collect()
+}
+
+#[test]
+fn each_first_run_replacement_matches_a_decided_sentence() {
+    let all: Vec<String> = decided().iter().flat_map(|p| sentences(p)).collect();
+    for (old, new) in FIRST_RUN_REPLACEMENTS {
+        assert!(all.iter().any(|s| s == old), "{old}");
+        assert!(texts(first_run(), &["li"]).iter().any(|s| s == new), "{new}");
+        assert!(!texts(first_run(), &["li"]).iter().any(|s| s == old), "still on the first-run screen: {old}");
+    }
+}
+
+#[test]
+fn the_first_run_screen_shows_the_notice_in_full_in_its_order_in_decided_sentences_only() {
+    let allowed = first_run_sentences();
+    let shown = texts(first_run(), &["h1", "li"]);
+    for s in &shown {
+        assert!(allowed.contains(s), "not a decided sentence: {s}");
+    }
+    let notice = decided().into_iter().find(|p| p.starts_with("This program is sending")).unwrap();
+    let mut last = None;
+    for s in sentences(&notice) {
+        let s = FIRST_RUN_REPLACEMENTS.iter().fold(s, |s, (old, new)| s.replace(old, new));
+        let at = shown.iter().position(|x| *x == s).unwrap_or_else(|| panic!("the notice's sentence is not on the first-run screen: {s}"));
+        assert!(last.is_none_or(|l| at > l), "out of the notice's order: {s}");
+        last = Some(at);
+    }
+}
+
+#[test]
+fn every_paragraph_item_and_note_in_the_window_is_decided_text() {
+    let decided = decided();
+    for p in texts(WINDOW, &["p", "small"]) {
+        assert!(decided.contains(&p), "not decided text: {p}");
+    }
+    let first_run = first_run_sentences();
+    for li in texts(WINDOW, &["li"]) {
+        assert!(first_run.contains(&li), "not decided text: {li}");
+    }
+}
+
+/// Every run of text between tags, and every label for screen readers or placeholder.
+fn segments(html: &str) -> Vec<String> {
+    let mut html = html.to_string();
+    for (open, close) in [("<!--", "-->"), ("<script", "</script>"), ("<style", "</style>")] {
+        while let Some(a) = html.find(open) {
+            let b = html[a..].find(close).unwrap() + a + close.len();
+            html.replace_range(a..b, " ");
+        }
+    }
+    let mut out = Vec::new();
+    for attr in ["aria-label=\"", "placeholder=\"", "title=\"", "alt=\""] {
+        for (at, _) in html.match_indices(attr) {
+            let v = &html[at + attr.len()..];
+            out.push(v[..v.find('"').unwrap()].to_string());
+        }
+    }
+    let mut text = String::new();
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => {
+                in_tag = true;
+                out.push(std::mem::take(&mut text));
+            }
+            '>' => in_tag = false,
+            c if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    out.into_iter().map(|t| visible(&t)).filter(|t| !t.is_empty()).collect()
+}
+
+#[test]
+fn the_window_adds_no_words_beyond_the_listed_new_ones() {
+    let old = segments(DECIDED);
+    let prose: Vec<String> = decided().into_iter().chain(first_run_sentences()).collect();
+    for s in segments(WINDOW) {
+        let known = old.contains(&s) || NEW_UI.contains(&s.as_str()) || prose.iter().any(|p| p.contains(&s));
+        assert!(known, "new words in the window: {s:?}");
+    }
+}
+
+/// The string literals in a script that read as words: those starting with a capital, and
+/// templates starting with a value and holding a space. `${…}` becomes `{}`.
+fn literals(js: &str) -> Vec<String> {
+    let (b, mut i, mut out) = (js.as_bytes(), 0, Vec::new());
+    while i < b.len() {
+        match b[i] {
+            b'/' if b.get(i + 1) == Some(&b'/') => i = js[i..].find('\n').map_or(b.len(), |n| i + n),
+            b'/' if b.get(i + 1) == Some(&b'*') => i = js[i..].find("*/").map_or(b.len(), |n| i + n + 2),
+            q @ (b'"' | b'\'' | b'`') => {
+                let mut s = String::new();
+                i += 1;
+                while i < b.len() && b[i] != q {
+                    if b[i] == b'\\' {
+                        s.push(b[i + 1] as char);
+                        i += 2;
+                    } else if q == b'`' && b[i] == b'$' && b.get(i + 1) == Some(&b'{') {
+                        let mut depth = 0;
+                        while i < b.len() {
+                            match b[i] {
+                                b'{' => depth += 1,
+                                b'}' => {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        break;
+                                    }
+                                }
+                                _ => {}
+                            }
+                            i += 1;
+                        }
+                        s.push_str("{}");
+                        i += 1;
+                    } else {
+                        let ch = js[i..].chars().next().unwrap();
+                        s.push(ch);
+                        i += ch.len_utf8();
+                    }
+                }
+                i += 1;
+                if s.starts_with(|c: char| c.is_ascii_uppercase()) || (s.starts_with("{}") && s.contains(' ')) {
+                    out.push(s);
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+#[test]
+fn the_script_adds_no_words_beyond_the_listed_new_ones() {
+    let old = literals(DECIDED_JS);
+    assert!(old.contains(&"Saved on this computer.".to_string()), "{old:?}");
+    for s in literals(WINDOW_JS) {
+        assert!(old.contains(&s) || NEW_JS.contains(&s.as_str()), "new words in app.js: {s:?}");
+    }
+}
+
+#[test]
+fn the_sending_notice_is_on_the_stations_view_and_not_hidden_in_the_page() {
+    let at = WINDOW.find("id=\"view-stations\"").expect("a Stations view");
+    let end = WINDOW[at..].find("<main").expect("the next view") + at;
+    let stations = &WINDOW[at..end];
+    let tag_at = stations.find("id=\"sending-notice\"").expect("the sending notice on the Stations view");
+    let tag = &stations[..tag_at + stations[tag_at..].find('>').unwrap()];
+    let tag = &tag[tag.rfind('<').unwrap()..];
+    assert!(!tag.contains(" hidden"), "the notice must not be hidden in the page itself: {tag}");
+    let notice = decided().into_iter().find(|p| p.starts_with("This program is sending")).unwrap();
+    assert!(texts(stations, &["p"]).contains(&notice));
+}
+
+#[test]
+fn the_controls_the_decided_text_names_keep_their_labels() {
+    let mut labels = texts(WINDOW, &["button"]);
+    for (at, _) in WINDOW.match_indices("<span class=\"lbl\">") {
+        let v = &WINDOW[at + "<span class=\"lbl\">".len()..];
+        labels.push(v[..v.find("</span>").unwrap()].to_string());
+    }
+    for (label, n) in LABELS {
+        assert_eq!(labels.iter().filter(|l| *l == label).count(), n, "{label}: {labels:?}");
+    }
+}

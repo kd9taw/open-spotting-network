@@ -1,11 +1,37 @@
-import { MAX_BODY_BYTES, readCapped, type Refusal } from "./intake";
+import { MAX_BODY_BYTES, isCall, readCapped, type Refusal } from "./intake";
 
 export { FeedBridge } from "./feed-bridge";
 export { Outcomes } from "./outcomes";
 
+/** The calls anyone may make, from a web page too, and the method each takes. */
+const PUBLIC: Record<string, string> = {
+  "/health": "GET", "/status": "GET", "/v0/outcome": "POST", "/v0/station": "POST",
+  "/v0/score": "POST", "/v0/check": "POST", "/v0/programs": "GET",
+};
+const HOUR_MS = 3600_000;
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    const method = PUBLIC[url.pathname];
+    // The owner's routes get no CORS headers, so no web page can read them.
+    if (!method) return route(request, env, url);
+    if (request.method === "OPTIONS") {
+      return new Response(null, {
+        status: 204,
+        headers: { "access-control-allow-origin": "*", "access-control-allow-methods": method, "access-control-allow-headers": "content-type", "access-control-max-age": "86400" },
+      });
+    }
+    const answer = await route(request, env, url);
+    const out = new Response(answer.body, answer);
+    out.headers.set("access-control-allow-origin", "*");
+    // Every limit counts by the clock hour, so a slot frees when the next hour starts.
+    if (out.status === 429) out.headers.set("retry-after", String(Math.ceil((HOUR_MS - (Date.now() % HOUR_MS)) / 1000)));
+    return out;
+  },
+} satisfies ExportedHandler<Env>;
+
+async function route(request: Request, env: Env, url: URL): Promise<Response> {
     if (url.pathname.startsWith("/v0/")) return v0(request, env, url);
     // One bridge, one connection: always the same object.
     const bridge = env.BRIDGE.getByName("feed");
@@ -37,19 +63,21 @@ export default {
       return new Response(data, { headers: { "content-type": "application/gzip" } });
     }
     return new Response("Not found", { status: 404 });
-  },
-} satisfies ExportedHandler<Env>;
+}
 
 /** What clients send in and ask for. None of it reaches the bridge. */
 async function v0(request: Request, env: Env, url: URL): Promise<Response> {
-  const posts = ["/v0/outcome", "/v0/station", "/v0/score"];
-  const gets = ["/v0/outcomes", "/v0/stations", "/v0/scores"];
+  if (["/v0/removal", "/v0/removals", "/v0/export"].includes(url.pathname)) return removal(request, env, url);
+  const posts = ["/v0/outcome", "/v0/station", "/v0/score", "/v0/check"];
+  const gets = ["/v0/outcomes", "/v0/stations", "/v0/scores", "/v0/programs"];
   const method = posts.includes(url.pathname) ? "POST" : gets.includes(url.pathname) ? "GET" : null;
   if (!method) return new Response("Not found", { status: 404 });
   if (request.method !== method) return new Response("Method not allowed", { status: 405, headers: { allow: method } });
   // One object holds everything sent in.
   const outcomes = env.OUTCOMES.getByName("log");
 
+  // Totals by program only: open to all.
+  if (url.pathname === "/v0/programs") return Response.json(await outcomes.programs(), { headers: { "cache-control": "public, max-age=300" } });
   if (method === "GET") {
     // What was sent in is read back only by the owner, for the Gate 0 analysis.
     if (!(await authorised(request, env))) return new Response("Unauthorized", { status: 401 });
@@ -60,26 +88,55 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
     return Response.json(await outcomes.listOutcomes(after, limit));
   }
 
+  // Counted by the program that says it sent the request (decision 94: none is special).
+  const userAgent = request.headers.get("user-agent");
+  const kind = url.pathname.slice("/v0/".length) as "outcome" | "station" | "score" | "check";
   const body = await readCapped(request, MAX_BODY_BYTES);
+  // Refused before it is read: no work for the object, and nothing counted.
   if (body.error) return refuse(body.error);
-  // The address is used to count requests for the hour and is not kept with anything.
+  // The address is never stored: only the day's marker of it, to count requests for the hour.
   const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
-  if (url.pathname === "/v0/outcome") {
+  if (kind === "outcome" || kind === "check") {
     const records = typeof body.json === "object" && body.json !== null ? (body.json as { records?: unknown }).records : undefined;
-    const { error, ...counts } = await outcomes.addOutcomes(records, ip);
-    return Response.json(error ? { ...counts, why: error.why } : counts, { status: error?.status ?? 200 });
+    // A check runs the same checks and limits and stores nothing.
+    const { error, accepted, refused } = await (kind === "check" ? outcomes.checkOutcomes(records, ip, userAgent) : outcomes.addOutcomes(records, ip, userAgent));
+    return Response.json(error ? { accepted, refused, why: error.why } : { accepted, refused }, { status: error?.status ?? 200 });
   }
-  if (url.pathname === "/v0/station") {
-    const { error } = await outcomes.setStation(body.json, ip);
+  if (kind === "station") {
+    const { error } = await outcomes.setStation(body.json, ip, userAgent);
     return error ? refuse(error) : new Response(null, { status: 204 });
   }
   // Checked and counted against the hour's limit first, so a refused request never
   // reaches the bridge. The bridge holds the recent reports and says how likely each
   // station is to hear the operator; if it cannot answer, the reply carries no scores.
-  const { request: asked, error } = await outcomes.admitScore(body.json, ip);
+  const { request: asked, error } = await outcomes.admitScore(body.json, ip, userAgent);
   if (!asked) return refuse(error!);
   const estimates = await env.BRIDGE.getByName("feed").hearsYou(asked).catch(() => []);
   return Response.json(await outcomes.answerScore(asked, estimates));
+}
+
+/**
+ * The owner's removal tools (decision 75). Any plausible request naming a callsign is
+ * enough, so what a request sets aside can be brought back until it is deleted.
+ */
+async function removal(request: Request, env: Env, url: URL): Promise<Response> {
+  const methods = url.pathname === "/v0/removal" ? ["POST", "DELETE"] : ["GET"];
+  if (!methods.includes(request.method)) return new Response("Method not allowed", { status: 405, headers: { allow: methods.join(", ") } });
+  if (!(await authorised(request, env))) return new Response("Unauthorized", { status: 401 });
+  const outcomes = env.OUTCOMES.getByName("log");
+  if (url.pathname === "/v0/removals") return Response.json(await outcomes.listSetAside());
+
+  let given: unknown = url.searchParams.get("call");
+  if (url.pathname === "/v0/removal") {
+    const body = await readCapped(request, MAX_BODY_BYTES);
+    if (body.error) return refuse(body.error);
+    given = typeof body.json === "object" && body.json !== null ? (body.json as { call?: unknown }).call : undefined;
+  }
+  // Stored callsigns are in capitals, as the intake requires.
+  const call = typeof given === "string" ? given.trim().toUpperCase() : "";
+  if (!isCall(call)) return refuse({ status: 400, why: "call: must be a callsign, at most 11 characters" });
+  if (url.pathname === "/v0/export") return Response.json(await outcomes.exportCall(call));
+  return Response.json(await (request.method === "POST" ? outcomes.setAside(call) : outcomes.undoSetAside(call)));
 }
 
 const refuse = (r: Refusal) => Response.json({ why: r.why }, { status: r.status });

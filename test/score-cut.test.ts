@@ -1,0 +1,218 @@
+// Decision 78: a kept score copy is cut to the station called, and lives as long as its
+// record. Through the routes and the hourly alarm, against a real SQLite.
+
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("cloudflare:workers", () => ({
+  DurableObject: class {
+    constructor(public ctx: unknown, public env: unknown) {}
+  },
+}));
+vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sockets in tests"); } }));
+
+const { Outcomes } = await import("../src/outcomes");
+const { default: worker } = await import("../src/index");
+const { analyse, matchCalls } = await import("../src/gate0");
+
+// Node has no crypto.subtle.timingSafeEqual; the Workers runtime does.
+const subtle = crypto.subtle as SubtleCrypto & { timingSafeEqual?: (a: ArrayBuffer, b: ArrayBuffer) => boolean };
+subtle.timingSafeEqual ??= (a, b) => {
+  const [x, y] = [a, b].map((v) => new Uint8Array(v as ArrayBuffer)) as [Uint8Array, Uint8Array];
+  return x.length === y.length && x.every((v, i) => v === y[i]);
+};
+
+const DAY = 86_400_000;
+const HOUR = 3_600_000;
+const TOKEN = "owner-token";
+let outcomes: InstanceType<typeof Outcomes>;
+let env: Env;
+let updates: number;
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(1_800_000_000_000);
+  const db = new DatabaseSync(":memory:");
+  updates = 0;
+  const sql = {
+    exec(query: string, ...bindings: unknown[]) {
+      if (/^\s*UPDATE score_rows/.test(query)) updates++;
+      const rows = db.prepare(query).all(...bindings) as Record<string, unknown>[];
+      return { toArray: () => rows, one: () => rows[0]!, [Symbol.iterator]: () => rows[Symbol.iterator]() };
+    },
+  };
+  const ctx = {
+    storage: { sql, getAlarm: async () => null, setAlarm: async () => {} },
+    blockConcurrencyWhile: (f: () => Promise<void>) => f(),
+  };
+  outcomes = new Outcomes(ctx as never, {} as never);
+  env = {
+    OUTCOMES: { getByName: () => outcomes },
+    BRIDGE: { getByName: () => ({ hearsYou: async () => [] }) },
+    QUERY_TOKEN: TOKEN,
+  } as unknown as Env;
+});
+
+afterEach(() => vi.useRealTimers());
+
+const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+const nowS = () => Math.floor(Date.now() / 1000);
+const call = (method: string, path: string, body?: unknown) =>
+  worker.fetch(
+    new Request(`https://api.example${path}`, {
+      method,
+      headers: { authorization: `Bearer ${TOKEN}` },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }),
+    env,
+  );
+const json = async (r: Response) => {
+  expect(r.status).toBe(200);
+  return r.json() as Promise<any>;
+};
+const scores = async () => json(await call("GET", "/v0/scores"));
+
+const TARGETS = ["JA1XYZ", "K1ABC", "DL1AA", "VK2BB"];
+
+/** A score copy for `op` now, with an estimate (and its inputs) for every target. */
+async function copy(op: string, targets = TARGETS) {
+  const { request } = await outcomes.admitScore({ v: 1, call: op, grid: "EN52", band: "20m", mode: "FT8", targets, keep: true }, "203.0.113.7");
+  await outcomes.answerScore(request!, targets.map((_, i) => ({ h: 0.1 * (i + 1), basis: i % 2 ? "area" : "own", x: [i, -i] })));
+}
+
+/** A call record by `op` to `dx`, `afterS` seconds after now. */
+async function called(op: string, dx: string, afterS = 30, ok = true) {
+  const r = {
+    v: 1, kind: "call", call: op, app: "nexus/1.2.3", t: nowS() + afterS, band: "20m", mode: "FT8",
+    me: "EN52", dx, snr: -14, snrAge: 30, ntx: 4, init: "me", p: null, shown: null, ok, logged: ok,
+  };
+  expect((await outcomes.addOutcomes([r], "203.0.113.7")).accepted).toBe(1);
+}
+
+describe("the hourly sweep cuts a kept copy", () => {
+  it("to the station called, once the copy is past eight days", async () => {
+    await copy("W9XYZ");
+    await called("W9XYZ", "K1ABC");
+    const [before] = await scores();
+    later(8 * DAY + HOUR);
+    await outcomes.alarm();
+    const [after] = await scores();
+    expect(after).toEqual({ ...before, note: { ...before.note, cut: true, scores: [before.note.scores[1]] } });
+    // The kept entry keeps its own fields, inputs and shown/hidden included.
+    expect(after.note.scores[0]).toEqual({ call: "K1ABC", p: null, show: false, h: 0.2, basis: "area", x: [1, -1] });
+  });
+
+  it("to both stations when two calls follow inside the window", async () => {
+    await copy("W9XYZ");
+    await called("W9XYZ", "VK2BB", 20);
+    await called("W9XYZ", "JA1XYZ", 90);
+    later(8 * DAY + HOUR);
+    await outcomes.alarm();
+    expect((await scores())[0].note.scores.map((s: any) => s.call)).toEqual(["JA1XYZ", "VK2BB"]);
+  });
+
+  it("matching a portable or prefixed call to the station, as the Gate 0 analysis does", async () => {
+    await copy("W9XYZ", ["JA1XYZ", "K1ABC/P"]);
+    await called("W9XYZ", "K1ABC");
+    later(8 * DAY + HOUR);
+    await outcomes.alarm();
+    expect((await scores())[0].note.scores.map((s: any) => s.call)).toEqual(["K1ABC/P"]);
+  });
+
+  it("to an empty list when the station called was not scored", async () => {
+    await copy("W9XYZ");
+    await called("W9XYZ", "ZL3CC");
+    later(8 * DAY + HOUR);
+    await outcomes.alarm();
+    const kept = await scores();
+    expect(kept).toHaveLength(1);
+    expect(kept[0].note).toMatchObject({ call: "W9XYZ", cut: true, scores: [] });
+  });
+
+  it("but not while the copy is younger than eight days", async () => {
+    await copy("W9XYZ");
+    await called("W9XYZ", "K1ABC");
+    const before = await scores();
+    later(8 * DAY - HOUR);
+    await outcomes.alarm();
+    expect(await scores()).toEqual(before);
+  });
+
+  it("and still deletes an old copy no call followed", async () => {
+    await copy("W9XYZ");
+    await called("W9XYZ", "K1ABC");
+    later(HOUR);
+    await copy("W9XYZ");
+    later(8 * DAY + 60_000);
+    await outcomes.alarm();
+    const left = await scores();
+    expect(left).toHaveLength(1);
+    expect(left[0].note.scores.map((s: any) => s.call)).toEqual(["K1ABC"]);
+  });
+
+  it("once: a later sweep neither changes nor rewrites a cut copy", async () => {
+    await copy("W9XYZ");
+    await called("W9XYZ", "K1ABC");
+    later(8 * DAY + HOUR);
+    await outcomes.alarm();
+    const once = await scores();
+    const n = updates;
+    expect(n).toBeGreaterThan(0);
+    later(HOUR);
+    await outcomes.alarm();
+    expect(await scores()).toEqual(once);
+    expect(updates).toBe(n);
+  });
+});
+
+describe("a cut copy lives as long as its record", () => {
+  it("is hidden when its callsign is set aside, and deleted with the record 30 days later", async () => {
+    await copy("W9XYZ");
+    await called("W9XYZ", "K1ABC");
+    await copy("K2DEF");
+    await called("K2DEF", "DL1AA");
+    later(8 * DAY + HOUR);
+    await outcomes.alarm();
+    expect((await scores()).map((s: any) => s.note.call)).toEqual(["W9XYZ", "K2DEF"]);
+
+    await json(await call("POST", "/v0/removal", { call: "W9XYZ" }));
+    expect((await scores()).map((s: any) => s.note.call)).toEqual(["K2DEF"]);
+    later(30 * DAY + HOUR);
+    await outcomes.alarm();
+    // Undo brings nothing back: the record and its copy are both gone.
+    expect(await json(await call("DELETE", "/v0/removal", { call: "W9XYZ" }))).toEqual({ outcomes: 0, stations: 0, scores: 0 });
+    expect((await scores()).map((s: any) => s.note.call)).toEqual(["K2DEF"]);
+  });
+});
+
+describe("the Gate 0 analysis", () => {
+  it("gives the same answer before and after the cut", async () => {
+    const ops = ["W9XYZ", "K2DEF", "N0GHI"];
+    for (const [k, op] of ops.entries()) {
+      await copy(op);
+      await called(op, TARGETS[k]!, 30, k !== 1);
+      // A newer copy without the station: the analysis falls back to the older one.
+      await called(op, "VK2BB", 100);
+      later(60_000);
+      await copy(op, ["JA1XYZ", "DL1AA"]);
+      await called(op, "DL1AA", 20, false);
+      // The station called was not scored.
+      await called(op, "ZL3CC", 40);
+      later(HOUR);
+    }
+    const read = async () => [await json(await call("GET", "/v0/outcomes")), await scores()] as const;
+    const [outsBefore, notesBefore] = await read();
+    later(8 * DAY);
+    await outcomes.alarm();
+    const [outsAfter, notesAfter] = await read();
+    expect(outsAfter).toEqual(outsBefore);
+    expect(notesAfter.every((n: any) => n.note.cut)).toBe(true);
+    expect(notesAfter.flatMap((n: any) => n.note.scores).length).toBeLessThan(notesBefore.flatMap((n: any) => n.note.scores).length);
+
+    const m = matchCalls(outsBefore, notesBefore);
+    expect(m.matched.length).toBe(9);
+    expect(m.noNote).toBe(3);
+    expect(matchCalls(outsAfter, notesAfter)).toEqual(m);
+    expect(analyse(outsAfter, notesAfter)).toEqual(analyse(outsBefore, notesBefore));
+  });
+});

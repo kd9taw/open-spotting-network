@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "OSN Companion",
-  "version": "0.1.2",
-  "identifier": "io.hamradiotools.osn.companion",
+  "version": "0.2.0",
+  "identifier": "org.openspotting.companion",
   "build": {
     "frontendDist": "../ui"
   },
@@ -11,10 +11,10 @@
     "windows": [
       {
         "title": "OSN Companion",
-        "width": 760,
-        "height": 860,
-        "minWidth": 480,
-        "minHeight": 480
+        "width": 900,
+        "height": 640,
+        "minWidth": 760,
+        "minHeight": 520
       }
     ],
     "security": {

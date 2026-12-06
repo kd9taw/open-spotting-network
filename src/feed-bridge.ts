@@ -2,7 +2,7 @@
 
 import { connect } from "cloudflare:sockets";
 import { DurableObject } from "cloudflare:workers";
-import { BandStore, type CaptureRows } from "./band-store";
+import { BandStore, captureRows } from "./band-store";
 import { CURVES, SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { Bridge, LAG_BUCKETS_S, TICK_MS, type BackoffState, type Dial, type MinuteRow } from "./bridge";
 import type { Spot } from "./spot";
@@ -31,19 +31,9 @@ export class FeedBridge extends DurableObject<Env> {
       connected_ms INTEGER, lag TEXT)`);
     sql.exec(`CREATE TABLE IF NOT EXISTS events (
       id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, kind TEXT, detail TEXT)`);
-    sql.exec("CREATE TABLE IF NOT EXISTS capture (at INTEGER PRIMARY KEY, spots INTEGER, data BLOB)");
     this.event("started", "object constructed");
 
-    const rows: CaptureRows = {
-      insert: (at, spots, data) => void sql.exec("INSERT OR REPLACE INTO capture (at, spots, data) VALUES (?, ?, ?)", at, spots, data.buffer as ArrayBuffer),
-      oldest: () => sql.exec<{ at: number; bytes: number }>("SELECT at, LENGTH(data) AS bytes FROM capture ORDER BY at LIMIT 1").toArray()[0],
-      delete: (at) => void sql.exec("DELETE FROM capture WHERE at = ?", at),
-      totalBytes: () => sql.exec<{ n: number }>("SELECT COALESCE(SUM(LENGTH(data)), 0) AS n FROM capture").one().n,
-      since: (at) =>
-        sql.exec<{ at: number; data: ArrayBuffer }>("SELECT at, data FROM capture WHERE at >= ? ORDER BY at", at)
-          .toArray()
-          .map((r) => ({ at: r.at, data: new Uint8Array(r.data) })),
-    };
+    const rows = captureRows(sql);
     // The capture here holds seven days. Each row also goes to the bucket, one folder a
     // day, where it stays (decision 52).
     const archive = (at: number, data: Uint8Array) => env.ARCHIVE.put(`capture/${new Date(at).toISOString().slice(0, 10)}/${at}.gz`, data);

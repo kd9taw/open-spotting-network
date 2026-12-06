@@ -1,0 +1,82 @@
+# The gates, as CI runs them. The same five commands are listed in the project's agent guide.
+#
+# Private working repository: runs on every train branch, and main moves only to a commit
+# this has proven. Public repository: runs on each publication, as proof that the published
+# code builds without the files that are held back. It can also be started by hand.
+name: CI
+
+on:
+  push:
+    branches: ["train/**", "main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: Server
+    # In the private repository main only ever receives a commit a train already proved.
+    if: github.ref != 'refs/heads/main' || github.repository == 'kd9taw/open-spotting-network' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Tests
+        run: npx vitest run
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Deploy dry run
+        run: npx wrangler deploy --dry-run
+
+  libraries:
+    name: Shared libraries
+    if: github.ref != 'refs/heads/main' || github.repository == 'kd9taw/open-spotting-network' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The same toolchain as the companion: the locked tauri 2.13 crates require rustc 1.92.
+      - uses: dtolnay/rust-toolchain@1.92
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked
+
+  companion:
+    name: Companion
+    if: github.ref != 'refs/heads/main' || github.repository == 'kd9taw/open-spotting-network' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: companion/src-tauri
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.92
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: companion/src-tauri -> target
+      - name: Install Linux system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
+      - name: Tests
+        run: cargo test --locked
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings

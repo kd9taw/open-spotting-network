@@ -1,0 +1,7 @@
+{
+  "accepted": 1,
+  "refused": [
+    { "i": 1, "why": "band: must be 1 to 8 printable characters" },
+    { "i": 2, "why": "power: not a known field" }
+  ]
+}

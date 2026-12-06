@@ -17,8 +17,18 @@ impl Reply {
     pub fn refusal(&self) -> String {
         match self.status {
             404 => "the server does not offer this yet".to_string(),
-            status => format!("the server answered {status}"),
+            status => match self.why() {
+                Some(why) => format!("the server answered {status} ({why})"),
+                None => format!("the server answered {status}"),
+            },
         }
+    }
+
+    /// The server's own reason for a refusal, when it gave one: plain text, kept short.
+    fn why(&self) -> Option<String> {
+        let json: serde_json::Value = serde_json::from_str(&self.body).ok()?;
+        let why: String = json.get("why")?.as_str()?.chars().filter(|c| !c.is_control()).take(160).collect();
+        (!why.is_empty()).then_some(why)
     }
 }
 

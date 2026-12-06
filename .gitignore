@@ -4,7 +4,7 @@ node_modules/
 worker-configuration.d.ts
 *.zip
 *:Zone.Identifier
-tasks/SHIFT-*.md
+tasks/
 data/
 target/
 .claude/

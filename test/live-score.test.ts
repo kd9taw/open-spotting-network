@@ -37,6 +37,29 @@ describe("summarise", () => {
   });
 });
 
+describe("summarise without the list of pairs", () => {
+  // The server asks for this: the list is the bulk of a summary and it never reads it.
+  const lean = summarise(rows, false), full = summarise(rows);
+  it("lists no pairs and gives the same shares", () => {
+    expect(lean.pairs.size).toBe(0);
+    expect(lean.rate).toBe(full.rate);
+    expect([...lean.senders]).toEqual([...full.senders]);
+    expect([...lean.receivers]).toEqual([...full.receivers]);
+    for (const [a, b] of [["EN00", "JO00"], ["JO00", "EN00"], ["JO00", "JO00"], ["ZZ00", "EN00"]] as const) expect(lean.path(a, b)).toBe(full.path(a, b));
+    for (const c of ["W1", "W2", "DL9", "DL1", "DL2", "K9NEW"]) {
+      expect(lean.heardBy(c)).toBe(full.heardBy(c));
+      expect(lean.hears(c)).toBe(full.hears(c));
+    }
+  });
+  it("counts a station that moved between areas where it was last", () => {
+    const moved = summarise([h("W1", "EN00", "DL1", "JO00"), h("W1", "FN00", "DL2", "JO00")], false);
+    expect(moved.senders.get("W1")).toBe("FN00");
+    // Both pairs now count as from FN00, and none from EN00.
+    expect(moved.path("FN00", "JO00")).toBeCloseTo((2 + 20 * moved.rate) / (2 + 20));
+    expect(moved.path("EN00", "JO00")).toBeCloseTo(moved.rate);
+  });
+});
+
 describe("hearsYou", () => {
   const s = summarise(rows);
   // Constant 0, then weight 1 on each input: easy to check by hand.

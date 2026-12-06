@@ -43,6 +43,29 @@ the first start.
 - **Linux.** No warning. Install the package with `sudo apt install ./<file>.deb`, or make
   the AppImage executable (`chmod +x <file>.AppImage`) and run it.
 
+## Releasing
+
+Public downloads come from the Releases of the public repository,
+`kd9taw/open-spotting-network`, built by `.github/workflows/companion-release.yml`.
+
+1. Bump `version` in `companion/src-tauri/tauri.conf.json` and in
+   `companion/src-tauri/Cargo.toml` to the same value. The workflow stops before building
+   if the two files and the tag disagree.
+2. Get that commit onto `main` through a train, as any other change.
+3. Publish the code to the public repository with `scripts/publish-public.sh --push`. The
+   owner approves each publication.
+4. Push the tag `companion-v<version>` (for example `companion-v0.2.0`) to the PUBLIC
+   repository, on the commit just published.
+5. Wait for the **Companion release** run. It tests and builds Windows, Linux, macOS
+   Apple silicon and macOS Intel, writes `SHA256SUMS.txt`, and creates a DRAFT release
+   named "OSN Companion <version>" with all of it attached. The notes come from
+   `companion/RELEASE_NOTES_TEMPLATE.md`.
+6. Download the files from the draft and check them against `SHA256SUMS.txt`.
+7. Publish the draft. The site's Download page then links to that release's files.
+
+To rehearse without a release, start **Companion release** by hand with the version: it
+builds everything and keeps the installers and checksums as artifacts for 7 days.
+
 ## Running under WSL
 
 On a WSL2 development machine the window needs software rendering. Set these three

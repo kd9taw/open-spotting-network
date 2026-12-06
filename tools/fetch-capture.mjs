@@ -4,7 +4,7 @@
 // The token is read from .dev.vars and is never printed.
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 
-const base = "https://osn.hamradiotools.io";
+const base = "https://api.openspotting.org";
 const dir = "data/capture";
 const token = readFileSync(".dev.vars", "utf8").match(/^QUERY_TOKEN=(.+)$/m)?.[1];
 if (!token) throw new Error("no QUERY_TOKEN in .dev.vars");

@@ -76,6 +76,8 @@ pub struct View {
     /// The outbox file's text, exactly.
     pub outbox: String,
     pub upload_note: String,
+    /// When the server last took a batch, since the program was opened. Held in memory only.
+    pub last_sent: Option<u64>,
     pub sent_counted: u32,
     pub cap: u32,
 }
@@ -117,6 +119,7 @@ pub struct Core {
     /// When each recent successful score reply came, for `has_fresh_reply`.
     replies: Vec<u64>,
     upload_note: String,
+    last_sent: Option<u64>,
     next_upload_at: u64,
     bound: Result<(), String>,
     listening_since: u64,
@@ -127,8 +130,17 @@ impl Core {
     /// Reads the settings from `config_dir`. What is waiting to be sent lives in `data_dir`.
     pub fn open(config_dir: &Path, data_dir: &Path) -> io::Result<Core> {
         let settings_path = config_dir.join("settings.json");
+        let mut settings = Settings::load(&settings_path);
+        // The first-run screen is for a first opening with sending on (decision 87). Opened
+        // with sending off, it is marked seen, so turning sending on later never shows it.
+        if !settings.first_run_seen && !settings.send_outcomes {
+            settings.first_run_seen = true;
+            // If it cannot be kept, the screen is still not shown this time: the window only
+            // shows it while sending is on.
+            let _ = settings.save(&settings_path);
+        }
         Ok(Core {
-            settings: Settings::load(&settings_path),
+            settings,
             settings_path,
             session: Session::new(APP),
             outbox: Outbox::new(data_dir),
@@ -140,6 +152,7 @@ impl Core {
             next_score_at: 0,
             replies: Vec::new(),
             upload_note: String::new(),
+            last_sent: None,
             next_upload_at: 0,
             bound: Ok(()),
             listening_since: 0,
@@ -157,7 +170,7 @@ impl Core {
         new.server = new.server.trim().to_string();
         new.udp_addr = new.udp_addr.trim().to_string();
         new.antenna_note = new.antenna_note.trim().to_string();
-        new.grid_fine = new.grid_fine.map(|g| g.trim().to_string()).filter(|g| !g.is_empty());
+        new.grid_fine = new.grid_fine.map(|g| crate::settings::usual_locator(g.trim())).filter(|g| !g.is_empty());
         new.validate()?;
         new.save(&self.settings_path).map_err(|e| format!("The settings could not be saved: {e}"))?;
         if !new.show_scores {
@@ -283,10 +296,13 @@ impl Core {
         Some((url(&self.settings.server, "/v0/outcome"), batch))
     }
 
-    pub fn upload_done(&mut self, batch: &[String], result: Result<Reply, String>) {
+    pub fn upload_done(&mut self, now: u64, batch: &[String], result: Result<Reply, String>) {
         self.upload_note = match self.outbox.finish(batch, result) {
             Ok(Sent::Nothing) => String::new(),
-            Ok(Sent::Accepted(n)) => format!("Sent {n} record(s)."),
+            Ok(Sent::Accepted(n)) => {
+                self.last_sent = Some(now);
+                format!("Sent {n} record(s).")
+            }
             Ok(Sent::Refused(n, status)) => format!("The server refused {n} record(s) as invalid ({status}). They were removed."),
             Err(e) => format!("Not sent: {e}. The records are kept and will be tried again in {} minutes.", UPLOAD_EVERY_S / 60),
         };
@@ -325,7 +341,7 @@ impl Core {
         if let Err(e) = &self.bound {
             let text = format!(
                 "Could not listen on {addr} port {port}: {e}. Another program may already be using that port. \
-                 Close it, or choose a different address or port below. {fix} \
+                 Close it, or choose a different address or port under \"Settings\". {fix} \
                  To let several programs listen at once, use a multicast address such as 224.0.0.1 in both places."
             );
             return ListenerStatus { ok: false, text };
@@ -348,6 +364,7 @@ impl Core {
             score_note: self.score_note.clone(),
             outbox: self.outbox.text(),
             upload_note: self.upload_note.clone(),
+            last_sent: self.last_sent,
             sent_counted: self.outbox.sent_counted(),
             cap: CAP,
         }
@@ -364,7 +381,7 @@ pub fn network_pass(core: &Mutex<Core>, http: &dyn Http, now: u64) {
     let request = core.lock().unwrap().upload_request(now);
     if let Some((url, batch)) = request {
         let result = http.post_json(&url, &crate::outbox::body(&batch));
-        core.lock().unwrap().upload_done(&batch, result);
+        core.lock().unwrap().upload_done(now, &batch, result);
     }
 }
 
@@ -373,7 +390,10 @@ pub fn send_station(core: &Mutex<Core>, http: &dyn Http) -> Result<(), String> {
     let (url, body) = core.lock().unwrap().station_request()?;
     match http.post_json(&url, &body) {
         Ok(r) if r.ok() => Ok(()),
-        Ok(r) => Err(format!("The server answered {}. Nothing was saved there.", r.status)),
+        Ok(r) => {
+            let said = r.refusal();
+            Err(format!("T{}. Nothing was saved there.", &said[1..]))
+        }
         Err(e) => Err(format!("The server could not be reached ({e}).")),
     }
 }

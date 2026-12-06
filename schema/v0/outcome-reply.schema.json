@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://api.openspotting.org/schema/v0/outcome-reply.schema.json",
+  "title": "POST /v0/outcome reply",
+  "description": "The answer to a batch of outcome records. Status 200 when the batch was read, even if some records were refused; 400 when records is not a list or has more than 50; 429 when a limit was reached part-way (records from that point on are refused, send them again later). A body that is not JSON or is over 64 KiB gets only a why.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["accepted", "refused"],
+      "properties": {
+        "accepted": { "description": "How many records were accepted. A record the server already holds counts as accepted, so resending is safe.", "type": "integer", "minimum": 0 },
+        "refused": {
+          "description": "The records not accepted, by position in the request.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["i", "why"],
+            "properties": {
+              "i": { "description": "The record's index in the request's records list, from 0.", "type": "integer", "minimum": 0 },
+              "why": { "description": "What was wrong, as field: reason, for a person to read.", "type": "string" }
+            }
+          }
+        },
+        "why": { "description": "Present when the batch as a whole was refused (status 400) or a limit was reached (status 429).", "type": "string" }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["why"],
+      "properties": {
+        "why": { "description": "Why the body could not be read: not JSON (400) or too large (413).", "type": "string" }
+      }
+    }
+  ]
+}

@@ -5,7 +5,9 @@ import type { Spot } from "../src/spot";
 class FakeRows implements CaptureRows {
   rows: { at: number; spots: number; data: Uint8Array }[] = [];
   insert(at: number, spots: number, data: Uint8Array) {
+    while (this.rows.some((r) => r.at === at)) at++;
     this.rows.push({ at, spots, data });
+    return at;
   }
   oldest() {
     const r = this.rows[0];
@@ -17,8 +19,8 @@ class FakeRows implements CaptureRows {
   totalBytes() {
     return this.rows.reduce((n, r) => n + r.data.length, 0);
   }
-  since(at: number) {
-    return this.rows.filter((r) => r.at >= at);
+  after(at: number) {
+    return this.rows.find((r) => r.at > at);
   }
 }
 

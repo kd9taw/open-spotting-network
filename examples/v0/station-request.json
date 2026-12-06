@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "call": "Q0TEST",
+  "powerW": 100,
+  "antenna": {
+    "kind": "vertical",
+    "note": "43 ft vertical by the garage",
+    "heightM": 0,
+    "direction": "omni",
+    "gainDbi": 0,
+    "mount": "ground",
+    "radials": 32
+  },
+  "grid": "EN52"
+}

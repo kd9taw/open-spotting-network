@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://api.openspotting.org/schema/v0/score-request.schema.json",
+  "title": "POST /v0/score request",
+  "description": "Asks how likely a contact is with each of a list of stations. Errors are a 400/413/429 with {\"why\": ...}.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["v", "call", "grid", "band", "mode", "targets", "keep"],
+  "properties": {
+    "v": { "description": "Request version; always 1.", "const": 1 },
+    "call": { "description": "The operator's callsign in capitals: 3 to 11 of A-Z, 0-9 and /, with at least one letter and one digit.", "type": "string", "pattern": "^(?=.*[A-Z])(?=.*\\d)[A-Z0-9/]{3,11}$" },
+    "app": { "description": "The sending program and its version, as name/version; 1 to 40 printable ASCII characters. Optional.", "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[ -~]+$" },
+    "grid": { "description": "The operator's locator, 4 or 6 characters such as EN52 or EN52wa, either case.", "type": "string", "pattern": "^[A-Ra-r]{2}\\d{2}([A-Xa-x]{2})?$" },
+    "band": { "description": "The band, such as 20m; 1 to 8 printable ASCII characters.", "type": "string", "minLength": 1, "maxLength": 8, "pattern": "^[ -~]+$" },
+    "mode": { "description": "The mode.", "enum": ["FT8", "FT4"] },
+    "targets": {
+      "description": "The stations to score, at most 100; may be empty.",
+      "type": "array",
+      "maxItems": 100,
+      "items": { "type": "string", "pattern": "^(?=.*[A-Z])(?=.*\\d)[A-Z0-9/]{3,11}$" }
+    },
+    "keep": { "description": "True when the operator also sends outcome records and has agreed that the server keeps a copy of this reply, to check the score against what happened.", "type": "boolean" }
+  }
+}

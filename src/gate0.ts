@@ -25,7 +25,7 @@ const MANY_PLACES = 3;
 const DAY_MS = 86400_000;
 
 /** The longest part between slashes is the station itself, as the clients and the server take it. */
-const base = (call: string) => call.split("/").reduce((a, b) => (b.length > a.length ? b : a));
+export const base = (call: string) => call.split("/").reduce((a, b) => (b.length > a.length ? b : a));
 /** Identifies one call: decision 43's "same callsign, station, band, mode and time". */
 export const attemptKey = (r: Outcome) => `${r.call} ${r.dx} ${r.band} ${r.mode} ${r.t}`;
 

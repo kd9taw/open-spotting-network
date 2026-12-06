@@ -1,7 +1,80 @@
 // The Durable Object around the intake: the storage for what clients send in.
 
 import { DurableObject } from "cloudflare:workers";
-import { Intake, canonical, markerFor, parseContact, type Estimate, type IntakeRows, type ScoreRequest, type Outcome, type ScoreNote, type Station } from "./intake";
+import { base } from "./gate0";
+import { Intake, SCORES_KEPT_MS, SCORE_USED_MS, canonical, markerFor, parseContact, type AddResult, type Estimate, type IntakeRows, type Refusal, type ScoreRequest, type Outcome, type ScoreNote, type Station } from "./intake";
+
+const SET_ASIDE_KEPT_MS = 30 * 86_400_000;
+
+/** The calls counted by program. */
+export type Kind = "outcome" | "station" | "score" | "check";
+const KINDS: Kind[] = ["outcome", "station", "score", "check"];
+const VERSIONS_PER_DAY = 20;
+/** A program is listed once this many distinct outcome records, not tests, were accepted. */
+const FLOOR = 20;
+const LISTED_VERSIONS = 10;
+/** A day's counts are kept this long; the all-time totals are kept apart. */
+const PROGRAM_DAYS_KEPT = 31;
+/** How long a built /v0/programs reply is reused. */
+const PROGRAMS_HELD_MS = 300_000;
+const DAY_MS = 86_400_000;
+
+/**
+ * The program names counted under their own names. A name is added here by a change to
+ * this list once the project has checked it is a real program. Being listed grants
+ * nothing else (decision 94). Every other stated name is counted as `other`, so no name a
+ * sender chooses is ever stored or published.
+ */
+export const LISTED_PROGRAMS = [
+  "osn-companion", "nexus", "wsjt-x", "jtdx", "mshv", "js8call", "n1mm", "n3fjp", "log4om", "dx4win", "ve7cc",
+  "gridtracker", "fldigi", "cqrlog", "dxlab", "hrd", "swisslog", "logger32", "aclog", "rumlog", "maclogger",
+  "dxspider", "ar-cluster", "cc-cluster",
+];
+const VERSION = /^\d{1,4}(\.\d{1,4}){0,3}(-(alpha|beta|rc)\d{0,3})?$/;
+
+const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+/**
+ * The program a request names: its `app` field, else a User-Agent that is nothing but
+ * name/version. A listed name is counted under itself, with its version when that looks
+ * like one ("-" otherwise); any other name as `other`; none as `unknown`.
+ */
+export function programOf(app: unknown, userAgent: string | null): { program: string; version: string } {
+  const parse = (v: unknown) => {
+    const m = typeof v === "string" ? /^([^/\s]+)\/(\S+)$/.exec(v.trim()) : null;
+    return m ? { program: m[1]!.toLowerCase(), version: m[2]! } : undefined;
+  };
+  const stated = parse(app) ?? parse(userAgent);
+  if (!stated) return { program: "unknown", version: "-" };
+  if (!LISTED_PROGRAMS.includes(stated.program)) return { program: "other", version: "-" };
+  return { program: stated.program, version: VERSION.test(stated.version) ? stated.version : "-" };
+}
+
+/**
+ * What a refusal is counted as: the field its message names, or `limit`. A field the
+ * client made up is counted without its name, so nothing a client chooses is published.
+ */
+export function resultOf(error: Refusal | string): string {
+  const why = typeof error === "string" ? error : error.why;
+  if (typeof error !== "string" && error.status === 429) return "refused:limit";
+  if (why.endsWith(": not a known field")) return "refused:unknown-field";
+  return `refused:${why.includes(":") ? why.slice(0, why.indexOf(":")) : "object"}`;
+}
+
+const fieldOf = (json: unknown, key: string): unknown => (typeof json === "object" && json !== null ? (json as Record<string, unknown>)[key] : undefined);
+const isTest = (call: unknown) => typeof call === "string" && base(call.trim().toUpperCase()) === "Q0TEST";
+const TABLES = ["outcome_rows", "station_rows", "score_rows"] as const;
+type Table = (typeof TABLES)[number];
+/** The callsign a row is held under. */
+const CALL: Record<Table, string> = {
+  outcome_rows: "outcome_rows.record ->> 'call'",
+  station_rows: "station_rows.record ->> 'call'",
+  score_rows: "score_rows.note ->> 'call'",
+};
+/** True for a row stored no later than a removal request for its callsign. */
+const SET_ASIDE = Object.fromEntries(
+  TABLES.map((t) => [t, `EXISTS (SELECT 1 FROM set_aside s WHERE s.call = ${CALL[t]} AND ${t}.at <= s.at)`]),
+) as Record<Table, string>;
 
 export class Outcomes extends DurableObject<Env> {
   private intake: Intake;
@@ -17,34 +90,60 @@ export class Outcomes extends DurableObject<Env> {
     // One random value a day, deleted when the day is over, so that the markers made from
     // it cannot be traced back to an address afterwards.
     sql.exec("CREATE TABLE IF NOT EXISTS salts (day INTEGER PRIMARY KEY, salt TEXT)");
-    // The only place an address is ever written, and only until its hour is over.
+    // Counts for the hour, keyed by the day's marker of the address, never the address.
     sql.exec("CREATE TABLE IF NOT EXISTS counts (hour INTEGER, key TEXT, n INTEGER, PRIMARY KEY (hour, key))");
+    // Removal requests (decision 75): what was held under `call` when the request came, at
+    // `at`, is set aside and deleted 30 days later. A request may come twice, so a callsign
+    // may have more than one line.
+    sql.exec("CREATE TABLE IF NOT EXISTS set_aside (call TEXT, at INTEGER, PRIMARY KEY (call, at))");
+    // Calls counted by the program that says it sent them, for the public list of programs.
+    // No callsign, locator or address: `test` only says the callsign was Q0TEST.
+    sql.exec("CREATE TABLE IF NOT EXISTS program_days (day TEXT, program TEXT, version TEXT, kind TEXT, result TEXT, test INTEGER, n INTEGER, PRIMARY KEY (day, program, version, kind, result, test))");
+    // All-time figures, without versions, so the table stays bounded however many versions are sent.
+    sql.exec("CREATE TABLE IF NOT EXISTS program_totals (program TEXT, kind TEXT, result TEXT, test INTEGER, n INTEGER, last_day TEXT, PRIMARY KEY (program, kind, result, test))");
 
     const rows: IntakeRows = {
-      insertOutcome: (at, r, from) =>
-        sql.exec("INSERT OR IGNORE INTO outcome_rows (at, sender, record) VALUES (?, ?, ?) RETURNING id", at, from, canonical(r)).toArray().length > 0,
-      putStation: (at, r) => void sql.exec("INSERT OR IGNORE INTO station_rows (at, record) VALUES (?, ?)", at, canonical(r)),
+      insertOutcome: (at, r, from) => {
+        // A set-aside record sent in again is a new upload: it comes back, as of now.
+        sql.exec(`UPDATE outcome_rows SET at = ?, sender = ? WHERE record = ? AND ${SET_ASIDE.outcome_rows}`, at, from, canonical(r));
+        return sql.exec("INSERT OR IGNORE INTO outcome_rows (at, sender, record) VALUES (?, ?, ?) RETURNING id", at, from, canonical(r)).toArray().length > 0;
+      },
+      putStation: (at, r) => {
+        sql.exec(`UPDATE station_rows SET at = ? WHERE record = ? AND ${SET_ASIDE.station_rows}`, at, canonical(r));
+        sql.exec("INSERT OR IGNORE INTO station_rows (at, record) VALUES (?, ?)", at, canonical(r));
+      },
       count: (key, hour) => sql.exec<{ n: number }>("SELECT n FROM counts WHERE hour = ? AND key = ?", hour, key).toArray()[0]?.n ?? 0,
       bump: (key, hour) =>
         void sql.exec("INSERT INTO counts (hour, key, n) VALUES (?, ?, 1) ON CONFLICT (hour, key) DO UPDATE SET n = n + 1", hour, key),
       dropCountsBefore: (hour) => void sql.exec("DELETE FROM counts WHERE hour < ?", hour),
       dropSaltsBefore: (day) => void sql.exec("DELETE FROM salts WHERE day < ?", day),
       outcomesAfter: (id, limit) =>
-        sql.exec<{ id: number; at: number; sender: string; record: string }>("SELECT id, at, sender, record FROM outcome_rows WHERE id > ? ORDER BY id LIMIT ?", id, limit)
+        sql.exec<{ id: number; at: number; sender: string; record: string }>(`SELECT id, at, sender, record FROM outcome_rows WHERE id > ? AND NOT ${SET_ASIDE.outcome_rows} ORDER BY id LIMIT ?`, id, limit)
           .toArray()
           .map((r) => ({ id: r.id, at: r.at, from: r.sender, record: JSON.parse(r.record) as Outcome })),
       stations: () =>
-        sql.exec<{ at: number; record: string }>("SELECT at, record FROM station_rows ORDER BY id")
+        sql.exec<{ at: number; record: string }>(`SELECT at, record FROM station_rows WHERE NOT ${SET_ASIDE.station_rows} ORDER BY id`)
           .toArray()
           .map((r) => ({ at: r.at, record: JSON.parse(r.record) as Station })),
       insertScore: (at, note) => void sql.exec("INSERT INTO score_rows (at, note) VALUES (?, ?)", at, JSON.stringify(note)),
       scoresAfter: (id, limit) =>
-        sql.exec<{ id: number; at: number; note: string }>("SELECT id, at, note FROM score_rows WHERE id > ? ORDER BY id LIMIT ?", id, limit)
+        sql.exec<{ id: number; at: number; note: string }>(`SELECT id, at, note FROM score_rows WHERE id > ? AND NOT ${SET_ASIDE.score_rows} ORDER BY id LIMIT ?`, id, limit)
           .toArray()
           .map((r) => ({ id: r.id, at: r.at, note: JSON.parse(r.note) as ScoreNote })),
+      dropScoresBefore: (before, windowMs) =>
+        void sql.exec(
+          `DELETE FROM score_rows WHERE at < ? AND NOT EXISTS (
+             SELECT 1 FROM outcome_rows o
+             WHERE o.record ->> 'kind' = 'call'
+               AND o.record ->> 'call' = score_rows.note ->> 'call'
+               AND o.record ->> 'band' = score_rows.note ->> 'band'
+               AND o.record ->> 'mode' = score_rows.note ->> 'mode'
+               AND (o.record ->> 't') * 1000 BETWEEN score_rows.at AND score_rows.at + ?)`,
+          before, windowMs,
+        ),
     };
     this.intake = new Intake({ now: Date.now, rows, contact: parseContact(env.CONTACT_CURVE) });
-    // Requests alone would leave the last hour's addresses and the last day's salt in place
+    // Requests alone would leave the last hour's counts and the last day's salt in place
     // for as long as nobody sends anything, so an alarm clears them on every hour.
     ctx.blockConcurrencyWhile(async () => {
       if ((await ctx.storage.getAlarm()) === null) await ctx.storage.setAlarm(this.intake.sweep());
@@ -52,11 +151,210 @@ export class Outcomes extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
-    await this.ctx.storage.setAlarm(this.intake.sweep());
+    this.dropSetAside();
+    this.ctx.storage.sql.exec("DELETE FROM program_days WHERE day < ?", utcDay(Date.now() - PROGRAM_DAYS_KEPT * DAY_MS));
+    const next = this.intake.sweep();
+    this.cutKeptScores();
+    await this.ctx.storage.setAlarm(next);
   }
 
-  async addOutcomes(records: unknown, ip: string) {
-    return this.intake.addOutcomes(records, ip, await markerFor(this.todaysSalt(), ip));
+  /**
+   * Decision 78: a copy past the eight days is kept only because calls followed it, so its
+   * list is cut to the stations those calls went to, matched as the Gate 0 analysis
+   * matches them. A cut copy is marked in its note and not read again.
+   */
+  private cutKeptScores() {
+    const sql = this.ctx.storage.sql;
+    const rows = sql.exec<{ id: number; note: string; dx: string }>(
+      `SELECT s.id, s.note, json_group_array(o.record ->> 'dx') AS dx
+       FROM score_rows s JOIN outcome_rows o
+         ON o.record ->> 'kind' = 'call'
+        AND o.record ->> 'call' = s.note ->> 'call'
+        AND o.record ->> 'band' = s.note ->> 'band'
+        AND o.record ->> 'mode' = s.note ->> 'mode'
+        AND (o.record ->> 't') * 1000 BETWEEN s.at AND s.at + ?
+       WHERE s.at < ? AND s.note ->> 'cut' IS NULL
+       GROUP BY s.id`,
+      SCORE_USED_MS, Date.now() - SCORES_KEPT_MS,
+    ).toArray();
+    for (const r of rows) {
+      const called = new Set((JSON.parse(r.dx) as string[]).map(base));
+      const note = JSON.parse(r.note) as ScoreNote;
+      const cut: ScoreNote = { ...note, scores: note.scores.filter((s) => called.has(base(s.call))), cut: true };
+      sql.exec("UPDATE score_rows SET note = ? WHERE id = ?", JSON.stringify(cut), r.id);
+    }
+  }
+
+  /** Deletes what has been set aside for 30 days, and the requests that set it aside. */
+  private dropSetAside() {
+    const sql = this.ctx.storage.sql;
+    const cut = Date.now() - SET_ASIDE_KEPT_MS;
+    for (const table of TABLES) {
+      sql.exec(`DELETE FROM ${table} WHERE EXISTS (SELECT 1 FROM set_aside s WHERE s.call = ${CALL[table]} AND ${table}.at <= s.at AND s.at < ?)`, cut);
+    }
+    sql.exec("DELETE FROM set_aside WHERE at < ?", cut);
+  }
+
+  /** How many rows under `call` are set aside, by kind. */
+  private setAsideCounts(call: string) {
+    const sql = this.ctx.storage.sql;
+    const [outcomes, stations, scores] = TABLES.map(
+      (table) => sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table} WHERE ${CALL[table]} = ? AND ${SET_ASIDE[table]}`, call).one().n,
+    );
+    return { outcomes: outcomes!, stations: stations!, scores: scores! };
+  }
+
+  /** Sets aside everything now held under `call`. What is sent in later is not touched. */
+  setAside(call: string) {
+    this.ctx.storage.sql.exec("INSERT OR IGNORE INTO set_aside (call, at) VALUES (?, ?)", call, Date.now());
+    return this.setAsideCounts(call);
+  }
+
+  /** Undoes a set-aside not yet deleted, for a request made by mistake. Returns what came back. */
+  undoSetAside(call: string) {
+    const back = this.setAsideCounts(call);
+    this.ctx.storage.sql.exec("DELETE FROM set_aside WHERE call = ?", call);
+    return back;
+  }
+
+  /** The callsigns set aside and not yet deleted, with the times of the requests. */
+  listSetAside() {
+    const calls = this.ctx.storage.sql
+      .exec<{ call: string; at: string }>("SELECT call, json_group_array(at) AS at FROM (SELECT call, at FROM set_aside ORDER BY at) GROUP BY call ORDER BY call")
+      .toArray();
+    return calls.map((r) => ({ call: r.call, at: JSON.parse(r.at) as number[], ...this.setAsideCounts(r.call) }));
+  }
+
+  /** A copy of everything held under `call` and not set aside, for sending to the operator. */
+  exportCall(call: string) {
+    const sql = this.ctx.storage.sql;
+    const mine = (t: Table) => `${CALL[t]} = ? AND NOT ${SET_ASIDE[t]} ORDER BY id`;
+    return {
+      call,
+      outcomes: sql.exec<{ id: number; at: number; sender: string; record: string }>(`SELECT id, at, sender, record FROM outcome_rows WHERE ${mine("outcome_rows")}`, call)
+        .toArray()
+        .map((r) => ({ id: r.id, at: r.at, from: r.sender, record: JSON.parse(r.record) as Outcome })),
+      stations: sql.exec<{ at: number; record: string }>(`SELECT at, record FROM station_rows WHERE ${mine("station_rows")}`, call)
+        .toArray()
+        .map((r) => ({ at: r.at, record: JSON.parse(r.record) as Station })),
+      scores: sql.exec<{ id: number; at: number; note: string }>(`SELECT id, at, note FROM score_rows WHERE ${mine("score_rows")}`, call)
+        .toArray()
+        .map((r) => ({ id: r.id, at: r.at, note: JSON.parse(r.note) as ScoreNote })),
+    };
+  }
+
+  async addOutcomes(records: unknown, ip: string, userAgent: string | null = null) {
+    const got = this.intake.addOutcomes(records, await markerFor(this.todaysSalt(), ip));
+    this.countRecords("outcome", records, got, userAgent);
+    return got;
+  }
+
+  async checkOutcomes(records: unknown, ip: string, userAgent: string | null = null) {
+    const got = this.intake.checkOutcomes(records, await markerFor(this.todaysSalt(), ip));
+    this.countRecords("check", records, got, userAgent);
+    return got;
+  }
+
+  /** Each record counted by its own `app`; a body refused whole is counted once. */
+  private countRecords(kind: Kind, records: unknown, got: AddResult, userAgent: string | null) {
+    if (!Array.isArray(records) || (got.error && got.error.status !== 429)) return this.count(kind, programOf(undefined, userAgent), resultOf(got.error!), false);
+    const refused = new Map(got.refused.map((r) => [r.i, r.why]));
+    const repeats = new Set(got.repeats);
+    records.forEach((r, i) => {
+      const why = refused.get(i);
+      const result = why !== undefined ? resultOf(why) : repeats.has(i) ? "repeat" : "accepted";
+      this.count(kind, programOf(fieldOf(r, "app"), userAgent), result, isTest(fieldOf(r, "call")));
+    });
+  }
+
+  /**
+   * One more call of `kind` by `who` today, in the day's counts and the all-time totals.
+   * Past a program's 20 versions in a day, a new version is counted as `other`.
+   */
+  private count(kind: Kind, who: { program: string; version: string }, result: string, test: boolean) {
+    const sql = this.ctx.storage.sql;
+    const day = utcDay(Date.now());
+    let { program, version } = who;
+    if (version !== "-") {
+      const seen = sql.exec<{ version: string }>("SELECT DISTINCT version FROM program_days WHERE day = ? AND program = ?", day, program).toArray().map((r) => r.version);
+      if (!seen.includes(version) && seen.filter((v) => v !== "-" && v !== "other").length >= VERSIONS_PER_DAY) version = "other";
+    }
+    sql.exec(
+      `INSERT INTO program_days (day, program, version, kind, result, test, n) VALUES (?, ?, ?, ?, ?, ?, 1)
+       ON CONFLICT (day, program, version, kind, result, test) DO UPDATE SET n = n + 1`,
+      day, program, version, kind, result, test ? 1 : 0,
+    );
+    sql.exec(
+      `INSERT INTO program_totals (program, kind, result, test, n, last_day) VALUES (?, ?, ?, ?, 1, ?)
+       ON CONFLICT (program, kind, result, test) DO UPDATE SET n = n + 1, last_day = excluded.last_day`,
+      program, kind, result, test ? 1 : 0, day,
+    );
+  }
+
+  private listed?: { at: number; reply: ReturnType<Outcomes["buildPrograms"]> };
+
+  /** The public list of programs (GET /v0/programs), built at most once in five minutes. */
+  programs() {
+    if (!this.listed || Date.now() - this.listed.at >= PROGRAMS_HELD_MS) this.listed = { at: Date.now(), reply: this.buildPrograms() };
+    return this.listed.reply;
+  }
+
+  /**
+   * Totals only, for programs over the floor. All-time figures come from the totals, the
+   * last 30 days and `versions` from the day's counts. Repeats are not shown; `versions`
+   * comes only from accepted outcome records that are not tests, of the last 31 days.
+   */
+  private buildPrograms() {
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    type Row = { program: string; kind: Kind; result: string; test: number; n: number; last_day: string };
+    const all = sql.exec<Row>("SELECT program, kind, result, test, n, last_day FROM program_totals").toArray();
+    const versions = sql
+      .exec<{ program: string; version: string; last: string }>(
+        "SELECT program, version, MAX(day) AS last FROM program_days WHERE kind = 'outcome' AND result = 'accepted' AND test = 0 GROUP BY program, version",
+      )
+      .toArray();
+    const recent = sql
+      .exec<{ program: string; kind: Kind; result: string; n: number }>(
+        "SELECT program, kind, result, SUM(n) AS n FROM program_days WHERE day >= ? AND test = 0 GROUP BY program, kind, result",
+        utcDay(now - 29 * DAY_MS),
+      )
+      .toArray();
+    type Totals = Record<Kind, { accepted: number; refused: Record<string, number> }>;
+    const totals = () => Object.fromEntries(KINDS.map((k) => [k, { accepted: 0, refused: {} }])) as Totals;
+    const add = (t: Totals, kind: Kind, result: string, n: number) => {
+      if (result === "accepted") t[kind].accepted += n;
+      else if (result.startsWith("refused:")) {
+        const field = result.slice("refused:".length);
+        t[kind].refused[field] = (t[kind].refused[field] ?? 0) + n;
+      }
+    };
+    const by = new Map<string, { program: string; lastSeen: string; seen: Map<string, string>; last30: Totals; allTime: Totals; test: Totals }>();
+    const get = (program: string) => {
+      let p = by.get(program);
+      if (!p) by.set(program, (p = { program, lastSeen: "", seen: new Map(), last30: totals(), allTime: totals(), test: totals() }));
+      return p;
+    };
+    for (const r of all) {
+      const p = get(r.program);
+      if (r.last_day > p.lastSeen) p.lastSeen = r.last_day;
+      add(r.test ? p.test : p.allTime, r.kind, r.result, r.n);
+    }
+    for (const r of versions) get(r.program).seen.set(r.version, r.last);
+    for (const r of recent) add(get(r.program).last30, r.kind, r.result, r.n);
+    const programs = [...by.values()]
+      .filter((p) => p.allTime.outcome.accepted >= FLOOR)
+      .sort((a, b) => b.last30.outcome.accepted - a.last30.outcome.accepted || (a.program < b.program ? -1 : 1))
+      .map(({ seen, ...p }) => ({
+        program: p.program,
+        lastSeen: p.lastSeen,
+        // Most recently seen first; on the same day, the higher version text first.
+        versions: [...seen].sort(([va, da], [vb, db]) => (da !== db ? (da < db ? 1 : -1) : va < vb ? 1 : -1)).slice(0, LISTED_VERSIONS).map(([v]) => v),
+        last30: p.last30,
+        allTime: p.allTime,
+        test: p.test,
+      }));
+    return { asOf: Math.floor(now / 1000), floor: FLOOR, note: "Program names are stated by the sender and are not verified.", programs };
   }
 
   private todaysSalt(): string {
@@ -68,8 +366,10 @@ export class Outcomes extends DurableObject<Env> {
     return sql.exec<{ salt: string }>("SELECT salt FROM salts WHERE day = ?", day).one().salt;
   }
 
-  setStation(record: unknown, ip: string) {
-    return this.intake.setStation(record, ip);
+  async setStation(record: unknown, ip: string, userAgent: string | null = null) {
+    const got = this.intake.setStation(record, await markerFor(this.todaysSalt(), ip));
+    this.count("station", programOf(fieldOf(record, "app"), userAgent), got.error ? resultOf(got.error) : "accepted", isTest(fieldOf(record, "call")));
+    return got;
   }
 
   listOutcomes(after: number, limit: number) {
@@ -80,8 +380,10 @@ export class Outcomes extends DurableObject<Env> {
     return this.intake.listStations();
   }
 
-  admitScore(json: unknown, ip: string) {
-    return this.intake.admitScore(json, ip);
+  async admitScore(json: unknown, ip: string, userAgent: string | null = null) {
+    const got = this.intake.admitScore(json, await markerFor(this.todaysSalt(), ip));
+    this.count("score", programOf(fieldOf(json, "app"), userAgent), got.error ? resultOf(got.error) : "accepted", isTest(fieldOf(json, "call")));
+    return got;
   }
 
   answerScore(request: ScoreRequest, estimates: Estimate[]) {

@@ -17,6 +17,17 @@ Operator and maintainer: KD9TAW, kd9taw@protonmail.com.
 | `tools/` | Offline analysis and test helpers. |
 | `test/` | The server's tests. |
 
+## For developers of other programs
+
+OSN is open to every program on the same terms. The developer pages are at
+<https://openspotting.org/developers>: the API, when a call counts, how to test, and the
+per-program totals. Example requests and replies are in `examples/v0/`, JSON Schemas in
+`schema/v0/`. The server is at `https://api.openspotting.org`.
+
+If you run this server yourself: it connects to PSK Reporter's feed only when you set
+`CLIENT_CONTACT` to your own callsign. Read PSK Reporter's terms first, and never run a
+second connection under someone else's name.
+
 ## Using the shared rules in another client
 
 ```toml
@@ -36,7 +47,8 @@ The companion builds from `companion/src-tauri` with the Tauri toolchain.
 
 - Nothing here transmits. Software listens, computes and prompts; an operator keys the
   radio.
-- Only a four-character locator is ever sent.
+- Location is sent as a four-character locator unless the operator chooses to give six
+  characters.
 - No audio or IQ is stored anywhere.
 
 ## Data
@@ -46,4 +58,5 @@ Fanning M0LTE.
 
 ## Licence
 
-Apache-2.0. See `LICENSE`.
+The code is Apache-2.0. See `LICENSE`. What OSN publishes (totals and curves) is
+CC BY 4.0.

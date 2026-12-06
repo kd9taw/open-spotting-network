@@ -7,6 +7,10 @@ const $ = (id) => document.getElementById(id);
 let settings = null;
 let unitTouched = false;
 
+// The message line of the first-run screen or the section shown at the moment of the call.
+// Each action calls it when it starts, so its message goes to where it was started from.
+const here = () => document.querySelector("#first-run:not([hidden]) .msg") ?? document.querySelector(".view:not([hidden]) .msg");
+
 function note(el, text, good = false) {
   el.textContent = text;
   el.classList.toggle("good", good);
@@ -62,6 +66,33 @@ function fillForm(s) {
   $("server").value = s.server;
 }
 
+// One section of the window at a time, chosen in the side bar.
+function showView(name) {
+  for (const b of document.querySelectorAll(".side nav button")) {
+    if (b.dataset.view === name) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  }
+  for (const v of document.querySelectorAll(".view")) v.hidden = v.id !== `view-${name}`;
+  fitRows();
+}
+
+function setSwitch(id, on) {
+  $(id).checked = on;
+  $(id).parentElement.querySelector(".state").textContent = on ? "On" : "Off";
+}
+
+const hhmm = (t) => new Date(t * 1000).toISOString().slice(11, 16);
+
+// The list shows whole rows only: its height is cut to a whole number of them.
+function fitRows() {
+  const list = $("rows");
+  const row = list.firstElementChild?.getBoundingClientRect().height;
+  if (!row) return;
+  const room = list.parentElement.clientHeight;
+  list.style.maxHeight = `${Math.max(1, Math.floor(room / row)) * row}px`;
+}
+addEventListener("resize", fitRows);
+
 function show(view) {
   const first = settings === null;
   settings = view.settings;
@@ -70,28 +101,52 @@ function show(view) {
       $("antenna-kind").add(new Option(kind, kind));
     }
     fillForm(settings);
+    // Shown once, while sending is on. It changes nothing about what is sent (decision 87).
+    const firstRun = !settings.first_run_seen && settings.send_outcomes;
+    $("first-run").hidden = !firstRun;
+    $("app").hidden = firstRun;
   }
 
-  $("listener").textContent = view.listener.text;
-  $("listener").classList.toggle("bad", !view.listener.ok);
+  // In full only when something is wrong; the status strip says the rest.
+  $("listener").textContent = view.listener.ok ? "" : view.listener.text;
+  $("listener").hidden = view.listener.ok;
+  const strip = (id, text, dot) => {
+    $(id).querySelector("span").textContent = text;
+    $(id).querySelector(".dot").className = `dot ${dot}`;
+    $(id).title = text;
+  };
+  const heard = view.listener.ok && view.listener.text.startsWith("Hearing");
+  strip("strip-listener", heard ? "Hearing WSJT-X" : view.listener.ok ? "Waiting for WSJT-X" : "Not hearing WSJT-X", heard ? "ok" : view.listener.ok ? "off" : "");
+  $("strip-listener").title = view.listener.text;
+  const stopped = view.sent_counted >= view.cap;
+  strip("strip-sending", !settings.send_outcomes ? "Sending off" : stopped ? "Sending stopped" : "Sending on", settings.send_outcomes && !stopped ? "ok" : "off");
+  $("strip-last").textContent = view.last_sent === null ? "No records sent since opened" : `Records last sent ${hhmm(view.last_sent)} UTC`;
+  $("listener-full").textContent = view.listener.text;
+  $("strip-count").textContent = `${view.sent_counted} of ${view.cap} counted records sent`;
   const st = view.station;
   // Until the operator picks a unit, go by the callsign once WSJT-X has said it.
   if (settings.height_unit === "" && st?.call && !unitTouched) setUnit(feetCall(st.call) ? "ft" : "m");
   $("sending-notice").hidden = !settings.send_outcomes;
   $("station").textContent = st ? `WSJT-X reports ${st.call || "no callsign"} in ${st.grid || "no locator"}, ${st.band} ${st.mode}.` : "";
 
-  $("show-scores").checked = settings.show_scores;
-  $("send-outcomes").checked = settings.send_outcomes;
+  setSwitch("show-scores", settings.show_scores);
+  setSwitch("send-outcomes", settings.send_outcomes);
+  setSwitch("send-outcomes-top", settings.send_outcomes);
 
   const rows = view.rows.map((r) => {
-    const tr = document.createElement("tr");
-    tr.insertCell().textContent = r.call;
+    const li = document.createElement("li");
+    const call = li.appendChild(document.createElement("span"));
+    call.className = "call";
+    call.textContent = r.call;
+    const score = li.appendChild(document.createElement("span"));
+    score.className = "score";
     // A dash for no score and for a withheld one alike.
-    tr.insertCell().textContent = r.p === null ? "–" : String(Math.round(r.p * 100));
-    return tr;
+    score.textContent = r.p === null ? "–" : String(Math.round(r.p * 100));
+    return li;
   });
   $("rows").replaceChildren(...rows);
   $("no-rows").hidden = rows.length > 0;
+  fitRows();
   // While records are being made, a failed score request means calls make no record, so
   // the operator is told at the top whether or not scores are shown.
   const sending = settings.send_outcomes && view.sent_counted < view.cap;
@@ -113,12 +168,18 @@ function show(view) {
   $("send-station").disabled = !settings.send_outcomes;
 }
 
+// A failed refresh is told on the section open, and cleared by the next one that works.
+let refreshFailed = null;
+
 async function refresh() {
   try {
     show(await invoke("state"));
+    if (refreshFailed && refreshFailed.el.textContent === refreshFailed.text) note(refreshFailed.el, "");
+    refreshFailed = null;
   } catch (e) {
-    $("listener").textContent = String(e);
-    $("listener").classList.add("bad");
+    const el = refreshFailed?.el ?? here();
+    note(el, String(e));
+    refreshFailed = { el, text: el.textContent };
   }
 }
 
@@ -133,10 +194,24 @@ async function save(changed, where) {
   }
 }
 
-$("show-scores").addEventListener("change", (e) => save({ show_scores: e.target.checked }, $("score-note")));
-$("send-outcomes").addEventListener("change", (e) => save({ send_outcomes: e.target.checked }, $("upload-note")));
+$("show-scores").addEventListener("change", (e) => save({ show_scores: e.target.checked }, here()));
+$("send-outcomes").addEventListener("change", (e) => save({ send_outcomes: e.target.checked }, here()));
 
-$("stop-sending").addEventListener("click", () => save({ send_outcomes: false }, $("upload-note")));
+$("send-outcomes-top").addEventListener("change", (e) => save({ send_outcomes: e.target.checked }, here()));
+
+for (const b of document.querySelectorAll(".side nav button")) b.addEventListener("click", () => showView(b.dataset.view));
+
+// The first-run screen: either answer closes it for this session and is remembered, and
+// only "Stop sending" changes sending. If the answer cannot be saved, the main window says
+// why on "Stations", and its switch and strip show what is really happening.
+async function answerFirstRun(changed) {
+  $("first-run").hidden = true;
+  $("app").hidden = false;
+  showView("stations");
+  await save({ first_run_seen: true, ...changed }, here());
+}
+$("carry-on").addEventListener("click", () => answerFirstRun({}));
+$("first-stop").addEventListener("click", () => answerFirstRun({ send_outcomes: false }));
 $("antenna-kind").addEventListener("change", fitQuestions);
 for (const r of document.querySelectorAll("input[name=antenna-mount]")) r.addEventListener("change", fitQuestions);
 $("height-unit").addEventListener("change", (e) => {
@@ -145,10 +220,11 @@ $("height-unit").addEventListener("change", (e) => {
 });
 
 $("delete-unsent").addEventListener("click", async () => {
+  const where = here();
   try {
     show(await invoke("delete_unsent"));
   } catch (e) {
-    note($("upload-note"), String(e));
+    note(where, String(e));
   }
 });
 
@@ -177,23 +253,30 @@ function formValues() {
   };
 }
 
+
+// A field the browser will not accept may be in the other section: show it.
+$("details").addEventListener("invalid", (e) => showView(e.target.closest(".view").id.slice("view-".length)), true);
+
 $("details").addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (await save(formValues(), $("form-note"))) {
+  // The section in use, whichever button (or Enter) sent the form.
+  const where = here();
+  if (await save(formValues(), where)) {
     fillForm(settings);
-    note($("form-note"), "Saved on this computer.", true);
+    note(where, "Saved on this computer.", true);
   }
 });
 
 $("send-station").addEventListener("click", async () => {
   // What is sent is what is saved, so save what is in the form first.
-  if (!(await save(formValues(), $("form-note")))) return;
+  const where = here();
+  if (!(await save(formValues(), where))) return;
   fillForm(settings);
   try {
     await invoke("send_station");
-    note($("form-note"), "Station details sent.", true);
+    note(where, "Station details sent.", true);
   } catch (e) {
-    note($("form-note"), String(e));
+    note(where, String(e));
   }
 });
 

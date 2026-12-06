@@ -42,6 +42,9 @@ pub struct Settings {
     /// A finer locator the operator chooses to give. Without it only the four-character
     /// locator from WSJT-X is ever used.
     pub grid_fine: Option<String>,
+    /// The operator has answered the first-run screen (decision 87). It shows the sending
+    /// notice and changes nothing about what is sent.
+    pub first_run_seen: bool,
 }
 
 impl Default for Settings {
@@ -49,7 +52,7 @@ impl Default for Settings {
         Self {
             show_scores: false,
             send_outcomes: true,
-            server: "https://osn.hamradiotools.io".to_string(),
+            server: "https://api.openspotting.org".to_string(),
             udp_addr: "127.0.0.1".to_string(),
             udp_port: 2237,
             power_w: None,
@@ -62,11 +65,17 @@ impl Default for Settings {
             antenna_radials: None,
             height_unit: String::new(),
             grid_fine: None,
+            first_run_seen: false,
         }
     }
 }
 
 /// A Maidenhead locator of four or six characters, which is what the server takes.
+/// A locator typed in either case, in the usual form: EN52 or EN52wa.
+pub fn usual_locator(s: &str) -> String {
+    s.chars().enumerate().map(|(i, c)| if i < 4 { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }).collect()
+}
+
 fn is_locator(s: &str) -> bool {
     let b = s.as_bytes();
     let field = |c: &u8| c.to_ascii_uppercase().is_ascii_uppercase() && c.to_ascii_uppercase() <= b'R';
@@ -81,7 +90,10 @@ impl Settings {
     /// The saved settings, or the defaults if there are none or the file cannot be read as
     /// settings.
     pub fn load(path: &Path) -> Settings {
-        std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+        let mut s: Settings = std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        // A locator saved by an earlier version may be in any case.
+        s.grid_fine = s.grid_fine.map(|g| usual_locator(&g));
+        s
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -102,8 +114,9 @@ impl Settings {
         if self.udp_port == 0 {
             return Err("The UDP port must be between 1 and 65535.".into());
         }
-        if self.power_w.is_some_and(|w| !w.is_finite() || w <= 0.0 || w > 10_000.0) {
-            return Err("Power must be a number of watts above 0.".into());
+        // The range the server takes.
+        if self.power_w.is_some_and(|w| !(0.01..=2000.0).contains(&w)) {
+            return Err("Power must be between 0.01 and 2000 watts.".into());
         }
         if !self.antenna_kind.is_empty() && !ANTENNA_KINDS.contains(&self.antenna_kind.as_str()) {
             return Err(format!("The antenna kind must be one of: {}.", ANTENNA_KINDS.join(", ")));

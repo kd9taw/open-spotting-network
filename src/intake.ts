@@ -3,6 +3,8 @@
 // shapes are those of crates/osn-outcome. Everything is checked field by field and rebuilt
 // from the known fields only, so nothing a client adds is ever stored.
 
+import { base } from "./gate0";
+
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_RECORDS = 50;
 export const MAX_TARGETS = 100;
@@ -20,6 +22,10 @@ const DAY_MS = 86_400_000;
 const OLDEST_S = 7 * 86400;
 /** Room for a client's clock running fast. */
 const AHEAD_S = 600;
+/** A copy of a score reply is kept this long: a record may arrive seven days late, and a day to spare. */
+export const SCORES_KEPT_MS = 8 * DAY_MS;
+/** The copy a call is checked against was made at most this long before it (as in `gate0.ts`). */
+export const SCORE_USED_MS = 180_000;
 
 const ATTRIBUTION = "Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE.";
 
@@ -78,6 +84,8 @@ export interface ScoreNote {
    * score.
    */
   scores: { call: string; p: number | null; show: boolean; h?: number | null; basis?: "own" | "area" | null; x?: number[] }[];
+  /** Set once the hourly sweep has cut a kept copy to the stations called (decision 78). */
+  cut?: true;
 }
 
 export type Checked<T, K extends string = "record"> = ({ ok: true } & Record<K, T>) | { ok: false; why: string };
@@ -87,6 +95,8 @@ interface Field {
   want: string;
   /** A missing or null value is kept as null. */
   nullable?: true;
+  /** The form an accepted value is stored in, when that differs from what was given. */
+  tidy?(v: unknown): unknown;
 }
 
 const whole = (lo: number, hi: number): Field => ({
@@ -106,18 +116,20 @@ const matching = (re: RegExp, want: string): Field => ({ test: (v) => typeof v =
 const orNull = (f: Field): Field => ({ ...f, want: `null or ${f.want}`, nullable: true });
 const yesNo: Field = { test: (v) => typeof v === "boolean", want: "true or false" };
 
-const isCall = (v: unknown) => typeof v === "string" && /^(?=.*[A-Z])(?=.*\d)[A-Z0-9/]{3,11}$/.test(v);
+export const isCall = (v: unknown) => typeof v === "string" && /^(?=.*[A-Z])(?=.*\d)[A-Z0-9/]{3,11}$/.test(v);
 const callsign: Field = { test: isCall, want: "a callsign in capitals, at most 11 characters" };
 const version = oneOf(1);
 const mode = oneOf("FT8", "FT4");
 const band = text(8);
 // Six characters, about 5 by 8 km, is as fine as anyone may give. Finer points at a house.
-const locator = matching(/^[A-R]{2}\d{2}([A-Xa-x]{2})?$/, "a locator of 4 or 6 characters");
+// Either case is taken, and the stored form is the usual one: EN52 or EN52wa.
+const usual = (v: unknown) => { const g = v as string; return g.slice(0, 4).toUpperCase() + g.slice(4).toLowerCase(); };
+const locator: Field = { ...matching(/^[A-Ra-r]{2}\d{2}([A-Xa-x]{2})?$/, "a locator of 4 or 6 characters"), tidy: usual };
 const ANTENNAS = ["dipole", "vertical", "yagi", "loop", "endfed", "magloop", "other"];
 
 const COMMON = {
   v: version, kind: oneOf("call", "qsy"), call: callsign, app: text(40), t: whole(0, Number.MAX_SAFE_INTEGER), band, mode,
-  me: matching(/^[A-R]{2}\d{2}$/, "a four-character locator"), dx: callsign,
+  me: { ...matching(/^[A-Ra-r]{2}\d{2}$/, "a four-character locator"), tidy: usual }, dx: callsign,
 };
 const SCORED = { p: orNull(within(0, 1)), shown: orNull(yesNo), ok: yesNo, logged: yesNo };
 // The key order here is the order records are stored in, and matches the clients'.
@@ -155,7 +167,7 @@ function check(json: unknown, fields: Record<string, Field>): Checked<Record<str
   for (const [key, field] of Object.entries(fields)) {
     const value = given[key] ?? null;
     if (!(field.nullable && value === null) && !field.test(value)) return { ok: false, why: `${key}: must be ${field.want}` };
-    record[key] = value;
+    record[key] = field.tidy && value !== null ? field.tidy(value) : value;
   }
   return { ok: true, record };
 }
@@ -168,17 +180,29 @@ export function checkOutcome(json: unknown, nowS: number): Checked<Outcome> {
   if (record.t < nowS - OLDEST_S) return { ok: false, why: "t: more than seven days old" };
   if (record.t > nowS + AHEAD_S) return { ok: false, why: "t: in the future" };
   if (record.logged && !record.ok) return { ok: false, why: "logged: a logged contact is a contact, so ok must be true" };
+  // Held under the base callsign, as score copies are, so K1ABC/P is stored, matched,
+  // limited and removed as K1ABC. The station called is kept as sent.
+  record.call = base(record.call);
   return { ok: true, record };
 }
 
+// A station or score request may name the program that sent it, as an outcome record
+// does. It is checked the same way, counted, and then dropped: never stored.
+const APP = { app: orNull(text(40)) };
+
 export function checkStation(json: unknown): Checked<Station> {
-  const got = check(json, STATION);
-  return got.ok ? { ok: true, record: got.record as unknown as Station } : got;
+  const got = check(json, { ...STATION, ...APP });
+  if (!got.ok) return got;
+  delete got.record.app;
+  got.record.call = base(got.record.call as string);
+  return { ok: true, record: got.record as unknown as Station };
 }
 
 export function checkScore(json: unknown): Checked<ScoreRequest, "request"> {
-  const got = check(json, SCORE);
-  return got.ok ? { ok: true, request: got.record as unknown as ScoreRequest } : got;
+  const got = check(json, { ...SCORE, ...APP });
+  if (!got.ok) return got;
+  delete got.record.app;
+  return { ok: true, request: got.record as unknown as ScoreRequest };
 }
 
 /**
@@ -329,11 +353,18 @@ export interface IntakeRows {
   insertScore(at: number, note: ScoreNote): void;
   /** Notes with an id above `id`, in id order. */
   scoresAfter(id: number, limit: number): { id: number; at: number; note: ScoreNote }[];
+  /**
+   * Deletes the notes made before `before`, except those a stored call record of the same
+   * callsign, band and mode followed within `windowMs`. Those are what the test uses.
+   */
+  dropScoresBefore(before: number, windowMs: number): void;
 }
 
 export interface AddResult {
   accepted: number;
   refused: { i: number; why: string }[];
+  /** Records accepted as exact repeats of one held: counted in `accepted`, not stored again. */
+  repeats?: number[];
   /** Set when the body as a whole was refused, or a limit was reached part-way. */
   error?: Refusal;
 }
@@ -344,9 +375,27 @@ export class Intake {
 
   /**
    * A repeat counts as accepted, so a client that never saw the reply can send again and
-   * then let go of the record. Past a limit the rest is refused, to be sent again later.
+   * then let go of the record. It still counts against the limits, so resending is not
+   * free. Past a limit the rest is refused, to be sent again later.
    */
-  addOutcomes(records: unknown, ip: string, from = ""): AddResult {
+  /** `from` is the day's marker of the sender's address (decision 34), never the address. */
+  addOutcomes(records: unknown, from: string): AddResult {
+    const now = this.o.now();
+    return this.take(records, from, "", (r) => this.o.rows.insertOutcome(now, r, from));
+  }
+
+  /**
+   * The same checks and limits as `addOutcomes`, with nothing stored, so a developer can
+   * try records without sending them. Its limits are counted apart, so checking does not
+   * use up what may be sent. Nothing is stored to tell a repeat by, so every record checked
+   * counts towards them, and none is a repeat.
+   */
+  checkOutcomes(records: unknown, from: string): AddResult {
+    return this.take(records, from, "k", () => true);
+  }
+
+  /** `store` keeps a record and says whether it was new; `prefix` keeps its counts apart. */
+  private take(records: unknown, from: string, prefix: string, store: (record: Outcome) => boolean): AddResult {
     const out: AddResult = { accepted: 0, refused: [] };
     if (!Array.isArray(records)) return { ...out, error: { status: 400, why: "records: must be a list" } };
     if (records.length > MAX_RECORDS) return { ...out, error: { status: 400, why: `records: at most ${MAX_RECORDS} in one request` } };
@@ -358,33 +407,33 @@ export class Intake {
       if (!got.ok) return void out.refused.push({ i, why: got.why });
       // Counted per callsign at one address, so that records sent under someone's callsign
       // from elsewhere cannot use up what the operator may send.
-      const sender = `c:${got.record.call} ${ip}`;
+      const sender = `${prefix}c:${got.record.call} ${from}`;
+      const address = `${prefix}i:${from}`;
       const over =
         rows.count(sender, hour) >= CALL_PER_HOUR ? `limit: ${CALL_PER_HOUR} records an hour from one callsign at one address`
-        : rows.count(`i:${ip}`, hour) >= IP_PER_HOUR ? `limit: ${IP_PER_HOUR} records an hour from one address`
+        : rows.count(address, hour) >= IP_PER_HOUR ? `limit: ${IP_PER_HOUR} records an hour from one address`
         : "";
       if (over) {
         out.refused.push({ i, why: over });
         out.error = { status: 429, why: over };
         return;
       }
-      if (rows.insertOutcome(now, got.record, from)) {
-        rows.bump(sender, hour);
-        rows.bump(`i:${ip}`, hour);
-      }
+      if (!store(got.record)) (out.repeats ??= []).push(i);
+      rows.bump(sender, hour);
+      rows.bump(address, hour);
       out.accepted++;
     });
     return out;
   }
 
-  setStation(json: unknown, ip: string): { error?: Refusal } {
+  setStation(json: unknown, from: string): { error?: Refusal } {
     const got = checkStation(json);
     if (!got.ok) return { error: { status: 400, why: got.why } };
     const now = this.o.now();
     const hour = this.hour(now);
     const { rows } = this.o;
-    if (rows.count(`s:${ip}`, hour) >= STATIONS_PER_HOUR) return { error: { status: 429, why: `limit: ${STATIONS_PER_HOUR} station updates an hour from one address` } };
-    rows.bump(`s:${ip}`, hour);
+    if (rows.count(`s:${from}`, hour) >= STATIONS_PER_HOUR) return { error: { status: 429, why: `limit: ${STATIONS_PER_HOUR} station updates an hour from one address` } };
+    rows.bump(`s:${from}`, hour);
     rows.putStation(now, got.record);
     return {};
   }
@@ -394,13 +443,13 @@ export class Intake {
    * the hour's limit. Counts it. This comes first, so that a refused request costs the
    * bridge nothing.
    */
-  admitScore(json: unknown, ip: string): { request?: ScoreRequest; error?: Refusal } {
+  admitScore(json: unknown, from: string): { request?: ScoreRequest; error?: Refusal } {
     const asked = checkScore(json);
     if (!asked.ok) return { error: { status: 400, why: asked.why } };
     const hour = this.hour(this.o.now());
     const { rows } = this.o;
-    if (rows.count(`q:${ip}`, hour) >= SCORES_PER_HOUR) return { error: { status: 429, why: `limit: ${SCORES_PER_HOUR} score requests an hour from one address` } };
-    rows.bump(`q:${ip}`, hour);
+    if (rows.count(`q:${from}`, hour) >= SCORES_PER_HOUR) return { error: { status: 429, why: `limit: ${SCORES_PER_HOUR} score requests an hour from one address` } };
+    rows.bump(`q:${from}`, hour);
     return { request: asked.request };
   }
 
@@ -408,13 +457,15 @@ export class Intake {
   answerScore(request: ScoreRequest, estimates: Estimate[] = []) {
     const now = this.o.now();
     const { reply, kept } = scoreReply(request, Math.floor(now / 1000), estimates, this.o.contact);
-    if (request.keep) this.o.rows.insertScore(now, { call: request.call, band: request.band, mode: request.mode, scores: kept });
+    // Kept under the base callsign, as outcome records carry it, so that a request made as
+    // K1ABC/P is found by the records of its calls and by a removal of K1ABC.
+    if (request.keep) this.o.rows.insertScore(now, { call: base(request.call), band: request.band, mode: request.mode, scores: kept });
     return reply;
   }
 
   /** Both steps at once. */
-  score(json: unknown, ip: string, estimates: Estimate[] = []): { reply?: ReturnType<typeof scoreReply>["reply"]; error?: Refusal } {
-    const { request, error } = this.admitScore(json, ip);
+  score(json: unknown, from: string, estimates: Estimate[] = []): { reply?: ReturnType<typeof scoreReply>["reply"]; error?: Refusal } {
+    const { request, error } = this.admitScore(json, from);
     return request ? { reply: this.answerScore(request, estimates) } : { error };
   }
 
@@ -431,17 +482,19 @@ export class Intake {
   }
 
   /**
-   * Drops the counts of hours that are over and the salts of days that are over, whether
-   * or not anything has been sent in since. Returns when it is next due: the next hour.
+   * Drops the counts of hours that are over, the salts of days that are over, and the
+   * copies of score replies that no call can be checked against any more, whether or not
+   * anything has been sent in since. Returns when it is next due: the next hour.
    */
   sweep(): number {
     const now = this.o.now();
     const hour = this.hour(now);
     this.o.rows.dropSaltsBefore(Math.floor(now / DAY_MS));
+    this.o.rows.dropScoresBefore(now - SCORES_KEPT_MS, SCORE_USED_MS);
     return (hour + 1) * HOUR_MS;
   }
 
-  /** The hour's number. Counts for earlier hours go here, and the addresses in their keys with them. */
+  /** The hour's number. Counts for earlier hours go here. */
   private hour(now: number): number {
     const hour = Math.floor(now / HOUR_MS);
     this.o.rows.dropCountsBefore(hour);

@@ -1,0 +1,60 @@
+{
+  "records": [
+    {
+      "v": 1,
+      "kind": "call",
+      "call": "Q0TEST",
+      "app": "example-logger/1.0",
+      "t": 1796345100,
+      "band": "20m",
+      "mode": "FT8",
+      "me": "EN52",
+      "dx": "Q1DX",
+      "snr": -12,
+      "snrAge": 30,
+      "ntx": 4,
+      "init": "me",
+      "p": null,
+      "shown": false,
+      "ok": true,
+      "logged": true
+    },
+    {
+      "v": 1,
+      "kind": "call",
+      "call": "Q0TEST",
+      "app": "example-logger/1.0",
+      "t": 1796345400,
+      "band": "20m",
+      "mode": "FT8",
+      "me": "EN52",
+      "dx": "Q2DX",
+      "snr": null,
+      "snrAge": null,
+      "ntx": 10,
+      "init": "me",
+      "p": null,
+      "shown": false,
+      "ok": false,
+      "logged": false
+    },
+    {
+      "v": 1,
+      "kind": "qsy",
+      "call": "Q0TEST",
+      "app": "example-logger/1.0",
+      "t": 1796345700,
+      "band": "17m",
+      "mode": "FT8",
+      "me": "EN52",
+      "dx": "Q2DX",
+      "surface": "spots",
+      "rule": "nearRx",
+      "p": null,
+      "shown": false,
+      "ok": false,
+      "logged": false,
+      "decoded": true
+    }
+  ]
+}

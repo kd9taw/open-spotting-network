@@ -191,7 +191,7 @@ fn station_details_go_only_when_sending_is_on_and_say_what_the_operator_declared
         s.antenna_height_m = Some(8.0);
         s.antenna_direction = "fixed".into();
     });
-    let fake = Fake::default().status(200).status(200).status(500);
+    let fake = Fake::default().status(200).status(200).status(200).status(500).body(400, r#"{"why":"grid: must be a locator of 4 or 6 characters"}"#);
     assert!(send_station(&f.core, &fake).is_err(), "WSJT-X has not said the callsign yet");
     hear(&f, T0, &[]);
     send_station(&f.core, &fake).unwrap();
@@ -209,7 +209,18 @@ fn station_details_go_only_when_sending_is_on_and_say_what_the_operator_declared
     drop(core);
     send_station(&f.core, &fake).unwrap();
     assert_eq!(fake.requests()[1].1, r#"{"v":1,"call":"W9XYZ","powerW":null,"antenna":null,"grid":"EN52wa"}"#);
+    // Typed in either case, sent in the usual form.
+    let mut core = f.core.lock().unwrap();
+    let mut s = core.settings().clone();
+    s.grid_fine = Some("en52WA".into());
+    core.save_settings(s).unwrap();
+    assert_eq!(core.settings().grid_fine.as_deref(), Some("EN52wa"));
+    drop(core);
+    send_station(&f.core, &fake).unwrap();
+    assert!(fake.requests()[2].1.ends_with(r#""grid":"EN52wa"}"#));
     assert!(send_station(&f.core, &fake).is_err(), "a server error is reported");
+    let said = send_station(&f.core, &fake).unwrap_err();
+    assert_eq!(said, "The server answered 400 (grid: must be a locator of 4 or 6 characters). Nothing was saved there.");
 }
 
 #[test]
@@ -242,6 +253,44 @@ fn the_ui_is_told_what_to_change_in_wsjtx_when_nothing_arrives() {
     let failed = core.view(T0 + 201).listener;
     assert!(!failed.ok);
     assert!(failed.text.contains("Address already in use") && failed.text.contains("Settings → Reporting"), "{}", failed.text);
+    // The address and port are set in the window's "Settings" section (owner, 2026-12-05).
+    assert!(failed.text.contains("choose a different address or port under \"Settings\"."), "{}", failed.text);
+}
+
+#[test]
+fn the_first_run_screen_is_only_for_a_first_opening_with_sending_on() {
+    // Sending off when the program opens and the screen not yet seen: it is marked seen at
+    // once and kept, so turning sending on later never brings it up.
+    let dir = Dir::new("core");
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("settings.json"), "{\"send_outcomes\": false}").unwrap();
+    let mut core = Core::open(&config, &dir.path().join("data")).unwrap();
+    assert!(core.settings().first_run_seen);
+    let on = Settings { send_outcomes: true, ..core.settings().clone() };
+    core.save_settings(on).unwrap();
+    let again = Core::open(&config, &dir.path().join("data")).unwrap();
+    assert!(again.settings().first_run_seen && again.settings().send_outcomes);
+
+    // A new install sends (decision 47) and has not seen the screen; opening writes nothing.
+    let fresh = Dir::new("core");
+    let core = Core::open(&fresh.path().join("config"), &fresh.path().join("data")).unwrap();
+    assert!(!core.settings().first_run_seen && core.settings().send_outcomes);
+    assert!(!fresh.path().join("config").join("settings.json").exists());
+}
+
+#[test]
+fn the_window_is_told_when_records_were_last_taken_by_the_server() {
+    let f = fixture(|s| s.send_outcomes = true);
+    let reply = Reply { status: 200, body: score_reply(&[("K1ABC", 0.5, false)]) };
+    f.core.lock().unwrap().score_done(T0, Ok(reply));
+    contact(&f, T0);
+    assert_eq!(f.core.lock().unwrap().view(T0 + 90).last_sent, None);
+    let fake = Fake::default().unreachable().status(200);
+    network_pass(&f.core, &fake, T0 + 100);
+    assert_eq!(f.core.lock().unwrap().view(T0 + 101).last_sent, None, "a failed send is not a send");
+    network_pass(&f.core, &fake, T0 + 100 + UPLOAD_EVERY_S);
+    assert_eq!(f.core.lock().unwrap().view(T0 + 500).last_sent, Some(T0 + 100 + UPLOAD_EVERY_S));
 }
 
 #[test]

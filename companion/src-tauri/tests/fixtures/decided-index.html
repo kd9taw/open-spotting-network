@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OSN Companion</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>OSN Companion</h1>
+    <p>Listens to WSJT-X on this computer. It never sends WSJT-X anything and never keys your radio.</p>
+  </header>
+
+  <p id="sending-notice" class="notice" role="status" hidden>
+    <strong>This program is sending your contact outcomes.</strong> Each time you call a station at
+    least twice, it records your callsign, whom you called, the band, and whether a contact was
+    made, and sends that to the server. About once a minute it also sends the server your
+    callsign, your four-character locator, your band and mode, and the callsigns your radio is
+    decoding, and the server keeps its own copy of each reply. It started doing so when it was
+    first opened. The full list is under "What is sent" below.
+    <button type="button" id="stop-sending">Stop sending</button>
+  </p>
+  <p id="reach-note" class="note" role="status"></p>
+
+  <section aria-labelledby="h-stations">
+    <h2 id="h-stations">Stations WSJT-X is decoding</h2>
+    <p id="listener" class="status" role="status"></p>
+    <p id="station" class="quiet"></p>
+
+    <label class="switch"><input type="checkbox" id="show-scores"> <strong>Show scores</strong></label>
+    <div class="consent">
+      <p>Off unless you turn it on. This switch only controls whether scores are displayed here.
+        While it or "Send contact outcomes" is on, about once a minute this program sends the server:
+        your callsign, your four-character locator, your band and mode, and the callsigns your radio
+        is decoding (no signal reports). The server sees your internet address, as any server does.
+        Unless "Send contact outcomes" is on, the server keeps none of this beyond a scrambled
+        marker of your address, held for up to an hour to limit how often one address can ask,
+        and Cloudflare's request logs, described under "What is sent".</p>
+      <p>The score is an estimate, from 0 to 100, of the chance that a call to that station ends in a
+        contact. The server deliberately withholds a share of scores from each operator, so that contacts made
+        with and without a score can be compared and the score checked honestly. A withheld score
+        shows as a dash, the same as a station with no score.</p>
+    </div>
+
+    <table>
+      <thead><tr><th scope="col">Station</th><th scope="col">Score</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p id="no-rows" class="quiet">No stations decoded in the last five minutes.</p>
+    <p id="score-note" class="note"></p>
+    <p id="attribution" class="quiet"></p>
+  </section>
+
+  <section aria-labelledby="h-sent">
+    <h2 id="h-sent">What is sent</h2>
+    <label class="switch"><input type="checkbox" id="send-outcomes"> <strong>Send contact outcomes</strong></label>
+    <div class="consent">
+      <p>On unless you turn it off. While it is off, nothing is recorded or kept. While it is on, each
+        time you call a station at least twice, one record is written below and later sent. A record
+        contains: when you first called, the band and mode, your four-character locator, the station
+        you called, how strongly your radio last decoded it, how many times you transmitted, who
+        started the contact, the score you had for that station and whether you could see it, whether
+        a contact was made within ten minutes and whether it was logged, and this program's
+        name and version.</p>
+      <p>While this is on, about once a minute this program also asks the server for scores,
+        even if "Show scores" is off. To ask, it sends your callsign, your four-character locator,
+        your band and mode, and the callsigns your radio is decoding. The server keeps its own copy
+        of each reply: your callsign, band and mode, the stations scored, and the time. The check of
+        whether the score predicts contacts uses that copy, so that nobody can alter a score
+        afterwards. With "Show scores" off, the scores are used only in the records and are not
+        displayed, and each record says you could not see them.</p>
+      <p>A call made when the server could not be reached makes no record, because the server
+        would have no copy to check it against.</p>
+      <p>A contact counts when it is logged, or when the other station ends the exchange with
+        RR73, RRR or 73 to you; the record says which. Each record is also stored with a scrambled
+        marker of the internet address it came from. The marker is the same for one address on
+        one day (UTC), and it is kept as long as the record. The server does not store your
+        address itself. For about a month, though, whoever runs the server could match a marker
+        to the address it came from. Cloudflare, which hosts the server, also keeps the address
+        in its request logs for up to seven days. The marker is there so that records sent
+        from many places under one callsign can be noticed.</p>
+      <p>Each record carries your callsign, so it says when you were on the air and whom you
+        called. Your callsign is what lets one operator
+        count once, however many programs or computers they use.</p>
+      <p>Records are sent at most every five minutes. Sending stops for good after 100 records that
+        count towards the test and carried a score. After that it stops asking for scores too,
+        unless "Show scores" is on, and then the server keeps no copy. While the server is still learning, it gives
+        no scores, so every record is sent and none of them count towards the 100. The box below
+        is the file that will be sent, exactly as it is.</p>
+    </div>
+    <pre id="outbox" tabindex="0" aria-label="Records waiting to be sent"></pre>
+    <p id="outbox-empty" class="quiet">No records are waiting to be sent.</p>
+    <p class="row">
+      <button type="button" id="delete-unsent">Delete unsent records</button>
+      <span id="sent-count" class="quiet"></span>
+    </p>
+    <p id="upload-note" class="note"></p>
+  </section>
+
+  <section aria-labelledby="h-details">
+    <h2 id="h-details">Station details and connection</h2>
+    <form id="details">
+      <p class="consent">These are what you declare about your own station. Nobody checks them, and they
+        are stored as unverified. They are kept on this computer when you save. They are sent only if
+        "Send contact outcomes" is on and you press "Send station details", and then they are stored
+        with your callsign. Leave anything blank to not give it.</p>
+      <label>Transmit power, watts <input id="power" type="number" min="0.01" max="2000" step="any" inputmode="decimal"></label>
+      <label>Antenna <select id="antenna-kind"><option value="">Not given</option></select></label>
+      <div id="antenna-questions" hidden>
+        <fieldset data-for="vertical">
+          <legend>How is it mounted?</legend>
+          <label class="inline"><input type="radio" name="antenna-mount" value="ground"> On the ground, with radials</label>
+          <label class="inline"><input type="radio" name="antenna-mount" value="raised"> Raised (roof, mast, pole)</label>
+        </fieldset>
+        <label data-for="vertical">Number of radials <input id="antenna-radials" type="number" min="0" max="500" step="1" inputmode="numeric">
+          <small>Leave blank if you do not know. Enter 0 if there are none.</small></label>
+        <label id="height-row"><span id="height-label">Height above ground</span>
+          <span class="row"><input id="antenna-height" type="number" min="0" step="any" inputmode="decimal">
+            <select id="height-unit" aria-label="Unit for height"><option value="ft">feet</option><option value="m">metres</option></select></span></label>
+        <label data-for="yagi other">Can it be turned? <select id="antenna-direction">
+          <option value="">Not given</option>
+          <option value="fixed">No, it points one way</option>
+          <option value="rotatable">Yes, it can be turned</option>
+          <option value="omni" data-for="other">It radiates all round</option>
+        </select></label>
+        <details>
+          <summary>Advanced: gain and a note</summary>
+          <label>Antenna gain, dBi <input id="antenna-gain" type="number" min="-30" max="40" step="any" inputmode="decimal">
+            <small>Leave blank if you do not know it. A guess is worse than nothing.</small></label>
+          <label>Note <input id="antenna-note" type="text" maxlength="80" placeholder="up to 80 characters"></label>
+        </details>
+      </div>
+      <label>Finer locator <input id="grid-fine" type="text" maxlength="6" placeholder="for example EN52wa">
+        <small>Optional, six characters at most (about 5 by 8 km). In a thinly settled area that can be enough to point to your home. If left blank, only the four-character locator from WSJT-X is ever used.
+          Score requests always use four characters.</small></label>
+
+      <h3>Connection</h3>
+      <label>WSJT-X UDP address <input id="udp-addr" type="text" required>
+        <small>Must match WSJT-X: Settings → Reporting → UDP Server. Use a multicast address such as
+          224.0.0.1 in both to let several programs listen.</small></label>
+      <label>WSJT-X UDP port <input id="udp-port" type="number" min="1" max="65535" required></label>
+      <label>Server <input id="server" type="url" required></label>
+
+      <p class="row">
+        <button type="submit">Save</button>
+        <button type="button" id="send-station">Send station details</button>
+      </p>
+      <p id="form-note" class="note" role="status"></p>
+    </form>
+  </section>
+</body>
+</html>

@@ -9,7 +9,7 @@ import { CURVES } from "../src/score-curves";
 import type { Spot } from "../src/spot";
 
 const DIR = "data/capture";
-const none: CaptureRows = { insert() {}, oldest: () => undefined, delete() {}, totalBytes: () => 0, since: () => [] };
+const none: CaptureRows = { insert: (at) => at, oldest: () => undefined, delete() {}, totalBytes: () => 0, after: () => undefined };
 
 describe.skipIf(!existsSync(DIR))("the live score on the real capture", () => {
   it("answers as the measured method does, quickly, for the busiest band", async () => {

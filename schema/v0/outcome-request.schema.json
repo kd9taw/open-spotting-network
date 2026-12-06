@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://api.openspotting.org/schema/v0/outcome-request.schema.json",
+  "title": "POST /v0/outcome request",
+  "description": "A batch of outcome records. Each record is checked on its own: good ones are kept and bad ones are listed in the reply. Keys other than records are ignored at this level only.",
+  "type": "object",
+  "required": ["records"],
+  "properties": {
+    "records": {
+      "description": "At most 50 records; an empty list is allowed.",
+      "type": "array",
+      "maxItems": 50,
+      "items": { "oneOf": [{ "$ref": "#/$defs/callRecord" }, { "$ref": "#/$defs/qsyRecord" }] }
+    }
+  },
+  "$defs": {
+    "callsign": {
+      "description": "A callsign in capitals: 3 to 11 of A-Z, 0-9 and /, with at least one letter and one digit.",
+      "type": "string",
+      "pattern": "^(?=.*[A-Z])(?=.*\\d)[A-Z0-9/]{3,11}$"
+    },
+    "text8": { "type": "string", "minLength": 1, "maxLength": 8, "pattern": "^[ -~]+$" },
+    "text24": { "type": "string", "minLength": 1, "maxLength": 24, "pattern": "^[ -~]+$" },
+    "text40": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[ -~]+$" },
+    "callRecord": {
+      "description": "One call: the operator transmitted to a station at least twice, and this is how it ended.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "kind", "call", "app", "t", "band", "mode", "me", "dx", "ntx", "init", "ok", "logged"],
+      "properties": {
+        "v": { "description": "Record version; always 1.", "const": 1 },
+        "kind": { "description": "Record type: a call.", "const": "call" },
+        "call": { "$ref": "#/$defs/callsign", "description": "The operator's own callsign, without prefix or suffix where possible." },
+        "app": { "$ref": "#/$defs/text40", "description": "The sending program and its version, as name/version; 1 to 40 printable ASCII characters." },
+        "t": { "description": "Unix time in whole seconds of the first transmission. The server refuses a time more than 7 days old or more than 600 seconds ahead of its clock; a schema cannot check that.", "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "band": { "$ref": "#/$defs/text8", "description": "The band, such as 20m; 1 to 8 printable ASCII characters (the server does not check it against a list)." },
+        "mode": { "description": "The mode.", "enum": ["FT8", "FT4"] },
+        "me": { "description": "The operator's four-character locator, such as EN52; either case, stored as EN52.", "type": "string", "pattern": "^[A-Ra-r]{2}\\d{2}$" },
+        "dx": { "$ref": "#/$defs/callsign", "description": "The station called." },
+        "snr": { "description": "The signal report in dB of the operator's last decode of that station before calling, or null when there was no recent decode.", "type": ["integer", "null"], "minimum": -40, "maximum": 60 },
+        "snrAge": { "description": "How many seconds before the first transmission that decode was, or null.", "type": ["integer", "null"], "minimum": 0, "maximum": 600 },
+        "ntx": { "description": "How many times the operator transmitted to the station.", "type": "integer", "minimum": 2, "maximum": 500 },
+        "init": { "description": "Who started it: me (the operator called them), cq (they answered the operator's CQ) or tail (they called the operator, who was not calling CQ).", "enum": ["me", "cq", "tail"] },
+        "p": { "description": "The score the client held for that station at the first transmission, or null when it had none.", "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "shown": { "description": "Whether that score was visible to the operator, or null when there was no score.", "type": ["boolean", "null"] },
+        "ok": { "description": "A contact was made: it was logged, or the station ended the exchange with RR73, RRR or 73.", "type": "boolean" },
+        "logged": { "description": "The contact went into the log. True requires ok to be true.", "type": "boolean" }
+      },
+      "if": { "required": ["logged"], "properties": { "logged": { "const": true } } },
+      "then": { "properties": { "ok": { "const": true } } }
+    },
+    "qsyRecord": {
+      "description": "One band change: the operator clicked a station on a list to go to its band, without having just decoded it there.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "kind", "call", "app", "t", "band", "mode", "me", "dx", "surface", "rule", "ok", "logged", "decoded"],
+      "properties": {
+        "v": { "description": "Record version; always 1.", "const": 1 },
+        "kind": { "description": "Record type: a band change.", "const": "qsy" },
+        "call": { "$ref": "#/$defs/callsign", "description": "The operator's own callsign, without prefix or suffix where possible." },
+        "app": { "$ref": "#/$defs/text40", "description": "The sending program and its version, as name/version; 1 to 40 printable ASCII characters." },
+        "t": { "description": "Unix time in whole seconds of the click. The server refuses a time more than 7 days old or more than 600 seconds ahead of its clock; a schema cannot check that.", "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "band": { "$ref": "#/$defs/text8", "description": "The band changed to, such as 17m; 1 to 8 printable ASCII characters." },
+        "mode": { "description": "The mode.", "enum": ["FT8", "FT4"] },
+        "me": { "description": "The operator's four-character locator, such as EN52; either case.", "type": "string", "pattern": "^[A-Ra-r]{2}\\d{2}$" },
+        "dx": { "$ref": "#/$defs/callsign", "description": "The station clicked." },
+        "surface": { "$ref": "#/$defs/text24", "description": "Where in the client the click was, such as spots or map; 1 to 24 printable ASCII characters." },
+        "rule": { "$ref": "#/$defs/text24", "description": "Which client rule had put the station on that list; 1 to 24 printable ASCII characters." },
+        "p": { "description": "The score the client held for that station at the click, or null when it had none.", "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "shown": { "description": "Whether that score was visible to the operator, or null when there was no score.", "type": ["boolean", "null"] },
+        "ok": { "description": "A contact with the station was made after the click.", "type": "boolean" },
+        "logged": { "description": "That contact went into the log. True requires ok to be true.", "type": "boolean" },
+        "decoded": { "description": "The operator's radio decoded the station on the new band after the click.", "type": "boolean" }
+      },
+      "if": { "required": ["logged"], "properties": { "logged": { "const": true } } },
+      "then": { "properties": { "ok": { "const": true } } }
+    }
+  }
+}

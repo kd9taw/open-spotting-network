@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "asOf": 1796346000,
+  "ttl": 120,
+  "me": null,
+  "scores": [
+    { "call": "Q1DX", "p": null, "show": false },
+    { "call": "Q2DX", "p": null, "show": false }
+  ],
+  "attribution": "Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE."
+}

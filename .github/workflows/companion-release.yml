@@ -1,0 +1,188 @@
+# Builds the OSN Companion installers for a release and puts them in a draft GitHub Release.
+#
+# Meant for the public repository, where Actions minutes are free on all three systems and
+# a release is downloadable by anyone. A pushed tag companion-v<version> builds and makes a
+# DRAFT release: someone checks the files and publishes it by hand. Started by hand with a
+# version, it is a rehearsal: everything is built and kept as artifacts, and no release is
+# made. Test builds stay with companion.yml.
+name: Companion release
+
+on:
+  push:
+    tags: ["companion-v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to rehearse, without the v (e.g. 0.2.0). Must match tauri.conf.json and Cargo.toml."
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Stops before any build if the tag (or input) and the two version fields disagree.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - id: check
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.ref_name }}
+          INPUT: ${{ inputs.version }}
+        run: |
+          if [ "$EVENT" = push ]; then wanted=${TAG#companion-v}; else wanted=$INPUT; fi
+          if ! [[ "$wanted" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::'$wanted' is not a version like 0.2.0"
+            exit 1
+          fi
+          conf=$(jq -r .version companion/src-tauri/tauri.conf.json)
+          cargo=$(awk -F'"' '/^\[/{p=($0=="[package]")} p && /^version *=/{print $2; exit}' companion/src-tauri/Cargo.toml)
+          if [ "$wanted" != "$conf" ] || [ "$wanted" != "$cargo" ]; then
+            echo "::error::version mismatch: release '$wanted', tauri.conf.json '$conf', Cargo.toml '$cargo'. Bump both files and tag companion-v<version>."
+            exit 1
+          fi
+          echo "version=$wanted" >> "$GITHUB_OUTPUT"
+
+  # The build steps are those of companion.yml. Each "assets" line is a glob under
+  # target/release/bundle and the name it is published under, after OSN-Companion-<version>-.
+  bundle:
+    needs: version
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04: an AppImage runs only where glibc is at least as new as where it was built.
+          - name: linux-x86_64
+            os: ubuntu-22.04
+            bundles: deb,appimage
+            assets: "deb/*.deb linux-x86_64.deb\nappimage/*.AppImage linux-x86_64.AppImage"
+          - name: windows-x64
+            os: windows-latest
+            bundles: nsis
+            assets: "nsis/*-setup.exe windows-x64-setup.exe"
+          - name: macos-arm64
+            os: macos-latest
+            bundles: dmg
+            assets: "dmg/*.dmg macos-arm64.dmg"
+          # The same build on an Intel runner, so no cross-compiling target is needed.
+          - name: macos-x64
+            os: macos-26-intel
+            bundles: dmg
+            assets: "dmg/*.dmg macos-x64.dmg"
+    defaults:
+      run:
+        shell: bash
+        working-directory: companion/src-tauri
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # The locked tauri 2.13 crates require rustc 1.92.
+      - uses: dtolnay/rust-toolchain@3334128f4a3bea6d0d6718ee50ff473f7f275e31 # 1.92 branch
+        with:
+          toolchain: "1.92"
+
+      # No build cache: a release never depends on state restored from an earlier run.
+
+      - name: Install Linux system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
+
+      - name: Install tauri-cli
+        run: cargo install tauri-cli --version "~2.13" --locked
+
+      - name: Test
+        run: cargo test --locked
+
+      # APPLE_SIGNING_IDENTITY "-" is an ad-hoc signature (decision 45): no certificate, no
+      # secret, no notarisation. Without it Apple silicon reports the downloaded app as damaged.
+      - name: Build bundles
+        run: cargo tauri build --ci --bundles ${{ matrix.bundles }}
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
+
+      - name: Name the assets
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          ASSETS: ${{ matrix.assets }}
+        run: |
+          mkdir -p ../../dist
+          while read -r pattern suffix; do
+            files=(target/release/bundle/$pattern)
+            if [ "${#files[@]}" -ne 1 ] || [ ! -f "${files[0]}" ]; then
+              echo "::error::expected one file for $pattern, found: ${files[*]}"
+              exit 1
+            fi
+            cp "${files[0]}" "../../dist/OSN-Companion-$VERSION-$suffix"
+          done <<< "$ASSETS"
+          ls -l ../../dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: osn-companion-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # Gathers every installer and writes the checksums. A rehearsal ends here, with one
+  # artifact holding all of it.
+  checksums:
+    needs: [version, bundle]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: osn-companion-*
+          path: dist
+          merge-multiple: true
+      - name: Write SHA256SUMS.txt
+        working-directory: dist
+        run: |
+          sha256sum OSN-Companion-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: osn-companion-${{ needs.version.outputs.version }}-release
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # Tag only: a draft release that someone checks and publishes by hand.
+  release:
+    if: github.event_name == 'push'
+    needs: [version, checksums]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: osn-companion-${{ needs.version.outputs.version }}-release
+          path: dist
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          sed "s/{{VERSION}}/$VERSION/g" companion/RELEASE_NOTES_TEMPLATE.md > notes.md
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --verify-tag \
+            --title "OSN Companion $VERSION" \
+            --notes-file notes.md
