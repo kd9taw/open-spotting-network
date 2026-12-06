@@ -4,12 +4,13 @@ import { connect } from "cloudflare:sockets";
 import { DurableObject } from "cloudflare:workers";
 import { BandStore, captureRows } from "./band-store";
 import { CURVES, SCORED_BANDS, SCORED_MODES } from "./score-curves";
-import { FLOOR, bandName } from "./stats";
+import { FLOOR, bandName, bandOrder } from "./stats";
 import { Bridge, LAG_BUCKETS_S, TICK_MS, type BackoffState, type Dial, type MinuteRow } from "./bridge";
 import type { Spot } from "./spot";
 
 const KEEP_MS = 8 * 24 * 3600_000;
 const MINUTE = 60_000;
+const HOUR = 3_600_000;
 /** About two minutes of batches. */
 const MAX_WAITING_BATCHES = 4;
 /** The capture's ceiling, kept under the 10 GB one object may hold. Past it the oldest spots go first. */
@@ -25,6 +26,10 @@ export class FeedBridge extends DurableObject<Env> {
   private loading = true;
   /** Batches waiting on the store. Capped, so a slow store costs spots, not memory. */
   private waiting = 0;
+  /** Reports taken in the hour in progress, by band label: at most one key per listed band and `other`. */
+  private hourly: { hour: number; counts: Map<string, number> };
+  /** Nothing is counted before this: on a first start, the next whole hour, so no part-hour is stored. */
+  private countFrom = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -34,7 +39,13 @@ export class FeedBridge extends DurableObject<Env> {
       connected_ms INTEGER, lag TEXT)`);
     sql.exec(`CREATE TABLE IF NOT EXISTS events (
       id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, kind TEXT, detail TEXT)`);
+    // Reports per band in each UTC hour, as JSON ({"20m": 455810, ...}). Counts only.
+    sql.exec("CREATE TABLE IF NOT EXISTS band_hours (hour INTEGER PRIMARY KEY, reports TEXT)");
     this.event("started", "object constructed");
+    const hour = Math.floor(Date.now() / HOUR) * HOUR;
+    const saved = sql.exec<{ reports: string }>("SELECT reports FROM band_hours WHERE hour = ?", hour).toArray()[0];
+    this.hourly = { hour, counts: new Map(Object.entries(saved ? (JSON.parse(saved.reports) as Record<string, number>) : {})) };
+    if (sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM band_hours").one().n === 0) this.countFrom = hour + HOUR;
 
     const rows = captureRows(sql);
     // The capture here holds seven days. Each row also goes to the bucket, one folder a
@@ -97,6 +108,8 @@ export class FeedBridge extends DurableObject<Env> {
 
   /** Called once per tick, outside the read loop. */
   private handOn(spots: Spot[]): void {
+    // Counted before the check below, so the hour's figures are the reports taken from the feed.
+    this.countHour(spots);
     if (this.waiting >= MAX_WAITING_BATCHES) {
       this.event("store-behind", `dropped a batch of ${spots.length} spots: ${this.waiting} batches already waiting`);
       return;
@@ -106,6 +119,22 @@ export class FeedBridge extends DurableObject<Env> {
       .then(() => this.store.add(spots))
       .catch((e) => this.event("error", `store: ${e instanceof Error ? e.message : String(e)}`))
       .finally(() => void this.waiting--);
+  }
+
+  /** Adds a batch to the hour it was handed on in, and writes the hour's row, as `minute` does. */
+  private countHour(spots: Spot[]): void {
+    const now = Date.now();
+    if (now < this.countFrom) return;
+    const hour = Math.floor(now / HOUR) * HOUR;
+    if (hour !== this.hourly.hour) this.hourly = { hour, counts: new Map() };
+    // By the band text first, so a few distinct names are labelled, not every spot.
+    const raw = new Map<string, number>();
+    for (const s of spots) raw.set(s.band, (raw.get(s.band) ?? 0) + 1);
+    const counts = this.hourly.counts;
+    for (const [band, k] of raw) counts.set(bandName(band), (counts.get(bandName(band)) ?? 0) + k);
+    const sql = this.ctx.storage.sql;
+    sql.exec("INSERT OR REPLACE INTO band_hours (hour, reports) VALUES (?, ?)", hour, JSON.stringify(Object.fromEntries(counts)));
+    sql.exec("DELETE FROM band_hours WHERE hour < ?", hour - KEEP_MS);
   }
 
   /** For a score request: how likely each target is to decode the operator. See BandStore.hearsYou. */
@@ -190,6 +219,8 @@ export class FeedBridge extends DurableObject<Env> {
     );
     sql.exec("DELETE FROM minutes WHERE minute < ?", row.minute - KEEP_MS);
     sql.exec("DELETE FROM events WHERE at < ?", row.minute - KEEP_MS);
+    // An hour with the feed down still gets its row, so it reads as 0 connected minutes, not unrecorded.
+    this.countHour([]);
   }
 
   private figures?: { at: number; reply: ReturnType<FeedBridge["buildStats"]> };
@@ -222,6 +253,31 @@ export class FeedBridge extends DurableObject<Env> {
       perMinute: Array.from({ length: 60 }, (_, i) => end - (60 - i) * MINUTE).map((m) => ({ minute: `${iso(m).slice(0, 16)}Z`, reports: spots.get(m) ?? null })),
       // Fewer than FLOOR stations is a small group: the count is withheld, the reports are not.
       bands: this.store.bandCounts(bandName).map((b) => ({ ...b, senders: atFloor(b.senders), receivers: atFloor(b.receivers) })),
+      perHour: this.perHour(now),
+    };
+  }
+
+  /** Reports by band in each of the last 24 whole UTC hours. An hour with no row was not recorded: null, not 0. */
+  private perHour(now: number) {
+    const sql = this.ctx.storage.sql;
+    // As for minutes: an hour's last write comes at the tick after it ends.
+    const end = Math.floor((now - TICK_MS - 5_000) / HOUR) * HOUR;
+    const hours = Array.from({ length: 24 }, (_, i) => end - (24 - i) * HOUR);
+    const rows = new Map(
+      sql.exec<{ hour: number; reports: string }>("SELECT hour, reports FROM band_hours WHERE hour >= ? AND hour < ?", hours[0]!, end)
+        .toArray()
+        .map((r) => [r.hour, JSON.parse(r.reports) as Record<string, number>]),
+    );
+    const connectedMs = new Map(
+      sql.exec<{ hour: number; ms: number }>(
+        "SELECT minute - minute % 3600000 AS hour, SUM(connected_ms) AS ms FROM minutes WHERE minute >= ? AND minute < ? GROUP BY 1", hours[0]!, end)
+        .toArray()
+        .map((r) => [r.hour, r.ms]),
+    );
+    const bands = [...new Set([...rows.values()].flatMap((r) => Object.keys(r).filter((b) => r[b]! > 0)))].sort((a, b) => bandOrder(a) - bandOrder(b));
+    return {
+      hours: hours.map((h) => ({ hour: `${iso(h).slice(0, 13)}:00Z`, connectedMinutes: rows.has(h) ? Math.min(60, Math.round((connectedMs.get(h) ?? 0) / MINUTE)) : null })),
+      bands: bands.map((band) => ({ band, reports: hours.map((h) => (rows.has(h) ? (rows.get(h)![band] ?? 0) : null)) })),
     };
   }
 

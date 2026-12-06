@@ -105,6 +105,13 @@ then optionally `-alpha`, `-beta` or `-rc` and a number. The name is never a rea
 request. Until the name is added to `LISTED_PROGRAMS` in `src/outcomes.ts`, the program's calls are
 counted under `other`. To be listed, write to the project.
 
+A call counts toward the trial's test only if the program and version that sent it are known to use
+`osn-outcome` 0.2.0 or later (the `init` rule of Task C). Records from older or unknown versions are
+kept and still help the score learn, but do not count toward the test. To have your program's records
+count, tell us the first version of your program built on `osn-outcome` 0.2.0 or later, by email to
+hello@openspotting.org or by opening an issue on the public repository
+(<https://github.com/kd9taw/open-spotting-network/issues>).
+
 **Check.** Every request in a captured session carries the same `app` and an equal `User-Agent`.
 
 ### Task B. Ask for scores once a minute
@@ -209,7 +216,8 @@ reads WSJT-X's UDP messages can use `crates/osn-wsjtx`, which feeds the library 
 7. `snr` is the signal report of the last decode of the station on that band, if that decode was at
    most 120 seconds before `t`, and `snrAge` is how many seconds before. Otherwise both are null. A
    decode after `t` does not change them.
-8. `init`: take the last time the station addressed the operator before `t`, not the first.
+8. `init`: take the last time the station addressed the operator before `t`, not the first. This rule
+   came with `osn-outcome` 0.2.0; older versions of the library used the first time instead.
    `cq` if that was at most 300 seconds before `t` and within 120 seconds after the operator's
    latest CQ before it. `tail` if it was at most 300 seconds before `t` and not within 120
    seconds after a CQ. Otherwise `me`.
@@ -392,6 +400,7 @@ The developer, or the agent, ticks each item. Each can be shown to be true or fa
 18. The operator can read the queue and delete it, and a deleted record is not sent.
 19. A logged contact is in a record only if the operator transmitted to that station at least twice.
     The logbook itself is never read out or uploaded.
+20. Tell OSN the first version built on `osn-outcome` 0.2.0 (email or GitHub issue).
 
 ## 4. Facts an agent tends to get wrong
 

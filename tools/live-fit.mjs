@@ -8,6 +8,7 @@
 // said-versus-happened table, and the curves as JSON for src/score-curves.ts.
 import { readFileSync, readdirSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
+import { base } from "../src/gate0.ts";
 import { cell, correction, curve, inputs, straight, summarise } from "../src/live-score.ts";
 import { fitLogistic } from "../src/workability.ts";
 
@@ -26,7 +27,7 @@ for (const f of readdirSync("data/capture").sort()) {
     if (s.mode !== "FT8" || !BANDS.has(s.band) || !locator.test(s.senderGrid) || !locator.test(s.receiverGrid)) continue;
     const w = Math.floor(s.rxTime / windowS);
     const byWindow = bands.get(s.band) ?? bands.set(s.band, new Map()).get(s.band);
-    (byWindow.get(w) ?? byWindow.set(w, []).get(w)).push({ sender: s.senderCall, receiver: s.receiverCall, senderCell: cell(s.senderGrid), receiverCell: cell(s.receiverGrid) });
+    (byWindow.get(w) ?? byWindow.set(w, []).get(w)).push({ sender: base(s.senderCall), receiver: base(s.receiverCall), senderCell: cell(s.senderGrid), receiverCell: cell(s.receiverGrid) });
   }
 }
 

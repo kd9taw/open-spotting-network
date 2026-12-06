@@ -3,7 +3,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { MIN_ATTEMPTS, MIN_USERS, WINDOW_S, base, countCalls, matchCalls, type StoredNote } from "./gate0";
 import { Intake, SCORES_KEPT_MS, SCORE_USED_MS, canonical, markerFor, parseContact, type AddResult, type CallOutcome, type Estimate, type IntakeRows, type Refusal, type ScoreRequest, type Outcome, type ScoreNote, type Station } from "./intake";
-import { FLOOR as STATS_FLOOR, recordStats, todayStats } from "./stats";
+import { FLOOR as STATS_FLOOR, atLeastFloor, monday, recordStats, todayStats, weekOperators } from "./stats";
 
 const SET_ASIDE_KEPT_MS = 30 * 86_400_000;
 
@@ -110,7 +110,10 @@ export class Outcomes extends DurableObject<Env> {
     sql.exec("CREATE TABLE IF NOT EXISTS program_totals (program TEXT, kind TEXT, result TEXT, test INTEGER, n INTEGER, last_day TEXT, PRIMARY KEY (program, kind, result, test))");
     // Today's figures of GET /v0/stats, kept for the hour they were built in, so that a
     // restart or a removal within the hour cannot change them.
+    // Kept until the day is over: the hours' replies are also served together, as served.
     sql.exec("CREATE TABLE IF NOT EXISTS stats_today (hour INTEGER PRIMARY KEY, reply TEXT)");
+    // The operators figure as of each Monday 00:00 UTC (in ms), stored once and never changed.
+    sql.exec("CREATE TABLE IF NOT EXISTS stats_weeks (week INTEGER PRIMARY KEY, operators INTEGER)");
 
     const rows: IntakeRows = {
       insertOutcome: (at, r, from) => {
@@ -166,6 +169,9 @@ export class Outcomes extends DurableObject<Env> {
     const next = this.intake.sweep();
     this.cutKeptScores();
     await this.ctx.storage.setAlarm(next);
+    // Built on the hour whether or not anyone asks, so no hour or week is missing for want of a visitor.
+    this.today();
+    this.weeks();
   }
 
   /**
@@ -376,20 +382,58 @@ export class Outcomes extends DurableObject<Env> {
   stats() {
     if (!this.figures || Date.now() - this.figures.at >= PROGRAMS_HELD_MS) this.figures = { at: Date.now(), reply: this.buildStats() };
     const { asOf, records, gate } = this.figures.reply;
-    return { asOf, records: { ...records, today: this.today() }, gate };
+    const weeks = this.weeks();
+    // The operators figure is the latest weekly one (decision 114), not the midnight count.
+    return { asOf, records: { ...records, operators: weeks.at(-1)!.operators, operatorsByWeek: weeks, today: this.today() }, gate };
   }
 
   /**
-   * Today's figures, built once an hour and kept in storage for that hour, so the reply
-   * cannot change within an hour, even across a restart or a removal made in it. Only
-   * calls made since midnight, and records stored, before the start of the hour count.
+   * The operators figure as of each Monday 00:00 UTC, the last 52, oldest first. Only the
+   * current week's is ever built, from calls made, and records stored, before that Monday,
+   * and once stored it is never changed: a removal or a record sent late with an old time
+   * cannot move a past figure.
    */
-  private today(): ReturnType<typeof todayStats> {
+  private weeks(): { week: string; operators: number | null }[] {
+    const sql = this.ctx.storage.sql;
+    const week = monday(Date.now());
+    if (sql.exec("SELECT 1 FROM stats_weeks WHERE week = ?", week).toArray().length === 0) {
+      const calls = sql
+        .exec<{ call: string }>(
+          `SELECT DISTINCT record ->> 'call' AS call FROM outcome_rows
+           WHERE record ->> 'kind' = 'call' AND at < ? AND (record ->> 't') < ? AND NOT ${SET_ASIDE.outcome_rows}`,
+          week, week / 1000)
+        .toArray()
+        .map((r) => r.call);
+      sql.exec("INSERT OR IGNORE INTO stats_weeks (week, operators) VALUES (?, ?)", week, weekOperators(calls));
+    }
+    return sql
+      .exec<{ week: number; operators: number | null }>("SELECT week, operators FROM stats_weeks ORDER BY week DESC LIMIT 52")
+      .toArray()
+      .reverse()
+      .map((r) => ({ week: utcDay(r.week), operators: r.operators }));
+  }
+
+  /**
+   * Today's figures, built once an hour and kept in storage until midnight, so the reply
+   * cannot change within an hour, even across a restart or a removal made in it, and the
+   * earlier hours are served as they were. Only calls made since midnight, and records
+   * stored, before the start of the hour count.
+   */
+  private today(): ReturnType<typeof todayStats> & { cumulative: ReturnType<typeof todayStats>[] } {
     const sql = this.ctx.storage.sql;
     const hour = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
-    const kept = sql.exec<{ reply: string }>("SELECT reply FROM stats_today WHERE hour = ?", hour).toArray()[0];
-    if (kept) return JSON.parse(kept.reply);
     const midnight = Math.floor(hour / DAY_MS) * DAY_MS;
+    if (sql.exec("SELECT 1 FROM stats_today WHERE hour = ?", hour).toArray().length === 0) this.buildToday(hour, midnight);
+    // Each hour's reply exactly as it was served in its hour, never rebuilt (decision 114).
+    const cumulative = sql
+      .exec<{ reply: string }>("SELECT reply FROM stats_today WHERE hour >= ? AND hour <= ? ORDER BY hour", midnight, hour)
+      .toArray()
+      .map((r) => JSON.parse(r.reply) as ReturnType<typeof todayStats>);
+    return { ...cumulative.at(-1)!, cumulative };
+  }
+
+  private buildToday(hour: number, midnight: number) {
+    const sql = this.ctx.storage.sql;
     const rows = sql
       .exec<{ sender: string | null; record: string }>(
         `SELECT CASE WHEN at >= ? THEN sender END AS sender, record FROM outcome_rows
@@ -398,10 +442,9 @@ export class Outcomes extends DurableObject<Env> {
       .toArray()
       .map((r) => ({ sender: r.sender, record: JSON.parse(r.record) as CallOutcome }));
     const reply = todayStats(rows, hour);
-    sql.exec("DELETE FROM stats_today WHERE hour < ?", hour);
-    sql.exec("INSERT OR IGNORE INTO stats_today (hour, reply) VALUES (?, ?)", hour, JSON.stringify(reply));
+    sql.exec("DELETE FROM stats_today WHERE hour < ?", midnight);
     // What the table holds for the hour is the only reply ever served for it.
-    return JSON.parse(sql.exec<{ reply: string }>("SELECT reply FROM stats_today WHERE hour = ?", hour).one().reply);
+    sql.exec("INSERT OR IGNORE INTO stats_today (hour, reply) VALUES (?, ?)", hour, JSON.stringify(reply));
   }
 
   /**
@@ -435,7 +478,7 @@ export class Outcomes extends DurableObject<Env> {
       asOf: Math.floor(now / 1000),
       records: recordStats(outcomes.map((o) => o.record), described, paired, midnight),
       // Under the floor the count of calls is close to one person's own.
-      gate: { callsNeeded: MIN_ATTEMPTS, operatorsNeeded: MIN_USERS, calls: counted >= STATS_FLOOR ? gate.counted.length : null, operators: counted },
+      gate: { callsNeeded: MIN_ATTEMPTS, operatorsNeeded: MIN_USERS, calls: counted >= STATS_FLOOR ? gate.counted.length : null, operators: atLeastFloor(counted) },
     };
   }
 

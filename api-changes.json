@@ -142,6 +142,48 @@
       "what": "gate.calls and gate.operators now count only calls from programs that judge who called first by the latest time a station addressed the operator in the five minutes before the call (the OSN Companion from 0.2.3, Nexus from 1.26.0-beta7). Calls from programs on the earlier rule (the Companion before 0.2.3, Nexus 1.26.0 and its betas before beta7) or from programs not yet known are still stored, still help the score learn and still appear in records, but no longer count toward the gate, whose verdict is decided the same way. The figures can therefore fall. No format changes. The server does this from its next deploy; effective is null until then.",
       "do": "Nothing. A program that shows gate progress should expect the counts to drop at the next deploy. A program wanting its calls to count toward the gate should take up osn-outcome 0.2.0 or later and ask for its name and version to be added to the table.",
       "effective": null, "sunset": null, "surface": "sha256:7499a1bd04b026e60c162bf793041f0ebf098f7dc36d18779a577469bc0d9465"
+    },
+    {
+      "rev": 21, "date": "2026-12-06", "kind": "added", "applies": ["GET /v0/stats"],
+      "title": "GET /v0/stats gives the feed's reports by band for each of the last 24 hours",
+      "what": "feed.perHour is new: hours lists the last 24 whole UTC hours, oldest first, never the hour in progress, each with connectedMinutes, the minutes the server was connected to the feed in that hour; bands lists each band with a report in those hours, in wavelength order with other last, each with reports, one count for each hour in the same order. FT8 and FT4 are counted together. A count is 0 when the hour was recorded and the band had none, and null, like connectedMinutes, when the hour was not recorded. Counts only: no station, locator or report is given. The figures change once an hour. The server does this from its next deploy; effective is null until then.",
+      "do": "Nothing. Optional. Treat null as not recorded, not as zero, and look at connectedMinutes before comparing one hour with another.",
+      "effective": null, "sunset": null, "surface": "sha256:fa806d6c81e984c738a154ecb8107562ee4cda9542af85196135e5c156bdb270"
+    },
+    {
+      "rev": 22, "date": "2026-12-06", "kind": "added", "applies": ["GET /v0/stats"],
+      "title": "GET /v0/stats keeps today's hourly figures for the day",
+      "what": "records.today.cumulative is new: the figures today has had at each hour since midnight UTC, oldest first, each { asOf, calls, contacts } exactly as it was served in its hour, the last being today's own. They are running totals since midnight, not counts for one hour, and follow today's rules: rounded to the nearest 10, null while withheld. An entry is never changed after its hour, so the series can fall from one entry to the next (after a removal, for instance). An hour for which no figures were kept is absent. The series starts again at midnight. The server does this from its next deploy; effective is null until then.",
+      "do": "Nothing. Optional. To show calls in an hour, take the difference of two entries and say it is to the nearest ten; expect a null, a gap or a negative step.",
+      "effective": null, "sunset": null, "surface": "sha256:fa806d6c81e984c738a154ecb8107562ee4cda9542af85196135e5c156bdb270"
+    },
+    {
+      "rev": 23, "date": "2026-12-06", "kind": "added", "applies": ["GET /v0/stats"],
+      "title": "GET /v0/stats gives the number of operators week by week",
+      "what": "records.operatorsByWeek is new: one entry a week, oldest first, at most the last 52, each { week, operators }. week is a Monday as a UTC date, and operators the number of operators, by base callsign and without the test callsign, who had made at least one call and sent its record before the start of that day (a call made on or after that day does not count, whenever its record came), or null while that number is under floor (5). An entry is stored once, in its week, and never changed afterwards, so a later removal or a record sent late does not alter it. A week for which no figure was kept is absent. The server does this from its next deploy; effective is null until then.",
+      "do": "Nothing. Optional. Treat null as withheld, not as zero.",
+      "effective": null, "sunset": null, "surface": "sha256:fa806d6c81e984c738a154ecb8107562ee4cda9542af85196135e5c156bdb270"
+    },
+    {
+      "rev": 24, "date": "2026-12-06", "kind": "changed", "applies": ["GET /v0/stats"],
+      "title": "records.operators in GET /v0/stats is the latest weekly figure, and may be null",
+      "what": "records.operators is now the last entry of records.operatorsByWeek: the operators who had made at least one call and sent its record before the start of the latest Monday, UTC, instead of before the last UTC midnight. It can be up to seven days behind, changes once a week, and is null while under floor (5), so its type is now an integer or null. Every other records figure keeps its own cut. The server does this from its next deploy; effective is null until then.",
+      "do": "Accept null in records.operators and show it as withheld, not as zero. Do not describe the figure as today's or yesterday's.",
+      "effective": null, "sunset": null, "surface": "sha256:2b56b3dd83a7da9d0a8595fa6ddfbd9b2248d16609eaa070056eb15402431632"
+    },
+    {
+      "rev": 25, "date": "2026-12-06", "kind": "changed", "applies": ["GET /v0/stats"],
+      "title": "records.stations and gate.operators in GET /v0/stats are null while under floor",
+      "what": "records.stations (operators who described their station) and gate.operators (operators the gate's calls came from) are now null while under floor (5), as the other counts of operators are, so the type of each is now an integer or null. A count of 0 is null too. Each keeps its own cut and is otherwise unchanged; gate.calls is withheld as before. The server does this from its next deploy; effective is null until then.",
+      "do": "Accept null in records.stations and gate.operators and show it as withheld, not as zero.",
+      "effective": null, "sunset": null, "surface": "sha256:79ed651e27c092f20e526160af4df33e4d2b161b21dd6667668a2b00b126744e"
+    },
+    {
+      "rev": 26, "date": "2026-12-06", "kind": "changed", "applies": ["GET /v0/stats"],
+      "title": "gate.operators and gate.calls in GET /v0/stats count operators by base callsign",
+      "what": "The Gate 0 analysis, and so gate.operators and gate.calls, now counts an operator by base callsign, as every other count of operators does: a callsign sent with and without a suffix or prefix (such as /P) is one operator, for the count, for the cap of 100 calls per operator and for the floor. The test callsign Q0TEST is left out in any form. The server already stores new records under the base callsign, so only records stored before it began doing so can change either figure, and only downwards. The server does this from its next deploy; effective is null until then.",
+      "do": "Nothing, unless a program counted the gate's operators itself by full callsign: count them by base callsign.",
+      "effective": null, "sunset": null, "surface": "sha256:23afe26f0e3599135475c7ce2378318ee2d6716d28cb08ba618c37953197e8c3"
     }
   ]
 }

@@ -50,10 +50,10 @@ export function recordStats(records: CallOutcome[], described: string[], paired:
     contacts: enough ? contacts : null,
     // Floored on its own operators too, since a few could make every paired call. None is zero, as an empty cell is.
     withScore: enough && (paired.length === 0 || new Set(paired.map(base)).size >= FLOOR) ? paired.length : null,
-    stations: new Set(described.map(base).filter((c) => c !== "Q0TEST")).size,
+    stations: atLeastFloor(new Set(described.map(base).filter((c) => c !== "Q0TEST")).size),
     firstDay: enough ? firstDay : null,
     byDay: breakdown(Array.from({ length: DAYS }, (_, i) => utcDay(midnight - (DAYS - i) * DAY_MS)), byDay, "day"),
-    byBand: breakdown([...byBand.keys()].sort((a, b) => order(a) - order(b)), byBand, "band"),
+    byBand: breakdown([...byBand.keys()].sort((a, b) => bandOrder(a) - bandOrder(b)), byBand, "band"),
     byMode: breakdown(MODES, byMode, "mode"),
   };
 }
@@ -78,6 +78,21 @@ export function todayStats(today: { sender: string | null; record: CallOutcome }
     calls: enough ? tens(mine.length) : null,
     contacts: enough ? tens(mine.filter((r) => r.record.ok).length) : null,
   };
+}
+
+/** Monday 00:00 UTC of the week holding `ms`. */
+export const monday = (ms: number) => {
+  const day = Math.floor(ms / DAY_MS);
+  // Day 0, 1970-01-01, was a Thursday.
+  return (day - ((day + 3) % 7)) * DAY_MS;
+};
+
+/** A count of operators, or null under FLOOR (decision 115): an exact small count shows the day one person joins. */
+export const atLeastFloor = (n: number) => (n >= FLOOR ? n : null);
+
+/** The operators figure from the callsigns of the calls counted: base callsigns, Q0TEST left out; null under FLOOR. */
+export function weekOperators(calls: string[]): number | null {
+  return atLeastFloor(new Set(calls.map(base).filter((c) => c !== "Q0TEST")).size);
 }
 
 /**
@@ -115,4 +130,5 @@ export function floored(cells: (Cell | undefined)[]): { calls: number | null; co
   return cells.map((c, i) => (hidden[i] ? { calls: null, contacts: null } : { calls: c?.calls ?? 0, contacts: c?.contacts ?? 0 }));
 }
 
-const order = (band: string) => (band === "other" ? BANDS.length : BANDS.indexOf(band));
+/** A band label's place in wavelength order, `other` last. */
+export const bandOrder = (band: string) => (band === "other" ? BANDS.length : BANDS.indexOf(band));

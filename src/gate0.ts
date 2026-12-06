@@ -1,5 +1,5 @@
 // The Gate 0 analysis (docs/gate-0-proposal.md; decisions 11 to 16, 20, 21, 28, 29, 31, 32,
-// 34, 37, 40, 43 and 112). Pure functions over what GET /v0/outcomes and GET /v0/scores return.
+// 34, 37, 40, 43, 112 and 116). Pure functions over what GET /v0/outcomes and GET /v0/scores return.
 // Only type imports from ./intake, so tools can load this file under plain Node.
 import type { CallOutcome, Outcome, QsyOutcome, ScoreNote, StoredOutcome } from "./intake";
 
@@ -220,7 +220,8 @@ export function countCalls(outcomes: StoredOutcome[], notes: StoredNote[], since
   for (const { record: r, score: s } of m.matched) {
     if (r.p !== s.p || r.shown !== s.show) disagree++;
     if (s.p === null) { noScore++; continue; }
-    attempts.push({ user: r.call, band: r.band, t: r.t, snr: r.snr, p: s.p, show: s.show, ok: r.ok, logged: r.logged, key: attemptKey(r), basis: s.basis });
+    // Decision 116: a user is a base callsign, so K1ABC and K1ABC/P are one operator.
+    attempts.push({ user: base(r.call), band: r.band, t: r.t, snr: r.snr, p: s.p, show: s.show, ok: r.ok, logged: r.logged, key: attemptKey(r), basis: s.basis });
   }
   // Decision 44: hidden and shown scores are tested together.
   return { ...m, noScore, disagree, attempts, counted: cap(attempts) };
@@ -235,8 +236,8 @@ export function countCalls(outcomes: StoredOutcome[], notes: StoredNote[], since
  */
 export function matchCalls(outcomes: StoredOutcome[], notes: StoredNote[], since?: number, counts = asSent) {
   // Q0TEST is the callsign docs/deploy-checklist.md files its check record under. Q is
-  // never issued as a prefix.
-  const records = outcomes.map((s) => s.record).filter((r) => r.call !== "Q0TEST" && (since === undefined || r.t >= since));
+  // never issued as a prefix. Every form of it is left out (decision 116).
+  const records = outcomes.map((s) => s.record).filter((r) => base(r.call) !== "Q0TEST" && (since === undefined || r.t >= since));
 
   // Decision 43. The server already refuses a record the same in every field, so any
   // second record with the same key disagrees.
@@ -391,7 +392,7 @@ function manyPlaces(outcomes: StoredOutcome[]): Result["manyPlaces"] {
 /** Test B, reported simply: success and decode rates, overall and per admission rule. */
 function testB(list: QsyOutcome[]): Result["testB"] {
   const rates = (xs: QsyOutcome[]) => ({ events: xs.length, okRate: mean(xs.map((r) => +r.ok)), decodedRate: mean(xs.map((r) => +r.decoded)) });
-  const users = new Set(list.map((r) => r.call)).size;
+  const users = new Set(list.map((r) => base(r.call))).size;
   return {
     ...rates(list), users,
     // Decision 15: too thin to judge below 300 events from 15 users.

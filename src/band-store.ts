@@ -4,6 +4,7 @@
 // in 20: a shorter window would miss receivers that are still hearing the station.
 // The capture is one gzip row of spots per batch.
 
+import { base } from "./gate0";
 import { cell, hearsYou, summarise, type Curves, type Heard, type Summary } from "./live-score";
 import type { Spot } from "./spot";
 
@@ -241,7 +242,9 @@ export class BandStore {
   hearsYou(curves: Curves, me: { call: string; grid: string }, band: string, mode: string, targets: string[]) {
     if (!LOCATOR.test(me.grid)) return targets.map(() => null);
     const summary = this.summary(band, mode);
-    return targets.map((dx) => (summary ? hearsYou(summary, curves, { call: me.call, cell: cell(me.grid) }, dx) : null));
+    // The picture is keyed by base callsign (K1ABC/P is K1ABC), so the asked calls are too.
+    const call = base(me.call.toUpperCase());
+    return targets.map((dx) => (summary ? hearsYou(summary, curves, { call, cell: cell(me.grid) }, base(dx.toUpperCase())) : null));
   }
 
   private summary(band: string, mode: string): Omit<Summary, "pairs"> | undefined {
@@ -262,13 +265,19 @@ export class BandStore {
       }
       return c;
     };
+    // A station is its base callsign here: its home and portable reports are one station.
+    // No table of them: most calls have no slash and are passed through as held.
+    const baseOf = (nameId: number) => {
+      const name = self.names.name(nameId);
+      return name.includes("/") ? base(name) : name;
+    };
     function* rows(): Generator<Heard> {
       for (let k = 0; k < self.count; k++) {
         const i = (self.first + k) % self.size;
         if (self.band[i] !== bandId || self.mode[i] !== modeId) continue;
         const senderCell = cellOf(self.senderGrid[i]!), receiverCell = cellOf(self.receiverGrid[i]!);
         if (senderCell === null || receiverCell === null) continue;
-        yield { sender: self.names.name(self.sender[i]!), receiver: self.names.name(self.receiver[i]!), senderCell, receiverCell };
+        yield { sender: baseOf(self.sender[i]!), receiver: baseOf(self.receiver[i]!), senderCell, receiverCell };
       }
     }
     // The list of pairs is the bulk of a summary and is never read here, so it is not made.

@@ -4,6 +4,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { BandStore, gunzipSpots, type CaptureRows } from "../src/band-store";
+import { base } from "../src/gate0";
 import { cell, hearsYou, summarise } from "../src/live-score";
 import { CURVES } from "../src/score-curves";
 import type { Spot } from "../src/spot";
@@ -22,7 +23,7 @@ describe.skipIf(!existsSync(DIR))("the live score on the real capture", () => {
     await store.add(recent);
 
     const on20 = recent.filter((s) => s.band === "20m" && s.mode === "FT8" && /^[A-R]{2}\d{2}/i.test(s.senderGrid) && /^[A-R]{2}\d{2}/i.test(s.receiverGrid));
-    const want = summarise(on20.map((s) => ({ sender: s.senderCall, receiver: s.receiverCall, senderCell: cell(s.senderGrid), receiverCell: cell(s.receiverGrid) })));
+    const want = summarise(on20.map((s) => ({ sender: base(s.senderCall), receiver: base(s.receiverCall), senderCell: cell(s.senderGrid), receiverCell: cell(s.receiverGrid) })));
     const me = on20[0]!;
     const targets = [...new Set(on20.map((s) => s.receiverCall))].slice(0, 30).concat([...new Set(on20.map((s) => s.senderCall))].slice(0, 30));
 
@@ -34,7 +35,7 @@ describe.skipIf(!existsSync(DIR))("the live score on the real capture", () => {
     const again = performance.now() - t1;
     console.log(`${recent.length} reports held, ${on20.length} on 20 m FT8; first answer ${first.toFixed(0)} ms, next ${again.toFixed(2)} ms; heap grew ${((process.memoryUsage().heapUsed - heap) / 1e6).toFixed(1)} MB; scored ${got.filter(Boolean).length} of ${targets.length}`);
 
-    expect(got).toEqual(targets.map((dx) => hearsYou(want, CURVES, { call: me.senderCall, cell: cell(me.senderGrid) }, dx)));
+    expect(got).toEqual(targets.map((dx) => hearsYou(want, CURVES, { call: base(me.senderCall), cell: cell(me.senderGrid) }, base(dx))));
     expect(got.filter(Boolean).length).toBeGreaterThan(30);
     for (const g of got) if (g) expect(g.h).toBeGreaterThanOrEqual(0), expect(g.h).toBeLessThanOrEqual(1);
     expect(again).toBeLessThan(5);

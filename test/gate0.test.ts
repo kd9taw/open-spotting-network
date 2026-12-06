@@ -155,6 +155,58 @@ describe("which records count", () => {
     expect(analyse(outcomes, notes).gate.attempts).toBe(1);
   });
 
+  it("leaves out the test callsign in any form", () => {
+    const forms = ["Q0TEST/P", "VE3/Q0TEST", "Q0TEST/QRP"];
+    const outcomes = [stored(call(), 1), ...forms.map((c, i) => stored(call({ call: c, dx: "Q0DX" }), i + 2))];
+    const notes = [note(T0, [{ call: "JA1XYZ", p: 0.5, show: false }]), ...forms.map((c, i) => note(T0, [{ call: "Q0DX", p: 0.5, show: false }], { call: c }, i + 2))];
+    const r = analyse(outcomes, notes);
+    expect(r.gate.attempts).toBe(1);
+    expect(r.gate.users).toBe(1);
+  });
+
+  // Decision 116: one operator is one base callsign, whatever suffix or prefix they send.
+  it("counts K1ABC, K1ABC/P and VE3/K1ABC as one user", () => {
+    const { outcomes, notes } = trial({ users: 30, per: 40, seed: 3, score: (z, g) => sigmoid(z + g() * 0.3) });
+    const rename: Record<string, string> = { K1ABC: "K0ABC/P", K2ABC: "VE3/K0ABC" };
+    for (const s of outcomes) s.record = { ...s.record, call: rename[s.record.call] ?? s.record.call };
+    for (const n of notes) n.note = { ...n.note, call: rename[n.note.call] ?? n.note.call };
+    const r = analyse(outcomes, notes);
+    expect(r.gate.users).toBe(28);
+    // Three forms of 40 calls each are one operator's 120, capped at 100.
+    expect(r.gate.attempts).toBe(30 * 40 - 20);
+    expect(r.capped).toBe(20);
+  });
+
+  it(`says too few when ${25} callsigns are only 24 operators`, () => {
+    const { outcomes, notes } = trial({ users: 25, per: 50, seed: 3, score: (z, g) => sigmoid(z + g() * 0.3) });
+    for (const s of outcomes) if (s.record.call === "K1ABC") s.record = { ...s.record, call: "K0ABC/P" };
+    for (const n of notes) if (n.note.call === "K1ABC") n.note = { ...n.note, call: "K0ABC/P" };
+    const r = analyse(outcomes, notes);
+    expect(r.gate.users).toBe(24);
+    expect(r.verdict).toBe("too few");
+  });
+
+  it("leaves out an operator's every form together, in leave-one-out", () => {
+    // As "fails when one user carries the result", with the perfect user's calls split over two forms.
+    const outcomes: StoredOutcome[] = [];
+    const notes: StoredNote[] = [];
+    let id = 0;
+    for (let u = 0; u < 26; u++)
+      for (let i = 0; i < 40; i++) {
+        const ok = i % 2 === 0;
+        const p = u <= 1 ? (ok ? 1 : 0) : ok ? 0.51 : 0.49;
+        const who = u === 1 ? "K0ABC/P" : `K${u}ABC`;
+        const t = T0 + i * 900 + u;
+        id++;
+        outcomes.push(stored(call({ call: who, t, dx: `JA${i}XYZ`, snr: null, p, ok, logged: ok }), id));
+        notes.push(note(t, [{ call: `JA${i}XYZ`, p, show: false }], { call: who }, id));
+      }
+    const r = analyse(outcomes, notes);
+    expect(r.gate.users).toBe(25);
+    expect(r.leaveOneOut.worst?.user).toBe("K0ABC");
+    expect(r.leaveOneOut.pass).toBe(false);
+  });
+
   it("keeps only the attempts after the freeze when given one", () => {
     const outcomes = [stored(call(), 1), stored(call({ t: T0 + 600 }), 2)];
     const notes = [note(T0, [{ call: "JA1XYZ", p: 0.5, show: false }]), note(T0 + 600, [{ call: "JA1XYZ", p: 0.5, show: false }])];
@@ -243,6 +295,8 @@ describe("the reports beside the verdict", () => {
     expect(r.testB).toMatchObject({ events: 2, users: 1, okRate: 0.5, decodedRate: 0.5, thin: true });
     expect(r.testB.rules).toEqual({ near: { events: 1, okRate: 1, decodedRate: 1 }, continent: { events: 1, okRate: 0, decodedRate: 0 } });
     expect(r.gate.attempts).toBe(0);
+    const two = analyse([stored(qsy({}), 1), stored(qsy({ call: "W9XYZ/P", t: T0 + 60 }), 2)], []);
+    expect(two.testB.users).toBe(1);
   });
 });
 
@@ -362,7 +416,7 @@ describe("the init rule each record was made under", () => {
     expect(mix.gate).toEqual(alone.gate);
     expect(r.verdict).toBe(alone.verdict);
     expect(mix.verdict).toBe(alone.verdict);
-  });
+  }, 30_000); // four full analyses of 2,550 calls, each with its bootstrap: about 5 s on CI
 
   it("treats an old-rule `tail` like `me`, and counts an old-rule `cq` in the widest reading", () => {
     // The old rule kept the first address's "after my CQ" flag, the new one the latest's, so

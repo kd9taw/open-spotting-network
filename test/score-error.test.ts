@@ -47,6 +47,8 @@ const ask = async () => {
 describe("a failed hearsYou call", () => {
   it("answers as an empty estimate list does, and logs the error without the request's details", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    // Both answers carry asOf in whole seconds: hold the clock so they cannot straddle a second.
+    vi.spyOn(Date, "now").mockReturnValue(1_796_587_396_500);
     hearsYou = async () => [];
     const empty = await ask();
     expect(logged).not.toHaveBeenCalled();

@@ -80,11 +80,61 @@
       { "band": "160m", "reports": 1311, "senders": 233, "receivers": 98 },
       { "band": "6m", "reports": 706, "senders": 120, "receivers": 61 },
       { "band": "other", "reports": 12, "senders": null, "receivers": null }
-    ]
+    ],
+    "perHour": {
+      "hours": [
+        { "hour": "2026-12-05T00:00Z", "connectedMinutes": 60 },
+        { "hour": "2026-12-05T01:00Z", "connectedMinutes": 60 },
+        { "hour": "2026-12-05T02:00Z", "connectedMinutes": 60 },
+        { "hour": "2026-12-05T03:00Z", "connectedMinutes": 60 },
+        { "hour": "2026-12-05T04:00Z", "connectedMinutes": 60 },
+        { "hour": "2026-12-05T05:00Z", "connectedMinutes": 60 },
+        { "hour": "2026-12-05T06:00Z", "connectedMinutes": null },
+        { "hour": "2026-12-05T07:00Z", "connectedMinutes": 41 },
+        { "hour": "2026-12-05T08:00Z", "connectedMinutes": 60 },
+        { "hour": "2026-12-05T09:00Z", "connectedMinutes": 60 },
+        { "hour": "2026-12-05T10:00Z", "connectedMinutes": 60 },
+        { "hour": "2026-12-05T11:00Z", "connectedMinutes": 60 },
+        { "hour": "2026-12-05T12:00Z", "connectedMinutes": 60 },
+        { "hour": "2026-12-05T13:00Z", "connectedMinutes": 60 },
+        { "hour": "2026-12-05T14:00Z", "connectedMinutes": 60 },
+        { "hour": "2026-12-05T15:00Z", "connectedMinutes": 60 },
+        { "hour": "2026-12-05T16:00Z", "connectedMinutes": 60 },
+        { "hour": "2026-12-05T17:00Z", "connectedMinutes": 60 },
+        { "hour": "2026-12-05T18:00Z", "connectedMinutes": 60 },
+        { "hour": "2026-12-05T19:00Z", "connectedMinutes": 60 },
+        { "hour": "2026-12-05T20:00Z", "connectedMinutes": 60 },
+        { "hour": "2026-12-05T21:00Z", "connectedMinutes": 60 },
+        { "hour": "2026-12-05T22:00Z", "connectedMinutes": 60 },
+        { "hour": "2026-12-05T23:00Z", "connectedMinutes": 60 }
+      ],
+      "bands": [
+        { "band": "160m", "reports": [2809, 2746, 2592, 2505, 2417, 2276, null, 1409, 2015, 1894, 1969, 2089, 2207, 2276, 2434, 2512, 2596, 2688, 2794, 2920, 3022, 3104, 3011, 2898] },
+        { "band": "80m", "reports": [19181, 18417, 17530, 17089, 16162, 15513, null, 9842, 13621, 12898, 13331, 14295, 14998, 15602, 16124, 16913, 17523, 18485, 18967, 19748, 20514, 21073, 20576, 19660] },
+        { "band": "40m", "reports": [217075, 207060, 201255, 190280, 181777, 177745, null, 108525, 152516, 142398, 153953, 157847, 169823, 173554, 182620, 192866, 201021, 208035, 214972, 224080, 231845, 238962, 230588, 222301] },
+        { "band": "30m", "reports": [57967, 55965, 53500, 52376, 49680, 48008, null, 30026, 41236, 39319, 41122, 43913, 44949, 47174, 50114, 52056, 53670, 56166, 57910, 60734, 62729, 64080, 62024, 60875] },
+        { "band": "20m", "reports": [352993, 341864, 329671, 316303, 299270, 286586, null, 181135, 247968, 237069, 249168, 262750, 277428, 287537, 297263, 316481, 323266, 343138, 350510, 365083, 379810, 392440, 374632, 361697] },
+        { "band": "17m", "reports": [45747, 44051, 41983, 40662, 38924, 37363, null, 23507, 32122, 30291, 32399, 33728, 35908, 37350, 38688, 40023, 42629, 43805, 45362, 46838, 48958, 50119, 48838, 46726] },
+        { "band": "15m", "reports": [113392, 109510, 104695, 101014, 97462, 93267, null, 58699, 79496, 75681, 81005, 84978, 89750, 92804, 96393, 101763, 106419, 109473, 114200, 118135, 122391, 125945, 121451, 117005] },
+        { "band": "10m", "reports": [82259, 79175, 76308, 74148, 70243, 66757, null, 42246, 59335, 55806, 58006, 61204, 64276, 66741, 70064, 73658, 76927, 79622, 83147, 86092, 88618, 91257, 89380, 86692] },
+        { "band": "6m", "reports": [1561, 1476, 1445, 1385, 1328, 1271, null, 795, 1082, 1050, 1101, 1136, 1202, 1250, 1316, 1388, 1426, 1480, 1550, 1589, 1649, 1700, 1652, 1620] },
+        { "band": "other", "reports": [0, 2, 1, 0, 3, 0, null, 1, 0, 3, 0, 2, 1, 0, 3, 0, 2, 1, 0, 3, 0, 2, 1, 0] }
+      ]
+    }
   },
   "records": {
-    "operators": 14,
-    "today": { "asOf": 1796518800, "calls": 90, "contacts": 40 },
+    "operators": null,
+    "operatorsByWeek": [
+      { "week": "2026-11-23", "operators": null },
+      { "week": "2026-11-30", "operators": null }
+    ],
+    "today": {
+      "asOf": 1796518800, "calls": 90, "contacts": 40,
+      "cumulative": [
+        { "asOf": 1796515200, "calls": null, "contacts": null },
+        { "asOf": 1796518800, "calls": 90, "contacts": 40 }
+      ]
+    },
     "calls": 731,
     "contacts": 301,
     "withScore": 688,
@@ -134,7 +184,7 @@
       { "mode": "FT4", "calls": null, "contacts": null }
     ]
   },
-  "gate": { "callsNeeded": 1000, "operatorsNeeded": 25, "calls": null, "operators": 0, "phase": "learning" },
+  "gate": { "callsNeeded": 1000, "operatorsNeeded": 25, "calls": null, "operators": null, "phase": "learning" },
   "score": {
     "state": "learning",
     "bandsScored": ["160m", "80m", "40m", "30m", "20m", "17m", "15m", "12m", "10m"],

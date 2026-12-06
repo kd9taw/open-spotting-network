@@ -103,8 +103,17 @@ page: counts only, never a callsign, locator or single record.
   than `floor` operators have sent records; `withScore` is also `null` while one to
   `floor` - 1 operators made the paired calls (`0` when there are none), and
   `gate.calls` while fewer than `floor` operators are counted for the gate.
+- `records.operators` is the latest entry of `operatorsByWeek`: the count as of the start
+  of the latest Monday, UTC, so it can be up to seven days behind, and `null` below
+  `floor`. Each weekly entry is stored once and never changed.
+- `records.today` is as of the start of the current UTC hour, rounded to 10; its
+  `cumulative` lists each earlier hour's figures since midnight exactly as they were
+  served. They are running totals, and the series can fall after a removal.
 - A feed band's `senders` and `receivers` are `null` below `floor` stations. The feed
   figures are live; `perMinute` holds only whole minutes, never the one in progress.
+  `perHour` gives reports by band for the last 24 whole UTC hours; `null` means the hour
+  was not recorded, and `connectedMinutes` says how much of the hour the server was
+  connected to the feed.
 - The reply is kept for five minutes, so asking more often gets the same figures. A
   section is `null` when the part of the server that keeps it could not answer.
 - Known limit: the floor counts operators, not their shares, so a figure from 5 operators

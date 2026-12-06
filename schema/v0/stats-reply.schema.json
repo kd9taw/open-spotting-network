@@ -13,7 +13,7 @@
       "description": "The reports the server takes from PSK Reporter's live feed. Counts only; no report is republished.",
       "type": ["object", "null"],
       "additionalProperties": false,
-      "required": ["connected", "connectedSince", "reportsHeld", "windowMinutes", "perMinute", "bands"],
+      "required": ["connected", "connectedSince", "reportsHeld", "windowMinutes", "perMinute", "bands", "perHour"],
       "properties": {
         "connected": { "description": "Whether the server is connected to the feed now.", "type": "boolean" },
         "connectedSince": { "description": "Unix time, to the whole minute, the current connection began; null when not connected.", "type": ["integer", "null"], "minimum": 0 },
@@ -47,31 +47,96 @@
               "receivers": { "description": "Distinct stations, or null when fewer than floor.", "type": ["integer", "null"], "minimum": 0 }
             }
           }
+        },
+        "perHour": {
+          "description": "Reports taken from the feed in each of the last 24 whole UTC hours, by band, FT8 and FT4 together; never the hour in progress. Counts only. The figures change once an hour.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["hours", "bands"],
+          "properties": {
+            "hours": {
+              "description": "The last 24 whole UTC hours, oldest first.",
+              "type": "array",
+              "minItems": 24,
+              "maxItems": 24,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["hour", "connectedMinutes"],
+                "properties": {
+                  "hour": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:00Z$" },
+                  "connectedMinutes": { "description": "Whole minutes the server was connected to the feed in the hour; null when the hour was not recorded.", "type": ["integer", "null"], "minimum": 0, "maximum": 60 }
+                }
+              }
+            },
+            "bands": {
+              "description": "Each band with a report in these hours, in wavelength order, other last.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["band", "reports"],
+                "properties": {
+                  "band": { "$ref": "#/$defs/band" },
+                  "reports": { "description": "One count for each entry of hours, in the same order: 0 when the hour was recorded and the band had none, null when the hour was not recorded.", "type": "array", "minItems": 24, "maxItems": 24, "items": { "type": ["integer", "null"], "minimum": 0 } }
+                }
+              }
+            }
+          }
         }
       }
     },
     "records": {
-      "description": "Contact-outcome call records sent in by operators, the test callsign Q0TEST and removed records left out. Operators are counted by base callsign. Except today, as of the end of the previous UTC day: only calls made, and records and station descriptions stored, before the current UTC midnight count.",
+      "description": "Contact-outcome call records sent in by operators, the test callsign Q0TEST and removed records left out, except in figures stored earlier (operatorsByWeek, and so operators, and the entries of today.cumulative), which keep what they counted when stored. Operators are counted by base callsign. Except today, operators and operatorsByWeek, as of the end of the previous UTC day: only calls made, and records and station descriptions stored, before the current UTC midnight count.",
       "type": ["object", "null"],
       "additionalProperties": false,
-      "required": ["operators", "today", "calls", "contacts", "withScore", "stations", "firstDay", "byDay", "byBand", "byMode"],
+      "required": ["operators", "operatorsByWeek", "today", "calls", "contacts", "withScore", "stations", "firstDay", "byDay", "byBand", "byMode"],
       "properties": {
-        "operators": { "description": "Operators who sent at least one call record.", "type": "integer", "minimum": 0 },
+        "operators": { "description": "The latest figure in operatorsByWeek: operators who had made at least one call and sent its record before the start of the latest Monday, UTC. Up to seven days behind; null while under floor.", "type": ["integer", "null"], "minimum": 0 },
+        "operatorsByWeek": {
+          "description": "Operators who had made at least one call and sent its record before the start of each Monday, UTC, the last 52 weeks at most, oldest first. Each figure is stored once, on its week, and never changed: a later removal or a record sent late does not alter it. A week with no stored figure is absent.",
+          "type": "array",
+          "maxItems": 52,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["week", "operators"],
+            "properties": {
+              "week": { "description": "The Monday, as a UTC date.", "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+              "operators": { "description": "Null while under floor.", "type": ["integer", "null"], "minimum": 0 }
+            }
+          }
+        },
         "today": {
           "description": "The current UTC day so far, as of the start of the current UTC hour: only calls made since midnight, and before that hour, in records stored before it, count, so the figures change once an hour. Calls and contacts are null unless floor operators, by base callsign, and floor senders, by the day's address marker, made the calls. The number of operators today is not given.",
           "type": "object",
           "additionalProperties": false,
-          "required": ["asOf", "calls", "contacts"],
+          "required": ["asOf", "calls", "contacts", "cumulative"],
           "properties": {
             "asOf": { "description": "Unix time in whole seconds of the start of the UTC hour the figures are as of.", "type": "integer", "minimum": 0 },
             "calls": { "description": "Calls made today, to the nearest 10 (a 5 rounds up). Null while withheld (see today).", "type": ["integer", "null"], "minimum": 0, "multipleOf": 10 },
-            "contacts": { "description": "Of those, the calls that ended in a contact, to the nearest 10 (a 5 rounds up). Null while withheld (see today).", "type": ["integer", "null"], "minimum": 0, "multipleOf": 10 }
+            "contacts": { "description": "Of those, the calls that ended in a contact, to the nearest 10 (a 5 rounds up). Null while withheld (see today).", "type": ["integer", "null"], "minimum": 0, "multipleOf": 10 },
+            "cumulative": {
+              "description": "The figures today has had at each hour since midnight UTC, oldest first, each exactly as it was served in its hour; the last is today's own. Running totals since midnight, not counts for one hour. An entry is never changed after its hour, so the series can fall from one entry to the next. An hour with no stored figures is absent.",
+              "type": "array",
+              "maxItems": 24,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["asOf", "calls", "contacts"],
+                "properties": {
+                  "asOf": { "type": "integer", "minimum": 0 },
+                  "calls": { "type": ["integer", "null"], "minimum": 0, "multipleOf": 10 },
+                  "contacts": { "type": ["integer", "null"], "minimum": 0, "multipleOf": 10 }
+                }
+              }
+            }
           }
         },
         "calls": { "description": "Call records. Null while fewer than floor operators sent records.", "type": ["integer", "null"], "minimum": 0 },
         "contacts": { "description": "Of those, the calls that ended in a contact. Null while fewer than floor operators sent records.", "type": ["integer", "null"], "minimum": 0 },
         "withScore": { "description": "Call records the Gate 0 matching pairs with the server's kept copy of a score reply. Null while fewer than floor operators sent records, or while one to floor - 1 operators made the paired calls.", "type": ["integer", "null"], "minimum": 0 },
-        "stations": { "description": "Operators who described their station.", "type": "integer", "minimum": 0 },
+        "stations": { "description": "Operators who described their station; null while under floor.", "type": ["integer", "null"], "minimum": 0 },
         "firstDay": { "description": "The UTC day of the earliest call; null when there is none or while fewer than floor operators sent records.", "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
         "byDay": {
           "description": "The 30 completed UTC days ending yesterday, oldest first, every day present. Records outside these days are not listed, but count when deciding which days to withhold, so the total cannot reveal them.",
@@ -115,7 +180,7 @@
         "callsNeeded": { "type": "integer", "minimum": 0 },
         "operatorsNeeded": { "type": "integer", "minimum": 0 },
         "calls": { "description": "Calls counted for the gate; null while fewer than floor operators are counted. Only calls from programs known to judge who called first by the latest address in the five minutes before the call count.", "type": ["integer", "null"], "minimum": 0 },
-        "operators": { "description": "Operators those calls came from.", "type": "integer", "minimum": 0 },
+        "operators": { "description": "Operators those calls came from, counted by base callsign; null while under floor.", "type": ["integer", "null"], "minimum": 0 },
         "phase": { "$ref": "#/$defs/phase" }
       }
     },

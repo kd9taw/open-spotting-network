@@ -272,6 +272,32 @@ describe("how likely a station is to hear an operator", () => {
     expect(s.hearsYou(curves, { call: "W9XYZ", grid: "" }, "20m", "FT8", ["DL1ABC"])).toEqual([null]);
     expect(s.hearsYou(curves, { call: "W9XYZ", grid: "EN52" }, "20m", "FT8", ["K9BAD"])).toEqual([null]);
   });
+
+  // tasks/portable-check.md: the feed spells K1ABC/P, clients send K1ABC.
+  it("takes a slashed callsign as its base station, on both sides", async () => {
+    const s = make();
+    await s.add([
+      from("K1ABC/P", "FN42", "DL1ABC", "JO31"), from("K1ABC/P", "FN42", "DL2ABC", "JO31"),
+      from("K1ABC/P", "FN42", "3D2AB/P", "RH91"), from("W9XYZ", "EN52", "DL1ABC", "JO31"),
+    ]);
+    const ask = (call: string) => s.hearsYou(curves, { call, grid: "FN42" }, "20m", "FT8", ["3D2AB"])[0];
+    const got = ask("K1ABC");
+    expect(got?.basis).toBe("own");
+    // Above the prior, which is what a station nobody heard gets.
+    expect(got!.x[1]).toBeGreaterThan(ask("Q9NONE")!.x[1]!);
+    expect(ask("K1ABC/P")?.x).toEqual(got!.x);
+    expect(ask("VE3/K1ABC")?.x).toEqual(got!.x);
+  });
+
+  it("merges a station's home and portable reports into one sender", async () => {
+    const merged = make(), plain = make();
+    await merged.add([from("K1ABC", "FN42", "DL1ABC", "JO31"), from("K1ABC/P", "FN42", "DL2ABC", "JO31"), from("W9XYZ", "EN52", "DL1ABC", "JO31")]);
+    await plain.add([from("K1ABC", "FN42", "DL1ABC", "JO31"), from("K1ABC", "FN42", "DL2ABC", "JO31"), from("W9XYZ", "EN52", "DL1ABC", "JO31")]);
+    const ask = (s: BandStore) => s.hearsYou(curves, { call: "K1ABC", grid: "FN42" }, "20m", "FT8", ["DL1ABC"])[0]?.x;
+    expect(ask(merged)).toEqual(ask(plain));
+    // The reports themselves keep the feed's spelling.
+    expect(merged.heard("K1ABC/P", 15).heardBy.map((x) => x.receiverCall)).toEqual(["DL2ABC"]);
+  });
 });
 
 describe("band counts", () => {
