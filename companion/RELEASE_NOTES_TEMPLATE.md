@@ -13,22 +13,14 @@ To stop it, turn off **Send contact outcomes** at the top of the window, or unde
 | Windows (64-bit) | `OSN-Companion-{{VERSION}}-windows-x64-setup.exe` |
 | Linux (x86_64), Debian or Ubuntu | `OSN-Companion-{{VERSION}}-linux-x86_64.deb` |
 | Linux (x86_64), other | `OSN-Companion-{{VERSION}}-linux-x86_64.AppImage` |
-| macOS, Apple silicon | `OSN-Companion-{{VERSION}}-macos-arm64.dmg` |
-| macOS, Intel | `OSN-Companion-{{VERSION}}-macos-x64.dmg` |
 
-The download page is https://openspotting.org/download.
+There is no macOS version for now. The download page is https://openspotting.org/download.
 
 ## The installers are unsigned
 
-They carry no code-signing certificate and are not notarised, so each system warns before the first start.
+They carry no code-signing certificate, so Windows warns before the first start.
 
 - **Windows.** SmartScreen shows "Windows protected your PC". Click **More info**, then **Run anyway**.
-- **macOS.** The app has only an ad-hoc signature, so Gatekeeper says Apple cannot check it for malicious software. Copy the app to Applications, then either right-click it and choose **Open** (on macOS 15 and later: try to open it once, then go to System Settings, Privacy & Security, and click **Open Anyway**), or remove the quarantine flag in Terminal:
-
-  ```sh
-  xattr -dr com.apple.quarantine "/Applications/OSN Companion.app"
-  ```
-
 - **Linux.** No warning. Install the package with `sudo apt install ./OSN-Companion-{{VERSION}}-linux-x86_64.deb`, or make the AppImage executable (`chmod +x OSN-Companion-{{VERSION}}-linux-x86_64.AppImage`) and run it.
 
 ## Checking the download
@@ -36,7 +28,6 @@ They carry no code-signing certificate and are not notarised, so each system war
 `SHA256SUMS.txt` lists the SHA-256 checksum of every file in this release. Put it in the same folder as the file you downloaded, then:
 
 - **Linux:** `sha256sum --check --ignore-missing SHA256SUMS.txt`
-- **macOS:** `shasum -a 256 --check --ignore-missing SHA256SUMS.txt`
 - **Windows (PowerShell):** `Get-FileHash .\OSN-Companion-{{VERSION}}-windows-x64-setup.exe` and compare the hash with the line for that file in `SHA256SUMS.txt`.
 
 The file is fine when the check prints `OK` or the two hashes match.

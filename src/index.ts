@@ -80,7 +80,7 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
 
   // Totals by program only: open to all.
   if (url.pathname === "/v0/programs") return Response.json(await outcomes.programs(), { headers: { "cache-control": "public, max-age=300" } });
-  if (url.pathname === "/v0/stats") return stats(env);
+  if (url.pathname === "/v0/stats") return stats(env, url);
   if (method === "GET") {
     // What was sent in is read back only by the owner, for the Gate 0 analysis.
     if (!(await authorised(request, env))) return new Response("Unauthorized", { status: 401 });
@@ -147,7 +147,12 @@ async function removal(request: Request, env: Env, url: URL): Promise<Response> 
  * and 69). Each object builds its section at most once in five minutes. A section whose
  * object fails is null; the rest is still given.
  */
-async function stats(env: Env): Promise<Response> {
+async function stats(env: Env, url: URL): Promise<Response> {
+  // The whole reply is kept at the edge for five minutes, under one key whatever the query,
+  // so repeated requests reach neither object.
+  const key = new Request(new URL("/v0/stats", url.origin));
+  const kept = await caches.default.match(key);
+  if (kept) return kept;
   const section = <T>(get: () => T | Promise<T>) => Promise.resolve().then(get).catch(() => null);
   const [feed, held] = await Promise.all([
     section(() => env.BRIDGE.getByName("feed").stats()),
@@ -156,7 +161,7 @@ async function stats(env: Env): Promise<Response> {
   const phase = parseContact(env.CONTACT_CURVE) ? "testing" : "learning";
   const { asOf: feedAsOf, ...feedFigures } = feed ?? { asOf: undefined };
   const built = [feedAsOf, held?.asOf].filter((t) => t !== undefined);
-  return Response.json(
+  const reply = Response.json(
     {
       asOf: built.length ? Math.min(...built) : Math.floor(Date.now() / 1000),
       floor: FLOOR,
@@ -167,6 +172,9 @@ async function stats(env: Env): Promise<Response> {
     },
     { headers: { "cache-control": "public, max-age=300" } },
   );
+  // A reply missing a section is not kept, so the next request tries again.
+  if (feed && held) await caches.default.put(key, reply.clone());
+  return reply;
 }
 
 const refuse = (r: Refusal) => Response.json({ why: r.why }, { status: r.status });

@@ -22,8 +22,9 @@ export interface Cell {
 /**
  * Network-wide figures on call records, Q0TEST left out. `described` is the callsigns with
  * a station description; `withScore` the calls the Gate 0 matching paired with a score copy.
+ * `midnight` is the start of the current UTC day: byDay is the 30 days before it.
  */
-export function recordStats(records: CallOutcome[], described: string[], withScore: number, nowMs: number) {
+export function recordStats(records: CallOutcome[], described: string[], withScore: number, midnight: number) {
   const mine = records.filter((r) => base(r.call) !== "Q0TEST");
   const operators = new Set<string>();
   const byDay = new Map<string, Cell>(), byBand = new Map<string, Cell>(), byMode = new Map<string, Cell>();
@@ -49,15 +50,27 @@ export function recordStats(records: CallOutcome[], described: string[], withSco
     contacts: enough ? contacts : null,
     withScore: enough ? withScore : null,
     stations: new Set(described.map(base).filter((c) => c !== "Q0TEST")).size,
-    firstDay,
-    byDay: breakdown(Array.from({ length: DAYS }, (_, i) => utcDay(nowMs - (DAYS - 1 - i) * DAY_MS)), byDay, "day"),
+    firstDay: enough ? firstDay : null,
+    byDay: breakdown(Array.from({ length: DAYS }, (_, i) => utcDay(midnight - (DAYS - i) * DAY_MS)), byDay, "day"),
     byBand: breakdown([...byBand.keys()].sort((a, b) => order(a) - order(b)), byBand, "band"),
     byMode: breakdown(MODES, byMode, "mode"),
   };
 }
 
+/**
+ * The cells named by `keys`, floored. Records in no listed cell (days before the 30, or
+ * after today from a clock running fast) are one more cell, never shown but counted in the
+ * one-hidden rule, so the total less the shown cells cannot give them away.
+ */
 function breakdown<K extends string>(keys: string[], cells: Map<string, Cell>, name: K) {
-  const figures = floored(keys.map((k) => cells.get(k)));
+  const rest: Cell = { calls: 0, contacts: 0, who: new Set() };
+  for (const [k, c] of cells) {
+    if (keys.includes(k)) continue;
+    rest.calls += c.calls;
+    rest.contacts += c.contacts;
+    for (const who of c.who) rest.who.add(who);
+  }
+  const figures = floored([...keys.map((k) => cells.get(k)), rest.calls > 0 ? rest : undefined]);
   return keys.map((k, i) => ({ [name]: k, ...figures[i]! }) as Record<K, string> & { calls: number | null; contacts: number | null });
 }
 

@@ -273,3 +273,17 @@ describe("how likely a station is to hear an operator", () => {
     expect(s.hearsYou(curves, { call: "W9XYZ", grid: "EN52" }, "20m", "FT8", ["K9BAD"])).toEqual([null]);
   });
 });
+
+describe("band counts", () => {
+  it("counts distinct senders and receivers per labelled band, a station once per band", async () => {
+    const s = make();
+    const on = (sender: string, receiver: string, band: string) => spot(sender, receiver, 0, { band });
+    await s.add([on("K1ABC", "JA1ZZZ", "20m"), on("K1ABC", "JA1ZZZ", "20m"), on("K1ABC", "DL1XYZ", "40m"), on("W9XYZ", "JA1ZZZ", "9m"), on("W9XYZ", "JA1ZZZ", "7m")]);
+    const label = (band: string) => (band === "20m" || band === "40m" ? band : "other");
+    expect(s.bandCounts(label)).toEqual([
+      { band: "20m", reports: 2, senders: 1, receivers: 1 },
+      { band: "other", reports: 2, senders: 1, receivers: 1 },
+      { band: "40m", reports: 1, senders: 1, receivers: 1 },
+    ]);
+  });
+});

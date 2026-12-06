@@ -68,15 +68,7 @@ jobs:
             os: windows-latest
             bundles: nsis
             assets: "nsis/*-setup.exe windows-x64-setup.exe"
-          - name: macos-arm64
-            os: macos-latest
-            bundles: dmg
-            assets: "dmg/*.dmg macos-arm64.dmg"
-          # The same build on an Intel runner, so no cross-compiling target is needed.
-          - name: macos-x64
-            os: macos-26-intel
-            bundles: dmg
-            assets: "dmg/*.dmg macos-x64.dmg"
+          # No macOS build: the owner keeps the clients to Windows and Linux for now (decision 101).
     defaults:
       run:
         shell: bash
@@ -105,12 +97,8 @@ jobs:
       - name: Test
         run: cargo test --locked
 
-      # APPLE_SIGNING_IDENTITY "-" is an ad-hoc signature (decision 45): no certificate, no
-      # secret, no notarisation. Without it Apple silicon reports the downloaded app as damaged.
       - name: Build bundles
         run: cargo tauri build --ci --bundles ${{ matrix.bundles }}
-        env:
-          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
 
       - name: Name the assets
         env:

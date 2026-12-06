@@ -51,8 +51,24 @@ function ctxOver(db: DatabaseSync) {
   };
 }
 
+/** caches.default, as the Workers runtime has it: entries live for their max-age. */
+function fakeCache() {
+  const held = new Map<string, { until: number; body: string; init: ResponseInit }>();
+  return {
+    async match(key: Request | string) {
+      const e = held.get(typeof key === "string" ? key : key.url);
+      return e && Date.now() < e.until ? new Response(e.body, e.init) : undefined;
+    },
+    async put(key: Request | string, r: Response) {
+      const age = Number(/max-age=(\d+)/.exec(r.headers.get("cache-control") ?? "")?.[1] ?? 0);
+      held.set(typeof key === "string" ? key : key.url, { until: Date.now() + age * 1000, body: await r.text(), init: { status: r.status, headers: [...r.headers] } });
+    },
+  };
+}
+
 function setUp(curve = "") {
   queries = [];
+  (globalThis as { caches?: unknown }).caches = { default: fakeCache() };
   outcomes = new Outcomes(ctxOver(new DatabaseSync(":memory:")) as never, { CONTACT_CURVE: curve } as never);
   feedDb = new DatabaseSync(":memory:");
   feed = new FeedBridge(ctxOver(feedDb) as never, { ARCHIVE: { put: async () => {} } } as never);
@@ -104,6 +120,9 @@ const stats = async () => {
   expect(r.status).toBe(200);
   return r.json() as Promise<any>;
 };
+/** Record figures are as of the end of yesterday UTC: move to 08:00 the next day. */
+const nextDay = () => vi.setSystemTime(Math.floor(Date.now() / DAY) * DAY + DAY + 8 * 3600_000);
+const tomorrow = () => (nextDay(), stats());
 const calls = (who: string[], over: Record<string, unknown> = {}) => sendRecords(who.map((c) => record(c, over)));
 const ops = (k: number, prefix = "K") => Array.from({ length: k }, (_, i) => `${prefix}${i}ABC`);
 
@@ -112,35 +131,36 @@ describe("GET /v0/stats: records", () => {
     await calls(ops(5));
     await calls(["K1ABC"], { ok: false, logged: false });
     await send("POST", "/v0/station", { v: 1, call: "K2ABC", powerW: 100, antenna: null, grid: "EN52" });
-    const r = (await stats()).records;
+    const r = (await tomorrow()).records;
     expect(r).toMatchObject({ operators: 5, calls: 6, contacts: 5, withScore: 0, stations: 1, firstDay: "2027-01-15" });
   });
 
   it(`withholds calls, contacts and withScore while fewer than ${FLOOR} operators sent records`, async () => {
     await calls(ops(4));
     await send("POST", "/v0/station", { v: 1, call: "K2ABC", powerW: 100, antenna: null, grid: "EN52" });
-    const s = await stats();
-    expect(s.records).toMatchObject({ operators: 4, calls: null, contacts: null, withScore: null, stations: 1, firstDay: "2027-01-15" });
-    expect(s.gate).toMatchObject({ calls: 0, operators: 0 });
+    const s = await tomorrow();
+    // firstDay too: with one operator it is that person's first day on the air.
+    expect(s.records).toMatchObject({ operators: 4, calls: null, contacts: null, withScore: null, stations: 1, firstDay: null });
+    expect(s.gate).toMatchObject({ calls: null, operators: 0 });
   });
 
   it("leaves Q0TEST out everywhere", async () => {
     await calls(["Q0TEST", "Q0TEST/P", "K1ABC"]);
     await send("POST", "/v0/station", { v: 1, call: "Q0TEST", powerW: 100, antenna: null, grid: "EN52" });
-    const r = (await stats()).records;
+    const r = (await tomorrow()).records;
     expect(r).toMatchObject({ operators: 1, calls: null, contacts: null, stations: 0 });
   });
 
   it("counts a base callsign once across its /P forms", async () => {
     await calls(["K1ABC", "K1ABC/P", "W9/K1ABC"]);
-    expect((await stats()).records.operators).toBe(1);
+    expect((await tomorrow()).records.operators).toBe(1);
   });
 
   it("does not count a set-aside operator", async () => {
     await calls(ops(6));
     const r = await send("POST", "/v0/removal", { call: "K1ABC" }, { authorization: `Bearer ${TOKEN}` });
     expect(r.status).toBe(200);
-    expect((await stats()).records).toMatchObject({ operators: 5, calls: 5 });
+    expect((await tomorrow()).records).toMatchObject({ operators: 5, calls: 5 });
   });
 
   it(`gives a band's figures only when ${FLOOR} operators made them`, async () => {
@@ -149,7 +169,7 @@ describe("GET /v0/stats: records", () => {
     await calls(ops(5, "W"), { band: "20m" });
     await calls(ops(5, "W"), { band: "20m", ok: false, logged: false });
     await calls(ops(5, "N"), { band: "10m" });
-    const { byBand } = (await stats()).records;
+    const { byBand } = (await tomorrow()).records;
     // 40m is under the floor, so 10m, the smallest shown, is withheld too (see floored).
     expect(byBand).toEqual([
       { band: "40m", calls: null, contacts: null },
@@ -163,7 +183,40 @@ describe("GET /v0/stats: records", () => {
     await calls(ops(5), { band: "160m" });
     await calls(ops(5), { band: "K9ZZQ" });
     await calls(ops(5), { band: "10m" });
-    expect((await stats()).records.byBand.map((b: { band: string }) => b.band)).toEqual(["160m", "10m", "6m", "other"]);
+    expect((await tomorrow()).records.byBand.map((b: { band: string }) => b.band)).toEqual(["160m", "10m", "6m", "other"]);
+  });
+
+  it("counts records from before the 30 days as a hidden cell, so the total cannot give them away", async () => {
+    await calls(ops(2, "W"));
+    later(40 * DAY);
+    await calls(ops(5), { t: nowS() - 86400 });
+    await calls(ops(5, "N"), { t: nowS() - 60 });
+    await calls(ops(5, "N"), { t: nowS() - 120 });
+    const r = (await tomorrow()).records;
+    expect(r.calls).toBe(17);
+    // Without the older records' cell, both days would be shown and 17 - 5 - 10 = 2 would
+    // be the two older operators' own count. Yesterday, the smaller shown day, goes too.
+    expect(r.byDay.at(-1)).toEqual({ day: "2027-02-24", calls: 10, contacts: 10 });
+    expect(r.byDay.at(-2)).toEqual({ day: "2027-02-23", calls: null, contacts: null });
+  });
+
+  it("counts only calls made, and records stored, before the current UTC midnight", async () => {
+    vi.setSystemTime(Date.UTC(2027, 0, 15, 23, 55));
+    // A clock running fast: the call is dated after midnight, so it waits for the next day.
+    await calls(["W1ABC"], { t: nowS() + 500 });
+    await calls(ops(5), { t: nowS() - 86400 });
+    await calls(ops(5, "N"), { t: nowS() - 60 });
+    await calls(ops(5, "N"), { t: nowS() - 120 });
+    // Nothing stored today is counted yet.
+    expect((await stats()).records).toMatchObject({ operators: 0, calls: null });
+    // Past midnight: yesterday's records count; one of yesterday's calls stored after
+    // midnight waits for the next day, as does the call dated after midnight.
+    later(10 * 60_000);
+    await calls(ops(5, "L"), { t: nowS() - 900 });
+    const r = (await stats()).records;
+    expect(r).toMatchObject({ operators: 10, calls: 15 });
+    expect(r.byDay.at(-1)).toEqual({ day: "2027-01-15", calls: 10, contacts: 10 });
+    expect(r.byDay.at(-2)).toEqual({ day: "2027-01-14", calls: 5, contacts: 5 });
   });
 
   it(`gives a day's figures only when ${FLOOR} operators made them, and every one of the last 30 days`, async () => {
@@ -171,7 +224,7 @@ describe("GET /v0/stats: records", () => {
     await calls(ops(5), { t: day(2) });
     await calls(ops(4, "W"), { t: day(1) });
     await calls(ops(5, "N"), { mode: "FT4" });
-    const { byDay, byMode, firstDay } = (await stats()).records;
+    const { byDay, byMode, firstDay } = (await tomorrow()).records;
     expect(byDay).toHaveLength(30);
     expect(byDay[0].day).toBe("2026-12-17");
     // The 14th is under the floor; of the two shown days with 5 calls, the earlier is withheld with it.
@@ -189,6 +242,7 @@ describe("GET /v0/stats: records", () => {
   it("names no one: no callsign, locator or address in the reply", async () => {
     await calls(["K9ZZQ", "K9ZZQ/P"], { dx: "JA9QQZ", me: "FN31" });
     await send("POST", "/v0/station", { v: 1, call: "K9ZZQ", powerW: 100, antenna: null, grid: "FN31pr" }, { "cf-connecting-ip": "198.51.100.77" });
+    nextDay();
     await (feed as any).storing;
     await (feed as any).store.add([
       { sq: 1, freqHz: 14074000, band: "20m", mode: "FT8", snrDb: -10, rxTime: nowS(), senderCall: "DL9ZZZ", senderGrid: "JO62qm", senderDxcc: 230, receiverCall: "VK9QQQ", receiverGrid: "QF56", receiverDxcc: 150 },
@@ -220,16 +274,15 @@ describe("floored: small cells and the one-hidden rule", () => {
 describe("GET /v0/stats: the gate and the score", () => {
   it("while learning: no call counts for the gate, and the phase says so", async () => {
     await calls(["K1ABC"]);
-    const s = await stats();
-    expect(s.gate).toEqual({ callsNeeded: 1000, operatorsNeeded: 25, calls: 0, operators: 0, phase: "learning" });
+    const s = await tomorrow();
+    expect(s.gate).toEqual({ callsNeeded: 1000, operatorsNeeded: 25, calls: null, operators: 0, phase: "learning" });
     expect(s.score).toEqual({ state: "learning", bandsScored: ["160m", "80m", "40m", "30m", "20m", "17m", "15m", "12m", "10m"], modesScored: ["FT8"] });
   });
 
-  it("while testing: counts calls and operators exactly as the Gate 0 analysis does", async () => {
+  async function testing(operators: string[]) {
     setUp(CURVE);
     // No estimate for DL1ABC, so its copy carries no score.
     bridge.hearsYou = async (q: { targets: string[] }) => q.targets.map((c) => (c === "DL1ABC" ? null : { h: 0.4, basis: "own" }));
-    const operators = ["K1ABC", "K2ABC", "K3ABC", "Q0TEST"];
     for (const call of operators) {
       const r = await send("POST", "/v0/score", { v: 1, call, grid: "EN52", band: "20m", mode: "FT8", targets: ["JA1XYZ", "DL1ABC"], keep: true });
       expect(r.status).toBe(200);
@@ -245,13 +298,32 @@ describe("GET /v0/stats: the gate and the score", () => {
     const owner = { authorization: `Bearer ${TOKEN}` };
     const held = await (await send("GET", "/v0/outcomes", undefined, owner)).json();
     const notes = await (await send("GET", "/v0/scores", undefined, owner)).json();
-    const want = analyse(held as never, notes as never).gate;
-    const s = await stats();
-    expect(want.attempts).toBe(3);
+    return { want: analyse(held as never, notes as never).gate, s: await tomorrow() };
+  }
+
+  it("while testing: counts calls and operators exactly as the Gate 0 analysis does", async () => {
+    const { want, s } = await testing(["K1ABC", "K2ABC", "K3ABC", "K4ABC", "K5ABC", "Q0TEST"]);
+    expect(want.attempts).toBe(5);
     expect(s.gate).toEqual({ callsNeeded: 1000, operatorsNeeded: 25, calls: want.attempts, operators: want.users, phase: "testing" });
     expect(s.score.state).toBe("testing");
-    // Three operators, under the floor: the gate's progress is given, the totals are not.
-    expect(s.records).toMatchObject({ operators: 3, calls: null, withScore: null });
+    expect(s.records).toMatchObject({ operators: 5, withScore: 6 });
+  });
+
+  it("leaves today's calls out of the gate figures", async () => {
+    setUp(CURVE);
+    bridge.hearsYou = async (q: { targets: string[] }) => q.targets.map(() => ({ h: 0.4, basis: "own" }));
+    const who = ops(5);
+    for (const call of who) await send("POST", "/v0/score", { v: 1, call, grid: "EN52", band: "20m", mode: "FT8", targets: ["JA1XYZ"], keep: true });
+    later(60_000);
+    await sendRecords(who.map((c) => record(c, { t: nowS() })));
+    expect((await stats()).gate).toMatchObject({ calls: null, operators: 0 });
+  });
+
+  it(`withholds gate.calls while fewer than ${FLOOR} operators are counted`, async () => {
+    const { want, s } = await testing(["K1ABC", "K2ABC", "K3ABC", "Q0TEST"]);
+    expect(want.attempts).toBe(3);
+    expect(s.gate).toMatchObject({ calls: null, operators: 3 });
+    expect(s.records).toMatchObject({ operators: 3, calls: null, withScore: null, firstDay: null });
   });
 });
 
@@ -295,27 +367,38 @@ describe("GET /v0/stats: the feed", () => {
 });
 
 describe("GET /v0/stats: serving", () => {
-  it("is built at most once in five minutes", async () => {
-    await calls(["K1ABC"]);
+  it("is built at most once in five minutes, and a repeat reaches neither object", async () => {
+    await calls(ops(5));
+    nextDay();
     const builds = () => queries.filter((q) => q.includes("FROM station_rows") && q.includes("DISTINCT")).length;
     const feedBuilds = () => queries.filter((q) => q.startsWith("SELECT minute, spots FROM minutes")).length;
+    // Calls on either object, whether or not it then builds anything.
+    const [o, f] = [vi.spyOn(outcomes, "stats"), vi.spyOn(feed, "stats")];
+    const reaches = () => o.mock.calls.length + f.mock.calls.length;
     const first = await send("GET", "/v0/stats");
     expect(first.headers.get("cache-control")).toBe("public, max-age=300");
     const a = await first.json();
-    await calls(["K2ABC"]);
+    expect(reaches()).toBe(2);
     later(299_000);
-    const b = await stats();
-    expect([builds(), feedBuilds()]).toEqual([1, 1]);
+    const b = await (await send("GET", "/v0/stats?x=1")).json();
     expect(b).toEqual(a);
+    expect([reaches(), builds(), feedBuilds()]).toEqual([2, 1, 1]);
     later(1_000);
-    expect((await stats()).records.operators).toBe(2);
-    expect([builds(), feedBuilds()]).toEqual([2, 2]);
+    await stats();
+    expect([reaches(), builds(), feedBuilds()]).toEqual([4, 2, 2]);
+  });
+
+  it("does not keep a reply with a failed section", async () => {
+    bridge.stats = () => { throw new Error("bridge down"); };
+    expect((await stats()).feed).toBeNull();
+    bridge.stats = () => feed.stats();
+    expect((await stats()).feed).not.toBeNull();
   });
 
   it("answers 200 with a null section when one object fails", async () => {
     await calls(["K1ABC"]);
     bridge.stats = () => { throw new Error("bridge down"); };
-    const s = await stats();
+    const s = await tomorrow();
     expect(s.feed).toBeNull();
     expect(s.records.operators).toBe(1);
     setUp();
@@ -338,6 +421,7 @@ describe("GET /v0/stats: serving", () => {
 
   it("has exactly the keys of examples/v0/stats-reply.json", async () => {
     await calls(ops(5));
+    nextDay();
     await (feed as any).storing;
     await (feed as any).store.add([{ sq: 1, freqHz: 1, band: "20m", mode: "FT8", snrDb: -1, rxTime: nowS(), senderCall: "A1A", senderGrid: "FN42", senderDxcc: 1, receiverCall: "B1B", receiverGrid: "PM95", receiverDxcc: 2 }]);
     const keys = (v: unknown, at = ""): string[] =>

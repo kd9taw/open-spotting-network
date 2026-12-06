@@ -85,15 +85,24 @@ shown.
 ## stats-reply.json
 
 `GET /v0/stats` takes no body and no key, and gives network-wide figures for a progress
-page: counts only, never a callsign, locator or single record. A figure on outcome records
-broken down by day, band or mode is `0` when there are no records and `null` unless at
-least `floor` operators made it; when that hides only one figure in a list, the smallest
-shown one is hidden too, so the total cannot give the first away. A feed band's `senders`
-and `receivers` are `null` below `floor` stations, and the totals `calls`, `contacts` and
-`withScore` are `null` while fewer than `floor` operators have sent records. `perMinute`
-holds only whole minutes, never the one in progress. The
-reply is rebuilt at most once in five minutes, so asking more often gets the same figures.
-A section is `null` when the part of the server that keeps it could not answer.
+page: counts only, never a callsign, locator or single record.
+
+- The record and gate figures are as of the end of the previous UTC day: only calls made,
+  and records stored, before midnight UTC count, so they change once a day. `byDay` is the
+  30 completed days ending yesterday.
+- A figure on outcome records broken down by day, band or mode is `0` when there are no
+  records and `null` unless at least `floor` operators made it. When that hides only one
+  figure in a list, the smallest shown one is hidden too, so the total cannot give the
+  first away.
+- The totals `calls`, `contacts` and `withScore`, and `firstDay`, are `null` while fewer
+  than `floor` operators have sent records; `gate.calls` is `null` while fewer than
+  `floor` operators are counted for the gate.
+- A feed band's `senders` and `receivers` are `null` below `floor` stations. The feed
+  figures are live; `perMinute` holds only whole minutes, never the one in progress.
+- The reply is kept for five minutes, so asking more often gets the same figures. A
+  section is `null` when the part of the server that keeps it could not answer.
+- Known limit: the floor counts operators, not their shares, so a figure from 5 operators
+  may still be mostly one operator's.
 
 ```
 curl https://api.openspotting.org/v0/stats

@@ -3,7 +3,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { MIN_ATTEMPTS, MIN_USERS, WINDOW_S, base, countCalls, type StoredNote } from "./gate0";
 import { Intake, SCORES_KEPT_MS, SCORE_USED_MS, canonical, markerFor, parseContact, type AddResult, type CallOutcome, type Estimate, type IntakeRows, type Refusal, type ScoreRequest, type Outcome, type ScoreNote, type Station } from "./intake";
-import { recordStats } from "./stats";
+import { FLOOR as STATS_FLOOR, recordStats } from "./stats";
 
 const SET_ASIDE_KEPT_MS = 30 * 86_400_000;
 
@@ -369,25 +369,32 @@ export class Outcomes extends DurableObject<Env> {
   /**
    * One read of the call records not set aside, one of the station callsigns, and the
    * score copies those calls can be matched to. The gate's figures come from the Gate 0
-   * analysis's own counting.
+   * analysis's own counting. Only calls made, and records stored, before the current UTC
+   * midnight count, so the figures move once a day and cannot be watched for when someone
+   * was on the air.
    */
   private buildStats() {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
+    const midnight = Math.floor(now / DAY_MS) * DAY_MS;
     const outcomes = sql
       .exec<{ id: number; at: number; sender: string; record: string }>(
-        `SELECT id, at, sender, record FROM outcome_rows WHERE record ->> 'kind' = 'call' AND NOT ${SET_ASIDE.outcome_rows}`)
+        `SELECT id, at, sender, record FROM outcome_rows
+         WHERE record ->> 'kind' = 'call' AND at < ? AND (record ->> 't') < ? AND NOT ${SET_ASIDE.outcome_rows}`,
+        midnight, midnight / 1000)
       .toArray()
       .map((r) => ({ id: r.id, at: r.at, from: r.sender, record: JSON.parse(r.record) as CallOutcome }));
     const described = sql
-      .exec<{ call: string }>(`SELECT DISTINCT record ->> 'call' AS call FROM station_rows WHERE NOT ${SET_ASIDE.station_rows}`)
+      .exec<{ call: string }>(`SELECT DISTINCT record ->> 'call' AS call FROM station_rows WHERE at < ? AND NOT ${SET_ASIDE.station_rows}`, midnight)
       .toArray()
       .map((r) => r.call);
     const gate = countCalls(outcomes, this.notesFor(outcomes));
+    const counted = new Set(gate.counted.map((a) => a.user)).size;
     return {
       asOf: Math.floor(now / 1000),
-      records: recordStats(outcomes.map((o) => o.record), described, gate.matched.length, now),
-      gate: { callsNeeded: MIN_ATTEMPTS, operatorsNeeded: MIN_USERS, calls: gate.counted.length, operators: new Set(gate.counted.map((a) => a.user)).size },
+      records: recordStats(outcomes.map((o) => o.record), described, gate.matched.length, midnight),
+      // Under the floor the count of calls is close to one person's own.
+      gate: { callsNeeded: MIN_ATTEMPTS, operatorsNeeded: MIN_USERS, calls: counted >= STATS_FLOOR ? gate.counted.length : null, operators: counted },
     };
   }
 

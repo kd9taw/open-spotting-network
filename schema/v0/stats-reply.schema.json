@@ -51,7 +51,7 @@
       }
     },
     "records": {
-      "description": "Contact-outcome call records sent in by operators, the test callsign Q0TEST and removed records left out. Operators are counted by base callsign.",
+      "description": "Contact-outcome call records sent in by operators, the test callsign Q0TEST and removed records left out. Operators are counted by base callsign. As of the end of the previous UTC day: only calls made, and records and station descriptions stored, before the current UTC midnight count.",
       "type": ["object", "null"],
       "additionalProperties": false,
       "required": ["operators", "calls", "contacts", "withScore", "stations", "firstDay", "byDay", "byBand", "byMode"],
@@ -61,9 +61,9 @@
         "contacts": { "description": "Of those, the calls that ended in a contact. Null while fewer than floor operators sent records.", "type": ["integer", "null"], "minimum": 0 },
         "withScore": { "description": "Call records the Gate 0 matching pairs with the server's kept copy of a score reply. Null while fewer than floor operators sent records.", "type": ["integer", "null"], "minimum": 0 },
         "stations": { "description": "Operators who described their station.", "type": "integer", "minimum": 0 },
-        "firstDay": { "description": "The UTC day of the earliest call, or null when there is none.", "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "firstDay": { "description": "The UTC day of the earliest call; null when there is none or while fewer than floor operators sent records.", "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
         "byDay": {
-          "description": "The last 30 UTC days, oldest first, every day present.",
+          "description": "The 30 completed UTC days ending yesterday, oldest first, every day present. Records outside these days are not listed, but count when deciding which days to withhold, so the total cannot reveal them.",
           "type": "array",
           "maxItems": 30,
           "items": {
@@ -96,14 +96,14 @@
       }
     },
     "gate": {
-      "description": "Progress towards the Gate 0 test, counted as the analysis counts. While the score is being learned no call counts yet.",
+      "description": "Progress towards the Gate 0 test, counted as the analysis counts, as of the end of the previous UTC day. While the score is being learned no call counts yet.",
       "type": ["object", "null"],
       "additionalProperties": false,
       "required": ["callsNeeded", "operatorsNeeded", "calls", "operators", "phase"],
       "properties": {
         "callsNeeded": { "type": "integer", "minimum": 0 },
         "operatorsNeeded": { "type": "integer", "minimum": 0 },
-        "calls": { "description": "Calls counted for the gate.", "type": "integer", "minimum": 0 },
+        "calls": { "description": "Calls counted for the gate; null while fewer than floor operators are counted.", "type": ["integer", "null"], "minimum": 0 },
         "operators": { "description": "Operators those calls came from.", "type": "integer", "minimum": 0 },
         "phase": { "$ref": "#/$defs/phase" }
       }
