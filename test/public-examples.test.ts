@@ -42,7 +42,7 @@ const intake = () => new Intake({ now: () => NOW_S * 1000, rows });
 type Schema = Record<string, unknown>;
 const KNOWN = new Set([
   "$schema", "$id", "$defs", "$ref", "title", "description", "type", "enum", "const", "required", "properties",
-  "additionalProperties", "items", "minimum", "maximum", "minLength", "maxLength", "pattern", "maxItems", "oneOf", "if", "then",
+  "additionalProperties", "items", "minimum", "maximum", "minLength", "maxLength", "pattern", "maxItems", "oneOf", "if", "then", "multipleOf",
 ]);
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const typeOf = (v: unknown) =>
@@ -66,6 +66,7 @@ function valid(root: Schema, value: unknown, s: Schema = root): boolean {
   if (typeof value === "number") {
     if (typeof s.minimum === "number" && value < s.minimum) return false;
     if (typeof s.maximum === "number" && value > s.maximum) return false;
+    if (typeof s.multipleOf === "number" && value % s.multipleOf !== 0) return false;
   }
   if (typeof value === "string") {
     const length = [...value].length; // code points, as JSON Schema counts
@@ -138,6 +139,11 @@ describe("the public examples", () => {
     expect(ok({ feed: null, records: null, gate: null })).toBe(true);
     expect(ok({ records: { ...records, byBand: [{ band: "K9ZZQ", calls: 5, contacts: 1 }] } })).toBe(false);
     expect(ok({ records: { ...records, calls_by: { K9ZZQ: 3 } } })).toBe(false);
+    const today = records.today as Record<string, unknown>;
+    expect(ok({ records: { ...records, today: { ...today, calls: null, contacts: null } } })).toBe(true);
+    expect(ok({ records: { ...records, today: { ...today, calls: 94 } } })).toBe(false);
+    expect(ok({ records: { ...records, today: { ...today, call: "K9ZZQ" } } })).toBe(false);
+    expect(ok({ records: { ...records, today: { ...today, operators: 6 } } })).toBe(false);
     expect(ok({ records: { ...records, byDay: [{ day: "2026-12-04", calls: 5, contacts: 1, call: "K9ZZQ" }] } })).toBe(false);
     expect(ok({ feed: { ...feed, bands: [{ band: "20m", reports: 1, senders: 1, receivers: 1, top: "DL9ZZZ" }] } })).toBe(false);
     expect(ok({ feed: { ...feed, perMinute: [{ minute: "2026-12-04T00:01:30Z", reports: 1 }] } })).toBe(false);

@@ -328,11 +328,24 @@ export function canonical(record: Outcome | Station): string {
 /**
  * A marker for where a request came from: the same for one address while `salt` lasts,
  * and of no use for finding the address once the salt is gone. The salt is random, kept
- * for one day and then deleted.
+ * for one day and then deleted. An IPv6 address counts by its /64, since one line or
+ * machine holds a whole /64; anything else is marked as given.
  */
 export async function markerFor(salt: string, ip: string): Promise<string> {
-  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${salt} ${ip}`)));
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${salt} ${slash64(ip) ?? ip}`)));
   return [...hash.subarray(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The first four groups of a plain IPv6 address, written out in full, or null for anything else. */
+function slash64(ip: string): string | null {
+  const halves = ip.toLowerCase().split("::");
+  if (halves.length > 2) return null;
+  const groups = halves.map((h) => (h === "" ? [] : h.split(":")));
+  if (!groups.flat().every((g) => /^[0-9a-f]{1,4}$/.test(g))) return null;
+  const given = groups.flat().length;
+  if (halves.length === 1 ? given !== 8 : given > 7) return null;
+  const full = halves.length === 1 ? groups[0]! : [...groups[0]!, ...Array<string>(8 - given).fill("0"), ...groups[1]!];
+  return `${full.slice(0, 4).map((g) => g.padStart(4, "0")).join(":")}::/64`;
 }
 
 export interface StoredOutcome {

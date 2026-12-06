@@ -1,9 +1,9 @@
 // The Durable Object around the intake: the storage for what clients send in.
 
 import { DurableObject } from "cloudflare:workers";
-import { MIN_ATTEMPTS, MIN_USERS, WINDOW_S, base, countCalls, type StoredNote } from "./gate0";
+import { MIN_ATTEMPTS, MIN_USERS, WINDOW_S, base, countCalls, matchCalls, type StoredNote } from "./gate0";
 import { Intake, SCORES_KEPT_MS, SCORE_USED_MS, canonical, markerFor, parseContact, type AddResult, type CallOutcome, type Estimate, type IntakeRows, type Refusal, type ScoreRequest, type Outcome, type ScoreNote, type Station } from "./intake";
-import { FLOOR as STATS_FLOOR, recordStats } from "./stats";
+import { FLOOR as STATS_FLOOR, recordStats, todayStats } from "./stats";
 
 const SET_ASIDE_KEPT_MS = 30 * 86_400_000;
 
@@ -19,6 +19,7 @@ const PROGRAM_DAYS_KEPT = 31;
 /** How long a built /v0/programs reply is reused. */
 const PROGRAMS_HELD_MS = 300_000;
 const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
 
 /**
  * The program names counted under their own names. A name is added here by a change to
@@ -107,6 +108,9 @@ export class Outcomes extends DurableObject<Env> {
     sql.exec("CREATE TABLE IF NOT EXISTS program_days (day TEXT, program TEXT, version TEXT, kind TEXT, result TEXT, test INTEGER, n INTEGER, PRIMARY KEY (day, program, version, kind, result, test))");
     // All-time figures, without versions, so the table stays bounded however many versions are sent.
     sql.exec("CREATE TABLE IF NOT EXISTS program_totals (program TEXT, kind TEXT, result TEXT, test INTEGER, n INTEGER, last_day TEXT, PRIMARY KEY (program, kind, result, test))");
+    // Today's figures of GET /v0/stats, kept for the hour they were built in, so that a
+    // restart or a removal within the hour cannot change them.
+    sql.exec("CREATE TABLE IF NOT EXISTS stats_today (hour INTEGER PRIMARY KEY, reply TEXT)");
 
     const rows: IntakeRows = {
       insertOutcome: (at, r, from) => {
@@ -365,10 +369,39 @@ export class Outcomes extends DurableObject<Env> {
 
   private figures?: { at: number; reply: ReturnType<Outcomes["buildStats"]> };
 
-  /** The records and gate sections of GET /v0/stats, built at most once in five minutes. */
+  /**
+   * The records and gate sections of GET /v0/stats, built at most once in five minutes,
+   * with today's figures as of the start of the current UTC hour.
+   */
   stats() {
     if (!this.figures || Date.now() - this.figures.at >= PROGRAMS_HELD_MS) this.figures = { at: Date.now(), reply: this.buildStats() };
-    return this.figures.reply;
+    const { asOf, records, gate } = this.figures.reply;
+    return { asOf, records: { ...records, today: this.today() }, gate };
+  }
+
+  /**
+   * Today's figures, built once an hour and kept in storage for that hour, so the reply
+   * cannot change within an hour, even across a restart or a removal made in it. Only
+   * calls made since midnight, and records stored, before the start of the hour count.
+   */
+  private today(): ReturnType<typeof todayStats> {
+    const sql = this.ctx.storage.sql;
+    const hour = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
+    const kept = sql.exec<{ reply: string }>("SELECT reply FROM stats_today WHERE hour = ?", hour).toArray()[0];
+    if (kept) return JSON.parse(kept.reply);
+    const midnight = Math.floor(hour / DAY_MS) * DAY_MS;
+    const rows = sql
+      .exec<{ sender: string | null; record: string }>(
+        `SELECT CASE WHEN at >= ? THEN sender END AS sender, record FROM outcome_rows
+         WHERE record ->> 'kind' = 'call' AND at < ? AND (record ->> 't') < ? AND (record ->> 't') >= ? AND NOT ${SET_ASIDE.outcome_rows}`,
+        midnight, hour, hour / 1000, midnight / 1000)
+      .toArray()
+      .map((r) => ({ sender: r.sender, record: JSON.parse(r.record) as CallOutcome }));
+    const reply = todayStats(rows, hour);
+    sql.exec("DELETE FROM stats_today WHERE hour < ?", hour);
+    sql.exec("INSERT OR IGNORE INTO stats_today (hour, reply) VALUES (?, ?)", hour, JSON.stringify(reply));
+    // What the table holds for the hour is the only reply ever served for it.
+    return JSON.parse(sql.exec<{ reply: string }>("SELECT reply FROM stats_today WHERE hour = ?", hour).one().reply);
   }
 
   /**
@@ -393,11 +426,14 @@ export class Outcomes extends DurableObject<Env> {
       .exec<{ call: string }>(`SELECT DISTINCT record ->> 'call' AS call FROM station_rows WHERE at < ? AND NOT ${SET_ASIDE.station_rows}`, midnight)
       .toArray()
       .map((r) => r.call);
-    const gate = countCalls(outcomes, this.notesFor(outcomes));
+    const notes = this.notesFor(outcomes);
+    const gate = countCalls(outcomes, notes);
     const counted = new Set(gate.counted.map((a) => a.user)).size;
+    // Paired with a score copy counts every rule's calls; only the gate keeps to the certain ones.
+    const paired = matchCalls(outcomes, notes).matched.map((m) => m.record.call);
     return {
       asOf: Math.floor(now / 1000),
-      records: recordStats(outcomes.map((o) => o.record), described, gate.matched.map((m) => m.record.call), midnight),
+      records: recordStats(outcomes.map((o) => o.record), described, paired, midnight),
       // Under the floor the count of calls is close to one person's own.
       gate: { callsNeeded: MIN_ATTEMPTS, operatorsNeeded: MIN_USERS, calls: counted >= STATS_FLOOR ? gate.counted.length : null, operators: counted },
     };

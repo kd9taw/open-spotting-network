@@ -36,10 +36,17 @@ const arm = (name, a) =>
   `${name.padEnd(22)} ${String(a.attempts).padStart(5)} attempts, ${String(a.users).padStart(3)} users, ${pct(a.okRate).padStart(6)} succeed;` +
   ` Brier score ${num(a.scoreBrier)} vs ${a.baseline} ${num(a.baselineBrier)}, better by ${pct(a.skill)}, lower bound ${num(a.lower)}`;
 
-console.log(`VERDICT: ${{ pass: "PASS", fail: "FAIL", "too few": "NOT ENOUGH DATA (undecided)" }[r.verdict]}`);
-for (const why of r.reasons) console.log(`  - ${why}`);
+const said = { pass: "PASS", fail: "FAIL", "too few": "NOT ENOUGH DATA (undecided)" };
+// Decision 112: only calls from programs on the new init rule decide; the other readings are information.
+console.log(`VERDICT: ${said[r.verdict]}`);
+console.log(`  call records by init rule: ${r.rules.first} old, ${r.rules.latest5} new, ${r.rules.unknown} unknown`);
+console.log("  for information only, with old- and unknown-rule calls:");
+for (const [name, x] of [["as sent", r.readings.asSent], ["uncertain cq counted", r.readings.uncertainCounted]]) {
+  console.log(`  ${arm(name, x.gate)}: ${said[x.verdict]}`);
+  for (const why of x.reasons) console.log(`    - ${why}`);
+}
 console.log(`
-The test (all calls, success as recorded):
+The test (new-rule calls only, success as recorded):
   ${arm("gate", r.gate)}
   baselines: base rate ${num(r.gate.baseRateBrier)}, decode strength ${num(r.gate.snrBrier)}
   leave-one-out: ${r.leaveOneOut.pass ? "passes" : "fails"} with every single user removed${r.leaveOneOut.worst ? `; worst is without ${r.leaveOneOut.worst.user} (better by ${pct(r.leaveOneOut.worst.skill)}, lower bound ${num(r.leaveOneOut.worst.lower)})` : ""}
@@ -58,7 +65,7 @@ ${r.bands.map((b) => `  ${b.band.padEnd(6)} ${String(b.attempts).padStart(5)} at
 
 Records set aside:
   ${r.conflicting} disagreeing with another record of the same call (decision 43)
-  ${r.notCounted} not counted (one transmission, or answering the user's own CQ)
+  ${r.notCounted} not counted (one transmission, answering the user's own CQ, or from a program not on the new init rule)
   ${r.noNote} with no server copy of the score within 180 s before the call
   ${r.noScore} where the server's copy had no score
   ${r.capped} beyond a user's first 100
@@ -95,7 +102,7 @@ function demo() {
       const p = sigmoid(z + gauss() * 0.5);
       const show = rnd() < 0.5;
       const record = {
-        v: 1, kind: "call", call, app: "demo", t, band: bands[i % 3], mode: "FT8", me: "EN52", dx: `JA${i}XYZ`,
+        v: 1, kind: "call", call, app: "osn-companion/0.2.3", t, band: bands[i % 3], mode: "FT8", me: "EN52", dx: `JA${i}XYZ`,
         snr: Math.max(-30, Math.min(20, Math.round(-12 + 3 * (z + gauss() * 1.5)))), snrAge: 10,
         ntx: rnd() < 0.1 ? 1 : 2 + Math.floor(rnd() * 6), init: rnd() < 0.1 ? "cq" : "me",
         // A few records claim a different score than the server gave.
@@ -115,7 +122,7 @@ function demo() {
       const ok = decoded && rnd() < 0.5;
       const t = t0 + 300_000 + i * 1800;
       const record = {
-        v: 1, kind: "qsy", call, app: "demo", t, band: bands[i % 3], mode: "FT8", me: "EN52", dx: `VK${i}XYZ`,
+        v: 1, kind: "qsy", call, app: "osn-companion/0.2.3", t, band: bands[i % 3], mode: "FT8", me: "EN52", dx: `VK${i}XYZ`,
         surface: "needed", rule: rnd() < 0.5 ? "near" : "continent", p: null, shown: null, ok, logged: ok, decoded,
       };
       outcomes.push({ id: ++id, at: t * 1000, from: `m${u}`, record });

@@ -59,6 +59,28 @@ export function recordStats(records: CallOutcome[], described: string[], paired:
 }
 
 /**
+ * Today so far (decision 111), Q0TEST left out: the calls made since midnight and before
+ * `hour`, the start of the current UTC hour, in records stored before it. `sender` is the
+ * row's daily address marker, null for a row stored before midnight. Nothing proves a
+ * callsign, so calls and contacts are withheld unless FLOOR base callsigns and FLOOR
+ * markers of today made the calls; then they are rounded to the nearest 10, a 5 rounding
+ * up. The number of operators is never given: one record under a named callsign would
+ * show whether that callsign had called today.
+ */
+export function todayStats(today: { sender: string | null; record: CallOutcome }[], hour: number) {
+  const mine = today.filter((r) => base(r.record.call) !== "Q0TEST");
+  const who = new Set(mine.map((r) => base(r.record.call))).size;
+  const from = new Set(mine.flatMap((r) => (r.sender === null ? [] : [r.sender]))).size;
+  const enough = who >= FLOOR && from >= FLOOR;
+  const tens = (k: number) => Math.round(k / 10) * 10;
+  return {
+    asOf: Math.floor(hour / 1000),
+    calls: enough ? tens(mine.length) : null,
+    contacts: enough ? tens(mine.filter((r) => r.record.ok).length) : null,
+  };
+}
+
+/**
  * The cells named by `keys`, floored. Records in no listed cell (days before the 30, or
  * after today from a clock running fast) are one more cell, never shown but counted in the
  * one-hidden rule, so the total less the shown cells cannot give them away.

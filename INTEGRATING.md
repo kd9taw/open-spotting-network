@@ -268,7 +268,8 @@ those records: the operator may have deleted them meanwhile.
 **Upload.** At most once every 300 seconds, while record sending is on and the queue is not empty:
 `POST /v0/outcome` with the oldest 50 records as `{"records":[...]}`. Fifty is the most the server
 takes in one request. The limits are 200 records an hour from one callsign at one internet address,
-and 600 an hour from one address. Every program at that address shares them.
+and 600 an hour from one address. Every program at that address shares them. An IPv6 address counts
+by its /64: every machine in one /64 shares them too.
 
 **Reply.** Schema `schema/v0/outcome-reply.schema.json`, examples `examples/v0/outcome-reply.json`
 and `examples/v0/outcome-refused-reply.json`.

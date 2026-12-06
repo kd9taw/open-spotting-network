@@ -1,5 +1,5 @@
 // The Gate 0 analysis (docs/gate-0-proposal.md; decisions 11 to 16, 20, 21, 28, 29, 31, 32,
-// 34, 37, 40 and 43). Pure functions over what GET /v0/outcomes and GET /v0/scores return.
+// 34, 37, 40, 43 and 112). Pure functions over what GET /v0/outcomes and GET /v0/scores return.
 // Only type imports from ./intake, so tools can load this file under plain Node.
 import type { CallOutcome, Outcome, QsyOutcome, ScoreNote, StoredOutcome } from "./intake";
 
@@ -89,10 +89,75 @@ export interface Result {
     events: number; users: number; okRate: number; decodedRate: number; thin: boolean;
     rules: Record<string, { events: number; okRate: number; decodedRate: number }>;
   };
+  /** Decision 112: call records (after decision 43) by the `init` rule their program used. */
+  rules: Record<InitRule, number>;
+  /**
+   * Decision 112: the fields above count only calls whose `init` is certain, from programs on
+   * the new rule; they decide the gate. These readings also count the old- and unknown-rule
+   * calls, for information only.
+   */
+  readings: {
+    /** Every record's `init` as sent. */
+    asSent: Reading;
+    /** As sent, with old- and unknown-rule "cq" calls counted too, as if each were "tail" now. */
+    uncertainCounted: Reading;
+  };
 }
 
+export type Reading = Pick<Result, "verdict" | "reasons" | "gate" | "leaveOneOut" | "coverage" | "notCounted" | "capped">;
+
+export type InitRule = "first" | "latest5" | "unknown";
+
+/**
+ * Decision 112: the "who called first" rule a record was made under, from its `app`
+ * ("name/version"). "first" judged a station by the first time it addressed the operator,
+ * "latest5" by the latest in the five minutes before the call (decision 110, osn-outcome
+ * 0.2.0). Anything not in this table is "unknown" until added.
+ */
+export function initRule(app: unknown): InitRule {
+  const m = typeof app === "string" ? /^([^/\s]+)\/(\d{1,4}(?:\.\d{1,4}){0,3})(?:-(beta|rc)\.?(\d{1,4}))?$/i.exec(app.trim()) : null;
+  if (!m) return "unknown";
+  const name = m[1]!.toLowerCase();
+  const pre = m[3]?.toLowerCase() ?? null;
+  const v = m[2]!.split(".").map(Number);
+  const cmp = (w: number[]) => {
+    for (let i = 0; i < Math.max(v.length, w.length); i++) if ((v[i] ?? 0) !== (w[i] ?? 0)) return (v[i] ?? 0) - (w[i] ?? 0);
+    return 0;
+  };
+  if (name === "nexus") {
+    // 1.26.0-beta7 is the first build on osn-outcome 0.2.0, and its release candidates come
+    // after it. Earlier betas sent plain "1.26.0", so it stays old; no stable build sends it.
+    const c = cmp([1, 26, 0]);
+    if (c !== 0) return c < 0 ? "first" : "latest5";
+    if (pre === "rc" || (pre === "beta" && Number(m[4]) >= 7)) return "latest5";
+    return "first";
+  }
+  if (pre !== null) return "unknown";
+  // "companion" is the Companion's name up to 0.2.2 (as in programOf, src/outcomes.ts).
+  if (name === "osn-companion" || name === "companion") return cmp([0, 2, 3]) < 0 ? "first" : "latest5";
+  return "unknown";
+}
+
+const asSent = (r: CallOutcome) => r.init !== "cq";
+/** Decision 112: the calls that decide Gate 0, those whose `init` label is certain. */
+const certain = (r: CallOutcome) => asSent(r) && initRule(r.app) === "latest5";
+
 export function analyse(outcomes: StoredOutcome[], notes: StoredNote[], o: { confirmed?: Set<string>; since?: number } = {}): Result {
-  const { kept, conflicting, notCounted, noNote, noScore, disagree, attempts, counted } = countCalls(outcomes, notes, o.since);
+  const reading = (counts: (r: CallOutcome) => boolean): Reading => {
+    const x = judgeReading(outcomes, notes, o, counts);
+    return { verdict: x.verdict, reasons: x.reasons, gate: x.gate, leaveOneOut: x.leaveOneOut, coverage: x.coverage, notCounted: x.notCounted, capped: x.capped };
+  };
+  const readings = { asSent: reading(asSent), uncertainCounted: reading((r) => asSent(r) || initRule(r.app) !== "latest5") };
+  const rules: Record<InitRule, number> = { first: 0, latest5: 0, unknown: 0 };
+  for (const r of matchCalls(outcomes, [], o.since).kept) if (r.kind === "call") rules[initRule(r.app)]++;
+  return { ...judgeReading(outcomes, notes, o, certain), rules, readings };
+}
+
+/** The whole analysis with `counts` deciding which calls with two or more transmissions count. */
+function judgeReading(
+  outcomes: StoredOutcome[], notes: StoredNote[], o: { confirmed?: Set<string>; since?: number }, counts: (r: CallOutcome) => boolean,
+): Omit<Result, "rules" | "readings"> {
+  const { kept, conflicting, notCounted, noNote, noScore, disagree, attempts, counted } = countCalls(outcomes, notes, o.since, counts);
   const coverage = attempts.length / (attempts.length + noScore);
 
   const gate = judge(counted, (a) => a.ok);
@@ -144,11 +209,12 @@ export function analyse(outcomes: StoredOutcome[], notes: StoredNote[], o: { con
 }
 
 /**
- * The attempts the gate is judged on (`counted`), as `analyse` takes them; also used by
- * GET /v0/stats, so the progress shown publicly cannot disagree with the analysis.
+ * The attempts the gate is judged on (`counted`), as `analyse` takes them (by default the
+ * deciding ones, decision 112); also used by GET /v0/stats, so the progress shown publicly
+ * cannot disagree with the verdict.
  */
-export function countCalls(outcomes: StoredOutcome[], notes: StoredNote[], since?: number) {
-  const m = matchCalls(outcomes, notes, since);
+export function countCalls(outcomes: StoredOutcome[], notes: StoredNote[], since?: number, counts = certain) {
+  const m = matchCalls(outcomes, notes, since, counts);
   let noScore = 0, disagree = 0;
   const attempts: Attempt[] = [];
   for (const { record: r, score: s } of m.matched) {
@@ -164,9 +230,10 @@ export function countCalls(outcomes: StoredOutcome[], notes: StoredNote[], since
  * The calls Gate 0 counts, each with the server's copy of its score: test callsign and
  * records before `since` left out, disagreeing records dropped (decision 43), uncounted
  * calls set aside, and the note matched (decisions 31 and 32). `kept` is every record left
- * after decision 43, calls and band changes. Shared with src/contact.ts.
+ * after decision 43, calls and band changes. `counts` is the `init` test (decision 112's
+ * readings change it). Shared with src/contact.ts.
  */
-export function matchCalls(outcomes: StoredOutcome[], notes: StoredNote[], since?: number) {
+export function matchCalls(outcomes: StoredOutcome[], notes: StoredNote[], since?: number, counts = asSent) {
   // Q0TEST is the callsign docs/deploy-checklist.md files its check record under. Q is
   // never issued as a prefix.
   const records = outcomes.map((s) => s.record).filter((r) => r.call !== "Q0TEST" && (since === undefined || r.t >= since));
@@ -190,7 +257,7 @@ export function matchCalls(outcomes: StoredOutcome[], notes: StoredNote[], since
   const matched: { record: CallOutcome; score: NoteScore }[] = [];
   for (const r of kept) {
     if (r.kind !== "call") continue;
-    if (r.ntx < 2 || r.init === "cq") { notCounted++; continue; }
+    if (r.ntx < 2 || !counts(r)) { notCounted++; continue; }
     const score = scoreFor(index, r);
     if (!score) { noNote++; continue; }
     matched.push({ record: r, score });

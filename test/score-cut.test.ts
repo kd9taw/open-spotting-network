@@ -83,7 +83,7 @@ async function copy(op: string, targets = TARGETS) {
 /** A call record by `op` to `dx`, `afterS` seconds after now. */
 async function called(op: string, dx: string, afterS = 30, ok = true) {
   const r = {
-    v: 1, kind: "call", call: op, app: "nexus/1.2.3", t: nowS() + afterS, band: "20m", mode: "FT8",
+    v: 1, kind: "call", call: op, app: "osn-companion/0.2.3", t: nowS() + afterS, band: "20m", mode: "FT8",
     me: "EN52", dx, snr: -14, snrAge: 30, ntx: 4, init: "me", p: null, shown: null, ok, logged: ok,
   };
   expect((await outcomes.addOutcomes([r], "203.0.113.7")).accepted).toBe(1);

@@ -121,6 +121,27 @@
       "what": "(1) A 429 from a public call now also carries access-control-expose-headers: Retry-After, so a web page can read how long to wait. (2) In GET /v0/stats, records.withScore is now also null while one to four operators made the calls paired with a score copy (it stays 0 when there are none), however many operators sent records; before, a few operators' own count could be shown. (3) Each schema's $id was an address on the server that answered 404; it is now the schema's own file in the public repository (https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/...), which answers. (1) and (2) take effect at the server's next deploy; effective is null until then. (3) is not about the server.",
       "do": "Nothing. A web page may now wait for Retry-After instead of the next clock hour. A program that resolves schemas by $id should use the new addresses.",
       "effective": null, "sunset": null, "surface": "sha256:017a2a2a069fb11bc4b79de47a4f83a0c3f60608f0a87f101261d58e027a96d8"
+    },
+    {
+      "rev": 18, "date": "2026-12-06", "kind": "added", "applies": ["GET /v0/stats"],
+      "title": "GET /v0/stats gives today so far, refreshed hourly",
+      "what": "records.today is new: { asOf, calls, contacts } for the current UTC day so far, as of the start of the current UTC hour (asOf, in Unix seconds). Only calls made since midnight and before that hour, in records stored before it, count, so the figures change once an hour and not within it. calls and contacts are rounded to the nearest 10 (a 5 rounds up), and both are null unless at least floor (5) operators, by base callsign, and floor senders, by the day's address marker, made today's calls. The number of operators today is not given. Every other figure, records.operators included, stays as of the last UTC midnight. The server does this from its next deploy; effective is null until then.",
+      "do": "Nothing. Optional. Treat a null in today as withheld, not as zero, and do not read today's calls or contacts as exact.",
+      "effective": "2026-12-06", "sunset": null, "surface": "sha256:dec0ef1fbe3fb9f86ca5a2225c4a29e283b88ac1618005df3b756e3717b14169"
+    },
+    {
+      "rev": 19, "date": "2026-12-06", "kind": "changed", "applies": ["POST /v0/outcome", "POST /v0/check", "POST /v0/station", "POST /v0/score"],
+      "title": "The hourly limits per address count an IPv6 address by its /64",
+      "what": "The limits per internet address (600 records an hour, 200 an hour for one callsign at one address, 20 station updates and 240 score requests an hour) now count every IPv6 address in one /64 as one address. IPv4 addresses are counted one by one as before. No format changes. The server does this from its next deploy; effective is null until then.",
+      "do": "Nothing, unless several machines send through one IPv6 /64: they now share one set of limits, as programs at one IPv4 address already do.",
+      "effective": "2026-12-06", "sunset": null, "surface": "sha256:dec0ef1fbe3fb9f86ca5a2225c4a29e283b88ac1618005df3b756e3717b14169"
+    },
+    {
+      "rev": 20, "date": "2026-12-06", "kind": "changed", "applies": ["GET /v0/stats"],
+      "title": "The gate figures in GET /v0/stats count only calls whose who-called-first label is certain",
+      "what": "gate.calls and gate.operators now count only calls from programs that judge who called first by the latest time a station addressed the operator in the five minutes before the call (the OSN Companion from 0.2.3, Nexus from 1.26.0-beta7). Calls from programs on the earlier rule (the Companion before 0.2.3, Nexus 1.26.0 and its betas before beta7) or from programs not yet known are still stored, still help the score learn and still appear in records, but no longer count toward the gate, whose verdict is decided the same way. The figures can therefore fall. No format changes. The server does this from its next deploy; effective is null until then.",
+      "do": "Nothing. A program that shows gate progress should expect the counts to drop at the next deploy. A program wanting its calls to count toward the gate should take up osn-outcome 0.2.0 or later and ask for its name and version to be added to the table.",
+      "effective": null, "sunset": null, "surface": "sha256:7499a1bd04b026e60c162bf793041f0ebf098f7dc36d18779a577469bc0d9465"
     }
   ]
 }

@@ -84,6 +84,7 @@
   },
   "records": {
     "operators": 14,
+    "today": { "asOf": 1796518800, "calls": 90, "contacts": 40 },
     "calls": 731,
     "contacts": 301,
     "withScore": 688,

@@ -6,7 +6,7 @@ const T0 = 1_780_000_000;
 
 function call(over: Partial<CallOutcome> = {}): CallOutcome {
   return {
-    v: 1, kind: "call", call: "W9XYZ", app: "test", t: T0, band: "20m", mode: "FT8", me: "EN52", dx: "JA1XYZ",
+    v: 1, kind: "call", call: "W9XYZ", app: "osn-companion/0.2.3", t: T0, band: "20m", mode: "FT8", me: "EN52", dx: "JA1XYZ",
     snr: -10, snrAge: 5, ntx: 3, init: "me", p: 0.5, shown: false, ok: true, logged: true, ...over,
   };
 }
@@ -259,5 +259,138 @@ describe("the basis of the score", () => {
     expect(r.gate.attempts).toBe(4);
     expect(r.own.attempts).toBe(2);
     expect(r.area.attempts).toBe(1);
+  });
+});
+
+import { initRule } from "../src/gate0";
+
+// Decision 112: records made under the old "who called first" rule (decision 110 changed it)
+// are labelled by program and version; only new-rule records decide the gate, the other readings are information.
+describe("the init rule each record was made under", () => {
+  const withApp = (outcomes: StoredOutcome[], app: (s: StoredOutcome, i: number) => string) =>
+    outcomes.map((s, i) => ({ ...s, record: { ...s.record, app: app(s, i) } }));
+  const good = (z: number, g: () => number) => sigmoid(z + g() * 0.3);
+
+  it("comes from a table of program and version", () => {
+    expect(initRule("companion/0.1.0")).toBe("first");
+    expect(initRule("companion/0.2.2")).toBe("first");
+    expect(initRule("osn-companion/0.2.2")).toBe("first");
+    expect(initRule("osn-companion/0.2.3")).toBe("latest5");
+    expect(initRule("osn-companion/0.10.0")).toBe("latest5");
+    expect(initRule("OSN-Companion/1.0")).toBe("latest5");
+    expect(initRule("nexus/1.9.4")).toBe("first");
+    expect(initRule("nexus/1.26.0")).toBe("first");
+    // Nexus's first build on osn-outcome 0.2.0 sends "1.26.0-beta7"; earlier betas sent plain "1.26.0".
+    expect(initRule("nexus/1.25.9")).toBe("first");
+    expect(initRule("nexus/1.26.0-beta6")).toBe("first");
+    expect(initRule("nexus/1.26.0-beta.6")).toBe("first");
+    expect(initRule("nexus/1.26.0-beta7")).toBe("latest5");
+    expect(initRule("nexus/1.26.0-beta.7")).toBe("latest5");
+    expect(initRule("nexus/1.26.0-beta12")).toBe("latest5");
+    expect(initRule("nexus/1.26.1")).toBe("latest5");
+    expect(initRule("nexus/1.27.0")).toBe("latest5");
+    expect(initRule("nexus/1.26.0-rc1")).toBe("latest5");
+    expect(initRule("nexus/1.26.0-rc.2")).toBe("latest5");
+    expect(initRule("nexus/1.25.0-beta9")).toBe("first");
+    expect(initRule("nexus/1.26.0-alpha1")).toBe("unknown");
+    expect(initRule("nexus/junk")).toBe("unknown");
+    expect(initRule("osn-companion/0.2.3-beta1")).toBe("unknown");
+    expect(initRule("wsjt-x/2.7.0")).toBe("unknown");
+    expect(initRule("junk")).toBe("unknown");
+    expect(initRule("")).toBe("unknown");
+    expect(initRule(undefined)).toBe("unknown");
+  });
+
+  it("gives identical readings when every record is made under the new rule", () => {
+    const { outcomes, notes } = trial({ users: 30, per: 40, seed: 3, score: good });
+    const r = analyse(outcomes, notes);
+    expect(r.rules).toEqual({ first: 0, latest5: 1200, unknown: 0 });
+    expect(r.readings.asSent.gate).toEqual(r.gate);
+    expect(r.readings.uncertainCounted.gate).toEqual(r.gate);
+    expect(r.verdict).toBe("pass");
+  });
+
+  // Owner, 2026-12-06: "Only certain records".
+  it("is too few when only old-rule records would make it pass", () => {
+    const { outcomes, notes } = trial({ users: 30, per: 40, seed: 3, score: good });
+    // Six of thirty operators run Nexus 1.26.0; without their records 24 remain.
+    const r = analyse(withApp(outcomes, (s) => (/^K[0-5]ABC$/.test(s.record.call) ? "nexus/1.26.0" : "osn-companion/0.2.3")), notes);
+    expect(r.rules).toEqual({ first: 240, latest5: 960, unknown: 0 });
+    expect(r.readings.asSent.verdict).toBe("pass");
+    expect(r.gate.users).toBe(24);
+    expect(r.verdict).toBe("too few");
+  });
+
+  it("follows the new-rule records alone, whatever the old-rule records say", () => {
+    // The review's counterexample: every reading of the old records passes, yet a possible
+    // true mix of them fails. 30 operators, each with 40 new-rule calls scored fairly well,
+    // 30 old-rule `me` calls scored very well and 15 old-rule `cq` calls scored at chance.
+    let x = 7;
+    const rnd = () => {
+      x = (x + 0x6d2b79f5) | 0;
+      let t = Math.imul(x ^ (x >>> 15), 1 | x);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+    };
+    const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
+    const outcomes: StoredOutcome[] = [];
+    const notes: StoredNote[] = [];
+    for (let u = 0; u < 30; u++)
+      for (let i = 0; i < 85; i++) {
+        const kind = i < 40 ? "new" : i < 70 ? "old me" : "old cq";
+        const z = gauss() * 1.5;
+        const ok = rnd() < sigmoid(z);
+        const t = T0 + i * 900;
+        const p = kind === "old cq" ? sigmoid(gauss() * 0.3) : kind === "old me" ? sigmoid(z + gauss() * 0.2) : sigmoid(z + gauss() * 0.8);
+        const snr = Math.max(-30, Math.min(20, Math.round(-12 + 3 * (z + gauss() * 1.5))));
+        const id = outcomes.length + 1;
+        outcomes.push(stored(call({
+          call: `K${u}ABC`, app: kind === "new" ? "osn-companion/0.2.3" : "nexus/1.26.0", t, dx: `JA${i}XYZ`, snr,
+          init: kind === "old cq" ? "cq" : "me", p, ok, logged: ok,
+        }), id));
+        notes.push(note(t - 30, [{ call: `JA${i}XYZ`, p, show: false }], { call: `K${u}ABC` }, id));
+      }
+    const r = analyse(outcomes, notes);
+    const isNew = (s: StoredOutcome) => s.record.app === "osn-companion/0.2.3";
+    const alone = analyse(outcomes.filter(isNew), notes);
+    // The mix the old rule allows that fails: every old `me` now `cq`, every old `cq` now `tail`.
+    const mix = analyse(outcomes.map((s) => (isNew(s) ? s : { ...s, record: { ...s.record, init: s.record.kind === "call" && s.record.init === "cq" ? "tail" : "cq" } }) as StoredOutcome), notes);
+    expect(r.readings.asSent.verdict).toBe("pass");
+    expect(r.readings.uncertainCounted.verdict).toBe("pass");
+    expect(mix.readings.asSent.verdict).toBe("fail");
+    expect(r.gate).toEqual(alone.gate);
+    expect(mix.gate).toEqual(alone.gate);
+    expect(r.verdict).toBe(alone.verdict);
+    expect(mix.verdict).toBe(alone.verdict);
+  });
+
+  it("treats an old-rule `tail` like `me`, and counts an old-rule `cq` in the widest reading", () => {
+    // The old rule kept the first address's "after my CQ" flag, the new one the latest's, so
+    // `tail` and `cq` can swap as well.
+    const recs = [
+      stored(call({ app: "nexus/1.26.0", init: "tail" }), 1),
+      stored(call({ app: "nexus/1.26.0", init: "cq", t: T0 + 1 }), 2),
+      stored(call({ app: "osn-companion/0.2.3", init: "cq", t: T0 + 2 }), 3),
+      stored(call({ app: "osn-companion/0.2.3", init: "tail", t: T0 + 3 }), 4),
+    ];
+    const notes = [note(T0 - 1, [{ call: "JA1XYZ", p: 0.5, show: false }])];
+    const r = analyse(recs, notes);
+    expect(r.gate.attempts).toBe(1);
+    expect(r.readings.asSent.gate.attempts).toBe(2);
+    expect(r.readings.uncertainCounted.gate.attempts).toBe(3);
+  });
+
+  it("never counts unknown-rule records toward the verdict", () => {
+    const { outcomes, notes } = trial({ users: 30, per: 40, seed: 3, score: good });
+    const apps = ["wsjt-x/2.7.0", "junk", "osn-companion/0.2.3"];
+    const r = analyse(withApp(outcomes, (s) => (/^K[0-5]ABC$/.test(s.record.call) ? apps[+s.record.call[1]! % 2]! : apps[2]!)), notes);
+    expect(r.rules).toEqual({ first: 0, latest5: 960, unknown: 240 });
+    expect(r.readings.asSent.gate.users).toBe(30);
+    expect(r.gate.users).toBe(24);
+    expect(r.verdict).toBe("too few");
+    const unknown = analyse(withApp(outcomes, () => "wsjt-x/2.7.0"), notes);
+    expect(unknown.readings.asSent.verdict).toBe("pass");
+    expect(unknown.gate.attempts).toBe(0);
+    expect(unknown.verdict).toBe("too few");
   });
 });

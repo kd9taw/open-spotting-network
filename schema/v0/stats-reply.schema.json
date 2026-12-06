@@ -51,12 +51,23 @@
       }
     },
     "records": {
-      "description": "Contact-outcome call records sent in by operators, the test callsign Q0TEST and removed records left out. Operators are counted by base callsign. As of the end of the previous UTC day: only calls made, and records and station descriptions stored, before the current UTC midnight count.",
+      "description": "Contact-outcome call records sent in by operators, the test callsign Q0TEST and removed records left out. Operators are counted by base callsign. Except today, as of the end of the previous UTC day: only calls made, and records and station descriptions stored, before the current UTC midnight count.",
       "type": ["object", "null"],
       "additionalProperties": false,
-      "required": ["operators", "calls", "contacts", "withScore", "stations", "firstDay", "byDay", "byBand", "byMode"],
+      "required": ["operators", "today", "calls", "contacts", "withScore", "stations", "firstDay", "byDay", "byBand", "byMode"],
       "properties": {
         "operators": { "description": "Operators who sent at least one call record.", "type": "integer", "minimum": 0 },
+        "today": {
+          "description": "The current UTC day so far, as of the start of the current UTC hour: only calls made since midnight, and before that hour, in records stored before it, count, so the figures change once an hour. Calls and contacts are null unless floor operators, by base callsign, and floor senders, by the day's address marker, made the calls. The number of operators today is not given.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["asOf", "calls", "contacts"],
+          "properties": {
+            "asOf": { "description": "Unix time in whole seconds of the start of the UTC hour the figures are as of.", "type": "integer", "minimum": 0 },
+            "calls": { "description": "Calls made today, to the nearest 10 (a 5 rounds up). Null while withheld (see today).", "type": ["integer", "null"], "minimum": 0, "multipleOf": 10 },
+            "contacts": { "description": "Of those, the calls that ended in a contact, to the nearest 10 (a 5 rounds up). Null while withheld (see today).", "type": ["integer", "null"], "minimum": 0, "multipleOf": 10 }
+          }
+        },
         "calls": { "description": "Call records. Null while fewer than floor operators sent records.", "type": ["integer", "null"], "minimum": 0 },
         "contacts": { "description": "Of those, the calls that ended in a contact. Null while fewer than floor operators sent records.", "type": ["integer", "null"], "minimum": 0 },
         "withScore": { "description": "Call records the Gate 0 matching pairs with the server's kept copy of a score reply. Null while fewer than floor operators sent records, or while one to floor - 1 operators made the paired calls.", "type": ["integer", "null"], "minimum": 0 },
@@ -103,7 +114,7 @@
       "properties": {
         "callsNeeded": { "type": "integer", "minimum": 0 },
         "operatorsNeeded": { "type": "integer", "minimum": 0 },
-        "calls": { "description": "Calls counted for the gate; null while fewer than floor operators are counted.", "type": ["integer", "null"], "minimum": 0 },
+        "calls": { "description": "Calls counted for the gate; null while fewer than floor operators are counted. Only calls from programs known to judge who called first by the latest address in the five minutes before the call count.", "type": ["integer", "null"], "minimum": 0 },
         "operators": { "description": "Operators those calls came from.", "type": "integer", "minimum": 0 },
         "phase": { "$ref": "#/$defs/phase" }
       }

@@ -94,7 +94,7 @@ const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
 const nowS = () => Math.floor(Date.now() / 1000);
 let n = 0;
 const record = (call: string, over: Record<string, unknown> = {}) => ({
-  v: 1, kind: "call", call, app: "nexus/1.2.3", t: nowS() - 60 - (++n % 1000), band: "20m", mode: "FT8",
+  v: 1, kind: "call", call, app: "osn-companion/0.2.3", t: nowS() - 60 - (++n % 1000), band: "20m", mode: "FT8",
   me: "EN52", dx: "JA1XYZ", snr: -14, snrAge: 30, ntx: 4, init: "me", p: null, shown: null, ok: true, logged: true, ...over,
 });
 
@@ -253,6 +253,225 @@ describe("GET /v0/stats: records", () => {
   });
 });
 
+describe("GET /v0/stats: today so far", () => {
+  const HOUR = 3_600_000;
+  const hourS = () => Math.floor(Date.now() / HOUR) * 3600;
+  /** `k` calls today spread over ops(5), the first `ok` of them contacts, each operator from its own address. */
+  async function callsToday(k: number, ok: number) {
+    const all = Array.from({ length: k }, (_, i) => record(ops(5)[i % 5]!, { t: nowS() - 60 - i, ok: i < ok, logged: i < ok }));
+    for (const who of ops(5)) {
+      const mine = all.filter((r) => r.call === who);
+      if (mine.length > 0) await sendRecords(mine);
+    }
+  }
+  /** One call each by `who`, the i-th from the address `addresses[i]`. */
+  async function callsFrom(who: string[], addresses: string[]) {
+    for (const [i, c] of who.entries()) {
+      const r = await send("POST", "/v0/outcome", { records: [record(c)] }, { "cf-connecting-ip": addresses[i]! });
+      expect(r.status).toBe(200);
+    }
+  }
+  /** A fresh Outcomes object on `db`, as the runtime makes after an eviction, behind a fresh edge cache. */
+  function restartOn(db: DatabaseSync) {
+    outcomes = new Outcomes(ctxOver(db) as never, { CONTACT_CURVE: "" } as never);
+    (globalThis as { caches?: unknown }).caches = { default: fakeCache() };
+  }
+
+  it("never has an operator count for today, at any level of activity", async () => {
+    for (const k of [0, 4, 5, 30]) {
+      setUp();
+      vi.setSystemTime(Date.UTC(2027, 0, 15, 8));
+      await calls(ops(k));
+      later(HOUR);
+      expect(Object.keys((await stats()).records.today).sort()).toEqual(["asOf", "calls", "contacts"]);
+    }
+  });
+
+  it(`withholds calls and contacts today while fewer than ${FLOOR} operators called today`, async () => {
+    await calls(ops(4));
+    later(HOUR);
+    expect((await stats()).records.today).toEqual({ asOf: hourS(), calls: null, contacts: null });
+  });
+
+  it(`withholds today unless ${FLOOR} callsigns and ${FLOOR} sender markers made the calls`, async () => {
+    // Five callsigns from four addresses: one address may hold any number of made-up callsigns.
+    await callsFrom(ops(5), ["192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.4"]);
+    later(HOUR);
+    expect((await stats()).records.today).toEqual({ asOf: hourS(), calls: null, contacts: null });
+    // Five addresses, four callsigns.
+    setUp();
+    vi.setSystemTime(Date.UTC(2027, 0, 15, 8));
+    await callsFrom(["K0ABC", "K1ABC", "K2ABC", "K3ABC", "K3ABC/P"], ["192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5"]);
+    later(HOUR);
+    expect((await stats()).records.today).toEqual({ asOf: hourS(), calls: null, contacts: null });
+    // Five of each.
+    setUp();
+    vi.setSystemTime(Date.UTC(2027, 0, 15, 8));
+    await callsFrom(ops(5), ["192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5"]);
+    later(HOUR);
+    expect((await stats()).records.today).toEqual({ asOf: hourS(), calls: 10, contacts: 10 });
+  });
+
+  it("gives calls and contacts today to the nearest 10, a 5 rounding up", async () => {
+    for (const [k, ok, want] of [[5, 5, [10, 10]], [14, 4, [10, 0]], [15, 15, [20, 20]], [24, 15, [20, 20]], [25, 14, [30, 10]]] as const) {
+      setUp();
+      vi.setSystemTime(Date.UTC(2027, 0, 15, 8));
+      await callsToday(k, ok);
+      later(HOUR);
+      expect((await stats()).records.today).toEqual({ asOf: hourS(), calls: want[0], contacts: want[1] });
+    }
+  });
+
+  it("changes nothing within the hour: a record stored, or a call made, after the hour began waits for the next hour", async () => {
+    vi.setSystemTime(Date.UTC(2027, 0, 15, 8, 10));
+    await callsToday(5, 5);
+    vi.setSystemTime(Date.UTC(2027, 0, 15, 9, 0, 30));
+    const first = await stats();
+    expect(first.records.today).toMatchObject({ calls: 10 });
+    // Every five minutes, past the edge cache and the objects' memo, someone new calls;
+    // one stores a call made before the hour began, one a call dated almost 10 minutes ahead.
+    for (let i = 1; i <= 11; i++) {
+      later(5 * MINUTE);
+      await callsToday(5, 5);
+      await calls([`N${i}ABC`], { t: Math.floor(Date.UTC(2027, 0, 15, 8, 59) / 1000) });
+      await calls([`L${i}ABC`], { t: nowS() + 590 });
+      const s = await stats();
+      expect({ records: s.records, gate: s.gate }).toEqual({ records: first.records, gate: first.gate });
+    }
+    // 09:59:30, then into the next hour.
+    later(4 * MINUTE);
+    expect((await stats()).records).toEqual(first.records);
+    later(60_000);
+    const next = (await stats()).records;
+    // 60 calls by K0-K4, 11 by N1-N11 and 9 by L1-L9 (L10 and L11 are dated after 10:00): 80.
+    expect(next.today).toEqual({ asOf: hourS(), calls: 80, contacts: 80 });
+    // The all-time count stays at midnight: nobody had called before today.
+    expect(next.operators).toBe(0);
+  });
+
+  it("lets one more callsign change nothing within the hour, and no operator figure at the next", async () => {
+    vi.setSystemTime(Date.UTC(2027, 0, 14, 8));
+    await calls(ops(5, "W"));
+    vi.setSystemTime(Date.UTC(2027, 0, 15, 8));
+    // 14 calls show as 10: the probe's one more would show as 20.
+    await callsToday(14, 5);
+    vi.setSystemTime(Date.UTC(2027, 0, 15, 9, 0, 30));
+    const before = await stats();
+    expect(before.records).toMatchObject({ operators: 5, today: { calls: 10, contacts: 10 } });
+    // The probe: a call under a new callsign, dated just after midnight.
+    later(20 * MINUTE);
+    await calls(["K9PRB"], { t: Math.floor(Date.UTC(2027, 0, 15, 0, 0, 5) / 1000) });
+    for (let i = 0; i < 7; i++) (later(5 * MINUTE), expect(await stats()).toMatchObject({ records: before.records, gate: before.gate }));
+    vi.setSystemTime(Date.UTC(2027, 0, 15, 10, 0, 30));
+    const after = (await stats()).records;
+    const { today: t0, ...rest0 } = before.records;
+    const { today: t1, ...rest1 } = after;
+    expect(rest1).toEqual(rest0);
+    expect(Object.keys(t1).sort()).toEqual(["asOf", "calls", "contacts"]);
+    // Calls rise with any record, whoever sent it, so the rise says nothing about K9PRB.
+    expect(t1).toEqual({ asOf: t0.asOf + 3600, calls: 20, contacts: 10 });
+  });
+
+  it("keeps the all-time operators at the midnight cut, as main has it", async () => {
+    vi.setSystemTime(Date.UTC(2027, 0, 14, 8));
+    await calls(ops(5, "W"));
+    vi.setSystemTime(Date.UTC(2027, 0, 15, 8, 10));
+    await calls(["N0ABC", "N1ABC", "W0ABC"]);
+    // Yesterday's call sent today.
+    await calls(["L0ABC"], { t: Math.floor(Date.UTC(2027, 0, 14, 23) / 1000) });
+    later(20 * MINUTE);
+    expect((await stats()).records).toMatchObject({ operators: 5, calls: 5, today: { calls: null, contacts: null } });
+    vi.setSystemTime(Date.UTC(2027, 0, 15, 9, 0, 30));
+    expect((await stats()).records).toMatchObject({ operators: 5, calls: 5, contacts: 5 });
+    vi.setSystemTime(Date.UTC(2027, 0, 15, 23, 59));
+    expect((await stats()).records.operators).toBe(5);
+    // Past the five-minute memo and the edge cache.
+    vi.setSystemTime(Date.UTC(2027, 0, 16, 0, 5));
+    expect((await stats()).records.operators).toBe(8);
+  });
+
+  it("leaves Q0TEST and a set-aside operator out of today", async () => {
+    await callsToday(13, 13);
+    await calls(["Q0TEST", "Q0TEST/P"]);
+    later(HOUR);
+    // 13 calls: 10. With Q0TEST's two it would be 20.
+    expect((await stats()).records.today).toMatchObject({ calls: 10 });
+    expect((await send("POST", "/v0/removal", { call: "K0ABC" }, { authorization: `Bearer ${TOKEN}` })).status).toBe(200);
+    later(HOUR);
+    expect((await stats()).records.today).toMatchObject({ calls: null, contacts: null });
+  });
+
+  it("keeps today's reply through a removal, an undo and a restart in the same hour", async () => {
+    const db = new DatabaseSync(":memory:");
+    restartOn(db);
+    await callsToday(5, 5);
+    vi.setSystemTime(Date.UTC(2027, 0, 15, 9, 0, 30));
+    const first = await stats();
+    expect(first.records.today).toEqual({ asOf: hourS(), calls: 10, contacts: 10 });
+    // 09:20 a removal leaves four operators today; 09:40 the object restarts.
+    vi.setSystemTime(Date.UTC(2027, 0, 15, 9, 20));
+    expect((await send("POST", "/v0/removal", { call: "K0ABC" }, { authorization: `Bearer ${TOKEN}` })).status).toBe(200);
+    vi.setSystemTime(Date.UTC(2027, 0, 15, 9, 40));
+    restartOn(db);
+    expect((await stats()).records).toEqual(first.records);
+    // The next hour shows it.
+    vi.setSystemTime(Date.UTC(2027, 0, 15, 10, 0, 30));
+    const held = await stats();
+    expect(held.records.today).toEqual({ asOf: hourS(), calls: null, contacts: null });
+    // 10:20 the removal is undone; 10:40 a restart. The reply stays until 11:00.
+    vi.setSystemTime(Date.UTC(2027, 0, 15, 10, 20));
+    expect((await send("DELETE", "/v0/removal", { call: "K0ABC" }, { authorization: `Bearer ${TOKEN}` })).status).toBe(200);
+    vi.setSystemTime(Date.UTC(2027, 0, 15, 10, 40));
+    restartOn(db);
+    expect((await stats()).records).toEqual(held.records);
+    vi.setSystemTime(Date.UTC(2027, 0, 15, 11, 0, 30));
+    expect((await stats()).records.today).toEqual({ asOf: hourS(), calls: 10, contacts: 10 });
+  });
+
+  it("names no one: no callsign, locator, address or sender marker in the reply", async () => {
+    const who = ["K9ZZQ", "W9ZZQ", "N9ZZQ", "AA9ZZQ", "KB9ZZQ/P"];
+    for (const [i, c] of who.entries()) await send("POST", "/v0/outcome", { records: [record(c, { dx: "JA9QQZ", me: "FN31" })] }, { "cf-connecting-ip": `192.0.2.${i + 1}` });
+    // Held under the base callsign.
+    const markers = who.map((c) => outcomes.exportCall(c.replace("/P", "")).outcomes[0]!.from);
+    expect(new Set(markers).size).toBe(5);
+    later(HOUR);
+    const body = await (await send("GET", "/v0/stats")).text();
+    expect(JSON.parse(body).records.today).toMatchObject({ calls: 10 });
+    for (const secret of ["ZZQ", "JA9QQZ", "FN31", "192.0.2", "nexus", ...markers]) expect(body).not.toContain(secret);
+  });
+
+  it("serves the reply stored for the hour, even when a second build in it got there first", async () => {
+    await callsToday(5, 5);
+    later(HOUR);
+    // Another build for this hour stores its reply between this build's read and its write.
+    const db = new DatabaseSync(":memory:");
+    const ctx = ctxOver(db);
+    const exec = ctx.storage.sql.exec;
+    const stored = { asOf: hourS(), calls: 990, contacts: 990 };
+    ctx.storage.sql.exec = (query: string, ...bindings: unknown[]) => {
+      if (query.startsWith("INSERT OR IGNORE INTO stats_today")) exec("INSERT INTO stats_today (hour, reply) VALUES (?, ?)", bindings[0], JSON.stringify(stored));
+      return exec(query, ...bindings);
+    };
+    outcomes = new Outcomes(ctx as never, { CONTACT_CURVE: "" } as never);
+    await callsToday(5, 5);
+    expect((await stats()).records.today).toEqual(stored);
+  });
+
+  it("builds today's figures at most once an hour, a restart included", async () => {
+    const builds = () => queries.filter((q) => q.includes("FROM outcome_rows") && q.includes("(record ->> 't') >= ?")).length;
+    const db = new DatabaseSync(":memory:");
+    restartOn(db);
+    await callsToday(5, 5);
+    later(HOUR);
+    await stats();
+    for (let i = 0; i < 11; i++) (later(5 * MINUTE), i === 5 && restartOn(db), await stats());
+    expect(builds()).toBe(1);
+    later(5 * MINUTE);
+    await stats();
+    expect(builds()).toBe(2);
+  });
+});
+
 describe("floored: small cells and the one-hidden rule", () => {
   const cell = (calls: number, operators: number) => ({ calls, contacts: Math.floor(calls / 2), who: new Set(Array.from({ length: operators }, (_, i) => `K${i}A`)) });
   it("shows every cell when none is under the floor, and an empty one as zeros", () => {
@@ -279,7 +498,7 @@ describe("GET /v0/stats: the gate and the score", () => {
     expect(s.score).toEqual({ state: "learning", bandsScored: ["160m", "80m", "40m", "30m", "20m", "17m", "15m", "12m", "10m"], modesScored: ["FT8"] });
   });
 
-  async function testing(operators: string[]) {
+  async function testing(operators: string[], oldRule: string[] = []) {
     setUp(CURVE);
     // No estimate for DL1ABC, so its copy carries no score.
     bridge.hearsYou = async (q: { targets: string[] }) => q.targets.map((c) => (c === "DL1ABC" ? null : { h: 0.4, basis: "own" }));
@@ -289,7 +508,7 @@ describe("GET /v0/stats: the gate and the score", () => {
     }
     later(60_000);
     const t = nowS();
-    await sendRecords(operators.map((c) => record(c, { t })));
+    await sendRecords(operators.map((c) => record(c, { t, app: oldRule.includes(c) ? "nexus/1.26.0" : "osn-companion/0.2.3" })));
     // Matched with no score; answering a CQ; no score copy before it; a disagreeing pair.
     await sendRecords([record("K2ABC", { t, dx: "DL1ABC" })]);
     await sendRecords([record("K2ABC", { t, init: "cq", dx: "OH1AAA" })]);
@@ -298,8 +517,18 @@ describe("GET /v0/stats: the gate and the score", () => {
     const owner = { authorization: `Bearer ${TOKEN}` };
     const held = await (await send("GET", "/v0/outcomes", undefined, owner)).json();
     const notes = await (await send("GET", "/v0/scores", undefined, owner)).json();
-    return { want: analyse(held as never, notes as never).gate, s: await tomorrow() };
+    const r = analyse(held as never, notes as never);
+    return { want: r.gate, asSent: r.readings.asSent.gate, s: await tomorrow() };
   }
+
+  it("counts only calls from programs on the new `init` rule, as the Gate 0 verdict does", async () => {
+    const { want, asSent, s } = await testing(["K1ABC", "K2ABC", "K3ABC", "K4ABC", "K5ABC", "K6ABC", "K7ABC"], ["K6ABC", "K7ABC"]);
+    expect(asSent.attempts).toBe(7);
+    expect(want.attempts).toBe(5);
+    expect(s.gate).toEqual({ callsNeeded: 1000, operatorsNeeded: 25, calls: want.attempts, operators: want.users, phase: "testing" });
+    // Paired with a score copy is about records, not the gate: old-rule calls stay in it.
+    expect(s.records).toMatchObject({ operators: 7, withScore: 8 });
+  });
 
   it("while testing: counts calls and operators exactly as the Gate 0 analysis does", async () => {
     const { want, s } = await testing(["K1ABC", "K2ABC", "K3ABC", "K4ABC", "K5ABC", "Q0TEST"]);

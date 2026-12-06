@@ -326,6 +326,23 @@ describe("taking outcome records in", () => {
     expect(await markerFor("salt-tuesday", "203.0.113.7")).not.toBe(a);
   });
 
+  it("marks an IPv6 address by its /64, however it is written, and an IPv4 address whole", async () => {
+    const a = await markerFor("salt", "2001:db8:1:2::1");
+    expect(a).toMatch(/^[0-9a-f]{16}$/);
+    for (const same of ["2001:db8:1:2:ffff:eeee:dddd:cccc", "2001:0DB8:0001:0002:0:0:0:1", "2001:db8:1:2::"]) expect(await markerFor("salt", same)).toBe(a);
+    for (const other of ["2001:db8:1:3::1", "2001:db8::1", "2001:db8:1:2::1".replace("2001", "2002")]) expect(await markerFor("salt", other)).not.toBe(a);
+    expect(await markerFor("other-salt", "2001:db8:1:2::1")).not.toBe(a);
+    // IPv4 as before: each address its own marker.
+    expect(await markerFor("salt", "203.0.113.7")).not.toBe(await markerFor("salt", "203.0.113.8"));
+    // Anything that is not a plain IPv6 address is marked whole, as before.
+    for (const odd of ["unknown", "", "::ffff:203.0.113.7", "1:2:3", "1::2::3", "2001:db8:1:2::1%eth0", "g::1", "1:2:3:4:5:6:7:8:9"]) {
+      const m = await markerFor("salt", odd);
+      expect(m).toMatch(/^[0-9a-f]{16}$/);
+      expect(m).not.toBe(a);
+    }
+    expect(await markerFor("salt", "::ffff:203.0.113.7")).not.toBe(await markerFor("salt", "::ffff:203.0.113.8"));
+  });
+
   it("counts a repeat against the limits, so resending is not free", () => {
     for (let i = 0; i < 5; i++) intake.addOutcomes([call()], "1.2.3.4");
     expect(rows.count("c:W9XYZ 1.2.3.4", Math.floor(now / HOUR))).toBe(5);
