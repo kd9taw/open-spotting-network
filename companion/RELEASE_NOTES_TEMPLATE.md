@@ -1,10 +1,10 @@
-The OSN Companion listens to WSJT-X on your computer and shows, for each station it decodes, how workable that station is now. It never sends WSJT-X anything and never keys your radio.
+The OSN Companion listens to WSJT-X on your computer and reports how your calls end. Once the score is ready, it will show for each station it decodes how likely a call is to end in a contact; while the score is being learned, every station shows a dash. It never sends WSJT-X anything and never keys your radio.
 
-## It sends contact outcomes from the first start
+## It sends contact outcomes once you press Carry on
 
-As soon as it runs, the program sends your contact outcomes to the Open Spotting Network server. Each time you call a station at least twice, it records your callsign, whom you called, the band, and whether a contact was made, and sends that to the server. About once a minute it also sends the server your callsign, your four-character locator, your band and mode, and the callsigns your radio is decoding.
+The first time it opens, the program shows what it sends, with two buttons, **Carry on** and **Stop sending**. Until you press one, nothing leaves your computer. **Carry on** starts sending your contact outcomes to the Open Spotting Network server. Each time you call a station at least twice, it records your callsign, whom you called, the band, and whether a contact was made, and sends that to the server. About once a minute it also sends the server your callsign, your four-character locator, your band and mode, and the callsigns your radio is decoding.
 
-To stop it, turn off **Send contact outcomes** at the top of the window, or under **What is sent** in the side bar. While it is off, nothing is recorded or kept. The full details are at https://openspotting.org/your-data.
+To stop everything it sends, press **Stop sending** the first time it opens, or later turn off both switches under **What is sent**: **Send contact outcomes** and **Show scores**. While "Send contact outcomes" is off, nothing is recorded or kept; while both are off, nothing is sent. The full details are at https://openspotting.org/your-data.
 
 ## Downloads
 

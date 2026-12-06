@@ -20,6 +20,8 @@ fn fixture(change: impl FnOnce(&mut Settings)) -> Fixture {
     // Each test turns on what it is about.
     settings.send_outcomes = false;
     settings.show_scores = false;
+    // The first-run screen answered, as on every install after its first opening.
+    settings.first_run_seen = true;
     change(&mut settings);
     core.save_settings(settings).unwrap();
     assert!(!dir.path().join("data").join("install-secret").exists(), "no secret is made or kept");
@@ -293,6 +295,71 @@ fn details_that_fail_the_checks_are_neither_saved_nor_sent() {
     assert!(save_with(&f, &fake, |s| s.power_w = Some(-1.0)).is_err());
     assert!(fake.requests().is_empty());
     assert_eq!(on_disk(&f).power_w, None);
+}
+
+/// A new install, before the first-run screen is answered, with the switches as given.
+fn unanswered(dir: &Dir, send_outcomes: bool, show_scores: bool) -> Mutex<Core> {
+    let mut core = Core::open(&dir.path().join("config"), &dir.path().join("data")).unwrap();
+    let s = Settings { server: "https://osn.example".into(), send_outcomes, show_scores, ..core.settings().clone() };
+    core.save_settings(s).unwrap();
+    assert!(!core.settings().first_run_seen);
+    Mutex::new(core)
+}
+
+/// Owner's decision 2026-12-06: hold until answered. WSJT-X is heard, a contact is made,
+/// station details are saved, and an hour passes: nothing leaves the computer.
+fn nothing_leaves(core: &Mutex<Core>) {
+    let fake = Fake::default();
+    {
+        let mut c = core.lock().unwrap();
+        c.datagram(T0, &status(StatusFields::default()));
+        c.datagram(T0, &decode(0, -12, "CQ K1ABC FN42"));
+    }
+    for dt in [0, 61, 301, 3600] {
+        network_pass(core, &fake, T0 + dt);
+    }
+    let settings = core.lock().unwrap().settings().clone();
+    let (_, saved) = save_station(core, &fake, settings).unwrap();
+    assert!(!saved.good, "{}", saved.note);
+    for dt in [3700, 4000] {
+        network_pass(core, &fake, T0 + dt);
+    }
+    assert!(fake.requests().is_empty(), "{:?}", fake.requests());
+}
+
+#[test]
+fn before_the_first_run_screen_is_answered_nothing_is_sent_in_any_switch_state() {
+    for (send, show) in [(true, true), (true, false), (false, true), (false, false)] {
+        let dir = Dir::new("core");
+        nothing_leaves(&unanswered(&dir, send, show));
+    }
+}
+
+#[test]
+fn a_restart_before_answering_still_sends_nothing() {
+    let dir = Dir::new("core");
+    drop(unanswered(&dir, true, true));
+    let again = Core::open(&dir.path().join("config"), &dir.path().join("data")).unwrap();
+    assert!(!again.settings().first_run_seen);
+    nothing_leaves(&Mutex::new(again));
+}
+
+#[test]
+fn carry_on_starts_sending() {
+    let dir = Dir::new("core");
+    let core = unanswered(&dir, true, true);
+    core.lock().unwrap().answer_first_run(false).unwrap();
+    hear_on(&core, T0);
+    let fake = Fake::default().body(200, &score_reply(&[]));
+    network_pass(&core, &fake, T0);
+    assert_eq!(fake.requests().len(), 1);
+    assert_eq!(fake.requests()[0].0, "https://osn.example/v0/score");
+}
+
+fn hear_on(core: &Mutex<Core>, now: u64) {
+    let mut c = core.lock().unwrap();
+    c.datagram(now, &status(StatusFields::default()));
+    c.datagram(now, &decode(0, -12, "CQ K1ABC FN42"));
 }
 
 #[test]

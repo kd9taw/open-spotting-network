@@ -245,8 +245,10 @@ impl Core {
     }
 
     /// The score request to make now, if one is due: where to post it and its body.
+    /// Nothing leaves the computer, by any route, until the first-run screen is answered
+    /// (decision 102).
     pub fn score_request(&mut self, now: u64) -> Option<(String, String)> {
-        if now < self.next_score_at {
+        if !self.settings.first_run_seen || now < self.next_score_at {
             return None;
         }
         let body = request_body(&self.settings, self.session.station(), self.session.recent_calls(now))?;
@@ -298,7 +300,7 @@ impl Core {
 
     /// The outcome records to send now, if sending is on and a batch is due.
     pub fn upload_request(&mut self, now: u64) -> Option<(String, Vec<String>)> {
-        if !self.settings.send_outcomes || now < self.next_upload_at {
+        if !self.settings.first_run_seen || !self.settings.send_outcomes || now < self.next_upload_at {
             return None;
         }
         let batch = self.outbox.batch();
@@ -323,6 +325,9 @@ impl Core {
 
     /// The station details as they would be posted, or why they cannot be.
     pub fn station_request(&self) -> Result<(String, String), String> {
+        if !self.settings.first_run_seen {
+            return Err("Nothing is sent until the first screen is answered.".into());
+        }
         if !self.settings.send_outcomes {
             return Err("Station details are sent only while \"Send contact outcomes\" is on.".into());
         }

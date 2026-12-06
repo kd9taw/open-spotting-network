@@ -8,7 +8,7 @@
 /// Words about position that the side-bar layout made untrue, and what replaces each
 /// (the owner, 2026-12-05: only these, and the owner approves the exact text before merge).
 /// Each is applied to the fixture's text before comparing; any other difference fails.
-const REPLACEMENTS: [(&str, &str); 8] = [
+const REPLACEMENTS: [(&str, &str); 9] = [
     // The notice, on the main view and the first-run screen.
     (r#"The full list is under "What is sent" below."#, r#"The full list is under "What is sent" in the side bar."#),
     // "What is sent": the record box is beside the text, not below it.
@@ -28,11 +28,17 @@ const REPLACEMENTS: [(&str, &str); 8] = [
         r#"Records are sent at most every five minutes. Sending stops for good after 100 records that count towards the test and carried a score. After that it stops asking for scores too, unless "Show scores" is on, and then the server keeps no copy. While the server is still learning, it gives no scores, so every record is sent and none of them count towards the 100."#,
         r#"Records are sent at most every five minutes, for as long as "Send contact outcomes" is on. The trial's test counts at most 100 of one operator's calls, so that no one station decides the result; the rest still help the score learn."#,
     ),
+    // Owner's decision 2026-12-06: hold until answered. Nothing is sent before the first-run
+    // screen is answered, so on the main view sending began with that answer or the switch.
+    ("It started doing so when it was first opened.", r#"It started when you pressed "Carry on" or turned on "Send contact outcomes"."#),
 ];
 
 /// On the first-run screen only, which has no side bar (the owner, 2026-12-05).
-const FIRST_RUN_REPLACEMENTS: [(&str, &str); 1] = [
+const FIRST_RUN_REPLACEMENTS: [(&str, &str); 3] = [
     (r#"The full list is under "What is sent" in the side bar."#, r#"The full list is under "What is sent", in the side bar of the main window."#),
+    // Owner's decision 2026-12-06: hold until answered. On this screen nothing has been sent yet.
+    ("This program is sending your contact outcomes.", "This program sends your contact outcomes."),
+    (r#"It started when you pressed "Carry on" or turned on "Send contact outcomes"."#, r#"It starts when you press "Carry on"."#),
 ];
 
 /// Words the rebuilt window adds that are not prose: the program's sub-title, section names,
@@ -230,8 +236,9 @@ fn each_first_run_replacement_matches_a_decided_sentence() {
     let all: Vec<String> = decided().iter().flat_map(|p| sentences(p)).collect();
     for (old, new) in FIRST_RUN_REPLACEMENTS {
         assert!(all.iter().any(|s| s == old), "{old}");
-        assert!(texts(first_run(), &["li"]).iter().any(|s| s == new), "{new}");
-        assert!(!texts(first_run(), &["li"]).iter().any(|s| s == old), "still on the first-run screen: {old}");
+        // The heading as well as the list (owner's decision 2026-12-06: hold until answered).
+        assert!(texts(first_run(), &["h1", "li"]).iter().any(|s| s == new), "{new}");
+        assert!(!texts(first_run(), &["h1", "li"]).iter().any(|s| s == old), "still on the first-run screen: {old}");
     }
 }
 

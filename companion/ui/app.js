@@ -101,7 +101,7 @@ function show(view) {
       $("antenna-kind").add(new Option(kind, kind));
     }
     fillForm(settings);
-    // Shown once, while sending is on. It changes nothing about what is sent (decision 87).
+    // Shown once, while sending is on. Nothing is sent until it is answered (decision 102).
     const firstRun = !settings.first_run_seen && settings.send_outcomes;
     $("first-run").hidden = !firstRun;
     $("app").hidden = firstRun;
