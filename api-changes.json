@@ -114,6 +114,13 @@
       "what": "A station counts as having called the operator (init tail, or cq after a CQ) if it addressed the operator in the five minutes before the operator's first call to it. That is now judged by the latest time it did so, not the first: a station that addressed the operator long ago and again just now is tail or cq, where before it was me. The shared rules library osn-outcome does this from 0.2.0, and examples/v0/cases gains case 25 for it. Records already sent keep the value they were sent with. The server is unchanged.",
       "do": "Use the latest time the station addressed the operator within the five minutes before the first call: take up osn-outcome 0.2.0, or change your port and run all 25 cases.",
       "effective": null, "sunset": null, "surface": "sha256:3ac143b05dc220b6d74e890c700cd6b30d44173113fa306e15e62b8baf90adc1"
+    },
+    {
+      "rev": 17, "date": "2026-12-06", "kind": "fixed", "applies": ["POST /v0/outcome", "POST /v0/check", "POST /v0/score", "POST /v0/station", "GET /v0/stats"],
+      "title": "Retry-After readable from a web page, withScore withheld for few operators, and schema $id addresses that resolve",
+      "what": "(1) A 429 from a public call now also carries access-control-expose-headers: Retry-After, so a web page can read how long to wait. (2) In GET /v0/stats, records.withScore is now also null while one to four operators made the calls paired with a score copy (it stays 0 when there are none), however many operators sent records; before, a few operators' own count could be shown. (3) Each schema's $id was an address on the server that answered 404; it is now the schema's own file in the public repository (https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/...), which answers. (1) and (2) take effect at the server's next deploy; effective is null until then. (3) is not about the server.",
+      "do": "Nothing. A web page may now wait for Retry-After instead of the next clock hour. A program that resolves schemas by $id should use the new addresses.",
+      "effective": null, "sunset": null, "surface": "sha256:017a2a2a069fb11bc4b79de47a4f83a0c3f60608f0a87f101261d58e027a96d8"
     }
   ]
 }

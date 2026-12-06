@@ -18,6 +18,7 @@ Rules for anyone, or any tool, writing a program that uses OSN:
 ## Developer pages
 
 - [Integration guide](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/INTEGRATING.md): the whole integration as tasks for a coding agent: the rules that must not be broken, each call with its checks, an acceptance checklist, and the facts tools get wrong
+- [Integration guide, on the site](https://openspotting.org/developers/integrating): the same guide as a web page
 - [Developers](https://openspotting.org/developers): what a program does, what its users must be told, the terms, and a ten-minute start
 - [The API](https://openspotting.org/developers/api): every call, its body, its reply and its limits
 - [Records](https://openspotting.org/developers/records): when a call counts and what a record holds
@@ -27,6 +28,8 @@ Rules for anyone, or any tool, writing a program that uses OSN:
 ## Changes
 
 - [api-changes.json](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/api-changes.json): every change a program would notice, newest last, each with what to do
+- [Changes page](https://openspotting.org/developers/changes): the same record as a web page, newest first
+- [Changes feed](https://openspotting.org/developers/changes.xml): the same record as an Atom feed, to follow it
 
 ## Schemas and examples
 

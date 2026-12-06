@@ -21,10 +21,10 @@ export interface Cell {
 
 /**
  * Network-wide figures on call records, Q0TEST left out. `described` is the callsigns with
- * a station description; `withScore` the calls the Gate 0 matching paired with a score copy.
- * `midnight` is the start of the current UTC day: byDay is the 30 days before it.
+ * a station description; `paired` the callsign of each call the Gate 0 matching paired with
+ * a score copy. `midnight` is the start of the current UTC day: byDay is the 30 days before it.
  */
-export function recordStats(records: CallOutcome[], described: string[], withScore: number, midnight: number) {
+export function recordStats(records: CallOutcome[], described: string[], paired: string[], midnight: number) {
   const mine = records.filter((r) => base(r.call) !== "Q0TEST");
   const operators = new Set<string>();
   const byDay = new Map<string, Cell>(), byBand = new Map<string, Cell>(), byMode = new Map<string, Cell>();
@@ -48,7 +48,8 @@ export function recordStats(records: CallOutcome[], described: string[], withSco
     operators: operators.size,
     calls: enough ? mine.length : null,
     contacts: enough ? contacts : null,
-    withScore: enough ? withScore : null,
+    // Floored on its own operators too, since a few could make every paired call. None is zero, as an empty cell is.
+    withScore: enough && (paired.length === 0 || new Set(paired.map(base)).size >= FLOOR) ? paired.length : null,
     stations: new Set(described.map(base).filter((c) => c !== "Q0TEST")).size,
     firstDay: enough ? firstDay : null,
     byDay: breakdown(Array.from({ length: DAYS }, (_, i) => utcDay(midnight - (DAYS - i) * DAY_MS)), byDay, "day"),

@@ -46,28 +46,60 @@ export function summarise(rows: Iterable<Heard>, listPairs = true): Summary {
     return id;
   };
   const senderIds = new Map<string, number>(), receiverIds = new Map<string, number>(), cellIds = new Map<string, number>();
-  // By station number: the area it was last in, and how many pairs it is part of.
-  const senderCell: number[] = [], receiverCell: number[] = [], reach: number[] = [], haul: number[] = [];
-  const seen = new Set<number>(), pairs = new Set<string>();
-  // Room for two million receivers and 65,536 areas in one whole number.
-  const RECEIVERS = 2 ** 21, CELLS = 2 ** 16;
+  // By station number: the area it was last in.
+  const senderCell: number[] = [], receiverCell: number[] = [];
+  const pairs = new Set<string>();
+  // Every report's pair as one whole number, in a flat array: a set of them cost a boxed
+  // number per pair once there were 1,024 senders. Room for two million receivers.
+  const RECEIVERS = 2 ** 21;
+  let keys = new Float64Array(4096), reports = 0;
   for (const r of rows) {
     const s = number(senderIds, r.sender), q = number(receiverIds, r.receiver);
     senderCell[s] = number(cellIds, r.senderCell);
     receiverCell[q] = number(cellIds, r.receiverCell);
-    const pair = s * RECEIVERS + q;
-    if (seen.has(pair)) continue;
-    seen.add(pair);
+    if (reports === keys.length) {
+      const more = new Float64Array(reports * 2);
+      more.set(keys);
+      keys = more;
+    }
+    keys[reports++] = s * RECEIVERS + q;
     if (listPairs) pairs.add(`${r.sender}|${r.receiver}`);
-    reach[s] = (reach[s] ?? 0) + 1;
-    haul[q] = (haul[q] ?? 0) + 1;
   }
-  // A station that moved between areas in the window counts where it was last.
-  const heard = new Map<number, number>();
-  for (const pair of seen) {
-    const key = senderCell[Math.floor(pair / RECEIVERS)]! * CELLS + receiverCell[pair % RECEIVERS]!;
-    heard.set(key, (heard.get(key) ?? 0) + 1);
+  // Sorted, a pair's repeats sit together and count once. How many pairs each station is
+  // part of; and, written over the front of the same array, each pair's two areas (a
+  // station that moved between areas in the window counts where it was last).
+  const CELLS = cellIds.size;
+  const reach = new Uint32Array(senderIds.size), haul = new Uint32Array(receiverIds.size);
+  keys = keys.subarray(0, reports).sort();
+  let distinct = 0, last = -1;
+  for (let i = 0; i < reports; i++) {
+    const pair = keys[i]!;
+    if (pair === last) continue;
+    last = pair;
+    const s = Math.floor(pair / RECEIVERS), q = pair % RECEIVERS;
+    reach[s]!++;
+    haul[q]!++;
+    keys[distinct++] = senderCell[s]! * CELLS + receiverCell[q]!;
   }
+  // How many pairs decoded from one area to another, as sorted keys and their counts: kept
+  // with the summary, and as a Map they held several MB a band (bridge report, 2026-12-06).
+  const areaPairs = keys.subarray(0, distinct).sort();
+  let kinds = 0;
+  for (let i = 0; i < distinct; i++) if (i === 0 || areaPairs[i] !== areaPairs[i - 1]) kinds++;
+  const heardKey = new Float64Array(kinds), heardCount = new Uint32Array(kinds);
+  for (let i = 0, k = -1; i < distinct; i++) {
+    if (i === 0 || areaPairs[i] !== areaPairs[i - 1]) heardKey[++k] = areaPairs[i]!;
+    heardCount[k]!++;
+  }
+  const heard = (key: number) => {
+    let lo = 0, hi = kinds;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (heardKey[mid]! < key) lo = mid + 1;
+      else hi = mid;
+    }
+    return heardKey[lo] === key ? heardCount[lo] : undefined;
+  };
   const perCell = (cells: number[]) => {
     const c: number[] = [];
     for (const v of cells) c[v] = (c[v] ?? 0) + 1;
@@ -75,14 +107,18 @@ export function summarise(rows: Iterable<Heard>, listPairs = true): Summary {
   };
   const nS = perCell(senderCell), nR = perCell(receiverCell);
   const names = [...cellIds.keys()];
-  const where = (ids: Map<string, number>, cells: number[]) => new Map([...ids].map(([name, id]) => [name, names[cells[id]!]!]));
-  const rate = seen.size / Math.max(1, senderIds.size * receiverIds.size);
+  const where = (ids: Map<string, number>, cells: number[]) => {
+    const m = new Map<string, string>();
+    for (const [name, id] of ids) m.set(name, names[cells[id]!]!);
+    return m;
+  };
+  const rate = distinct / Math.max(1, senderIds.size * receiverIds.size);
   const share = (n: number | undefined, of: number) => ((n ?? 0) + PRIOR * rate) / (of + PRIOR);
   return {
     rate, senders: where(senderIds, senderCell), receivers: where(receiverIds, receiverCell), pairs,
     path: (a, b) => {
       const from = cellIds.get(a), to = cellIds.get(b);
-      return from === undefined || to === undefined ? share(0, 0) : share(heard.get(from * CELLS + to), (nS[from] ?? 0) * (nR[to] ?? 0));
+      return from === undefined || to === undefined ? share(0, 0) : share(heard(from * CELLS + to), (nS[from] ?? 0) * (nR[to] ?? 0));
     },
     heardBy: (s) => {
       const id = senderIds.get(s);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { cell, corrected, correction, hearsYou, inputs, summarise, type Heard } from "../src/live-score";
+import { CURVES } from "../src/score-curves";
 
 const h = (sender: string, senderCell: string, receiver: string, receiverCell: string): Heard => ({ sender, senderCell, receiver, receiverCell });
 
@@ -105,5 +106,38 @@ describe("the correction table", () => {
     expect(corrected(table, 0.1)).toBeCloseTo(0.1);
     expect(corrected(table, 0.9)).toBeCloseTo(0.5);
     for (let i = 1; i < table.length; i++) expect(table[i]!).toBeGreaterThanOrEqual(table[i - 1]!);
+  });
+});
+
+// A fixed, busy input: 1,500 senders (past the ids that once made a pair key a boxed
+// number), 800 receivers, 60 areas, repeats, and stations that move. The digest of every
+// output was taken from the code before its memory was cut (bridge report, 2026-12-06),
+// so a change in how the summary is held cannot change a single answer.
+describe("summarise on a fixed busy input", () => {
+  let seed = 7;
+  const rand = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  const areas = Array.from({ length: 60 }, (_, i) => `${"ABCDEFGHIJ"[i % 10]}${"KLMNOP"[i % 6]}${i % 2}${(i >> 1) % 2}`);
+  const busy: Heard[] = Array.from({ length: 20_000 }, () => {
+    const s = Math.floor(rand() ** 2 * 1500), q = Math.floor(rand() ** 2 * 800);
+    return { sender: `S${s}`, receiver: `R${q}`, senderCell: areas[(s + (rand() < 0.05 ? 1 : 0)) % 60]!, receiverCell: areas[(q * 7) % 60]! };
+  });
+
+  it("gives the same answers as before", async () => {
+    const answers = (full: boolean) => {
+      const s = summarise(busy, full);
+      return {
+        rate: s.rate, senders: [...s.senders], receivers: [...s.receivers], pairs: [...s.pairs],
+        path: areas.concat("ZZ00").flatMap((a) => areas.concat("ZZ00").map((b) => s.path(a, b))),
+        heardBy: [...s.senders.keys(), "NOBODY"].map((c) => s.heardBy(c)),
+        hears: [...s.receivers.keys(), "NOBODY"].map((c) => s.hears(c)),
+        hearsYou: ["R0", "R5", "R799", "S0", "S1499", "NOBODY"].map((dx) => hearsYou(s, CURVES, { call: "S3", cell: areas[3]! }, dx)),
+      };
+    };
+    const digest = async (v: unknown) => {
+      const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(v)));
+      return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    };
+    expect(await digest(answers(true))).toBe("5e3d5767cb8ff7bb8316c1a79880758e95df5b86ab3e30740540d06d2e4cbbdb");
+    expect(await digest(answers(false))).toBe("50c7a30e9f1518a0baf3d17b4ca5432af2463bbd846456053bcafdca25da13ff");
   });
 });

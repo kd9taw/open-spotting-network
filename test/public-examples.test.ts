@@ -122,6 +122,14 @@ describe("the public examples", () => {
     expect(valid(statsReplySchema, statsReply)).toBe(true);
   });
 
+  // A schema's $id is where it can be fetched: the public repository, which holds every one.
+  it("each schema's $id is its own file in the public repository", () => {
+    const schemas = { "outcome-request": outcomeRequestSchema, "outcome-reply": outcomeReplySchema, "station-request": stationRequestSchema, "score-request": scoreRequestSchema, "score-reply": scoreReplySchema, "stats-reply": statsReplySchema };
+    for (const [name, s] of Object.entries(schemas)) {
+      expect((s as { $id: string }).$id).toBe(`https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/${name}.schema.json`);
+    }
+  });
+
   // test/stats.test.ts checks that the server's real reply has exactly this example's keys.
   it("stats-reply: the schema takes null sections and refuses anything that could name someone", () => {
     const ok = (over: Record<string, unknown>) => valid(statsReplySchema, { ...statsReply, ...over });

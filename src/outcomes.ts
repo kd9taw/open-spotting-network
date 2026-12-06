@@ -397,7 +397,7 @@ export class Outcomes extends DurableObject<Env> {
     const counted = new Set(gate.counted.map((a) => a.user)).size;
     return {
       asOf: Math.floor(now / 1000),
-      records: recordStats(outcomes.map((o) => o.record), described, gate.matched.length, midnight),
+      records: recordStats(outcomes.map((o) => o.record), described, gate.matched.map((m) => m.record.call), midnight),
       // Under the floor the count of calls is close to one person's own.
       gate: { callsNeeded: MIN_ATTEMPTS, operatorsNeeded: MIN_USERS, calls: counted >= STATS_FLOOR ? gate.counted.length : null, operators: counted },
     };

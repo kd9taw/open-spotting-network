@@ -403,7 +403,8 @@ The developer, or the agent, ticks each item. Each can be shown to be true or fa
 - **`accepted` does not mean newly stored.** An exact repeat is accepted, stored once, and counted
   against the hourly allowance. So is every record sent to `/v0/check`, against its own allowance.
 - **Limits count by the clock hour**, not over the last 60 minutes. `Retry-After` is the number of
-  seconds until the next hour starts. A web page cannot read that header. Every program at one
+  seconds until the next hour starts. A web page can read that header once the server exposes it
+  (api-changes.json rev 17); until then it waits for the next hour. Every program at one
   internet address shares the address's limits.
 - **Scores are withheld today.** Every `p` is null and every `show` is false. That is not an error.
   `p` runs from 0 to 1, not 0 to 100. A number in `p` with `show: false` means: hold it, put it in

@@ -23,7 +23,11 @@ export default {
     const out = new Response(answer.body, answer);
     out.headers.set("access-control-allow-origin", "*");
     // Every limit counts by the clock hour, so a slot frees when the next hour starts.
-    if (out.status === 429) out.headers.set("retry-after", String(Math.ceil((HOUR_MS - (Date.now() % HOUR_MS)) / 1000)));
+    // A browser program may read the header only when it is exposed.
+    if (out.status === 429) {
+      out.headers.set("retry-after", String(Math.ceil((HOUR_MS - (Date.now() % HOUR_MS)) / 1000)));
+      out.headers.set("access-control-expose-headers", "Retry-After");
+    }
     return out;
   },
 } satisfies ExportedHandler<Env>;
@@ -107,9 +111,14 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   // Checked and counted against the hour's limit first, so a refused request never
   // reaches the bridge. The bridge holds the recent reports and says how likely each
   // station is to hear the operator; if it cannot answer, the reply carries no scores.
+  // The failure is logged (its message only, nothing from the request) so it shows in
+  // Workers Logs.
   const { request: asked, error } = await outcomes.admitScore(body.json, ip, userAgent);
   if (!asked) return refuse(error!);
-  const estimates = await env.BRIDGE.getByName("feed").hearsYou(asked).catch(() => []);
+  const estimates = await env.BRIDGE.getByName("feed").hearsYou(asked).catch((e: unknown) => {
+    console.error("score: hearsYou failed:", e instanceof Error ? e.message : String(e));
+    return [];
+  });
   return Response.json(await outcomes.answerScore(asked, estimates));
 }
 

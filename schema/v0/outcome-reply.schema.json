@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://api.openspotting.org/schema/v0/outcome-reply.schema.json",
+  "$id": "https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/outcome-reply.schema.json",
   "title": "POST /v0/outcome reply",
   "description": "The answer to a batch of outcome records. Status 200 when the batch was read, even if some records were refused; 400 when records is not a list or has more than 50; 429 when a limit was reached: each record is judged on its own, so only the records over a limit are refused, each listed in refused with a why starting \"limit:\" (send those again later), and the rest are accepted or refused as usual. A body that is not JSON or is over 64 KiB gets only a why.",
   "oneOf": [

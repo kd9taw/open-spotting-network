@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://api.openspotting.org/schema/v0/score-request.schema.json",
+  "$id": "https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/score-request.schema.json",
   "title": "POST /v0/score request",
   "description": "Asks how likely a contact is with each of a list of stations. Errors are a 400/413/429 with {\"why\": ...}.",
   "type": "object",

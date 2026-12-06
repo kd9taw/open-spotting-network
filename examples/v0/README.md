@@ -100,8 +100,9 @@ page: counts only, never a callsign, locator or single record.
   figure in a list, the smallest shown one is hidden too, so the total cannot give the
   first away.
 - The totals `calls`, `contacts` and `withScore`, and `firstDay`, are `null` while fewer
-  than `floor` operators have sent records; `gate.calls` is `null` while fewer than
-  `floor` operators are counted for the gate.
+  than `floor` operators have sent records; `withScore` is also `null` while one to
+  `floor` - 1 operators made the paired calls (`0` when there are none), and
+  `gate.calls` while fewer than `floor` operators are counted for the gate.
 - A feed band's `senders` and `receivers` are `null` below `floor` stations. The feed
   figures are live; `perMinute` holds only whole minutes, never the one in progress.
 - The reply is kept for five minutes, so asking more often gets the same figures. A

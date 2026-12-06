@@ -466,4 +466,19 @@ describe("Retry-After", () => {
     expect([outcome429.status, outcome429.headers.get("retry-after")]).toEqual([429, "2600"]);
     expect((await post("/v0/score", { v: 2 })).headers.get("retry-after")).toBeNull();
   });
+
+  it("is exposed to browser programs on every public 429, check included", async () => {
+    for (let i = 0; i < 20; i++) await post("/v0/station", station({ powerW: i + 1 }));
+    for (let i = 0; i < 240; i++) await post("/v0/score", ask());
+    const batch = () => ({ records: Array.from({ length: 50 }, () => record()) });
+    for (let i = 0; i < 4; i++) await post("/v0/outcome", batch());
+    // Checking has its own allowance.
+    for (let i = 0; i < 4; i++) await post("/v0/check", batch());
+    for (const path of ["/v0/station", "/v0/score", "/v0/outcome", "/v0/check"]) {
+      const r = await post(path, path === "/v0/station" ? station() : path === "/v0/score" ? ask() : batch());
+      expect([path, r.status]).toEqual([path, 429]);
+      expect(r.headers.get("retry-after")).not.toBeNull();
+      expect([path, r.headers.get("access-control-expose-headers")]).toEqual([path, "Retry-After"]);
+    }
+  });
 });

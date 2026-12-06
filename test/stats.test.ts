@@ -319,6 +319,35 @@ describe("GET /v0/stats: the gate and the score", () => {
     expect((await stats()).gate).toMatchObject({ calls: null, operators: 0 });
   });
 
+  /** Each of `who` asks for a kept score copy, then makes `each` calls it covers; `others` make calls with no copy. */
+  async function paired(who: string[], others: string[], each = 1) {
+    setUp(CURVE);
+    bridge.hearsYou = async (q: { targets: string[] }) => q.targets.map(() => ({ h: 0.4, basis: "own" }));
+    for (const call of who) expect((await send("POST", "/v0/score", { v: 1, call, grid: "EN52", band: "20m", mode: "FT8", targets: ["JA1XYZ"], keep: true })).status).toBe(200);
+    later(60_000);
+    for (const call of who) await sendRecords(Array.from({ length: each }, (_, i) => record(call, { t: nowS() - i })));
+    if (others.length) await calls(others);
+  }
+
+  it("counts every paired call, several from one operator, and none without a copy", async () => {
+    await paired(ops(5), ops(3, "W"), 3);
+    expect((await tomorrow()).records).toMatchObject({ operators: 8, calls: 18, withScore: 15 });
+  });
+
+  it("leaves out a set-aside operator's paired calls and today's", async () => {
+    await paired(ops(6), [], 2);
+    const r = await send("POST", "/v0/removal", { call: "K0ABC" }, { authorization: `Bearer ${TOKEN}` });
+    expect(r.status).toBe(200);
+    expect((await stats()).records.withScore).toBeNull();
+    expect((await tomorrow()).records).toMatchObject({ operators: 5, withScore: 10 });
+  });
+
+  it(`withholds withScore while fewer than ${FLOOR} operators made the paired calls, however many sent records`, async () => {
+    await paired(ops(4), ops(5, "W"), 3);
+    // 12 would be four operators' own count of calls made with a score copy.
+    expect((await tomorrow()).records).toMatchObject({ operators: 9, calls: 17, withScore: null });
+  });
+
   it(`withholds gate.calls while fewer than ${FLOOR} operators are counted`, async () => {
     const { want, s } = await testing(["K1ABC", "K2ABC", "K3ABC", "Q0TEST"]);
     expect(want.attempts).toBe(3);

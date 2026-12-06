@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://api.openspotting.org/schema/v0/stats-reply.schema.json",
+  "$id": "https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/stats-reply.schema.json",
   "title": "GET /v0/stats reply",
   "description": "Network-wide figures for the network's progress page: counts and shares only, never a callsign, locator, address or individual record. Built at most once in five minutes. A section is null when the part of the server that keeps it could not answer.",
   "type": "object",
@@ -59,7 +59,7 @@
         "operators": { "description": "Operators who sent at least one call record.", "type": "integer", "minimum": 0 },
         "calls": { "description": "Call records. Null while fewer than floor operators sent records.", "type": ["integer", "null"], "minimum": 0 },
         "contacts": { "description": "Of those, the calls that ended in a contact. Null while fewer than floor operators sent records.", "type": ["integer", "null"], "minimum": 0 },
-        "withScore": { "description": "Call records the Gate 0 matching pairs with the server's kept copy of a score reply. Null while fewer than floor operators sent records.", "type": ["integer", "null"], "minimum": 0 },
+        "withScore": { "description": "Call records the Gate 0 matching pairs with the server's kept copy of a score reply. Null while fewer than floor operators sent records, or while one to floor - 1 operators made the paired calls.", "type": ["integer", "null"], "minimum": 0 },
         "stations": { "description": "Operators who described their station.", "type": "integer", "minimum": 0 },
         "firstDay": { "description": "The UTC day of the earliest call; null when there is none or while fewer than floor operators sent records.", "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
         "byDay": {
