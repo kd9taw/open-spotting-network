@@ -9,6 +9,8 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 
+/// A call record is sent only if a score reply arrived this long before it (decision 59).
+pub const REPLY_FRESH_S: u64 = 180;
 /// A contact must end within this long of the first transmission to succeed.
 pub const SUCCESS_S: u64 = 600;
 /// How long after that a late log entry is still waited for. An operator who confirms
@@ -121,6 +123,16 @@ impl Record {
             Record::Call(c) => c.init != Init::Cq,
             Record::Qsy(_) => true,
         }
+    }
+}
+
+/// Whether the server holds a score reply it can check `record` against: one of `replies`,
+/// the times of successful score replies, came in the three minutes before the call. A call
+/// record without one is not sent. Band-change records do not need one.
+pub fn has_fresh_reply(record: &Record, replies: &[u64]) -> bool {
+    match record {
+        Record::Call(c) => replies.iter().any(|&r| r <= c.t && c.t <= r + REPLY_FRESH_S),
+        Record::Qsy(_) => true,
     }
 }
 

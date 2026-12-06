@@ -176,6 +176,21 @@ fn a_station_that_addressed_me_long_ago_and_is_called_now_was_called_by_me() {
     assert_eq!(calls(&tr.tick(2700))[0].init, Init::Me);
 }
 
+// The developer page (records.html) says a station counts as having called me if it
+// addressed me in the five minutes before my first call. The library keeps only the FIRST
+// time a station addressed me, so a station that addressed me ten minutes ago and again just
+// now is recorded as init "me", not "tail". Ignored until the owner decides which rule
+// stands: changing it changes what records carry and the trial's analysis.
+#[test]
+#[ignore = "the library keeps the first address, records.html says the latest: owner to decide"]
+fn a_station_that_addressed_me_long_ago_and_again_just_now_called_me() {
+    let mut tr = tracker();
+    tr.on_decode(1000, "K1ABC", -5, true, BAND); // ten minutes before my call
+    tr.on_decode(1595, "K1ABC", -5, true, BAND); // and again just now
+    call_twice(&mut tr, 1600);
+    assert_eq!(calls(&tr.tick(2600))[0].init, Init::Tail);
+}
+
 #[test]
 fn the_score_at_the_first_transmission_is_the_one_recorded() {
     let mut tr = tracker();

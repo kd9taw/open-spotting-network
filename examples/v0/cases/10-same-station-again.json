@@ -1,0 +1,119 @@
+{
+  "proves": "The same station on the same band and mode is a new attempt only 30 minutes after the last one began.",
+  "station": {
+    "call": "Q0TEST",
+    "locator": "EN52",
+    "app": "cases/1"
+  },
+  "events": [
+    {
+      "t": 990,
+      "event": "scoreReply"
+    },
+    {
+      "t": 1000,
+      "event": "tx",
+      "to": "Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 1030,
+      "event": "tx",
+      "to": "Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 1900,
+      "event": "tick",
+      "expect": [
+        {
+          "v": 1,
+          "kind": "call",
+          "call": "Q0TEST",
+          "app": "cases/1",
+          "t": 1000,
+          "band": "20m",
+          "mode": "FT8",
+          "me": "EN52",
+          "dx": "Q1DX",
+          "snr": null,
+          "snrAge": null,
+          "ntx": 2,
+          "init": "me",
+          "p": null,
+          "shown": null,
+          "ok": false,
+          "logged": false
+        }
+      ]
+    },
+    {
+      "t": 1990,
+      "event": "scoreReply"
+    },
+    {
+      "t": 2000,
+      "event": "tx",
+      "to": "Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 2030,
+      "event": "tx",
+      "to": "Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 2790,
+      "event": "tick",
+      "expect": []
+    },
+    {
+      "t": 2790,
+      "event": "scoreReply"
+    },
+    {
+      "t": 2800,
+      "event": "tx",
+      "to": "Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 2830,
+      "event": "tx",
+      "to": "Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 3700,
+      "event": "tick",
+      "expect": [
+        {
+          "v": 1,
+          "kind": "call",
+          "call": "Q0TEST",
+          "app": "cases/1",
+          "t": 2800,
+          "band": "20m",
+          "mode": "FT8",
+          "me": "EN52",
+          "dx": "Q1DX",
+          "snr": null,
+          "snrAge": null,
+          "ntx": 2,
+          "init": "me",
+          "p": null,
+          "shown": null,
+          "ok": false,
+          "logged": false
+        }
+      ]
+    }
+  ]
+}

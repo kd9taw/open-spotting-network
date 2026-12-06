@@ -1,15 +1,10 @@
-import { MAX_BODY_BYTES, isCall, parseContact, readCapped, type Refusal } from "./intake";
+import { MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, type Refusal } from "./intake";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
 
 export { FeedBridge } from "./feed-bridge";
 export { Outcomes } from "./outcomes";
 
-/** The calls anyone may make, from a web page too, and the method each takes. */
-const PUBLIC: Record<string, string> = {
-  "/health": "GET", "/status": "GET", "/v0/outcome": "POST", "/v0/station": "POST",
-  "/v0/score": "POST", "/v0/check": "POST", "/v0/programs": "GET", "/v0/stats": "GET",
-};
 const HOUR_MS = 3600_000;
 
 export default {

@@ -48,10 +48,10 @@ fn contact(f: &Fixture, t: u64) {
     core.tick(t + 81);
 }
 
-/// Each score with whether the server says to show it.
+/// Each score with whether the server says to show it, good for 120 seconds as the server says.
 fn score_reply(scores: &[(&str, f32, bool)]) -> String {
     let scores: Vec<String> = scores.iter().map(|(c, p, show)| format!(r#"{{"call":"{c}","p":{p},"show":{show}}}"#)).collect();
-    format!(r#"{{"v":1,"scores":[{}],"attribution":"Spots from PSKReporter"}}"#, scores.join(","))
+    format!(r#"{{"v":1,"ttl":120,"scores":[{}],"attribution":"Spots from PSKReporter"}}"#, scores.join(","))
 }
 
 #[test]
@@ -613,4 +613,39 @@ fn a_vertical_sends_its_mounting_and_radials() {
     hear(&f, T0, &[]);
     let (_, body) = f.core.lock().unwrap().station_request().unwrap();
     assert!(body.contains(r#""antenna":{"kind":"vertical","note":"","heightM":null,"direction":null,"gainDbi":null,"mount":"ground","radials":16}"#), "{body}");
+}
+
+#[test]
+fn records_name_the_program_as_the_server_lists_it() {
+    let f = fixture(|s| s.send_outcomes = true);
+    ask_at(&f, T0, &Fake::default().body(200, &score_reply(&[])));
+    contact(&f, T0);
+    let outbox = f.core.lock().unwrap().view(T0 + 90).outbox;
+    let app = format!(r#""app":"osn-companion/{}""#, env!("CARGO_PKG_VERSION"));
+    assert!(outbox.contains(&app), "{outbox}");
+}
+
+#[test]
+fn a_score_older_than_the_replys_ttl_is_neither_shown_nor_recorded() {
+    let reply = || Fake::default().body(200, &score_reply(&[("K1ABC", 0.62, true)]));
+    let f = fixture(|s| s.show_scores = true);
+    ask_at(&f, T0, &reply());
+    let shown = |now| f.core.lock().unwrap().view(now).rows.iter().find(|r| r.call == "K1ABC").and_then(|r| r.p);
+    assert_eq!(shown(T0 + 120), Some(0.62), "good for the reply's ttl");
+    assert_eq!(shown(T0 + 121), None, "and no longer");
+
+    // `contact(f, t)` first calls at t + 15; a score reply came within 180 s, so a record is made.
+    let recorded = |contact_at: u64| {
+        let f = fixture(|s| {
+            s.show_scores = true;
+            s.send_outcomes = true;
+        });
+        ask_at(&f, T0, &reply());
+        contact(&f, contact_at);
+        let outbox = f.core.lock().unwrap().view(contact_at + 90).outbox;
+        assert_eq!(outbox.lines().count(), 1, "{outbox}");
+        outbox
+    };
+    assert!(recorded(T0 + 105).contains(r#""p":0.62,"shown":true"#), "a call 120 s after the reply carries its score");
+    assert!(recorded(T0 + 106).contains(r#""p":null,"shown":null"#), "a call 121 s after it carries none");
 }

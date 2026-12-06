@@ -31,6 +31,8 @@ export const LISTED_PROGRAMS = [
   "gridtracker", "fldigi", "cqrlog", "dxlab", "hrd", "swisslog", "logger32", "aclog", "rumlog", "maclogger",
   "dxspider", "ar-cluster", "cc-cluster",
 ];
+/** Names a listed program sent before it took its listed name, counted under the listed one. */
+const OLD_NAMES = new Map([["companion", "osn-companion"]]); // the Companion 0.1.0 to 0.2.2
 const VERSION = /^\d{1,4}(\.\d{1,4}){0,3}(-(alpha|beta|rc)\d{0,3})?$/;
 
 const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -38,12 +40,15 @@ const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 /**
  * The program a request names: its `app` field, else a User-Agent that is nothing but
  * name/version. A listed name is counted under itself, with its version when that looks
- * like one ("-" otherwise); any other name as `other`; none as `unknown`.
+ * like one ("-" otherwise); any other name as `other`; none as `unknown`. A listed
+ * program's old name counts as its listed one.
  */
 export function programOf(app: unknown, userAgent: string | null): { program: string; version: string } {
   const parse = (v: unknown) => {
     const m = typeof v === "string" ? /^([^/\s]+)\/(\S+)$/.exec(v.trim()) : null;
-    return m ? { program: m[1]!.toLowerCase(), version: m[2]! } : undefined;
+    if (!m) return undefined;
+    const program = m[1]!.toLowerCase();
+    return { program: OLD_NAMES.get(program) ?? program, version: m[2]! };
   };
   const stated = parse(app) ?? parse(userAgent);
   if (!stated) return { program: "unknown", version: "-" };

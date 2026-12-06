@@ -9,7 +9,7 @@
   "properties": {
     "v": { "description": "Request version; always 1.", "const": 1 },
     "call": { "description": "The operator's callsign in capitals: 3 to 11 of A-Z, 0-9 and /, with at least one letter and one digit.", "type": "string", "pattern": "^(?=.*[A-Z])(?=.*\\d)[A-Z0-9/]{3,11}$" },
-    "app": { "description": "The sending program and its version, as name/version; 1 to 40 printable ASCII characters. Optional.", "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[ -~]+$" },
+    "app": { "description": "The sending program and its version, as name/version; 1 to 40 printable ASCII characters, or null. Optional.", "type": ["string", "null"], "minLength": 1, "maxLength": 40, "pattern": "^[ -~]+$" },
     "grid": { "description": "The operator's locator, 4 or 6 characters such as EN52 or EN52wa, either case.", "type": "string", "pattern": "^[A-Ra-r]{2}\\d{2}([A-Xa-x]{2})?$" },
     "band": { "description": "The band, such as 20m; 1 to 8 printable ASCII characters.", "type": "string", "minLength": 1, "maxLength": 8, "pattern": "^[ -~]+$" },
     "mode": { "description": "The mode.", "enum": ["FT8", "FT4"] },

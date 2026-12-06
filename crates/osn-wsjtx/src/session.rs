@@ -26,7 +26,7 @@ pub struct Session {
 }
 
 impl Session {
-    /// `app` names the client and its version, as "companion/0.1".
+    /// `app` names the client and its version, as "osn-companion/0.1".
     pub fn new(app: &str) -> Self {
         Self {
             app: app.to_string(),
@@ -41,6 +41,11 @@ impl Session {
     /// The score the client holds for a station, to be recorded if that station is called.
     pub fn set_score(&mut self, call: &str, score: Score) {
         self.scores.insert(base_call(call), score);
+    }
+
+    /// Drops the score held for a station, as when the reply it came in has expired.
+    pub fn forget_score(&mut self, call: &str) {
+        self.scores.remove(&base_call(call));
     }
 
     /// One datagram from WSJT-X, and the time it arrived. Anything unreadable is ignored.

@@ -136,6 +136,12 @@ describe("the public examples", () => {
     expect(ok({ score: { state: "testing", bandsScored: [], modesScored: ["CW"] } })).toBe(false);
   });
 
+  // The shared library writes p and shown together: both null with no score, both set with one.
+  it("every example record has p and shown both null or both set, as a real client sends", () => {
+    const records = [...outcomeRequest.records, ...refusedRequest.records] as Record<string, unknown>[];
+    for (const r of records) expect([r.p === null, r.shown === null], JSON.stringify(r)).toEqual([r.p === null, r.p === null]);
+  });
+
   it("the refused example's records get the same answers from the schema", () => {
     const one = (r: unknown) => valid(outcomeRequestSchema, { records: [r] });
     expect(refusedRequest.records.map(one)).toEqual([true, false, false]);
@@ -213,6 +219,10 @@ describe("the schemas agree with the server's validation", () => {
     ["a note with accents", antenna({ note: "Kabelführung über das Dach" })],
     ["a note with a control character", antenna({ note: "line\none" })],
     ["a note of 81 characters", antenna({ note: "n".repeat(81) })],
+    ["a note of 80 emoji", antenna({ note: "\u{1F4E1}".repeat(80) })],
+    ["a note of 81 emoji", antenna({ note: "\u{1F4E1}".repeat(81) })],
+    ["a note of 80 accented letters", antenna({ note: "é".repeat(80) })],
+    ["app null", { ...station, app: null }],
     ["antenna direction null", antenna({ direction: null })],
     ["antenna direction other", antenna({ direction: "up" })],
     ["radials not whole", antenna({ radials: 3.5 })],
@@ -224,12 +234,10 @@ describe("the schemas agree with the server's validation", () => {
     expect(valid(stationRequestSchema, body)).toBe(checkStation(body).ok);
   });
 
-  // The one known difference, stated in the schema's description: the server counts a
-  // note's length in UTF-16 units and JSON Schema counts characters, so a note of 41 emoji
-  // (82 units) passes the schema and is refused by the server.
-  it("station: a note of 41 emoji is the one known difference", () => {
-    const body = antenna({ note: "\u{1F4E1}".repeat(41) });
-    expect([valid(stationRequestSchema, body), checkStation(body).ok]).toEqual([true, false]);
+  // The server counts a note's length in characters, as JSON Schema does.
+  it("station: a note is counted in characters, an emoji as one", () => {
+    expect(checkStation(antenna({ note: "\u{1F4E1}".repeat(80) })).ok).toBe(true);
+    expect(checkStation(antenna({ note: "\u{1F4E1}".repeat(81) })).ok).toBe(false);
   });
 
   const scores: [string, unknown][] = [
@@ -246,6 +254,8 @@ describe("the schemas agree with the server's validation", () => {
     ["band left out", drop(score, "band")],
     ["mode FT2", { ...score, mode: "FT2" }],
     ["an unknown key", { ...score, dial: 14074000 }],
+    ["app null", { ...score, app: null }],
+    ["app of 40 characters", { ...score, app: "x".repeat(40) }],
   ];
   it.each(scores)("score request: %s", (_, body) => {
     expect(valid(scoreRequestSchema, body)).toBe(checkScore(body).ok);

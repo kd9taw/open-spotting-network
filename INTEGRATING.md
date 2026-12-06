@@ -1,0 +1,448 @@
+# Adding the Open Spotting Network to your program
+
+## For the developer
+
+This file is an integration guide for the Open Spotting Network (OSN). It is written so that an AI
+coding agent can add OSN support to an existing amateur radio program, and so that you can check
+what it built.
+
+- Give the agent this whole file, not a part of it. Section 1 holds the rules it must not break.
+  Section 3 is the list you check the result against.
+- It describes version 0 of the public API as of 2026-12-06 (rev 15 of `api-changes.json`, the
+  record of changes). OSN is in a trial and no notice period is promised: a change may take effect
+  on the day the server is deployed. Note the rev you built against and read the entries after it.
+- It is a practical guide, not a standard. Where it and the server disagree, the server is right.
+  The server's rules are in `src/intake.ts` in the public repository.
+- Questions: hello@openspotting.org.
+
+The rest of this file is addressed to the agent doing the work.
+
+## What you are building
+
+OSN learns a score: the chance that a call to a station ends in a contact. A program that takes part
+does three things, all as JSON over HTTPS to `https://api.openspotting.org`. There is no key, no
+sign-up and no authentication header.
+
+1. It asks for scores about once a minute for the stations the radio is decoding.
+2. It reports how each call ended: one record for each station the operator called at least twice.
+3. If the operator wants, it describes the station: power, antenna, locator.
+
+Records are made for FT8 and FT4 only. The program listens and reports. It never transmits for OSN.
+
+## 1. Rules you must not break
+
+1. **Never transmit.** The code you add MUST NOT key a radio, start or queue a transmission, or
+   change what the program transmits. A score is information for the operator. It MUST NOT trigger a
+   call.
+2. **Nothing is sent before the operator has seen what is sent.** The program MUST NOT make any
+   request to the server (no score request, no record, no station description) until one of these
+   has happened: the operator turned OSN on in the program's settings, on a screen that says what is
+   sent; or the operator was shown a screen that says what is sent and chose to carry on. Whether
+   the switches start on or off is your program's decision. Either way the operator sees what is
+   sent first and can refuse on that screen. Task F lists what the screen must say. For reference:
+   the OSN Companion starts with its switches on, opens on a screen that states what is sent, with
+   the buttons "Carry on" and "Stop sending", and sends nothing until one is pressed.
+3. **A switch stops it.** The operator MUST be able to turn sending off at any time. With OSN off,
+   the program sends nothing and stores no records for later.
+4. **`call` is the operator's own callsign.** It MUST be the callsign of the operator at the radio,
+   as set in the program. The program MUST NOT send any other person's callsign as `call`, and MUST
+   NOT make up records.
+5. **Location is a four-character locator.** Records and score requests MUST carry four characters
+   (such as `EN52`). A six-character locator MAY be sent only in the station description, and only
+   when the operator typed one for that purpose. Never finer.
+6. **Send only what the schemas name.** No audio, no IQ, no logbook, no signal reports of stations
+   the operator did not call. The server refuses any key it does not know.
+7. **Respect 429.** After a 429 the program MUST NOT make that kind of request again until the
+   `Retry-After` seconds have passed. If it cannot read the header, it waits until the next whole
+   hour of Unix time, which is the same moment.
+8. **Do not resend a batch answered 200.** A repeated record is accepted again and uses up the
+   operator's hourly allowance. Resend only after no reply at all, or a 429.
+9. **Name the program.** Every request MUST carry `app` as `name/version`, and the same text as the
+   `User-Agent` header where the platform lets you set it.
+10. **Test as `Q0TEST`.** Anything sent by hand, by a test or by a development build MUST use the
+    callsign `Q0TEST`. Use `Q1DX` and `Q2DX` for the stations called. A real callsign is used only
+    for calls that happened.
+11. **Never display a withheld score.** A score whose `show` is false MUST NOT reach the screen, a
+    log, a tooltip or an export. Wherever scores are shown, the `attribution` text from the reply
+    MUST be shown too.
+12. **Do not get in the operator's way.** Requests run off the user-interface and radio threads,
+    with a timeout (the Companion uses 20 seconds). A failed request shows no dialog. Nothing
+    retries faster than the waits in Tasks B and D.
+
+## 2. The integration, task by task
+
+Do the tasks in order. Each ends with a check. Every request is a `POST` with the header
+`content-type: application/json` and a UTF-8 body of at most 65,536 bytes.
+
+Three rules hold for every body. A callsign is 3 to 11 characters from `A-Z`, `0-9` and `/`, in
+capitals, with at least one letter and one digit. A key the server does not know is refused. A field
+that may be null may be left out; every other field is required.
+
+What the host program must provide:
+
+| Input | Used for |
+| --- | --- |
+| The operator's callsign and locator, from its settings | `call`, `me`, `grid` |
+| The radio's band and the mode | `band`, `mode` |
+| Each decoded message: time, sender, signal report in dB, whether it was addressed to the operator, whether it was RR73, RRR or 73 | score targets, `snr`, `init`, `ok` |
+| Each transmission that really went on the air: time, and the station addressed or "CQ" | `t`, `ntx` |
+| Each log entry: the station, band, mode and the time the contact ended | `ok`, `logged` |
+| The clock, in whole seconds since 1970 (UTC) | every time |
+
+If the program cannot tell when a transmission really went out, or has no decodes, it cannot make
+records. Stop and tell the developer. Do not guess from other signals.
+
+### Task A. Identify the program
+
+**Goal.** The server can count this program's calls by name.
+
+**Do.** Define one constant, `name/version`: a lower-case name with no spaces and no `/`, then the
+version, such as `yourlogger/1.2.3` or `yourlogger/1.2.3-beta1`. It is 1 to 40 printable ASCII
+characters. Put it in `app` in every record (required there), in every score request and station
+description (optional there, send it anyway), and in the `User-Agent` header. A web page cannot set
+`User-Agent`; `app` is enough. Only a plain version is counted: up to four numbers joined by dots,
+then optionally `-alpha`, `-beta` or `-rc` and a number. The name is never a reason to refuse a
+request. Until the name is added to `LISTED_PROGRAMS` in `src/outcomes.ts`, the program's calls are
+counted under `other`. To be listed, write to the project.
+
+**Check.** Every request in a captured session carries the same `app` and an equal `User-Agent`.
+
+### Task B. Ask for scores once a minute
+
+**Goal.** While the radio is decoding FT8 or FT4, hold a fresh score for each station heard, and
+keep the time of each successful request for Task C.
+
+**When.** Every 60 seconds, if all of these hold: rule 2 is met; score display or record sending is
+on; the mode is FT8 or FT4; the band is known; the callsign and locator are set; at least one
+station is on the list. Otherwise make no request.
+
+**Request.** `POST /v0/score`. Schema `schema/v0/score-request.schema.json`, example
+`examples/v0/score-request.json`.
+
+```json
+{"v":1,"call":"Q0TEST","grid":"EN52","band":"20m","mode":"FT8","targets":["Q1DX","Q2DX"],"keep":true,"app":"yourlogger/1.2.3"}
+```
+
+- `grid`: the first four characters of the locator. `band`: as in section 4. `mode`: `FT8` or `FT4`.
+- `targets`: the plain callsigns of the stations decoded on this band in the last five minutes, and
+  the station the operator has selected to call if it is not among them. At most 100. Drop anything
+  that is not shaped like a callsign first: one bad entry refuses the whole request.
+- `keep`: required. `true` while the operator sends records, `false` otherwise. With `true` the
+  server keeps its own copy of the reply, to check records against.
+
+**Reply.** Status 200. Schema `schema/v0/score-reply.schema.json`, example
+`examples/v0/score-reply.json`.
+
+```json
+{"v":1,"asOf":1796346000,"ttl":120,"me":null,
+ "scores":[{"call":"Q1DX","p":null,"show":false},{"call":"Q2DX","p":null,"show":false}],
+ "attribution":"(the credit line, as the server sends it)"}
+```
+
+- `scores` has one entry for each target, in the order asked. `me` is always null.
+- `p` is a number from 0 to 1, or null for "no score". Hold nothing for a null.
+- For a number, hold `{p, shown}` under the station's plain callsign and the band, where `shown` is
+  `show` and "the operator has score display on". Hold it for `ttl` seconds from the reply, then
+  forget it.
+- Display a score only when its `shown` is true: `p` times 100, as a whole percentage. For every
+  other station show a dash or nothing. A withheld score and a missing score MUST look the same.
+- Show the `attribution` text wherever scores can appear, exactly as the reply gives it.
+- Remember when each successful request was made, for Task C. Keep each time for 1,980 seconds.
+
+**Today** every `p` is null and every `show` is false, because the score is still being learned.
+Build the display anyway and test it against a mock. Only FT8 on 160, 80, 40, 30, 20, 17, 15, 12 and
+10 m is ever scored. When scores begin, the server will withhold about half from each operator:
+those have a number in `p` and `show: false`.
+
+**Errors.** Any failure (no reply, a status that is not 200, a body that does not parse) doubles the
+wait: 120, 240, 480, then 600 seconds, and stays at 600. A success returns it to 60. A 400 means the
+request is wrong: read `why`. A 429 means the limit of 240 score requests an hour from one internet
+address was reached: follow rule 7.
+
+**Check.** Against a mock that answers `p: 0.62, show: true`, `p: 0.4, show: false` and `p: null`:
+the first station shows 62%, the other two look identical. No more than one request goes out in any
+60 seconds. After the mock is stopped, the waits are 120, 240, 480, 600, 600.
+
+### Task C. Track calls and make records
+
+**Goal.** One record for each call that counts, the same as every other program would make from the
+same events.
+
+**Two ways.** Use the Rust library `osn-outcome` (`crates/osn-outcome`, Apache-2.0, no radio,
+network, file or clock access), or port the rules below to your language. A port MUST pass all 24
+cases in `examples/v0/cases/`.
+
+The library's calls, after the dependency line for `Cargo.toml`:
+
+```
+osn-outcome = { git = "https://github.com/kd9taw/open-spotting-network", rev = "<full commit hash>" }
+
+Tracker::new(my_call, my_locator, app)
+on_cq(t)                                       the operator transmitted a CQ
+on_tx(t, to, band, mode, score)                a transmission addressed to a station went out
+on_decode(t, from, snr, to_me, band)           the radio decoded a message from a station
+on_sign_off(t, from, band, mode)               the station sent the operator RR73, RRR or 73
+on_logged(qso_time, call, band, mode)          a contact went into the log; qso_time is when it ended
+on_band_click(t, call, band, mode, surface, rule, score)   only for a program with a spot list
+tick(now) -> records                           every few seconds; each settled record, once
+has_fresh_reply(record, reply_times)           the 180-second rule below
+```
+
+`score` in `on_tx` is what Task B holds for that station at that moment, or none. A program that
+reads WSJT-X's UDP messages can use `crates/osn-wsjtx`, which feeds the library from them.
+
+**The rules, for a port.** All times are whole seconds. `t` is the first transmission.
+
+1. A station is its plain callsign: capitals, the longest part between slashes. `Q1DX/P` and `Q1DX`
+   are one station. An attempt is kept per station, band and mode.
+2. The first transmission addressed to a station starts an attempt and sets `t`.
+3. `ntx` counts the transmissions to that station from `t` to `t + 600`, both included. An attempt
+   with fewer than 2 makes no record.
+4. `ok` is true if, from `t` to `t + 600`, the contact was logged (by the time the contact ended,
+   not the time the entry was written) or the station sent the operator RR73, RRR or 73. `logged` is
+   true only for the log entry.
+5. The attempt settles at once when it is logged. Otherwise it settles at `t + 900`. A 73 alone does
+   not settle it: the log entry usually follows.
+6. A transmission to the same station on the same band and mode before `t + 1800` belongs to the
+   same attempt. It is counted up to `t + 600`, or until the attempt settles, and ignored after
+   that. From `t + 1800` on, it starts a new attempt. Another band or mode is another attempt.
+7. `snr` is the signal report of the last decode of the station on that band, if that decode was at
+   most 120 seconds before `t`, and `snrAge` is how many seconds before. Otherwise both are null. A
+   decode after `t` does not change them.
+8. `init`: `cq` if the station first addressed the operator within 120 seconds after the operator's
+   last CQ, and that was at most 300 seconds before `t`. `tail` if it first addressed the operator
+   at most 300 seconds before `t`, and not within 120 seconds after a CQ. Otherwise `me`.
+9. `p` and `shown` are the score held at `t`, or both null. A later score changes nothing.
+10. `call` is the operator's plain callsign. `me` is the first four characters of the locator.
+11. **The 180-second rule.** Keep a call record only if a successful score request was made at a
+    time `r` with `r <= t <= r + 180`. Drop every other call record: the server could not use it. So
+    with no connection, calls make no records. Band-change records are exempt.
+
+A band-change record (`kind: "qsy"`) is only for a program with a spot list. The operator clicks a
+station to go to its band, and the radio had not decoded that station on that band in the 120
+seconds before. `t` is the click. `decoded` says whether a decode followed within 300 seconds, `ok`
+whether a contact followed within 900. It settles when logged, or at `t + 900`. A program with no
+such list sends none.
+
+**A record.** Schema `schema/v0/outcome-request.schema.json`, example
+`examples/v0/outcome-request.json`.
+
+```json
+{"v":1,"kind":"call","call":"Q0TEST","app":"yourlogger/1.2.3","t":1796345100,"band":"20m","mode":"FT8",
+ "me":"EN52","dx":"Q1DX","snr":-12,"snrAge":30,"ntx":4,"init":"me","p":null,"shown":null,"ok":true,"logged":true}
+```
+
+What the server checks in each field (the schema states the same rules):
+
+- `v`: 1. `kind`: `call` or `qsy`. `call`, `dx`: callsigns. `mode`: `FT8` or `FT4`. `app`: 1 to 40
+  printable ASCII characters. `band`: 1 to 8. `me`: exactly four characters.
+- `t`: whole seconds since 1970, at most 7 days old and at most 600 seconds ahead.
+- `snr`: null or a whole number from -40 to 60. `snrAge`: null or a whole number from 0 to 600.
+  `ntx`: a whole number from 2 to 500. `init`: `me`, `cq` or `tail`.
+- `p`: null or a number from 0 to 1. `shown`: null, true or false. `ok`, `logged`: true or false,
+  and `logged` true requires `ok` true.
+- `qsy` only: `surface` and `rule`, 1 to 24 printable characters each, and `decoded`, true or false.
+  A `qsy` record has no `snr`, `snrAge`, `ntx` or `init`.
+
+**How the server pairs a record.** It looks for its own kept copy of a score reply made in the 180
+seconds before `t`, for the same callsign, the same `band` text and the same `mode`, that includes
+the station called. So `band` in a record must be written exactly as in the score request, and the
+station must have been among the `targets`.
+
+**Check.** Every file in `examples/v0/cases/` passes. To run a case: make a tracker from `station`;
+apply `events` in the order listed; on `scoreReply` remember its `t`; on `tick` take the settled
+records, apply the 180-second rule, and compare them with `expect` as JSON, in order.
+`examples/v0/README.md` describes each event.
+
+### Task D. Queue and upload records
+
+**Goal.** Every kept record reaches the server once, and the operator can see what is waiting.
+
+**Queue.** Keep kept records in a file, one JSON record to a line, oldest first. Show the operator
+that file as it is, and give a button that deletes the unsent records. Bound it: 500 records is a
+sound bound, dropping the oldest. Before each upload drop records whose `t` is more than six days
+old. The server refuses anything over seven. Remove a batch only if the queue still starts with
+those records: the operator may have deleted them meanwhile.
+
+**Upload.** At most once every 300 seconds, while record sending is on and the queue is not empty:
+`POST /v0/outcome` with the oldest 50 records as `{"records":[...]}`. Fifty is the most the server
+takes in one request. The limits are 200 records an hour from one callsign at one internet address,
+and 600 an hour from one address. Every program at that address shares them.
+
+**Reply.** Schema `schema/v0/outcome-reply.schema.json`, examples `examples/v0/outcome-reply.json`
+and `examples/v0/outcome-refused-reply.json`.
+
+```json
+{"accepted":1,"refused":[{"i":1,"why":"band: must be 1 to 8 printable characters"}]}
+```
+
+`refused` gives each refused record's place in the batch, `i`, counted from 0, and its first fault.
+
+| Reply | Do |
+| --- | --- |
+| 200 | Remove the whole batch, the refused records too. Sending those again gets the same answer. |
+| 400 or 413 | The batch itself is malformed. Remove it and report `why`. |
+| 429 | The body still carries `accepted` and `refused`. Keep the records whose `why` begins `limit:`. Remove the rest: they were taken, or refused for what they are. Then follow rule 7. If you cannot do this, keep the whole batch: records already taken are accepted again, stored once, and use allowance again. |
+| Any other status, or no reply | Keep the batch. Try again at the next upload, no sooner. |
+
+**Check.** Against a mock, one test for each row of the table. The bytes posted equal the lines in
+the queue file. A batch answered 200 is never posted again.
+
+### Task E. Describe the station (optional)
+
+**Goal.** If the operator chooses, the server learns their power and antenna.
+
+**Do.** `POST /v0/station` when the operator saves these details, only while record sending is on,
+and only when they differ from what was last sent. Do not retry a failed post on a timer. Schema
+`schema/v0/station-request.schema.json`, example `examples/v0/station-request.json`.
+
+- `v`: 1. `call`: the operator's callsign. `powerW`: null or watts, 0.01 to 2000.
+- `antenna`: null or an object. In it, `kind` is `dipole`, `vertical`, `yagi`, `loop`, `endfed`,
+  `magloop` or `other`, and `note` is required, may be empty, and has at most 80 visible characters.
+- Optional in `antenna`: `heightM`, metres above ground, 0 to 300; `direction`, `omni`, `fixed` or
+  `rotatable`; `gainDbi`, -30 to 40; and for a vertical, `mount`, `ground` or `raised`, and
+  `radials`, a whole number from 0 to 500.
+- `grid`: null or a locator of 4 or 6 characters. See rule 5.
+
+**Reply.** 204 with no body. Do not parse one. A 400 carries `{"why": "..."}`. The limit is 20 an
+hour from one address. Each new description is added beside the earlier ones.
+
+**Check.** Posting `examples/v0/station-request.json`, which is under `Q0TEST`, answers 204.
+
+### Task F. Settings and what the operator is told
+
+**Goal.** The operator decides, knowing what is sent.
+
+**Settings.** At least: a switch for sending records; a switch for showing scores; the queue view
+and its delete button from Task D; one status line saying what happened last ("Sent 3 records",
+"Could not reach the server, trying again in 10 minutes"). While either switch is on, score requests
+go out. Say so beside the switches. With both off, nothing is sent at all.
+
+**What the operator must be shown before anything is sent** (rule 2). Use your own words, in the
+operator's language. Leave none of these out:
+
+1. While sending is on, each time the operator calls a station at least twice, one record is sent.
+   It carries their callsign. It says when they called, on which band and mode, from which
+   four-character locator, which station, how strongly the radio heard it, how many times they
+   transmitted, and whether it ended in a contact.
+2. About once a minute the program also sends their callsign, four-character locator, band and mode,
+   and the callsigns the radio is decoding. While records are being sent, the server keeps its own
+   copy of each reply.
+3. The server sees their internet address, as any server does.
+4. Not sent: audio, the logbook, or signal reports of stations they only decode.
+5. How to stop: the names of the switches, and where they are.
+6. The full detail is at <https://openspotting.org/your-data>. Link to it.
+7. To have records removed, write to hello@openspotting.org and name the callsign.
+
+**Check.** On a fresh install, with a network capture running: no request to `api.openspotting.org`,
+and no DNS lookup for it, before the operator has seen that text and accepted or switched OSN on.
+After both switches are turned off: no request.
+
+### Task G. Test end to end
+
+1. **The rules and the replies.** Run the 24 cases (Task C). Test Tasks B and D against a mock server
+   of your own. The live server withholds every score today, so only a mock can test the display.
+2. **The records your program makes.** In a test build, set the callsign to `Q0TEST`. Take records
+   the program produced and send them to `POST /v0/check`. It takes the same body as `/v0/outcome`,
+   runs every check and stores nothing.
+
+   ```
+   curl -X POST https://api.openspotting.org/v0/check -H 'content-type: application/json' \
+     -H 'user-agent: yourlogger/1.2.3' --data @records.json
+   ```
+
+   The reply must be `{"accepted":N,"refused":[]}` with N the number sent. `t` must be recent, so do
+   not reuse the fixed times in the example files.
+3. **A whole server, if you want one.** <https://openspotting.org/developers/testing> shows how to
+   run the server on your own machine. Always pass the three feed settings shown there: a local
+   server must never connect to the real public feed of reception reports, which volunteers run.
+
+## 3. Acceptance checklist
+
+The developer, or the agent, ticks each item. Each can be shown to be true or false.
+
+1. No code path added for OSN keys the radio, queues a transmission or changes a transmit setting.
+   Show this by searching the change for the program's transmit calls.
+2. Fresh install, network capture on: no request to `api.openspotting.org` before the operator has
+   seen the text of Task F and accepted or switched OSN on.
+3. That text covers all seven points of Task F and links to `https://openspotting.org/your-data`.
+4. With both switches off: no request in ten minutes of decoding, and no record written.
+5. All 24 files in `examples/v0/cases/` pass. A program that uses `osn-outcome` instead shows that
+   `cargo test -p osn-outcome` passes at the commit it depends on.
+6. A batch of records the program itself produced, under `Q0TEST`, sent to `POST /v0/check`, answers
+   200 with `"refused": []`.
+7. `me` in every record and `grid` in every score request has exactly four characters, whatever the
+   settings hold. Six characters go out only in a station description the operator chose to give.
+8. `call` in every request is the callsign from the program's settings. No release build can send
+   `Q0TEST` or any fixed callsign.
+9. Every request carries `app` as `name/version`, and `User-Agent` equals it.
+10. Score requests: at most one in 60 seconds; none when there is nothing decoded, when the mode is
+    not FT8 or FT4, or when the band is unknown. `keep` is true exactly while record sending is on.
+11. With a mock answering `show: false` and a number in `p`: that number appears nowhere in the
+    interface, and the station looks the same as one with `p: null`.
+12. The attribution text from the reply is visible wherever a score is.
+13. With the mock stopped: the score waits are 120, 240, 480, 600, 600 seconds; no dialog appears;
+    calls made then write no record.
+14. A mock 429 with `Retry-After: 900`: no request of that kind for 900 seconds.
+15. A mock 200 for a batch: every record in it, the refused ones included, is never posted again.
+16. A mock 429 for a batch: the records refused with `limit:` stay in the queue.
+17. No reply for a batch: it stays, and the next try is 300 seconds later.
+18. The operator can read the queue and delete it, and a deleted record is not sent.
+19. A logged contact is in a record only if the operator transmitted to that station at least twice.
+    The logbook itself is never read out or uploaded.
+
+## 4. Facts an agent tends to get wrong
+
+- **Callsigns are plain and in capitals.** `q0test` is refused. Send `Q0TEST`, not `Q0TEST/P`: the
+  server accepts a suffix or prefix on `call` but stores the plain form, the longest part between
+  slashes. `Q1DX/P` and `Q1DX` are one station, so send `dx` plain too.
+- **`t` is in whole seconds, UTC.** A time in milliseconds is refused as `t: in the future`. Keep
+  the computer's clock right: the server compares `t` with its own clock.
+- **A 200 does not mean every record was taken.** Read `refused`. It names one fault per record.
+- **`accepted` does not mean newly stored.** An exact repeat is accepted, stored once, and counted
+  against the hourly allowance. So is every record sent to `/v0/check`, against its own allowance.
+- **Limits count by the clock hour**, not over the last 60 minutes. `Retry-After` is the number of
+  seconds until the next hour starts. A web page cannot read that header. Every program at one
+  internet address shares the address's limits.
+- **Scores are withheld today.** Every `p` is null and every `show` is false. That is not an error.
+  `p` runs from 0 to 1, not 0 to 100. A number in `p` with `show: false` means: hold it, put it in
+  the record with `shown: false`, never display it.
+- **`me` means two things.** In a score reply it is always null. In a record it is the operator's
+  locator, exactly four characters: `EN52wa` is refused. `grid` in a score request accepts six, but
+  send four.
+- **Band names** are written so: `160m`, `80m`, `60m`, `40m`, `30m`, `20m`, `17m`, `15m`, `12m`,
+  `10m`, `6m`, `4m`, `2m`, `1.25m`, `70cm`, `23cm`. Not `20M`, `20 m` or `14MHz`. The server takes
+  any 1 to 8 characters, but an unknown name is never scored and is counted as "other".
+- **Only FT8 and FT4.** Any other mode is refused. Make no record and no score request for it.
+- **The 30-minute rule.** Transmissions to the same station between 10 and 30 minutes after the
+  first are not counted and do not start a new attempt.
+- **A 73 does not settle a record.** It waits until 15 minutes after the first transmission for the
+  log entry, unless the log entry comes first. The log time that counts is when the contact ended,
+  not when the operator confirmed the entry.
+- **Send every kept record.** A failed call (`ok: false`) matters as much as a contact. A record
+  with `init` of `cq` is still sent. There is no stop at 100 records.
+- **One transmission is not a record**, and the 180-second rule counts from the score request to the
+  first transmission. That request must be for the same band and mode, and name the station called.
+- **Strict in small things.** `keep` is required in every score request. `antenna.note` is required
+  when `antenna` is given. An unknown key is refused everywhere, so add no field "for later".
+  `/v0/station` answers 204 with no body. A wrong method is 405 and an unknown path 404, both in
+  plain text.
+
+## 5. Where to look
+
+Paths in this file are paths in the public repository,
+<https://github.com/kd9taw/open-spotting-network>. Raw files are under
+`https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/`.
+
+| What | Where |
+| --- | --- |
+| The pages for developers | <https://openspotting.org/developers>, and `/developers/api`, `/developers/records`, `/developers/testing` |
+| What the server keeps, and removal | <https://openspotting.org/your-data> |
+| The record of changes, and a short reference for AI tools | `api-changes.json`, `llms.txt` |
+| JSON Schemas (draft 2020-12) | `schema/v0/` |
+| Worked requests and replies | `examples/v0/`, explained in `examples/v0/README.md` |
+| The 24 rule cases | `examples/v0/cases/` |
+| The shared rules library | `crates/osn-outcome`, and `crates/osn-wsjtx` for WSJT-X's UDP messages |
+| A complete client to read | `companion/src-tauri/src/` (`core.rs`, `score.rs`, `outbox.rs`). Two gaps in it are not to be copied: it does not yet wait for `Retry-After`, and its queue has no bound. |
+| The server's own checks | `src/intake.ts`, `src/index.ts` |
+| The public totals by program | `GET /v0/programs` |

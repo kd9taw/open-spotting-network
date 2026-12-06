@@ -1,0 +1,93 @@
+{
+  "proves": "Moving to another band while calling the same station starts another attempt; each band's attempt is judged on its own.",
+  "station": {
+    "call": "Q0TEST",
+    "locator": "EN52",
+    "app": "cases/1"
+  },
+  "events": [
+    {
+      "t": 990,
+      "event": "scoreReply"
+    },
+    {
+      "t": 1000,
+      "event": "tx",
+      "to": "Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 1030,
+      "event": "tx",
+      "to": "Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 1100,
+      "event": "tx",
+      "to": "Q1DX",
+      "band": "17m",
+      "mode": "FT8"
+    },
+    {
+      "t": 1130,
+      "event": "tx",
+      "to": "Q1DX",
+      "band": "17m",
+      "mode": "FT8"
+    },
+    {
+      "t": 1200,
+      "event": "logged",
+      "call": "Q1DX",
+      "band": "17m",
+      "mode": "FT8"
+    },
+    {
+      "t": 2100,
+      "event": "tick",
+      "expect": [
+        {
+          "v": 1,
+          "kind": "call",
+          "call": "Q0TEST",
+          "app": "cases/1",
+          "t": 1000,
+          "band": "20m",
+          "mode": "FT8",
+          "me": "EN52",
+          "dx": "Q1DX",
+          "snr": null,
+          "snrAge": null,
+          "ntx": 2,
+          "init": "me",
+          "p": null,
+          "shown": null,
+          "ok": false,
+          "logged": false
+        },
+        {
+          "v": 1,
+          "kind": "call",
+          "call": "Q0TEST",
+          "app": "cases/1",
+          "t": 1100,
+          "band": "17m",
+          "mode": "FT8",
+          "me": "EN52",
+          "dx": "Q1DX",
+          "snr": null,
+          "snrAge": null,
+          "ntx": 2,
+          "init": "me",
+          "p": null,
+          "shown": null,
+          "ok": true,
+          "logged": true
+        }
+      ]
+    }
+  ]
+}

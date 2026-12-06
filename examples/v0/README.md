@@ -1,8 +1,11 @@
 # Open Spotting Network API, version 0: examples
 
-Worked requests and replies for the three public calls, each a file you can send as it is.
-The server is at `https://api.openspotting.org`. Every request is a `POST` with a JSON body
-of at most 64 KiB. The rules for each body are in `../../schema/v0/` as JSON Schema
+Worked requests and replies for the public calls, each a file you can send as it is.
+The server is at `https://api.openspotting.org`. The public calls are `POST /v0/outcome`,
+`POST /v0/check` (the same body and reply as `/v0/outcome`, and nothing is stored),
+`POST /v0/station`, `POST /v0/score`, `GET /v0/stats`, `GET /v0/programs` (totals of calls
+by program), `GET /health` and `GET /status`. Every `POST` takes a JSON body of at most
+64 KiB. The rules for each body are in `../../schema/v0/` as JSON Schema
 (draft 2020-12), and `test/public-examples.test.ts` checks these files against the server's
 own validation code, so they stay true.
 
@@ -18,15 +21,17 @@ Things to know before you start:
   descriptions and score requests alike. A field that may be null may also be left out.
 - An error is a status of 400, 413 or 429 with a body of `{"why": "..."}`, except on
   `/v0/outcome`, which reports each refused record (see below). On a 429, wait and send
-  again later.
+  again later. On `/v0/outcome` a 429 refuses only the records over a limit; the rest of
+  the batch is judged as usual.
 
 ## outcome-request.json
 
 A batch of three outcome records from the operator `Q0TEST`: a call to `Q1DX` that ended in
 a logged contact, a call to `Q2DX` that got no contact after ten transmissions, and a band
 change (`kind: "qsy"`) to 17m after clicking `Q2DX` on a spots list. At most 50 records go
-in one batch. `p` and `shown` carry the score the client held at the time, or null; while
-the server shows no scores, `shown` is false or null. `logged` true requires `ok` true.
+in one batch. `p` and `shown` carry the score the client held at the time and whether the operator
+could see it, both null when it held none; while the server shows no scores, every `p` is
+null, so `shown` is too. `logged` true requires `ok` true.
 
 ```
 curl -X POST https://api.openspotting.org/v0/outcome -H 'content-type: application/json' --data @outcome-request.json
@@ -107,3 +112,26 @@ page: counts only, never a callsign, locator or single record.
 ```
 curl https://api.openspotting.org/v0/stats
 ```
+
+## cases/
+
+When a call counts, as test cases: each file is the events a program sees from WSJT-X or
+its own radio, in the order they happen, and exactly the records the program must send.
+`crates/osn-outcome/tests/cases.rs` runs every case through the shared rules library. A
+program that ports the rules to another language should pass every case too.
+
+- `proves` says in plain words what the case shows. `station` is the operator's callsign,
+  locator and `app`, as the program knows them.
+- Each event has `t`, in seconds, and `event`. Events are applied in the order listed,
+  which is not always the order of `t`: `logged` gives the time the contact ended, which
+  may be well before the log entry was written.
+- `tx` (`to`, `band`, `mode`, and the `score` held then, if any): the operator transmitted
+  to a station. `cq`: the operator called CQ. `decode` (`from`, `snr`, `toMe`, `band`):
+  the radio decoded a station. `signOff` (`from`, `band`, `mode`): the station sent the
+  operator RR73, RRR or 73. `logged` (`call`, `band`, `mode`): a contact went into the
+  log. `bandClick` (`call`, `band`, `mode`, `surface`, `rule`, `score`): the operator
+  clicked a station on a list to go to its band. `scoreReply`: a score request was
+  answered successfully.
+- `tick` asks for the records that are now settled. `expect` is exactly what must be sent
+  at that moment, in order of `t`: a call record only if a score reply came in the 180
+  seconds before the call.

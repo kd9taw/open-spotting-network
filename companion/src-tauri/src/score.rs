@@ -59,6 +59,9 @@ struct Reply {
     scores: Vec<Entry>,
     #[serde(default)]
     attribution: String,
+    /// How many seconds the scores stay good. A reply that does not say is good for none.
+    #[serde(default)]
+    ttl: u64,
 }
 
 #[derive(Deserialize)]
@@ -79,13 +82,15 @@ pub struct Applied {
     /// score is.
     pub visible: Vec<(String, f32)>,
     pub attribution: String,
+    /// How many seconds after the reply its scores may be shown and recorded.
+    pub ttl: u64,
 }
 
 /// Gives every score in a reply to the session, marked shown or not, so that a call to a
 /// hidden station still records the score it had. With `show_scores` off nothing is shown.
 pub fn apply_reply(body: &str, session: &mut Session, show_scores: bool) -> Result<Applied, String> {
     let reply: Reply = serde_json::from_str(body).map_err(|e| format!("the reply was not a score reply ({e})"))?;
-    let mut applied = Applied { all: Vec::new(), visible: Vec::new(), attribution: reply.attribution };
+    let mut applied = Applied { all: Vec::new(), visible: Vec::new(), attribution: reply.attribution, ttl: reply.ttl };
     for entry in reply.scores {
         let Some(p) = entry.p.filter(|p| (0.0..=1.0).contains(p)) else { continue };
         let call = base_call(&entry.call);

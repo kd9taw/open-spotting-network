@@ -1,0 +1,26 @@
+{
+  "proves": "One transmission is not an attempt: a call needs at least two, so nothing is recorded.",
+  "station": {
+    "call": "Q0TEST",
+    "locator": "EN52",
+    "app": "cases/1"
+  },
+  "events": [
+    {
+      "t": 990,
+      "event": "scoreReply"
+    },
+    {
+      "t": 1000,
+      "event": "tx",
+      "to": "Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 2000,
+      "event": "tick",
+      "expect": []
+    }
+  ]
+}

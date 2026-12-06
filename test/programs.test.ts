@@ -159,6 +159,13 @@ describe("counting by program", () => {
     expect(counted().map((c) => [c.program, c.version, c.n])).toEqual([["js8call", "2.2.0", 1], ["n1mm", "1.0", 1]]);
   });
 
+  // The OSN Companion 0.1.0 to 0.2.2 put companion/<version> in its records' app field.
+  it("counts the Companion's old name, companion, as osn-companion", async () => {
+    await post("/v0/outcome", { records: [record({ app: "companion/0.2.2" }), record({ app: "Companion/0.1.2+dxcall" })] });
+    await post("/v0/outcome", { records: [record({ app: "osn-companion/0.2.3" })] });
+    expect(counted().map((c) => [c.program, c.version, c.n])).toEqual([["osn-companion", "-", 1], ["osn-companion", "0.2.2", 1], ["osn-companion", "0.2.3", 1]]);
+  });
+
   it("counts a version that does not look like one as -, keeping the program", async () => {
     for (const v of ["K1ABC", "v1", "1.2.3.4.5", "2.6-KD9TAW", "1-EN52wa", "2.0-rc.1", "12345", "2.0+build7", "1.0-beta1234"]) await post("/v0/score", ask({ app: `jtdx/${v}` }));
     for (const v of ["1", "1.2.3.4", "2.0-rc1", "2.0-beta", "3.1-alpha12"]) await post("/v0/score", ask({ app: `jtdx/${v}` }));

@@ -1,0 +1,112 @@
+{
+  "api": "v0",
+  "policy": "This file is the one record of the changes to the Open Spotting Network's public API, its schemas, its examples and the shared rules library that a program would notice. During the trial (API v0) no notice period is promised: a change, including one that breaks a program, may take effect on the day the server is deployed. Every such change gets an entry here, numbered by rev, which counts up from 1 and is never reused. Note the rev your program was built against and read the entries after it. kind is added, changed, deprecated, removed, fixed or notice. applies names the public calls concerned. do says what a program must change, or Nothing. effective is the day the live server does it, or null when the entry is not about the server or the server does not do it yet; the entry says which. sunset is the day an old form stops, given only on a deprecation. surface is the digest of the schemas, the examples, the public calls and the limits as they stood with that entry, or null on entries written before the digest existed.",
+  "crates": { "osn-outcome": "0.1.0", "osn-wsjtx": "0.1.0" },
+  "entries": [
+    {
+      "rev": 1, "date": "2026-12-06", "kind": "notice", "applies": [],
+      "title": "The server is at https://api.openspotting.org",
+      "what": "The trial server's earlier address stopped answering at 03:02 UTC, with no redirect. Every call is now made to https://api.openspotting.org.",
+      "do": "Use https://api.openspotting.org as the server address everywhere, including in tests and in any allow-list or content-security rule that names the host.",
+      "effective": "2026-12-06", "sunset": null, "surface": null
+    },
+    {
+      "rev": 2, "date": "2026-12-06", "kind": "added", "applies": ["POST /v0/outcome", "POST /v0/station", "POST /v0/score"],
+      "title": "JSON Schemas and worked examples for every request and reply",
+      "what": "schema/v0 holds a JSON Schema (draft 2020-12) for each request and reply, and examples/v0 a worked request and reply for each call. A test checks both against the server's own validation, so they stay true.",
+      "do": "Nothing. A program may validate what it sends against the schemas.",
+      "effective": null, "sunset": null, "surface": null
+    },
+    {
+      "rev": 3, "date": "2026-12-06", "kind": "added", "applies": ["POST /v0/check"],
+      "title": "POST /v0/check runs every check on a batch of records and stores nothing",
+      "what": "The same body and the same reply as POST /v0/outcome, and the same hourly limits, but nothing is kept. For a program's own tests and for a \"test my setup\" button.",
+      "do": "Nothing. Optional.",
+      "effective": "2026-12-06", "sunset": null, "surface": null
+    },
+    {
+      "rev": 4, "date": "2026-12-06", "kind": "added", "applies": ["GET /v0/programs"],
+      "title": "GET /v0/programs gives the public totals of calls by program",
+      "what": "Calls to the server are counted by the program that made them, and the totals are public. Only names on the list in the open code (LISTED_PROGRAMS in src/outcomes.ts) have their own row; every other stated name is counted as other, and a request naming none as unknown. The reply is kept for five minutes.",
+      "do": "Nothing. To have your program's own row, ask for its name to be added to the list.",
+      "effective": "2026-12-06", "sunset": null, "surface": null
+    },
+    {
+      "rev": 5, "date": "2026-12-06", "kind": "added", "applies": ["GET /health", "GET /status", "POST /v0/outcome", "POST /v0/station", "POST /v0/score", "POST /v0/check", "GET /v0/programs", "GET /v0/stats"],
+      "title": "The public calls can be made from a web page",
+      "what": "Replies to the public calls carry access-control-allow-origin: *, and a preflight OPTIONS request to one is answered 204 with the call's method and the content-type header allowed. The owner's routes carry no such headers.",
+      "do": "Nothing. A program running in a browser may now call the API directly.",
+      "effective": "2026-12-06", "sunset": null, "surface": null
+    },
+    {
+      "rev": 6, "date": "2026-12-06", "kind": "added", "applies": ["POST /v0/outcome", "POST /v0/station", "POST /v0/score", "POST /v0/check"],
+      "title": "A 429 reply says how long to wait in Retry-After",
+      "what": "Every limit counts by the clock hour. A 429 reply now carries Retry-After: the seconds until the next hour starts and the limit frees. A program in a web page cannot read this header yet, because the server does not expose it.",
+      "do": "Nothing. A program may wait that long before sending again, in place of its own backoff.",
+      "effective": "2026-12-06", "sunset": null, "surface": null
+    },
+    {
+      "rev": 7, "date": "2026-12-06", "kind": "changed", "applies": ["POST /v0/outcome", "POST /v0/station", "POST /v0/score"],
+      "title": "Callsigns are stored in their plain form",
+      "what": "Records, station descriptions and score copies are stored under the plain callsign, with no portable suffix and no prefix (Q0TEST/P is stored as Q0TEST), whatever form the program sends. Rows stored earlier under another form are not changed.",
+      "do": "Nothing. Sending the plain form, as the shared rules library does, is still right.",
+      "effective": "2026-12-06", "sunset": null, "surface": null
+    },
+    {
+      "rev": 8, "date": "2026-12-06", "kind": "changed", "applies": ["POST /v0/outcome", "POST /v0/check"],
+      "title": "A repeated record now uses up hourly allowance",
+      "what": "A record the server already holds is still answered as accepted, but it now counts toward the limit of 200 records an hour for one callsign at one address. Before, repeats were free.",
+      "do": "Remove a batch from your queue when the server answers 200. Send it again only after a network failure or a 429.",
+      "effective": "2026-12-06", "sunset": null, "surface": null
+    },
+    {
+      "rev": 9, "date": "2026-12-06", "kind": "changed", "applies": ["POST /v0/outcome", "POST /v0/station", "POST /v0/score", "POST /v0/check"],
+      "title": "The program is named by app or by the User-Agent header",
+      "what": "The server counts each call under the program named by the app field, or failing that by a User-Agent header that is nothing but name/version. app was already on every record; it is now also accepted, optionally, on score requests and station descriptions.",
+      "do": "Set app to your program's name and version, lower-case name and a plain version, such as yourlogger/1.2.3 or yourlogger/1.2.3-beta1, and send the same text as the User-Agent header.",
+      "effective": "2026-12-06", "sunset": null, "surface": null
+    },
+    {
+      "rev": 10, "date": "2026-12-06", "kind": "changed", "applies": ["POST /v0/outcome"],
+      "title": "Programs no longer stop sending after 100 counted records",
+      "what": "A program used to stop sending records after 100 that counted for the trial. That stop is gone: a program keeps sending for as long as the operator has sending on. The analysis itself counts at most 100 calls per operator, and every record past that still helps the score learn. A call with no successful score reply in the 180 seconds before it still makes no record.",
+      "do": "Remove any stop at 100 records, the running count behind it, and any count of sent records shown to the operator. Keep the rest: sending is off until the operator turns it on, and a call with no recent score reply makes no record.",
+      "effective": null, "sunset": null, "surface": null
+    },
+    {
+      "rev": 11, "date": "2026-12-06", "kind": "added", "applies": ["GET /v0/stats"],
+      "title": "GET /v0/stats gives network-wide figures for a progress page",
+      "what": "No body and no key. Counts and shares only, never a callsign, a locator or a single record: the live feed's figures by band and by minute, and the outcome records by day, band and mode. Live since 06:31 UTC; rev 13 gives the privacy rules added at 06:43 UTC.",
+      "do": "Nothing. Optional.",
+      "effective": "2026-12-06", "sunset": null, "surface": null
+    },
+    {
+      "rev": 12, "date": "2026-12-06", "kind": "added", "applies": [],
+      "title": "Test cases for when a call counts, in plain JSON, and the 180-second rule in the shared library",
+      "what": "examples/v0/cases holds the rules for when a call counts as cases: the events a program sees (its transmissions, decodes, log entries, band clicks and score replies), in order, and exactly the records it must send. The shared rules library osn-outcome passes every case, and gains has_fresh_reply and REPLY_FRESH_S, the rule that a call record is sent only after a score reply in the 180 seconds before the call. The crate's version number is still 0.1.0.",
+      "do": "Nothing. A program that ports the rules to another language should run every case against its port.",
+      "effective": null, "sunset": null, "surface": "sha256:89c802e3ef5e1d1e492e7243b4ab232a6cfbbddfc0abdb3f6c1c1fa5b69c989f"
+    },
+    {
+      "rev": 13, "date": "2026-12-06", "kind": "changed", "applies": ["GET /v0/stats"],
+      "title": "GET /v0/stats withholds small figures and changes once a day",
+      "what": "Record and gate figures are now as of the last UTC midnight: only calls made, and records stored, before it count, so they change once a day. The totals calls, contacts and withScore, and firstDay, are null while fewer than floor (5) operators have sent records, and gate.calls is null while fewer than 5 are counted for the gate. A feed band's senders and receivers are null below 5 stations. The whole reply is kept for 300 seconds, so asking more often gets the same figures. Live since 06:43 UTC.",
+      "do": "Treat null as withheld, not as zero, and ask at most once every five minutes.",
+      "effective": "2026-12-06", "sunset": null, "surface": "sha256:89c802e3ef5e1d1e492e7243b4ab232a6cfbbddfc0abdb3f6c1c1fa5b69c989f"
+    },
+    {
+      "rev": 14, "date": "2026-12-06", "kind": "fixed", "applies": ["POST /v0/outcome", "POST /v0/check", "POST /v0/score", "POST /v0/station"],
+      "title": "The schemas, the examples and the server agree on app, antenna notes, p and shown, and a 429",
+      "what": "Five places where the schemas, the examples and the server did not agree. (1) Programs are counted by the name in app: the OSN Companion 0.1.0 to 0.2.2 sent companion/<version>, which the server now counts as osn-companion, and later versions send osn-companion/<version>; calls counted before the change stay under other. (2) The score and station request schemas now take app as null, as the server always has. (3) The server now counts an antenna note's 80 characters as the schema does, so an emoji counts as one, not two; notes of up to 80 emoji are taken. (4) The outcome examples now carry shown null where p is null, as the shared library sends: p and shown are both null or both set. (5) The outcome reply schema now says what a 429 does: each record is judged on its own, only the records over a limit are refused (each with a why starting limit:), and the rest of the batch is taken or refused as usual. The server already did this. The server changes in (1) and (3) take effect at its next deploy; effective is null until then.",
+      "do": "Nothing, unless your program relied on a whole batch being refused after a 429: resend only the records listed as refused with a why starting limit:.",
+      "effective": null, "sunset": null, "surface": "sha256:4b4027797b9c3c792822d7d85c1c19223c3a72d325368673f2ecde64a25603fc"
+    },
+    {
+      "rev": 15, "date": "2026-12-06", "kind": "changed", "applies": ["POST /v0/outcome", "POST /v0/check", "POST /v0/score", "POST /v0/station"],
+      "title": "Waiting for Retry-After after a 429 is required",
+      "what": "Until now a program might wait as long as Retry-After says, or use its own backoff (rev 6). Waiting is now required: after a 429, a program makes no request of that kind until the seconds in Retry-After have passed. A program that cannot read the header, as in a web page, waits until the next clock hour begins, which is the same moment. This is a rule for programs, in force from the effective date. The server is unchanged: it already sends the header, and already refuses what is over a limit.",
+      "do": "After a 429, send nothing of that kind until the time Retry-After gives.",
+      "effective": "2026-12-06", "sunset": null, "surface": "sha256:4b4027797b9c3c792822d7d85c1c19223c3a72d325368673f2ecde64a25603fc"
+    }
+  ]
+}

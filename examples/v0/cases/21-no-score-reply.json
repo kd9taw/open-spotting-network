@@ -1,0 +1,57 @@
+{
+  "proves": "With no score reply at all, a call makes no record. A band-change record does not need one.",
+  "station": {
+    "call": "Q0TEST",
+    "locator": "EN52",
+    "app": "cases/1"
+  },
+  "events": [
+    {
+      "t": 1000,
+      "event": "tx",
+      "to": "Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 1030,
+      "event": "tx",
+      "to": "Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 1000,
+      "event": "bandClick",
+      "call": "Q2DX",
+      "band": "17m",
+      "mode": "FT8",
+      "surface": "spots",
+      "rule": "continent"
+    },
+    {
+      "t": 1900,
+      "event": "tick",
+      "expect": [
+        {
+          "v": 1,
+          "kind": "qsy",
+          "call": "Q0TEST",
+          "app": "cases/1",
+          "t": 1000,
+          "band": "17m",
+          "mode": "FT8",
+          "me": "EN52",
+          "dx": "Q2DX",
+          "surface": "spots",
+          "rule": "continent",
+          "p": null,
+          "shown": null,
+          "decoded": false,
+          "ok": false,
+          "logged": false
+        }
+      ]
+    }
+  ]
+}

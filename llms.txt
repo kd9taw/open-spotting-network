@@ -1,0 +1,49 @@
+# Open Spotting Network
+
+> An open network for amateur radio: programs send contact-outcome records (whom the operator called, and whether it ended in a contact) and ask for a score, the chance that a call to a station ends in a contact. A public JSON API over HTTPS at https://api.openspotting.org, with no key and no sign-up, and the same terms for every program.
+
+Rules for anyone, or any tool, writing a program that uses OSN:
+
+- Never transmit. OSN software listens, computes and prompts; the operator keys the radio. Nothing in OSN asks a program to transmit, and it must not transmit for OSN.
+- Sending is the operator's choice. Say what is sent before anything is sent, and give a switch that stops it. Every record and every score request carries the operator's callsign.
+- A record carries a four-character locator (such as EN52), never a finer one. Send only the callsign of the operator at the radio.
+- Test only as Q0TEST, the callsign for tests. Never send someone else's callsign. Q1DX and Q2DX are made-up stations.
+- Check records with POST /v0/check before sending them for real: it runs every check and stores nothing.
+- When a call counts is decided by the shared rules library osn-outcome (Rust). A program in another language must pass every case in examples/v0/cases.
+- Limits: at most 50 records in a batch and 64 KiB in a body; 200 records an hour from one callsign at one address and 600 from one address; 240 score requests an hour (ask about once a minute, for at most 100 stations); 20 station descriptions an hour. A repeated record counts. Every limit counts by the clock hour; a 429 reply says how long to wait in Retry-After.
+- Set app to your program's name and version, such as yourlogger/1.2.3, and send the same text as the User-Agent header.
+- Scores are withheld today while the score is being learned: every p is null and every show is false. Never display a score whose show is false, and show the attribution text wherever scores are shown.
+- There is no notice period during the trial: read the record of changes, and note the rev your program was built against.
+
+## Developer pages
+
+- [Integration guide](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/INTEGRATING.md): the whole integration as tasks for a coding agent: the rules that must not be broken, each call with its checks, an acceptance checklist, and the facts tools get wrong
+- [Developers](https://openspotting.org/developers): what a program does, what its users must be told, the terms, and a ten-minute start
+- [The API](https://openspotting.org/developers/api): every call, its body, its reply and its limits
+- [Records](https://openspotting.org/developers/records): when a call counts and what a record holds
+- [Testing](https://openspotting.org/developers/testing): testing with Q0TEST before sending anything under a real callsign
+- [Your data](https://openspotting.org/your-data): what the server keeps, for how long, and how an operator has records removed
+
+## Changes
+
+- [api-changes.json](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/api-changes.json): every change a program would notice, newest last, each with what to do
+
+## Schemas and examples
+
+- [Examples, explained](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/examples/v0/README.md): a worked request and reply for each call, and the format of the rule cases
+- [Outcome request schema](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/outcome-request.schema.json): the body of POST /v0/outcome and POST /v0/check
+- [Outcome reply schema](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/outcome-reply.schema.json)
+- [Score request schema](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/score-request.schema.json): the body of POST /v0/score
+- [Score reply schema](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/score-reply.schema.json)
+- [Station request schema](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/station-request.schema.json): the body of POST /v0/station
+- [Stats reply schema](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/stats-reply.schema.json): the reply of GET /v0/stats
+- [Outcome request example](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/examples/v0/outcome-request.json)
+- [Score request example](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/examples/v0/score-request.json)
+- [Score reply example](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/examples/v0/score-reply.json)
+- [Station request example](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/examples/v0/station-request.json)
+
+## Optional
+
+- [Rule cases](https://github.com/kd9taw/open-spotting-network/tree/main/examples/v0/cases): events in, records out, for porting the rules
+- [osn-outcome](https://github.com/kd9taw/open-spotting-network/tree/main/crates/osn-outcome): the shared rules library, Apache-2.0
+- [Source code](https://github.com/kd9taw/open-spotting-network): the server, the rules library and the OSN Companion, Apache-2.0

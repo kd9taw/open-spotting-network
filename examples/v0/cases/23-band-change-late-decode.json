@@ -1,0 +1,58 @@
+{
+  "proves": "A decode more than five minutes after the click is too late to count as heard, but a contact within fifteen minutes still counts and settles the record at once.",
+  "station": {
+    "call": "Q0TEST",
+    "locator": "EN52",
+    "app": "cases/1"
+  },
+  "events": [
+    {
+      "t": 1000,
+      "event": "bandClick",
+      "call": "Q2DX",
+      "band": "17m",
+      "mode": "FT8",
+      "surface": "spots",
+      "rule": "continent"
+    },
+    {
+      "t": 1301,
+      "event": "decode",
+      "from": "Q2DX",
+      "snr": -15,
+      "toMe": false,
+      "band": "17m"
+    },
+    {
+      "t": 1500,
+      "event": "logged",
+      "call": "Q2DX",
+      "band": "17m",
+      "mode": "FT8"
+    },
+    {
+      "t": 1500,
+      "event": "tick",
+      "expect": [
+        {
+          "v": 1,
+          "kind": "qsy",
+          "call": "Q0TEST",
+          "app": "cases/1",
+          "t": 1000,
+          "band": "17m",
+          "mode": "FT8",
+          "me": "EN52",
+          "dx": "Q2DX",
+          "surface": "spots",
+          "rule": "continent",
+          "p": null,
+          "shown": null,
+          "decoded": false,
+          "ok": true,
+          "logged": true
+        }
+      ]
+    }
+  ]
+}

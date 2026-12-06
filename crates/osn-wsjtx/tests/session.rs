@@ -137,3 +137,16 @@ fn rubbish_on_the_port_is_ignored() {
     s.feed(T0, &decode(0, -12, "CQ K1ABC FN42")); // a decode before any status: no band yet
     assert!(s.tick(T0 + 2000).is_empty());
 }
+
+#[test]
+fn a_forgotten_score_is_not_recorded() {
+    let mut s = Session::new("osn-companion/0.1");
+    s.feed(T0, &status(StatusFields::default()));
+    s.set_score("K1ABC", Score { p: 0.7, shown: true });
+    s.forget_score("K1ABC/P");
+    s.feed(T0 + 15, &tx("K1ABC W9XYZ EN52", true));
+    s.feed(T0 + 28, &tx("K1ABC W9XYZ EN52", false));
+    s.feed(T0 + 45, &tx("K1ABC W9XYZ EN52", true));
+    let out = s.tick(T0 + 2000);
+    assert_eq!((call_record(&out).p, call_record(&out).shown), (None, None));
+}

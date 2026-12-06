@@ -354,6 +354,14 @@ describe("taking outcome records in", () => {
     expect(send(10, "W9XYZ", "1.2.3.4", 500)).toMatchObject({ accepted: 10, last: { refused: [] } });
   });
 
+  // A 429 refuses only the records over a limit; the rest of the batch is judged on its own.
+  it("on a 429, still takes the records in the same batch that are under their limits", () => {
+    send(200, "W9XYZ", "1.2.3.4");
+    const mixed = [call({ call: "W9XYZ", t: nowS() - 5000 }), call({ call: "K9ZZZ", t: nowS() - 5001 })];
+    const got = intake.addOutcomes(mixed, "1.2.3.4");
+    expect(got).toMatchObject({ accepted: 1, refused: [{ i: 0, why: expect.stringContaining("200") }], error: { status: 429 } });
+  });
+
   it("stops one address at 600 records an hour whatever the callsigns, and starts again in the next hour", () => {
     const calls = ["K1AAA", "K2AAA", "K3AAA", "K4AAA"];
     let accepted = 0;

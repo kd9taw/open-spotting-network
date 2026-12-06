@@ -1,0 +1,73 @@
+{
+  "proves": "A contact logged within ten minutes of the first call is a success, settled as soon as it is logged. The signal strength is the last decode before the first call, with its age in seconds. A record is given once.",
+  "station": {
+    "call": "Q0TEST",
+    "locator": "EN52",
+    "app": "cases/1"
+  },
+  "events": [
+    {
+      "t": 990,
+      "event": "decode",
+      "from": "Q1DX",
+      "snr": -12,
+      "toMe": false,
+      "band": "20m"
+    },
+    {
+      "t": 995,
+      "event": "scoreReply"
+    },
+    {
+      "t": 1000,
+      "event": "tx",
+      "to": "Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 1030,
+      "event": "tx",
+      "to": "Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 1090,
+      "event": "logged",
+      "call": "Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 1100,
+      "event": "tick",
+      "expect": [
+        {
+          "v": 1,
+          "kind": "call",
+          "call": "Q0TEST",
+          "app": "cases/1",
+          "t": 1000,
+          "band": "20m",
+          "mode": "FT8",
+          "me": "EN52",
+          "dx": "Q1DX",
+          "snr": -12,
+          "snrAge": 10,
+          "ntx": 2,
+          "init": "me",
+          "p": null,
+          "shown": null,
+          "ok": true,
+          "logged": true
+        }
+      ]
+    },
+    {
+      "t": 5000,
+      "event": "tick",
+      "expect": []
+    }
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "proves": "A contact the station ends with RR73, RRR or 73 is a success even if never logged, and says it was not logged. The record waits for the log entry that usually follows.",
+  "station": {
+    "call": "Q0TEST",
+    "locator": "EN52",
+    "app": "cases/1"
+  },
+  "events": [
+    {
+      "t": 990,
+      "event": "scoreReply"
+    },
+    {
+      "t": 1000,
+      "event": "tx",
+      "to": "Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 1030,
+      "event": "tx",
+      "to": "Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 1090,
+      "event": "signOff",
+      "from": "Q1DX/P",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 1100,
+      "event": "tick",
+      "expect": []
+    },
+    {
+      "t": 1900,
+      "event": "tick",
+      "expect": [
+        {
+          "v": 1,
+          "kind": "call",
+          "call": "Q0TEST",
+          "app": "cases/1",
+          "t": 1000,
+          "band": "20m",
+          "mode": "FT8",
+          "me": "EN52",
+          "dx": "Q1DX",
+          "snr": null,
+          "snrAge": null,
+          "ntx": 2,
+          "init": "me",
+          "p": null,
+          "shown": null,
+          "ok": true,
+          "logged": false
+        }
+      ]
+    }
+  ]
+}

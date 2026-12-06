@@ -15,7 +15,7 @@
       "ntx": 4,
       "init": "me",
       "p": null,
-      "shown": false,
+      "shown": null,
       "ok": true,
       "logged": true
     },
@@ -34,7 +34,7 @@
       "ntx": 10,
       "init": "me",
       "p": null,
-      "shown": false,
+      "shown": null,
       "ok": false,
       "logged": false
     },
@@ -51,7 +51,7 @@
       "surface": "spots",
       "rule": "nearRx",
       "p": null,
-      "shown": false,
+      "shown": null,
       "ok": false,
       "logged": false,
       "decoded": true

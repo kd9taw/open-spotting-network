@@ -5,15 +5,20 @@
 
 import { base } from "./gate0";
 
+/** The calls anyone may make, from a web page too, and the method each takes. */
+export const PUBLIC: Record<string, string> = {
+  "/health": "GET", "/status": "GET", "/v0/outcome": "POST", "/v0/station": "POST",
+  "/v0/score": "POST", "/v0/check": "POST", "/v0/programs": "GET", "/v0/stats": "GET",
+};
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_RECORDS = 50;
 export const MAX_TARGETS = 100;
-const CALL_PER_HOUR = 200;
-const IP_PER_HOUR = 600;
+export const CALL_PER_HOUR = 200;
+export const IP_PER_HOUR = 600;
 /** A description changes rarely. This only stops one address filling the table with made-up installs. */
-const STATIONS_PER_HOUR = 20;
+export const STATIONS_PER_HOUR = 20;
 // A client asks once a minute.
-const SCORES_PER_HOUR = 240;
+export const SCORES_PER_HOUR = 240;
 // Decision 21: the share of stations each operator is kept from seeing. Half during the trial.
 const HIDDEN_SHARE = 0.5;
 const HOUR_MS = 3600_000;
@@ -142,7 +147,7 @@ const STATION: Record<string, Field> = {
   antenna: orNull({
     test: (v) => check(v, {
       kind: oneOf(...ANTENNAS),
-      note: { test: (n) => typeof n === "string" && n.length <= 80 && /^[\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}]*$/u.test(n), want: "" },
+      note: { test: (n) => typeof n === "string" && [...n].length <= 80 && /^[\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}]*$/u.test(n), want: "" },
       // Decision 38. Height above ground in metres; gain in dBi. All three may be left out.
       heightM: orNull(within(0, 300)), direction: orNull(oneOf("omni", "fixed", "rotatable")), gainDbi: orNull(within(-30, 40)),
       // For a vertical: on the ground or raised, and how many radials.
@@ -376,7 +381,8 @@ export class Intake {
   /**
    * A repeat counts as accepted, so a client that never saw the reply can send again and
    * then let go of the record. It still counts against the limits, so resending is not
-   * free. Past a limit the rest is refused, to be sent again later.
+   * free. Each record is judged on its own: one over a limit is refused, to be sent again
+   * later, and the reply is a 429, while the others in the batch are still taken.
    */
   /** `from` is the day's marker of the sender's address (decision 34), never the address. */
   addOutcomes(records: unknown, from: string): AddResult {

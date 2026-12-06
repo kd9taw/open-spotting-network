@@ -15,8 +15,9 @@ use crate::outbox::{Outbox, Sent};
 use crate::score::{apply_reply, request_body, Backoff};
 use crate::settings::{Settings, ANTENNA_KINDS};
 
-/// The name and version sent in every record.
-pub const APP: &str = concat!("companion/", env!("CARGO_PKG_VERSION"));
+/// The name and version sent in every record and as the User-Agent, under the name the
+/// server lists the program by.
+pub const APP: &str = concat!("osn-companion/", env!("CARGO_PKG_VERSION"));
 /// Scores are asked for no more often than this.
 pub const SCORE_EVERY_S: u64 = 60;
 /// Outcome records are sent no more often than this.
@@ -118,6 +119,8 @@ pub struct Core {
     /// Every score held, shown or not, so they can be marked unseen if scores are switched off.
     scores: HashMap<String, f32>,
     visible: HashMap<String, f32>,
+    /// The last second each held score is good for: its reply's time plus the reply's `ttl`.
+    good_until: HashMap<String, u64>,
     attribution: String,
     score_note: String,
     backoff: Backoff,
@@ -154,6 +157,7 @@ impl Core {
             outbox: Outbox::new(data_dir),
             scores: HashMap::new(),
             visible: HashMap::new(),
+            good_until: HashMap::new(),
             attribution: String::new(),
             score_note: String::new(),
             backoff: Backoff::default(),
@@ -222,10 +226,23 @@ impl Core {
 
     /// One datagram from the UDP socket.
     pub fn datagram(&mut self, now: u64, bytes: &[u8]) {
+        self.forget_expired(now);
         if osn_wsjtx::parse(bytes).is_ok() {
             self.last_heard = Some(now);
         }
         self.session.feed(now, bytes);
+    }
+
+    /// Drops every score whose reply is older than its `ttl`, so it is neither shown nor
+    /// recorded for a call made now.
+    fn forget_expired(&mut self, now: u64) {
+        let expired: Vec<String> = self.good_until.iter().filter(|(_, &until)| now > until).map(|(call, _)| call.clone()).collect();
+        for call in expired {
+            self.good_until.remove(&call);
+            self.scores.remove(&call);
+            self.visible.remove(&call);
+            self.session.forget_score(&call);
+        }
     }
 
     /// Settles finished attempts. Their records go to the outbox only if sending is on, and
@@ -271,6 +288,7 @@ impl Core {
         };
         match applied {
             Ok(a) => {
+                self.good_until.extend(a.all.iter().map(|(call, _)| (call.clone(), sent_at + a.ttl)));
                 self.scores.extend(a.all);
                 self.visible.extend(a.visible);
                 if show {
@@ -371,13 +389,18 @@ impl Core {
         }
     }
 
+    /// The score the operator may see for `call` at `now`, if one is held and still good.
+    fn shown_score(&self, call: &str, now: u64) -> Option<f32> {
+        self.visible.get(call).copied().filter(|_| self.good_until.get(call).is_some_and(|&until| now <= until))
+    }
+
     pub fn view(&self, now: u64) -> View {
         View {
             settings: self.settings.clone(),
             antenna_kinds: ANTENNA_KINDS,
             listener: self.listener_status(now),
             station: self.session.station().map(|(call, grid, band, mode)| StationView { call, grid, band: band.to_string(), mode }),
-            rows: self.session.recent_calls(now).into_iter().map(|call| Row { p: self.visible.get(&call).copied(), call }).collect(),
+            rows: self.session.recent_calls(now).into_iter().map(|call| Row { p: self.shown_score(&call, now), call }).collect(),
             attribution: self.attribution.clone(),
             score_note: self.score_note.clone(),
             outbox: self.outbox.text(),

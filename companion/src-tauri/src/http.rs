@@ -44,7 +44,7 @@ impl Default for Ureq {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(20)))
             .http_status_as_error(false)
-            .user_agent(concat!("osn-companion/", env!("CARGO_PKG_VERSION")))
+            .user_agent(crate::core::APP)
             .build();
         Ureq(config.into())
     }

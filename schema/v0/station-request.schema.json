@@ -9,7 +9,7 @@
   "properties": {
     "v": { "description": "Request version; always 1.", "const": 1 },
     "call": { "description": "The station's callsign in capitals: 3 to 11 of A-Z, 0-9 and /, with at least one letter and one digit.", "type": "string", "pattern": "^(?=.*[A-Z])(?=.*\\d)[A-Z0-9/]{3,11}$" },
-    "app": { "description": "The sending program and its version, as name/version; 1 to 40 printable ASCII characters. Optional.", "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[ -~]+$" },
+    "app": { "description": "The sending program and its version, as name/version; 1 to 40 printable ASCII characters, or null. Optional.", "type": ["string", "null"], "minLength": 1, "maxLength": 40, "pattern": "^[ -~]+$" },
     "powerW": { "description": "Transmit power in watts, 0.01 to 2000, or null when not given.", "type": ["number", "null"], "minimum": 0.01, "maximum": 2000 },
     "antenna": {
       "description": "The antenna, or null when not given.",
@@ -18,7 +18,7 @@
       "required": ["kind", "note"],
       "properties": {
         "kind": { "description": "The kind of antenna.", "enum": ["dipole", "vertical", "yagi", "loop", "endfed", "magloop", "other"] },
-        "note": { "description": "Free text, at most 80 characters (counted in UTF-16 units by the server, so a character outside the Basic Multilingual Plane such as an emoji counts as 2); letters, marks, digits, punctuation, symbols and spaces only; may be empty.", "type": "string", "maxLength": 80, "pattern": "^[\\p{L}\\p{M}\\p{N}\\p{P}\\p{S}\\p{Zs}]*$" },
+        "note": { "description": "Free text, at most 80 characters (an emoji counts as one); letters, marks, digits, punctuation, symbols and spaces only; may be empty.", "type": "string", "maxLength": 80, "pattern": "^[\\p{L}\\p{M}\\p{N}\\p{P}\\p{S}\\p{Zs}]*$" },
         "heightM": { "description": "Height above ground in metres, 0 to 300, or null.", "type": ["number", "null"], "minimum": 0, "maximum": 300 },
         "direction": { "description": "How the antenna points, or null.", "enum": ["omni", "fixed", "rotatable", null] },
         "gainDbi": { "description": "Gain in dBi, -30 to 40, or null.", "type": ["number", "null"], "minimum": -30, "maximum": 40 },

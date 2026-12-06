@@ -1,0 +1,60 @@
+{
+  "proves": "A click that takes the operator to another band, for a station not just decoded there, is followed for fifteen minutes: whether the station was decoded within five, and whether a contact was made.",
+  "station": {
+    "call": "Q0TEST",
+    "locator": "EN52",
+    "app": "cases/1"
+  },
+  "events": [
+    {
+      "t": 1000,
+      "event": "bandClick",
+      "call": "Q2DX",
+      "band": "17m",
+      "mode": "FT8",
+      "surface": "needed",
+      "rule": "nearRx",
+      "score": {
+        "p": 0.5,
+        "shown": true
+      }
+    },
+    {
+      "t": 1095,
+      "event": "decode",
+      "from": "Q2DX",
+      "snr": -15,
+      "toMe": false,
+      "band": "17m"
+    },
+    {
+      "t": 1899,
+      "event": "tick",
+      "expect": []
+    },
+    {
+      "t": 1900,
+      "event": "tick",
+      "expect": [
+        {
+          "v": 1,
+          "kind": "qsy",
+          "call": "Q0TEST",
+          "app": "cases/1",
+          "t": 1000,
+          "band": "17m",
+          "mode": "FT8",
+          "me": "EN52",
+          "dx": "Q2DX",
+          "surface": "needed",
+          "rule": "nearRx",
+          "p": 0.5,
+          "shown": true,
+          "decoded": true,
+          "ok": false,
+          "logged": false
+        }
+      ]
+    }
+  ]
+}

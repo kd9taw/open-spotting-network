@@ -1,0 +1,72 @@
+{
+  "proves": "A station that answers my CQ is recorded with init \"cq\". The gate leaves these out of its count.",
+  "station": {
+    "call": "Q0TEST",
+    "locator": "EN52",
+    "app": "cases/1"
+  },
+  "events": [
+    {
+      "t": 990,
+      "event": "scoreReply"
+    },
+    {
+      "t": 1000,
+      "event": "cq"
+    },
+    {
+      "t": 1015,
+      "event": "decode",
+      "from": "Q1DX",
+      "snr": -5,
+      "toMe": true,
+      "band": "20m"
+    },
+    {
+      "t": 1030,
+      "event": "tx",
+      "to": "Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 1060,
+      "event": "tx",
+      "to": "Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 1100,
+      "event": "logged",
+      "call": "Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 1100,
+      "event": "tick",
+      "expect": [
+        {
+          "v": 1,
+          "kind": "call",
+          "call": "Q0TEST",
+          "app": "cases/1",
+          "t": 1030,
+          "band": "20m",
+          "mode": "FT8",
+          "me": "EN52",
+          "dx": "Q1DX",
+          "snr": -5,
+          "snrAge": 15,
+          "ntx": 2,
+          "init": "cq",
+          "p": null,
+          "shown": null,
+          "ok": true,
+          "logged": true
+        }
+      ]
+    }
+  ]
+}

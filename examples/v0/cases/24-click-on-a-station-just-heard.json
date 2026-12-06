@@ -1,0 +1,32 @@
+{
+  "proves": "A click on a station my radio decoded there in the last two minutes is not a band change: no record.",
+  "station": {
+    "call": "Q0TEST",
+    "locator": "EN52",
+    "app": "cases/1"
+  },
+  "events": [
+    {
+      "t": 950,
+      "event": "decode",
+      "from": "Q2DX",
+      "snr": -15,
+      "toMe": false,
+      "band": "17m"
+    },
+    {
+      "t": 1000,
+      "event": "bandClick",
+      "call": "Q2DX",
+      "band": "17m",
+      "mode": "FT8",
+      "surface": "needed",
+      "rule": "nearRx"
+    },
+    {
+      "t": 3000,
+      "event": "tick",
+      "expect": []
+    }
+  ]
+}
