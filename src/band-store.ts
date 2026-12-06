@@ -277,6 +277,41 @@ export class BandStore {
     return summary;
   }
 
+  /**
+   * The reports held, by band as `label` names it, with how many distinct senders and
+   * receivers each has; most reports first. One pass over the columns. Only counts leave.
+   */
+  bandCounts(label: (band: string) => string) {
+    const names: string[] = [];
+    const group = new Map<number, number>();
+    const reports: number[] = [];
+    const senders = new Set<number>(), receivers = new Set<number>();
+    // A band and mode table holds a handful of entries, so its numbers fit in a byte.
+    const SPAN = 256;
+    for (let k = 0; k < this.count; k++) {
+      const i = (this.first + k) % this.size;
+      let g = group.get(this.band[i]!);
+      if (g === undefined) {
+        const name = label(this.kinds.name(this.band[i]!));
+        g = names.indexOf(name);
+        if (g < 0) g = names.push(name) - 1;
+        group.set(this.band[i]!, g);
+      }
+      reports[g] = (reports[g] ?? 0) + 1;
+      senders.add(this.sender[i]! * SPAN + g);
+      receivers.add(this.receiver[i]! * SPAN + g);
+    }
+    const per = (keys: Set<number>) => {
+      const n: number[] = names.map(() => 0);
+      for (const key of keys) n[key % SPAN]!++;
+      return n;
+    };
+    const [s, r] = [per(senders), per(receivers)];
+    return names
+      .map((band, g) => ({ band, reports: reports[g]!, senders: s[g]!, receivers: r[g]! }))
+      .sort((a, b) => b.reports - a.reports);
+  }
+
   stats() {
     return {
       hotSpots: this.count,

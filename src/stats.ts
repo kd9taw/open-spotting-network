@@ -1,0 +1,82 @@
+// The public figures behind GET /v0/stats. Totals and shares only (decision 69): no
+// callsign, locator, address or time finer than a UTC day leaves here.
+import { base } from "./gate0";
+import type { CallOutcome } from "./intake";
+
+/** A figure on contact-outcome records broken down by band, day or mode is given only when this many operators made it. */
+export const FLOOR = 5;
+/** Band names in wavelength order. The record's band is sender-chosen text, so any other name is counted as `other`. */
+export const BANDS = ["2200m", "630m", "160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m", "6m", "4m", "2m", "70cm", "23cm"];
+export const bandName = (band: string) => (BANDS.includes(band) ? band : "other");
+const MODES = ["FT8", "FT4"];
+const DAYS = 30;
+const DAY_MS = 86_400_000;
+const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+export interface Cell {
+  calls: number;
+  contacts: number;
+  who: Set<string>;
+}
+
+/**
+ * Network-wide figures on call records, Q0TEST left out. `described` is the callsigns with
+ * a station description; `withScore` the calls the Gate 0 matching paired with a score copy.
+ */
+export function recordStats(records: CallOutcome[], described: string[], withScore: number, nowMs: number) {
+  const mine = records.filter((r) => base(r.call) !== "Q0TEST");
+  const operators = new Set<string>();
+  const byDay = new Map<string, Cell>(), byBand = new Map<string, Cell>(), byMode = new Map<string, Cell>();
+  let contacts = 0;
+  let firstDay: string | null = null;
+  for (const r of mine) {
+    const who = base(r.call), day = utcDay(r.t * 1000);
+    operators.add(who);
+    contacts += +r.ok;
+    if (firstDay === null || day < firstDay) firstDay = day;
+    for (const [cells, key] of [[byDay, day], [byBand, bandName(r.band)], [byMode, r.mode]] as const) {
+      const c = cells.get(key) ?? cells.set(key, { calls: 0, contacts: 0, who: new Set() }).get(key)!;
+      c.calls++;
+      c.contacts += +r.ok;
+      c.who.add(who);
+    }
+  }
+  // With fewer than FLOOR operators the totals are close to one person's own record.
+  const enough = operators.size >= FLOOR;
+  return {
+    operators: operators.size,
+    calls: enough ? mine.length : null,
+    contacts: enough ? contacts : null,
+    withScore: enough ? withScore : null,
+    stations: new Set(described.map(base).filter((c) => c !== "Q0TEST")).size,
+    firstDay,
+    byDay: breakdown(Array.from({ length: DAYS }, (_, i) => utcDay(nowMs - (DAYS - 1 - i) * DAY_MS)), byDay, "day"),
+    byBand: breakdown([...byBand.keys()].sort((a, b) => order(a) - order(b)), byBand, "band"),
+    byMode: breakdown(MODES, byMode, "mode"),
+  };
+}
+
+function breakdown<K extends string>(keys: string[], cells: Map<string, Cell>, name: K) {
+  const figures = floored(keys.map((k) => cells.get(k)));
+  return keys.map((k, i) => ({ [name]: k, ...figures[i]! }) as Record<K, string> & { calls: number | null; contacts: number | null });
+}
+
+/**
+ * One breakdown's figures: an empty cell is zeros, a cell from fewer than FLOOR operators
+ * is null. If that withholds exactly one cell with records, the total less the shown cells
+ * would give it away, so the shown cell with the fewest calls (the first, on a tie) is
+ * withheld too.
+ */
+export function floored(cells: (Cell | undefined)[]): { calls: number | null; contacts: number | null }[] {
+  const hidden = cells.map((c) => !!c && c.who.size < FLOOR);
+  if (hidden.filter(Boolean).length === 1) {
+    let least = -1;
+    cells.forEach((c, i) => {
+      if (c && !hidden[i] && (least < 0 || c.calls < cells[least]!.calls)) least = i;
+    });
+    if (least >= 0) hidden[least] = true;
+  }
+  return cells.map((c, i) => (hidden[i] ? { calls: null, contacts: null } : { calls: c?.calls ?? 0, contacts: c?.contacts ?? 0 }));
+}
+
+const order = (band: string) => (band === "other" ? BANDS.length : BANDS.indexOf(band));

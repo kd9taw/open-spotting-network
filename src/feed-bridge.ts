@@ -4,6 +4,7 @@ import { connect } from "cloudflare:sockets";
 import { DurableObject } from "cloudflare:workers";
 import { BandStore, captureRows } from "./band-store";
 import { CURVES, SCORED_BANDS, SCORED_MODES } from "./score-curves";
+import { FLOOR, bandName } from "./stats";
 import { Bridge, LAG_BUCKETS_S, TICK_MS, type BackoffState, type Dial, type MinuteRow } from "./bridge";
 import type { Spot } from "./spot";
 
@@ -13,6 +14,8 @@ const MINUTE = 60_000;
 const MAX_WAITING_BATCHES = 4;
 /** The capture's ceiling, kept under the 10 GB one object may hold. Past it the oldest spots go first. */
 const CAPTURE_MAX_BYTES = 8_500_000_000;
+/** How long the built feed section of GET /v0/stats is reused. */
+const STATS_HELD_MS = 300_000;
 
 export class FeedBridge extends DurableObject<Env> {
   private bridge?: Bridge;
@@ -189,6 +192,39 @@ export class FeedBridge extends DurableObject<Env> {
     sql.exec("DELETE FROM events WHERE at < ?", row.minute - KEEP_MS);
   }
 
+  private figures?: { at: number; reply: ReturnType<FeedBridge["buildStats"]> };
+
+  /** The feed section of GET /v0/stats, built at most once in five minutes. */
+  stats() {
+    if (!this.figures || Date.now() - this.figures.at >= STATS_HELD_MS) this.figures = { at: Date.now(), reply: this.buildStats() };
+    return this.figures.reply;
+  }
+
+  /** Counts only: per whole minute, and per band over the reports held. Never a station. */
+  private buildStats() {
+    const now = Date.now();
+    // As in `status`: a minute's last write comes at the tick after it ends.
+    const end = Math.floor((now - TICK_MS - 5_000) / MINUTE) * MINUTE;
+    const rows = this.ctx.storage.sql
+      .exec<{ minute: number; spots: number }>("SELECT minute, spots FROM minutes WHERE minute >= ? AND minute < ?", end - 60 * MINUTE, end)
+      .toArray();
+    const spots = new Map(rows.map((r) => [r.minute, r.spots]));
+    const live = this.bridge?.status();
+    const connected = live?.state === "connected";
+    const { hotSpots, hotOldest } = this.store.stats();
+    return {
+      asOf: Math.floor(now / 1000),
+      connected,
+      connectedSince: connected ? Math.floor((now - live!.connectedForMs) / MINUTE) * 60 : null,
+      reportsHeld: hotSpots,
+      windowMinutes: hotOldest === null ? 0 : Math.round((now - hotOldest) / MINUTE),
+      // A minute with no row was not recorded at all, which is not the same as no reports.
+      perMinute: Array.from({ length: 60 }, (_, i) => end - (60 - i) * MINUTE).map((m) => ({ minute: `${iso(m).slice(0, 16)}Z`, reports: spots.get(m) ?? null })),
+      // Fewer than FLOOR stations is a small group: the count is withheld, the reports are not.
+      bands: this.store.bandCounts(bandName).map((b) => ({ ...b, senders: atFloor(b.senders), receivers: atFloor(b.receivers) })),
+    };
+  }
+
   /** Counts, gaps and the connection log. No spots. */
   status(hours = 24) {
     const sql = this.ctx.storage.sql;
@@ -251,6 +287,7 @@ export class FeedBridge extends DurableObject<Env> {
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
+const atFloor = (n: number) => (n >= FLOOR ? n : null);
 
 /** The bucket limit below which the given share of spots arrived; null past the last limit. */
 function percentile(counts: number[], share: number): number | null {

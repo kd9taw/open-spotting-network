@@ -3,11 +3,12 @@ use osn_companion::settings::Settings;
 use support::Dir;
 
 #[test]
-fn a_first_run_sends_outcomes_shows_no_scores_and_uses_only_the_coarse_locator() {
+fn a_first_run_sends_outcomes_shows_scores_and_uses_only_the_coarse_locator() {
     let dir = Dir::new("settings");
     let s = Settings::load(&dir.path().join("settings.json"));
-    // Decision 47: outcomes are sent unless the operator turns them off.
-    assert!(!s.show_scores);
+    // Decision 47: outcomes are sent unless the operator turns them off. Scores are shown
+    // unless the operator turns them off (owner's request 2026-12-06).
+    assert!(s.show_scores);
     assert!(s.send_outcomes);
     assert_eq!(s.server, "https://api.openspotting.org");
     assert_eq!((s.udp_addr.as_str(), s.udp_port), ("127.0.0.1", 2237));
@@ -44,7 +45,7 @@ fn a_file_from_an_older_version_keeps_what_it_has_and_defaults_the_rest() {
     std::fs::write(&path, "{\"udp_port\": 2238}").unwrap();
     let s = Settings::load(&path);
     assert_eq!(s.udp_port, 2238);
-    assert!(!s.show_scores && s.send_outcomes);
+    assert!(s.show_scores && s.send_outcomes);
 }
 
 #[test]
@@ -101,6 +102,16 @@ fn a_vertical_can_say_how_it_is_mounted_and_how_many_radials_it_has() {
         let s = Settings { antenna_kind: "vertical".into(), antenna_mount: mount.into(), antenna_radials: Some(16), height_unit: "ft".into(), ..Default::default() };
         assert_eq!(s.validate(), Ok(()));
     }
+}
+
+#[test]
+fn a_saved_choice_not_to_show_scores_is_kept() {
+    let dir = Dir::new("settings");
+    let path = dir.path().join("settings.json");
+    Settings { show_scores: false, ..Default::default() }.save(&path).unwrap();
+    assert!(!Settings::load(&path).show_scores);
+    std::fs::write(&path, "{\"show_scores\": false, \"send_outcomes\": true}").unwrap();
+    assert!(!Settings::load(&path).show_scores);
 }
 
 #[test]

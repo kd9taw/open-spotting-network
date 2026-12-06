@@ -114,7 +114,8 @@ pub enum Record {
 }
 
 impl Record {
-    /// Whether this record is one the gate counts. Clients stop sending at 100 of these.
+    /// Whether this record is one the gate counts. The analysis counts the first 100 of these
+    /// per operator; clients keep sending.
     pub fn counts(&self) -> bool {
         match self {
             Record::Call(c) => c.init != Init::Cq,

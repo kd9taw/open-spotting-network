@@ -11,7 +11,7 @@ use osn_wsjtx::Session;
 use serde::Serialize;
 
 use crate::http::{Http, Reply};
-use crate::outbox::{Outbox, Sent, CAP};
+use crate::outbox::{Outbox, Sent};
 use crate::score::{apply_reply, request_body, Backoff};
 use crate::settings::{Settings, ANTENNA_KINDS};
 
@@ -78,8 +78,6 @@ pub struct View {
     pub upload_note: String,
     /// When the server last took a batch, since the program was opened. Held in memory only.
     pub last_sent: Option<u64>,
-    pub sent_counted: u32,
-    pub cap: u32,
 }
 
 #[derive(Serialize)]
@@ -104,6 +102,14 @@ struct Antenna<'a> {
     radials: Option<u32>,
 }
 
+/// What became of the station details on "Save": the words for the operator, and whether
+/// all went as it should (sent, or nothing new to send).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct StationSaved {
+    pub note: String,
+    pub good: bool,
+}
+
 pub struct Core {
     settings: Settings,
     settings_path: PathBuf,
@@ -124,6 +130,8 @@ pub struct Core {
     bound: Result<(), String>,
     listening_since: u64,
     last_heard: Option<u64>,
+    /// The station details the server last took, as posted. Held in memory only.
+    station_sent: Option<(String, String)>,
 }
 
 impl Core {
@@ -157,6 +165,7 @@ impl Core {
             bound: Ok(()),
             listening_since: 0,
             last_heard: None,
+            station_sent: None,
         })
     }
 
@@ -192,6 +201,18 @@ impl Core {
         Ok(moved)
     }
 
+    /// The operator's answer to the first-run screen (decision 87). "Stop sending" leaves
+    /// nothing being sent, so it turns off both switches: with either on, score requests
+    /// still go out. "Carry on" changes nothing. Says what `save_settings` says.
+    pub fn answer_first_run(&mut self, stop: bool) -> Result<bool, String> {
+        let mut s = Settings { first_run_seen: true, ..self.settings.clone() };
+        if stop {
+            s.send_outcomes = false;
+            s.show_scores = false;
+        }
+        self.save_settings(s)
+    }
+
     /// The listener was started at `now`, or could not be.
     pub fn listening(&mut self, now: u64, bound: Result<(), String>) {
         self.bound = bound;
@@ -223,20 +244,12 @@ impl Core {
         self.outbox.clear().map_err(|e| format!("The outbox could not be emptied: {e}"))
     }
 
-    /// Whether records are still being written and sent: sending is on and the allowance of
-    /// 100 is not used up.
-    fn sending(&self) -> bool {
-        self.settings.send_outcomes && !self.outbox.full()
-    }
-
     /// The score request to make now, if one is due: where to post it and its body.
     pub fn score_request(&mut self, now: u64) -> Option<(String, String)> {
         if now < self.next_score_at {
             return None;
         }
-        // Once the allowance is used up the server has no record left to check a copy against.
-        let settings = Settings { send_outcomes: self.sending(), ..self.settings.clone() };
-        let body = request_body(&settings, self.session.station(), self.session.recent_calls(now))?;
+        let body = request_body(&self.settings, self.session.station(), self.session.recent_calls(now))?;
         self.next_score_at = now + self.backoff.delay();
         Some((url(&self.settings.server, "/v0/score"), body))
     }
@@ -245,7 +258,7 @@ impl Core {
     /// With "Show scores" off the reply is still used, so records carry their scores, and
     /// nothing is displayed.
     pub fn score_done(&mut self, sent_at: u64, result: Result<Reply, String>) {
-        let (show, sending) = (self.settings.show_scores, self.sending());
+        let (show, sending) = (self.settings.show_scores, self.settings.send_outcomes);
         if !show && !sending {
             return; // switched off while the request was on its way
         }
@@ -365,8 +378,6 @@ impl Core {
             outbox: self.outbox.text(),
             upload_note: self.upload_note.clone(),
             last_sent: self.last_sent,
-            sent_counted: self.outbox.sent_counted(),
-            cap: CAP,
         }
     }
 }
@@ -385,15 +396,27 @@ pub fn network_pass(core: &Mutex<Core>, http: &dyn Http, now: u64) {
     }
 }
 
-/// Posts the station details, when the operator presses the button.
-pub fn send_station(core: &Mutex<Core>, http: &dyn Http) -> Result<(), String> {
-    let (url, body) = core.lock().unwrap().station_request()?;
-    match http.post_json(&url, &body) {
-        Ok(r) if r.ok() => Ok(()),
-        Ok(r) => {
-            let said = r.refusal();
-            Err(format!("T{}. Nothing was saved there.", &said[1..]))
+/// "Save" on "Station details": keeps the settings on this computer and then, if sending is
+/// on and the details differ from those the server last took, posts them once. A failed post
+/// leaves the save standing and is not tried again until the next "Save". `Err` means
+/// nothing was saved. Also says whether the listener must be started again.
+pub fn save_station(core: &Mutex<Core>, http: &dyn Http, settings: Settings) -> Result<(bool, StationSaved), String> {
+    let moved = core.lock().unwrap().save_settings(settings)?;
+    let not_sent = |why: &str, good| Ok((moved, StationSaved { note: format!("Saved on this computer but not sent. {why}"), good }));
+    let request = core.lock().unwrap().station_request();
+    let request = match request {
+        Ok(r) => r,
+        Err(why) => return not_sent(&why, false),
+    };
+    if core.lock().unwrap().station_sent.as_ref() == Some(&request) {
+        return not_sent("Nothing has changed since they were last sent.", true);
+    }
+    match http.post_json(&request.0, &request.1) {
+        Ok(r) if r.ok() => {
+            core.lock().unwrap().station_sent = Some(request);
+            Ok((moved, StationSaved { note: "Saved on this computer and sent to the server.".into(), good: true }))
         }
-        Err(e) => Err(format!("The server could not be reached ({e}).")),
+        Ok(r) => not_sent(&format!("T{}. Nothing was saved there.", &r.refusal()[1..]), false),
+        Err(e) => not_sent(&format!("The server could not be reached ({e})."), false),
     }
 }

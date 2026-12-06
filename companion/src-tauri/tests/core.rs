@@ -1,7 +1,7 @@
 mod support;
 use std::sync::Mutex;
 
-use osn_companion::core::{network_pass, send_station, Core, SCORE_EVERY_S, UPLOAD_EVERY_S};
+use osn_companion::core::{network_pass, save_station, Core, SCORE_EVERY_S, UPLOAD_EVERY_S};
 use osn_companion::http::Reply;
 use osn_companion::settings::Settings;
 use support::wsjtx::*;
@@ -19,6 +19,7 @@ fn fixture(change: impl FnOnce(&mut Settings)) -> Fixture {
     settings.server = "https://osn.example/".into();
     // Each test turns on what it is about.
     settings.send_outcomes = false;
+    settings.show_scores = false;
     change(&mut settings);
     core.save_settings(settings).unwrap();
     assert!(!dir.path().join("data").join("install-secret").exists(), "no secret is made or kept");
@@ -63,7 +64,9 @@ fn a_first_run_sends_nothing_to_anyone() {
     assert!(fake.requests().is_empty());
     let view = f.core.lock().unwrap().view(T0 + 100);
     assert_eq!(view.outbox, "");
-    assert!(send_station(&f.core, &fake).is_err());
+    let settings = f.core.lock().unwrap().settings().clone();
+    let (_, saved) = save_station(&f.core, &fake, settings).unwrap();
+    assert!(!saved.good);
     assert!(fake.requests().is_empty());
 }
 
@@ -159,7 +162,7 @@ fn an_outcome_is_shown_exactly_as_it_will_be_sent_and_goes_at_most_every_five_mi
     assert_eq!(sent[1].0, "https://osn.example/v0/outcome");
     assert_eq!(sent[1].1, format!("{{\"records\":[{}]}}", shown.trim_end()));
     let view = f.core.lock().unwrap().view(T0 + 500);
-    assert_eq!((view.outbox.as_str(), view.sent_counted), ("", 1));
+    assert_eq!(view.outbox, "");
 }
 
 #[test]
@@ -181,46 +184,150 @@ fn switching_sending_off_leaves_unsent_records_unsent_until_deleted() {
     assert_eq!(core.view(T0 + 1002).outbox, "");
 }
 
+/// Presses "Save" on "Station details" with `change` made to the settings held.
+fn save_with(f: &Fixture, fake: &Fake, change: impl FnOnce(&mut Settings)) -> Result<osn_companion::core::StationSaved, String> {
+    let mut s = f.core.lock().unwrap().settings().clone();
+    change(&mut s);
+    save_station(&f.core, fake, s).map(|(_, saved)| saved)
+}
+
+/// The settings as kept in the file, as the program would read them when next opened.
+fn on_disk(f: &Fixture) -> Settings {
+    Settings::load(&f._dir.path().join("config").join("settings.json"))
+}
+
 #[test]
 fn station_details_go_only_when_sending_is_on_and_say_what_the_operator_declared() {
-    let f = fixture(|s| {
-        s.send_outcomes = true;
+    let f = fixture(|s| s.send_outcomes = true);
+    let declare = |s: &mut Settings| {
         s.power_w = Some(25.0);
         s.antenna_kind = "endfed".into();
         s.antenna_note = "sloping".into();
         s.antenna_height_m = Some(8.0);
         s.antenna_direction = "fixed".into();
-    });
-    let fake = Fake::default().status(200).status(200).status(200).status(500).body(400, r#"{"why":"grid: must be a locator of 4 or 6 characters"}"#);
-    assert!(send_station(&f.core, &fake).is_err(), "WSJT-X has not said the callsign yet");
+    };
+    let fake = Fake::default().status(200).status(200).status(200).status(200).body(400, r#"{"why":"grid: must be a locator of 4 or 6 characters"}"#);
+    let saved = save_with(&f, &fake, declare).unwrap();
+    assert_eq!(saved.note, "Saved on this computer but not sent. WSJT-X has not reported your callsign and locator yet. Start WSJT-X on FT8 or FT4 and try again.");
+    assert!(fake.requests().is_empty());
+    assert_eq!(on_disk(&f).power_w, Some(25.0), "kept here all the same");
+
     hear(&f, T0, &[]);
-    send_station(&f.core, &fake).unwrap();
+    let saved = save_with(&f, &fake, |_| {}).unwrap();
+    assert_eq!((saved.note.as_str(), saved.good), ("Saved on this computer and sent to the server.", true));
     let sent = fake.requests();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].0, "https://osn.example/v0/station");
     assert_eq!(sent[0].1, r#"{"v":1,"call":"W9XYZ","powerW":25.0,"antenna":{"kind":"endfed","note":"sloping","heightM":8.0,"direction":"fixed","gainDbi":null,"mount":null,"radials":null},"grid":"EN52"}"#);
 
-    let mut core = f.core.lock().unwrap();
-    let mut s = core.settings().clone();
-    s.power_w = None;
-    s.antenna_kind = String::new();
-    s.grid_fine = Some("EN52wa".into());
-    core.save_settings(s).unwrap();
-    drop(core);
-    send_station(&f.core, &fake).unwrap();
+    save_with(&f, &fake, |s| {
+        s.power_w = None;
+        s.antenna_kind = String::new();
+        s.grid_fine = Some("EN52wa".into());
+    })
+    .unwrap();
     assert_eq!(fake.requests()[1].1, r#"{"v":1,"call":"W9XYZ","powerW":null,"antenna":null,"grid":"EN52wa"}"#);
     // Typed in either case, sent in the usual form.
-    let mut core = f.core.lock().unwrap();
+    save_with(&f, &fake, |s| s.grid_fine = Some("EN52".into())).unwrap();
+    let saved = save_with(&f, &fake, |s| s.grid_fine = Some("en52WA".into())).unwrap();
+    assert_eq!(f.core.lock().unwrap().settings().grid_fine.as_deref(), Some("EN52wa"));
+    assert!(saved.good);
+    assert!(fake.requests()[3].1.ends_with(r#""grid":"EN52wa"}"#));
+    let saved = save_with(&f, &fake, |s| s.power_w = Some(5.0)).unwrap();
+    assert_eq!(saved.note, "Saved on this computer but not sent. The server answered 400 (grid: must be a locator of 4 or 6 characters). Nothing was saved there.");
+    assert!(!saved.good);
+}
+
+#[test]
+fn save_with_sending_on_stores_the_details_and_sends_them_once() {
+    let f = fixture(|s| s.send_outcomes = true);
+    hear(&f, T0, &[]);
+    let fake = Fake::default().status(200);
+    let saved = save_with(&f, &fake, |s| s.power_w = Some(100.0)).unwrap();
+    assert_eq!((saved.note.as_str(), saved.good), ("Saved on this computer and sent to the server.", true));
+    let sent = fake.requests();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0], ("https://osn.example/v0/station".to_string(), r#"{"v":1,"call":"W9XYZ","powerW":100.0,"antenna":null,"grid":"EN52"}"#.to_string()));
+    assert_eq!(on_disk(&f).power_w, Some(100.0));
+    // Nothing changed since the last send: not sent again, and the operator is told why.
+    let saved = save_with(&f, &fake, |_| {}).unwrap();
+    assert_eq!((saved.note.as_str(), saved.good), ("Saved on this computer but not sent. Nothing has changed since they were last sent.", true));
+    assert_eq!(fake.requests().len(), 1);
+}
+
+#[test]
+fn save_with_sending_off_only_stores_the_details_and_says_so() {
+    let f = fixture(|_| {});
+    hear(&f, T0, &[]);
+    let fake = Fake::default();
+    let saved = save_with(&f, &fake, |s| s.power_w = Some(100.0)).unwrap();
+    assert_eq!(saved.note, "Saved on this computer but not sent. Station details are sent only while \"Send contact outcomes\" is on.");
+    assert!(fake.requests().is_empty());
+    assert_eq!(on_disk(&f).power_w, Some(100.0));
+}
+
+#[test]
+fn a_failed_upload_leaves_the_details_saved_here_and_is_not_retried_by_itself() {
+    let f = fixture(|s| s.send_outcomes = true);
+    hear(&f, T0, &[]);
+    let fake = Fake::default().unreachable().body(429, r#"{"why":"too many station descriptions from this address; try again in an hour"}"#).status(200);
+    let saved = save_with(&f, &fake, |s| s.power_w = Some(100.0)).unwrap();
+    assert_eq!((saved.note.as_str(), saved.good), ("Saved on this computer but not sent. The server could not be reached (no route).", false));
+    assert_eq!(on_disk(&f).power_w, Some(100.0));
+    for dt in [1, 61, 301, 3600] {
+        network_pass(&f.core, &fake, T0 + dt);
+    }
+    assert_eq!(fake.requests().len(), 1, "no retry on its own");
+    let saved = save_with(&f, &fake, |_| {}).unwrap();
+    assert_eq!(saved.note, "Saved on this computer but not sent. The server answered 429 (too many station descriptions from this address; try again in an hour). Nothing was saved there.");
+    // A failed send is not a send: the same details go on the next Save.
+    save_with(&f, &fake, |_| {}).unwrap();
+    assert_eq!(fake.requests().len(), 3);
+}
+
+#[test]
+fn details_that_fail_the_checks_are_neither_saved_nor_sent() {
+    let f = fixture(|s| s.send_outcomes = true);
+    hear(&f, T0, &[]);
+    let fake = Fake::default();
+    assert!(save_with(&f, &fake, |s| s.power_w = Some(-1.0)).is_err());
+    assert!(fake.requests().is_empty());
+    assert_eq!(on_disk(&f).power_w, None);
+}
+
+#[test]
+fn stop_sending_on_the_first_run_screen_leaves_nothing_being_sent() {
+    let dir = Dir::new("core");
+    let mut core = Core::open(&dir.path().join("config"), &dir.path().join("data")).unwrap();
     let mut s = core.settings().clone();
-    s.grid_fine = Some("en52WA".into());
+    s.server = "https://osn.example".into();
     core.save_settings(s).unwrap();
-    assert_eq!(core.settings().grid_fine.as_deref(), Some("EN52wa"));
-    drop(core);
-    send_station(&f.core, &fake).unwrap();
-    assert!(fake.requests()[2].1.ends_with(r#""grid":"EN52wa"}"#));
-    assert!(send_station(&f.core, &fake).is_err(), "a server error is reported");
-    let said = send_station(&f.core, &fake).unwrap_err();
-    assert_eq!(said, "The server answered 400 (grid: must be a locator of 4 or 6 characters). Nothing was saved there.");
+    assert!(core.settings().send_outcomes && core.settings().show_scores, "a new install");
+    core.answer_first_run(true).unwrap();
+    let s = core.settings();
+    assert!(s.first_run_seen && !s.send_outcomes && !s.show_scores);
+    let core = Mutex::new(core);
+    {
+        let mut c = core.lock().unwrap();
+        c.datagram(T0, &status(StatusFields::default()));
+        c.datagram(T0, &decode(0, -12, "CQ K1ABC FN42"));
+    }
+    let fake = Fake::default();
+    for dt in [0, 61, 301, 3600] {
+        network_pass(&core, &fake, T0 + dt);
+    }
+    assert!(fake.requests().is_empty());
+    let back = Core::open(&dir.path().join("config"), &dir.path().join("data")).unwrap();
+    assert!(back.settings().first_run_seen && !back.settings().send_outcomes && !back.settings().show_scores);
+}
+
+#[test]
+fn carry_on_on_the_first_run_screen_changes_nothing_but_marks_it_seen() {
+    let dir = Dir::new("core");
+    let mut core = Core::open(&dir.path().join("config"), &dir.path().join("data")).unwrap();
+    let before = core.settings().clone();
+    core.answer_first_run(false).unwrap();
+    assert_eq!(*core.settings(), Settings { first_run_seen: true, ..before });
 }
 
 #[test]
@@ -355,36 +462,28 @@ fn with_scores_hidden_a_refusal_is_named_too() {
     assert_eq!(note, "The server answered 503. Calls made now make no record. Trying again in 2 minutes.");
 }
 
-/// As if 100 counted records had already been sent.
-fn use_up_allowance(f: &Fixture) {
-    let data = f._dir.path().join("data");
-    std::fs::create_dir_all(&data).unwrap();
-    std::fs::write(data.join("sent-counted"), "100").unwrap();
-}
-
+/// The owner, 2026-12-06: no limit. However many counted records an install up to 0.2.0
+/// recorded as sent, scores are still asked for (with the server keeping its copy) and the
+/// next record is still kept and sent. The analysis, not the program, counts at most 100.
 #[test]
-fn once_the_allowance_is_used_up_the_server_is_not_asked_to_keep_its_copy() {
-    let f = fixture(|s| {
-        s.send_outcomes = true;
-        s.show_scores = true;
-    });
-    use_up_allowance(&f);
-    let fake = Fake::default().body(200, &score_reply(&[]));
-    ask_at(&f, T0, &fake);
-    let sent = fake.requests();
-    assert_eq!(sent.len(), 1);
-    assert!(sent[0].1.ends_with(r#""keep":false}"#), "{}", sent[0].1);
-}
-
-#[test]
-fn once_the_allowance_is_used_up_with_scores_hidden_nothing_is_asked() {
-    let f = fixture(|s| s.send_outcomes = true);
-    use_up_allowance(&f);
-    let fake = Fake::default();
-    for dt in [0, 61, 600] {
-        ask_at(&f, T0 + dt, &fake);
+fn sending_never_stops_on_its_own() {
+    for before in [100, 101, 500] {
+        let f = fixture(|s| s.send_outcomes = true);
+        let data = f._dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("sent-counted"), before.to_string()).unwrap();
+        let fake = Fake::default().body(200, &score_reply(&[("K1ABC", 0.5, false)])).body(200, &score_reply(&[])).status(200);
+        ask_at(&f, T0, &fake);
+        assert!(fake.requests()[0].1.ends_with(r#""keep":true}"#), "after {before}: {}", fake.requests()[0].1);
+        contact(&f, T0);
+        assert_eq!(f.core.lock().unwrap().view(T0 + 82).outbox.lines().count(), 1, "after {before}");
+        network_pass(&f.core, &fake, T0 + 100);
+        let sent = fake.requests();
+        assert_eq!(sent.len(), 3, "after {before}: the next score request and the record");
+        assert_eq!(sent[1].0, "https://osn.example/v0/score");
+        assert_eq!(sent[2].0, "https://osn.example/v0/outcome");
+        assert_eq!(f.core.lock().unwrap().view(T0 + 101).outbox, "", "after {before}: taken by the server");
     }
-    assert!(fake.requests().is_empty());
 }
 
 #[test]

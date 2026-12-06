@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://api.openspotting.org/schema/v0/stats-reply.schema.json",
+  "title": "GET /v0/stats reply",
+  "description": "Network-wide figures for the network's progress page: counts and shares only, never a callsign, locator, address or individual record. Built at most once in five minutes. A section is null when the part of the server that keeps it could not answer.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["asOf", "floor", "feed", "records", "gate", "score"],
+  "properties": {
+    "asOf": { "description": "Unix time in whole seconds when the figures were built.", "type": "integer", "minimum": 0 },
+    "floor": { "description": "The fewest operators a figure on contact-outcome records broken down by day, band or mode must come from, and the fewest stations a feed band's senders or receivers count may describe; below it the figure is null.", "type": "integer", "minimum": 1 },
+    "feed": {
+      "description": "The reports the server takes from PSK Reporter's live feed. Counts only; no report is republished.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["connected", "connectedSince", "reportsHeld", "windowMinutes", "perMinute", "bands"],
+      "properties": {
+        "connected": { "description": "Whether the server is connected to the feed now.", "type": "boolean" },
+        "connectedSince": { "description": "Unix time, to the whole minute, the current connection began; null when not connected.", "type": ["integer", "null"], "minimum": 0 },
+        "reportsHeld": { "description": "Reports held in memory now.", "type": "integer", "minimum": 0 },
+        "windowMinutes": { "description": "How many minutes the reports held cover.", "type": "integer", "minimum": 0 },
+        "perMinute": {
+          "description": "The last 60 whole UTC minutes, oldest first; never the minute in progress. reports is null for a minute with no record at all.",
+          "type": "array",
+          "maxItems": 60,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["minute", "reports"],
+            "properties": {
+              "minute": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}Z$" },
+              "reports": { "type": ["integer", "null"], "minimum": 0 }
+            }
+          }
+        },
+        "bands": {
+          "description": "The reports held, by band, most first, with how many distinct stations sent and received them.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["band", "reports", "senders", "receivers"],
+            "properties": {
+              "band": { "$ref": "#/$defs/band" },
+              "reports": { "type": "integer", "minimum": 0 },
+              "senders": { "description": "Distinct stations, or null when fewer than floor.", "type": ["integer", "null"], "minimum": 0 },
+              "receivers": { "description": "Distinct stations, or null when fewer than floor.", "type": ["integer", "null"], "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    "records": {
+      "description": "Contact-outcome call records sent in by operators, the test callsign Q0TEST and removed records left out. Operators are counted by base callsign.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["operators", "calls", "contacts", "withScore", "stations", "firstDay", "byDay", "byBand", "byMode"],
+      "properties": {
+        "operators": { "description": "Operators who sent at least one call record.", "type": "integer", "minimum": 0 },
+        "calls": { "description": "Call records. Null while fewer than floor operators sent records.", "type": ["integer", "null"], "minimum": 0 },
+        "contacts": { "description": "Of those, the calls that ended in a contact. Null while fewer than floor operators sent records.", "type": ["integer", "null"], "minimum": 0 },
+        "withScore": { "description": "Call records the Gate 0 matching pairs with the server's kept copy of a score reply. Null while fewer than floor operators sent records.", "type": ["integer", "null"], "minimum": 0 },
+        "stations": { "description": "Operators who described their station.", "type": "integer", "minimum": 0 },
+        "firstDay": { "description": "The UTC day of the earliest call, or null when there is none.", "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "byDay": {
+          "description": "The last 30 UTC days, oldest first, every day present.",
+          "type": "array",
+          "maxItems": 30,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["day", "calls", "contacts"],
+            "properties": { "day": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" }, "calls": { "$ref": "#/$defs/count" }, "contacts": { "$ref": "#/$defs/count" } }
+          }
+        },
+        "byBand": {
+          "description": "By band, in wavelength order, other last.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["band", "calls", "contacts"],
+            "properties": { "band": { "$ref": "#/$defs/band" }, "calls": { "$ref": "#/$defs/count" }, "contacts": { "$ref": "#/$defs/count" } }
+          }
+        },
+        "byMode": {
+          "description": "FT8, then FT4.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["mode", "calls", "contacts"],
+            "properties": { "mode": { "enum": ["FT8", "FT4"] }, "calls": { "$ref": "#/$defs/count" }, "contacts": { "$ref": "#/$defs/count" } }
+          }
+        }
+      }
+    },
+    "gate": {
+      "description": "Progress towards the Gate 0 test, counted as the analysis counts. While the score is being learned no call counts yet.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["callsNeeded", "operatorsNeeded", "calls", "operators", "phase"],
+      "properties": {
+        "callsNeeded": { "type": "integer", "minimum": 0 },
+        "operatorsNeeded": { "type": "integer", "minimum": 0 },
+        "calls": { "description": "Calls counted for the gate.", "type": "integer", "minimum": 0 },
+        "operators": { "description": "Operators those calls came from.", "type": "integer", "minimum": 0 },
+        "phase": { "$ref": "#/$defs/phase" }
+      }
+    },
+    "score": {
+      "description": "Where the score stands and where it is offered.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "bandsScored", "modesScored"],
+      "properties": {
+        "state": { "$ref": "#/$defs/phase" },
+        "bandsScored": { "type": "array", "items": { "$ref": "#/$defs/band" } },
+        "modesScored": { "type": "array", "items": { "enum": ["FT8", "FT4"] } }
+      }
+    }
+  },
+  "$defs": {
+    "count": { "description": "A count: 0 when there are no records; null when fewer operators than floor made it, or when it is withheld so that the one cell under the floor cannot be worked out from the total.", "type": ["integer", "null"], "minimum": 0 },
+    "band": { "description": "A band name, or other for any name not on the server's list.", "enum": ["2200m", "630m", "160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m", "6m", "4m", "2m", "70cm", "23cm", "other"] },
+    "phase": { "description": "learning while the score is being learned and hidden from everyone; testing once it is frozen and the gate's trial runs.", "enum": ["learning", "testing"] }
+  }
+}

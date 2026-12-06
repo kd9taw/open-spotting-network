@@ -118,11 +118,11 @@ function show(view) {
   const heard = view.listener.ok && view.listener.text.startsWith("Hearing");
   strip("strip-listener", heard ? "Hearing WSJT-X" : view.listener.ok ? "Waiting for WSJT-X" : "Not hearing WSJT-X", heard ? "ok" : view.listener.ok ? "off" : "");
   $("strip-listener").title = view.listener.text;
-  const stopped = view.sent_counted >= view.cap;
-  strip("strip-sending", !settings.send_outcomes ? "Sending off" : stopped ? "Sending stopped" : "Sending on", settings.send_outcomes && !stopped ? "ok" : "off");
+  // Records off, scores still asked for: never shown as sending nothing.
+  const sendingText = settings.send_outcomes ? "Sending on" : settings.show_scores ? "Asking for scores only" : "Sending off";
+  strip("strip-sending", sendingText, settings.send_outcomes || settings.show_scores ? "ok" : "off");
   $("strip-last").textContent = view.last_sent === null ? "No records sent since opened" : `Records last sent ${hhmm(view.last_sent)} UTC`;
   $("listener-full").textContent = view.listener.text;
-  $("strip-count").textContent = `${view.sent_counted} of ${view.cap} counted records sent`;
   const st = view.station;
   // Until the operator picks a unit, go by the callsign once WSJT-X has said it.
   if (settings.height_unit === "" && st?.call && !unitTouched) setUnit(feetCall(st.call) ? "ft" : "m");
@@ -149,7 +149,7 @@ function show(view) {
   fitRows();
   // While records are being made, a failed score request means calls make no record, so
   // the operator is told at the top whether or not scores are shown.
-  const sending = settings.send_outcomes && view.sent_counted < view.cap;
+  const sending = settings.send_outcomes;
   $("reach-note").textContent = sending ? view.score_note : "";
   $("score-note").textContent = sending ? "" : view.score_note;
   $("attribution").textContent = view.attribution;
@@ -160,12 +160,7 @@ function show(view) {
   }
   $("outbox-empty").hidden = view.outbox !== "";
   $("delete-unsent").disabled = view.outbox === "";
-  $("sent-count").textContent =
-    view.sent_counted >= view.cap
-      ? `${view.sent_counted} of ${view.cap} counted records sent. Sending has stopped.`
-      : `${view.sent_counted} of ${view.cap} counted records sent so far.`;
   $("upload-note").textContent = view.upload_note;
-  $("send-station").disabled = !settings.send_outcomes;
 }
 
 // A failed refresh is told on the section open, and cleared by the next one that works.
@@ -201,17 +196,24 @@ $("send-outcomes-top").addEventListener("change", (e) => save({ send_outcomes: e
 
 for (const b of document.querySelectorAll(".side nav button")) b.addEventListener("click", () => showView(b.dataset.view));
 
-// The first-run screen: either answer closes it for this session and is remembered, and
-// only "Stop sending" changes sending. If the answer cannot be saved, the main window says
-// why on "Stations", and its switch and strip show what is really happening.
-async function answerFirstRun(changed) {
+// The first-run screen: either answer closes it for this session and is remembered. The
+// program decides what each changes: "Stop sending" turns off both switches. If the answer
+// cannot be saved, the main window says why on "Stations", and its switches and strip show
+// what is really happening.
+async function answerFirstRun(stop) {
   $("first-run").hidden = true;
   $("app").hidden = false;
   showView("stations");
-  await save({ first_run_seen: true, ...changed }, here());
+  const where = here();
+  try {
+    show(await invoke("answer_first_run", { stop }));
+  } catch (e) {
+    note(where, String(e));
+    await refresh();
+  }
 }
-$("carry-on").addEventListener("click", () => answerFirstRun({}));
-$("first-stop").addEventListener("click", () => answerFirstRun({ send_outcomes: false }));
+$("carry-on").addEventListener("click", () => answerFirstRun(false));
+$("first-stop").addEventListener("click", () => answerFirstRun(true));
 $("antenna-kind").addEventListener("change", fitQuestions);
 for (const r of document.querySelectorAll("input[name=antenna-mount]")) r.addEventListener("change", fitQuestions);
 $("height-unit").addEventListener("change", (e) => {
@@ -261,22 +263,22 @@ $("details").addEventListener("submit", async (e) => {
   e.preventDefault();
   // The section in use, whichever button (or Enter) sent the form.
   const where = here();
-  if (await save(formValues(), where)) {
-    fillForm(settings);
-    note(where, "Saved on this computer.", true);
+  if ($("view-details").hidden) {
+    if (await save(formValues(), where)) {
+      fillForm(settings);
+      note(where, "Saved on this computer.", true);
+    }
+    return;
   }
-});
-
-$("send-station").addEventListener("click", async () => {
-  // What is sent is what is saved, so save what is in the form first.
-  const where = here();
-  if (!(await save(formValues(), where))) return;
-  fillForm(settings);
+  // On "Station details", Save also sends them while sending is on; the program says which.
   try {
-    await invoke("send_station");
-    note(where, "Station details sent.", true);
+    const [view, saved] = await invoke("save_station", { settings: { ...settings, ...formValues() } });
+    show(view);
+    fillForm(settings);
+    note(where, saved.note, saved.good);
   } catch (e) {
     note(where, String(e));
+    await refresh();
   }
 });
 

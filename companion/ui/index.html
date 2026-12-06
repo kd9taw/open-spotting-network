@@ -100,14 +100,13 @@
           <p>Each record carries your callsign, so it says when you were on the air and whom you
             called. Your callsign is what lets one operator
             count once, however many programs or computers they use.</p>
-          <p>Records are sent at most every five minutes. Sending stops for good after 100 records that
-            count towards the test and carried a score. After that it stops asking for scores too,
-            unless "Show scores" is on, and then the server keeps no copy. While the server is still learning, it gives
-            no scores, so every record is sent and none of them count towards the 100. The "Records waiting to be sent" box is the file that will be sent, exactly as it is.</p>
+          <p>Records are sent at most every five minutes, for as long as "Send contact outcomes" is on.
+            The trial's test counts at most 100 of one operator's calls, so that no one station decides
+            the result; the rest still help the score learn. The "Records waiting to be sent" box is the file that will be sent, exactly as it is.</p>
         </div>
         <label class="switch row"><span class="lbl">Show scores</span><input type="checkbox" id="show-scores"><span class="track" aria-hidden="true"></span><span class="state"></span></label>
         <div class="consent">
-          <p>Off unless you turn it on. This switch only controls whether scores are displayed under "Stations".
+          <p>On unless you turn it off. This switch only controls whether scores are displayed under "Stations".
             While it or "Send contact outcomes" is on, about once a minute this program sends the server:
             your callsign, your four-character locator, your band and mode, and the callsigns your radio
             is decoding (no signal reports). The server sees your internet address, as any server does.
@@ -129,7 +128,6 @@
         <div>
           <button type="button" id="delete-unsent">Delete unsent records</button>
           <p class="note msg" role="status"></p>
-          <p id="sent-count" class="quiet"></p>
           <p id="upload-note" class="note"></p>
         </div>
       </div>
@@ -139,9 +137,9 @@
       <main class="main view page" id="view-details" aria-labelledby="h-details" hidden>
         <h1 id="h-details">Station details</h1>
         <p class="consent">These are what you declare about your own station. Nobody checks them, and they
-          are stored as unverified. They are kept on this computer when you save. They are sent only if
-          "Send contact outcomes" is on and you press "Send station details", and then they are stored
-          with your callsign. Leave anything blank to not give it.</p>
+          are stored as unverified. They are kept on this computer when you save. When you save while
+          "Send contact outcomes" is on, they are also sent to the server and stored with your
+          callsign. Leave anything blank to not give it.</p>
         <div class="fields">
           <div class="col">
           <label>Transmit power, watts <input id="power" type="number" min="0.01" max="2000" step="any" inputmode="decimal"></label>
@@ -152,7 +150,6 @@
           <div class="actions">
             <p class="row">
               <button type="submit">Save</button>
-              <button type="button" id="send-station">Send station details</button>
             </p>
             <p class="note msg" role="status"></p>
           </div>
@@ -205,8 +202,7 @@
     <footer class="strip" role="status">
       <span class="cell" id="strip-listener"><i class="dot"></i><span></span></span>
       <span class="cell" id="strip-sending"><i class="dot"></i><span></span></span>
-      <span class="cell" id="strip-last"></span>
-      <span class="cell end" id="strip-count"></span>
+      <span class="cell end" id="strip-last"></span>
     </footer>
   </div>
 </body>

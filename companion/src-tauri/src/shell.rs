@@ -1,4 +1,4 @@
-//! The Tauri shell: a window, four commands, and the two background threads.
+//! The Tauri shell: a window, five commands, and the two background threads.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use tauri::{Manager, State};
 
-use crate::core::{self, Core, View};
+use crate::core::{self, Core, StationSaved, View};
 use crate::http::Ureq;
 use crate::listener::{bind, listen, now};
 use crate::settings::Settings;
@@ -67,9 +67,22 @@ fn delete_unsent(shared: State<Shared>) -> Result<View, String> {
 }
 
 #[tauri::command]
-async fn send_station(shared: State<'_, Shared>) -> Result<(), String> {
+fn answer_first_run(shared: State<Shared>, stop: bool) -> Result<View, String> {
+    let moved = shared.core.lock().unwrap().answer_first_run(stop)?;
+    if moved {
+        shared.start_listener();
+    }
+    Ok(shared.core.lock().unwrap().view(now()))
+}
+
+#[tauri::command]
+async fn save_station(shared: State<'_, Shared>, settings: Settings) -> Result<(View, StationSaved), String> {
     let (core, http) = (shared.core.clone(), shared.http.clone());
-    tauri::async_runtime::spawn_blocking(move || core::send_station(&core, &*http)).await.map_err(|e| e.to_string())?
+    let (moved, saved) = tauri::async_runtime::spawn_blocking(move || core::save_station(&core, &*http, settings)).await.map_err(|e| e.to_string())??;
+    if moved {
+        shared.start_listener();
+    }
+    Ok((shared.core.lock().unwrap().view(now()), saved))
 }
 
 pub fn run() {
@@ -86,7 +99,7 @@ pub fn run() {
             app.manage(shared);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![state, save_settings, delete_unsent, send_station])
+        .invoke_handler(tauri::generate_handler![state, save_settings, delete_unsent, answer_first_run, save_station])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");
 }

@@ -11,10 +11,10 @@ export interface StoredNote {
 }
 
 /** How far back a score note may be from the call it scores. A client asks once a minute and a reply lives 120 s. */
-const WINDOW_S = 180;
+export const WINDOW_S = 180;
 const CAP = 100;
-const MIN_ATTEMPTS = 1000;
-const MIN_USERS = 25;
+export const MIN_ATTEMPTS = 1000;
+export const MIN_USERS = 25;
 const MIN_SKILL = 0.05;
 /** The proposal: no pass if the model gave no score for more than 20% of attempts. */
 const MIN_COVERAGE = 0.8;
@@ -92,18 +92,9 @@ export interface Result {
 }
 
 export function analyse(outcomes: StoredOutcome[], notes: StoredNote[], o: { confirmed?: Set<string>; since?: number } = {}): Result {
-  const { kept, matched, conflicting, notCounted, noNote } = matchCalls(outcomes, notes, o.since);
-  let noScore = 0, disagree = 0;
-  const attempts: Attempt[] = [];
-  for (const { record: r, score: s } of matched) {
-    if (r.p !== s.p || r.shown !== s.show) disagree++;
-    if (s.p === null) { noScore++; continue; }
-    attempts.push({ user: r.call, band: r.band, t: r.t, snr: r.snr, p: s.p, show: s.show, ok: r.ok, logged: r.logged, key: attemptKey(r), basis: s.basis });
-  }
+  const { kept, conflicting, notCounted, noNote, noScore, disagree, attempts, counted } = countCalls(outcomes, notes, o.since);
   const coverage = attempts.length / (attempts.length + noScore);
 
-  // Decision 44: hidden and shown scores are tested together.
-  const counted = cap(attempts);
   const gate = judge(counted, (a) => a.ok);
   const confirmed = o.confirmed ? judge(cap(attempts.filter((a) => o.confirmed!.has(a.key))), (a) => a.ok).arm : null;
 
@@ -150,6 +141,23 @@ export function analyse(outcomes: StoredOutcome[], notes: StoredNote[], o: { con
     manyPlaces: manyPlaces(outcomes),
     testB: testB(kept.filter((r): r is QsyOutcome => r.kind === "qsy")),
   };
+}
+
+/**
+ * The attempts the gate is judged on (`counted`), as `analyse` takes them; also used by
+ * GET /v0/stats, so the progress shown publicly cannot disagree with the analysis.
+ */
+export function countCalls(outcomes: StoredOutcome[], notes: StoredNote[], since?: number) {
+  const m = matchCalls(outcomes, notes, since);
+  let noScore = 0, disagree = 0;
+  const attempts: Attempt[] = [];
+  for (const { record: r, score: s } of m.matched) {
+    if (r.p !== s.p || r.shown !== s.show) disagree++;
+    if (s.p === null) { noScore++; continue; }
+    attempts.push({ user: r.call, band: r.band, t: r.t, snr: r.snr, p: s.p, show: s.show, ok: r.ok, logged: r.logged, key: attemptKey(r), basis: s.basis });
+  }
+  // Decision 44: hidden and shown scores are tested together.
+  return { ...m, noScore, disagree, attempts, counted: cap(attempts) };
 }
 
 /**

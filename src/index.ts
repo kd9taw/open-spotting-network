@@ -1,4 +1,6 @@
-import { MAX_BODY_BYTES, isCall, readCapped, type Refusal } from "./intake";
+import { MAX_BODY_BYTES, isCall, parseContact, readCapped, type Refusal } from "./intake";
+import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
+import { FLOOR } from "./stats";
 
 export { FeedBridge } from "./feed-bridge";
 export { Outcomes } from "./outcomes";
@@ -6,7 +8,7 @@ export { Outcomes } from "./outcomes";
 /** The calls anyone may make, from a web page too, and the method each takes. */
 const PUBLIC: Record<string, string> = {
   "/health": "GET", "/status": "GET", "/v0/outcome": "POST", "/v0/station": "POST",
-  "/v0/score": "POST", "/v0/check": "POST", "/v0/programs": "GET",
+  "/v0/score": "POST", "/v0/check": "POST", "/v0/programs": "GET", "/v0/stats": "GET",
 };
 const HOUR_MS = 3600_000;
 
@@ -69,7 +71,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   if (["/v0/removal", "/v0/removals", "/v0/export"].includes(url.pathname)) return removal(request, env, url);
   const posts = ["/v0/outcome", "/v0/station", "/v0/score", "/v0/check"];
-  const gets = ["/v0/outcomes", "/v0/stations", "/v0/scores", "/v0/programs"];
+  const gets = ["/v0/outcomes", "/v0/stations", "/v0/scores", "/v0/programs", "/v0/stats"];
   const method = posts.includes(url.pathname) ? "POST" : gets.includes(url.pathname) ? "GET" : null;
   if (!method) return new Response("Not found", { status: 404 });
   if (request.method !== method) return new Response("Method not allowed", { status: 405, headers: { allow: method } });
@@ -78,6 +80,7 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
 
   // Totals by program only: open to all.
   if (url.pathname === "/v0/programs") return Response.json(await outcomes.programs(), { headers: { "cache-control": "public, max-age=300" } });
+  if (url.pathname === "/v0/stats") return stats(env);
   if (method === "GET") {
     // What was sent in is read back only by the owner, for the Gate 0 analysis.
     if (!(await authorised(request, env))) return new Response("Unauthorized", { status: 401 });
@@ -137,6 +140,33 @@ async function removal(request: Request, env: Env, url: URL): Promise<Response> 
   if (!isCall(call)) return refuse({ status: 400, why: "call: must be a callsign, at most 11 characters" });
   if (url.pathname === "/v0/export") return Response.json(await outcomes.exportCall(call));
   return Response.json(await (request.method === "POST" ? outcomes.setAside(call) : outcomes.undoSetAside(call)));
+}
+
+/**
+ * Network-wide figures for the public progress page: counts and shares only (decisions 9
+ * and 69). Each object builds its section at most once in five minutes. A section whose
+ * object fails is null; the rest is still given.
+ */
+async function stats(env: Env): Promise<Response> {
+  const section = <T>(get: () => T | Promise<T>) => Promise.resolve().then(get).catch(() => null);
+  const [feed, held] = await Promise.all([
+    section(() => env.BRIDGE.getByName("feed").stats()),
+    section(() => env.OUTCOMES.getByName("log").stats()),
+  ]);
+  const phase = parseContact(env.CONTACT_CURVE) ? "testing" : "learning";
+  const { asOf: feedAsOf, ...feedFigures } = feed ?? { asOf: undefined };
+  const built = [feedAsOf, held?.asOf].filter((t) => t !== undefined);
+  return Response.json(
+    {
+      asOf: built.length ? Math.min(...built) : Math.floor(Date.now() / 1000),
+      floor: FLOOR,
+      feed: feed ? feedFigures : null,
+      records: held?.records ?? null,
+      gate: held ? { ...held.gate, phase } : null,
+      score: { state: phase, bandsScored: [...SCORED_BANDS], modesScored: [...SCORED_MODES] },
+    },
+    { headers: { "cache-control": "public, max-age=300" } },
+  );
 }
 
 const refuse = (r: Refusal) => Response.json({ why: r.why }, { status: r.status });

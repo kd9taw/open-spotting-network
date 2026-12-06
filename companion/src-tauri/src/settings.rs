@@ -14,8 +14,8 @@ pub const NOTE_MAX: usize = 80;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Display scores. Off until the operator turns it on. Scores are asked for while this
-    /// or `send_outcomes` is on (decision 58).
+    /// Display scores. On until the operator turns it off (the owner, 2026-12-06); a saved
+    /// `false` stays off. Scores are asked for while this or `send_outcomes` is on (decision 58).
     pub show_scores: bool,
     /// Keep and send contact-outcome records. On until the operator turns it off
     /// (decision 47); the window says so at the top.
@@ -50,7 +50,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            show_scores: false,
+            show_scores: true,
             send_outcomes: true,
             server: "https://api.openspotting.org".to_string(),
             udp_addr: "127.0.0.1".to_string(),

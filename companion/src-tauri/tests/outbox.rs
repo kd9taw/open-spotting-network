@@ -1,6 +1,6 @@
 mod support;
-use osn_companion::outbox::{body, Outbox, BATCH, CAP};
-use osn_outcome::{Init, Record};
+use osn_companion::outbox::{body, Outbox, BATCH};
+use osn_outcome::Init;
 use support::{call_record, Dir, Fake};
 
 const SERVER: &str = "https://osn.example";
@@ -61,7 +61,6 @@ fn records_refused_as_invalid_are_removed_and_not_counted() {
     fill(&o, 3, Init::Me);
     o.upload(&Fake::default().status(413), SERVER).unwrap();
     assert_eq!(o.text(), "");
-    assert_eq!(o.sent_counted(), 0);
 }
 
 #[test]
@@ -76,7 +75,6 @@ fn records_stay_when_the_server_cannot_be_reached_or_asks_to_wait() {
         assert!(o.upload(&fake, SERVER).is_err());
         assert_eq!(o.text(), before);
     }
-    assert_eq!(o.sent_counted(), 0);
 }
 
 #[test]
@@ -95,74 +93,37 @@ fn records_added_or_deleted_while_a_batch_was_in_flight_are_respected() {
     fill(&o, 2, Init::Me);
     let batch = o.batch();
     o.add(&[call_record("DL1XYZ", Init::Me)], true).unwrap();
-    o.settle(&batch, true).unwrap();
+    o.settle(&batch).unwrap();
     assert_eq!(lines(&o), [serde_json::to_string(&call_record("DL1XYZ", Init::Me)).unwrap()]);
 
     let batch = o.batch();
     o.clear().unwrap();
     o.add(&[call_record("G4ABC", Init::Me)], true).unwrap();
-    o.settle(&batch, true).unwrap();
+    o.settle(&batch).unwrap();
     assert_eq!(lines(&o).len(), 1, "a record added after the delete is not taken for one that was sent");
 }
 
+/// The owner, 2026-12-06: no limit. An install that counted records up to 0.2.0 left the
+/// count in a file; whatever it says, sending goes on.
 #[test]
-fn only_records_the_gate_counts_go_towards_the_cap_and_the_count_survives_a_restart() {
-    let dir = Dir::new("outbox");
-    let o = Outbox::new(dir.path());
-    fill(&o, 2, Init::Me);
-    fill(&o, 3, Init::Cq);
-    fill(&o, 1, Init::Tail);
-    o.upload(&Fake::default().status(200), SERVER).unwrap();
-    assert_eq!(o.sent_counted(), 3);
-    assert_eq!(Outbox::new(dir.path()).sent_counted(), 3);
-}
-
-#[test]
-fn after_a_hundred_counted_records_are_sent_no_more_are_added() {
-    let dir = Dir::new("outbox");
-    let o = Outbox::new(dir.path());
-    fill(&o, 99, Init::Me);
-    o.upload(&Fake::default().status(200), SERVER).unwrap();
-    o.upload(&Fake::default().status(200), SERVER).unwrap();
-    assert_eq!((o.sent_counted(), o.text().as_str()), (99, ""));
-    assert!(!o.full());
-
-    fill(&o, 1, Init::Me);
-    o.upload(&Fake::default().status(200), SERVER).unwrap();
-    assert_eq!(o.sent_counted(), CAP);
-    assert!(o.full());
-
-    fill(&o, 5, Init::Me);
-    fill(&o, 5, Init::Cq);
-    assert_eq!(o.text(), "");
-    assert_eq!(Outbox::new(dir.path()).sent_counted(), CAP);
-}
-
-#[test]
-fn records_without_a_score_do_not_count_towards_the_cap() {
-    let dir = Dir::new("outbox");
-    let o = Outbox::new(dir.path());
-    let unscored: Vec<_> = (0..CAP + 20)
-        .map(|i| {
-            let mut r = call_record(&format!("K1A{i:03}"), Init::Me);
-            if let Record::Call(c) = &mut r {
-                (c.p, c.shown) = (None, None);
-            }
-            r
-        })
-        .collect();
-    o.add(&unscored, true).unwrap();
-    while !o.text().is_empty() {
-        o.upload(&Fake::default().status(200), SERVER).unwrap();
+fn records_keep_being_kept_and_sent_however_many_were_sent_before() {
+    for before in [100, 101, 500] {
+        let dir = Dir::new("outbox");
+        std::fs::write(dir.path().join("sent-counted"), before.to_string()).unwrap();
+        let o = Outbox::new(dir.path());
+        fill(&o, 2, Init::Me);
+        assert_eq!(lines(&o).len(), 2, "after {before}");
+        let fake = Fake::default().status(200);
+        o.upload(&fake, SERVER).unwrap();
+        assert_eq!(fake.requests().len(), 1, "after {before}");
+        assert_eq!(o.text(), "");
+        fill(&o, 1, Init::Me);
+        assert_eq!(lines(&o).len(), 1, "after {before}");
     }
-    assert_eq!(o.sent_counted(), 0);
-    assert!(!o.full());
-    fill(&o, 1, Init::Me);
-    assert_eq!(lines(&o).len(), 1, "sending goes on");
 }
 
 #[test]
-fn delete_unsent_empties_the_outbox_and_keeps_the_count() {
+fn delete_unsent_empties_the_outbox() {
     let dir = Dir::new("outbox");
     let o = Outbox::new(dir.path());
     fill(&o, 2, Init::Me);
@@ -170,17 +131,15 @@ fn delete_unsent_empties_the_outbox_and_keeps_the_count() {
     fill(&o, 4, Init::Me);
     o.clear().unwrap();
     assert_eq!(o.text(), "");
-    assert_eq!(o.sent_counted(), 2);
 }
 
 #[test]
-fn a_record_the_server_refused_inside_an_accepted_batch_does_not_use_up_the_allowance() {
+fn a_record_the_server_refused_inside_an_accepted_batch_is_removed_with_the_rest() {
     use osn_companion::http::Reply;
     let dir = Dir::new("outbox");
     let o = Outbox::new(dir.path());
     fill(&o, 3, Init::Me);
     let reply = Reply { status: 200, body: r#"{"accepted":2,"refused":[{"i":1,"why":"t: too old"}]}"#.into() };
-    o.finish(&o.batch(), Ok(reply)).unwrap();
-    assert_eq!(o.sent_counted(), 2);
+    assert_eq!(o.finish(&o.batch(), Ok(reply)), Ok(osn_companion::outbox::Sent::Accepted(2)));
     assert_eq!(o.text(), "", "refused records are still removed: sending them again would change nothing");
 }

@@ -10,11 +10,13 @@ import refusedReply from "../examples/v0/outcome-refused-reply.json";
 import stationRequest from "../examples/v0/station-request.json";
 import scoreRequest from "../examples/v0/score-request.json";
 import scoreReply from "../examples/v0/score-reply.json";
+import statsReply from "../examples/v0/stats-reply.json";
 import outcomeRequestSchema from "../schema/v0/outcome-request.schema.json";
 import outcomeReplySchema from "../schema/v0/outcome-reply.schema.json";
 import stationRequestSchema from "../schema/v0/station-request.schema.json";
 import scoreRequestSchema from "../schema/v0/score-request.schema.json";
 import scoreReplySchema from "../schema/v0/score-reply.schema.json";
+import statsReplySchema from "../schema/v0/stats-reply.schema.json";
 
 /** The examples' clock: every `t` in them is within the seven days before this. */
 const NOW_S = 1_796_346_000;
@@ -117,6 +119,21 @@ describe("the public examples", () => {
     expect(valid(stationRequestSchema, stationRequest)).toBe(true);
     expect(valid(scoreRequestSchema, scoreRequest)).toBe(true);
     expect(valid(scoreReplySchema, scoreReply)).toBe(true);
+    expect(valid(statsReplySchema, statsReply)).toBe(true);
+  });
+
+  // test/stats.test.ts checks that the server's real reply has exactly this example's keys.
+  it("stats-reply: the schema takes null sections and refuses anything that could name someone", () => {
+    const ok = (over: Record<string, unknown>) => valid(statsReplySchema, { ...statsReply, ...over });
+    const records = statsReply.records as Record<string, unknown>;
+    const feed = statsReply.feed as Record<string, unknown>;
+    expect(ok({ feed: null, records: null, gate: null })).toBe(true);
+    expect(ok({ records: { ...records, byBand: [{ band: "K9ZZQ", calls: 5, contacts: 1 }] } })).toBe(false);
+    expect(ok({ records: { ...records, calls_by: { K9ZZQ: 3 } } })).toBe(false);
+    expect(ok({ records: { ...records, byDay: [{ day: "2026-12-04", calls: 5, contacts: 1, call: "K9ZZQ" }] } })).toBe(false);
+    expect(ok({ feed: { ...feed, bands: [{ band: "20m", reports: 1, senders: 1, receivers: 1, top: "DL9ZZZ" }] } })).toBe(false);
+    expect(ok({ feed: { ...feed, perMinute: [{ minute: "2026-12-04T00:01:30Z", reports: 1 }] } })).toBe(false);
+    expect(ok({ score: { state: "testing", bandsScored: [], modesScored: ["CW"] } })).toBe(false);
   });
 
   it("the refused example's records get the same answers from the schema", () => {

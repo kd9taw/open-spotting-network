@@ -8,7 +8,7 @@
 /// Words about position that the side-bar layout made untrue, and what replaces each
 /// (the owner, 2026-12-05: only these, and the owner approves the exact text before merge).
 /// Each is applied to the fixture's text before comparing; any other difference fails.
-const REPLACEMENTS: [(&str, &str); 5] = [
+const REPLACEMENTS: [(&str, &str); 8] = [
     // The notice, on the main view and the first-run screen.
     (r#"The full list is under "What is sent" below."#, r#"The full list is under "What is sent" in the side bar."#),
     // "What is sent": the record box is beside the text, not below it.
@@ -17,6 +17,17 @@ const REPLACEMENTS: [(&str, &str); 5] = [
     // "Show scores" now sits under "What is sent"; the scores show under "Stations".
     ("This switch only controls whether scores are displayed here.", r#"This switch only controls whether scores are displayed under "Stations"."#),
     (r#"described under "What is sent""#, "described on this page"),
+    // Owner's request 2026-12-06: scores on by default / one Save.
+    ("Off unless you turn it on. This switch", "On unless you turn it off. This switch"),
+    (
+        r#"They are sent only if "Send contact outcomes" is on and you press "Send station details", and then they are stored with your callsign."#,
+        r#"When you save while "Send contact outcomes" is on, they are also sent to the server and stored with your callsign."#,
+    ),
+    // Owner's request 2026-12-06: no limit. The program no longer stops at 100; the analysis does.
+    (
+        r#"Records are sent at most every five minutes. Sending stops for good after 100 records that count towards the test and carried a score. After that it stops asking for scores too, unless "Show scores" is on, and then the server keeps no copy. While the server is still learning, it gives no scores, so every record is sent and none of them count towards the 100."#,
+        r#"Records are sent at most every five minutes, for as long as "Send contact outcomes" is on. The trial's test counts at most 100 of one operator's calls, so that no one station decides the result; the rest still help the score learn."#,
+    ),
 ];
 
 /// On the first-run screen only, which has no side bar (the owner, 2026-12-05).
@@ -41,7 +52,7 @@ const NEW_UI: [&str; 9] = [
 
 /// Words the window's script adds: switch states and the status strip. `{}` stands for a
 /// value filled in. Anything else new in app.js that reads as words fails.
-const NEW_JS: [&str; 12] = [
+const NEW_JS: [&str; 11] = [
     // Matched against the program's own message, never shown.
     "Hearing",
     "On",
@@ -51,15 +62,24 @@ const NEW_JS: [&str; 12] = [
     "Not hearing WSJT-X",
     "Sending on",
     "Sending off",
-    "Sending stopped",
     "No records sent since opened",
     "Records last sent {} UTC",
-    "{} of {} counted records sent",
+    // Owner's request 2026-12-06: scores on by default / one Save. The strip while outcomes
+    // are not being sent and scores are still asked for.
+    "Asking for scores only",
 ];
 
 /// The labels of the controls the decided text names. Each must read exactly so.
-const LABELS: [(&str, usize); 5] =
-    [("Send contact outcomes", 2), ("Show scores", 1), ("Stop sending", 1), ("Carry on", 1), ("Delete unsent records", 1)];
+/// Owner's request 2026-12-06: scores on by default / one Save. "Save" on "Station details"
+/// now also sends, so the separate button is gone: a count of 0 proves it absent.
+const LABELS: [(&str, usize); 6] = [
+    ("Send contact outcomes", 2),
+    ("Show scores", 1),
+    ("Stop sending", 1),
+    ("Carry on", 1),
+    ("Delete unsent records", 1),
+    ("Send station details", 0),
+];
 
 const DECIDED: &str = include_str!("fixtures/decided-index.html");
 const DECIDED_JS: &str = include_str!("fixtures/decided-app.js");
@@ -157,8 +177,12 @@ fn the_fixture_holds_the_decided_notice_and_consent_text() {
     let d = decided().join("\n");
     for must in [
         "This program is sending your contact outcomes.",
-        "Off unless you turn it on.",
-        "On unless you turn it off.",
+        // Owner's request 2026-12-06: scores on by default / one Save.
+        "On unless you turn it off. This switch only controls whether scores are displayed",
+        "On unless you turn it off. While it is off",
+        "When you save while \"Send contact outcomes\" is on, they are also sent",
+        // Owner's request 2026-12-06: no limit.
+        "The trial's test counts at most 100 of one operator's calls",
         "These are what you declare about your own station.",
         "Listens to WSJT-X on this computer.",
     ] {

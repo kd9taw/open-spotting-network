@@ -1,8 +1,9 @@
 // The Durable Object around the intake: the storage for what clients send in.
 
 import { DurableObject } from "cloudflare:workers";
-import { base } from "./gate0";
-import { Intake, SCORES_KEPT_MS, SCORE_USED_MS, canonical, markerFor, parseContact, type AddResult, type Estimate, type IntakeRows, type Refusal, type ScoreRequest, type Outcome, type ScoreNote, type Station } from "./intake";
+import { MIN_ATTEMPTS, MIN_USERS, WINDOW_S, base, countCalls, type StoredNote } from "./gate0";
+import { Intake, SCORES_KEPT_MS, SCORE_USED_MS, canonical, markerFor, parseContact, type AddResult, type CallOutcome, type Estimate, type IntakeRows, type Refusal, type ScoreRequest, type Outcome, type ScoreNote, type Station } from "./intake";
+import { recordStats } from "./stats";
 
 const SET_ASIDE_KEPT_MS = 30 * 86_400_000;
 
@@ -357,6 +358,71 @@ export class Outcomes extends DurableObject<Env> {
     return { asOf: Math.floor(now / 1000), floor: FLOOR, note: "Program names are stated by the sender and are not verified.", programs };
   }
 
+  private figures?: { at: number; reply: ReturnType<Outcomes["buildStats"]> };
+
+  /** The records and gate sections of GET /v0/stats, built at most once in five minutes. */
+  stats() {
+    if (!this.figures || Date.now() - this.figures.at >= PROGRAMS_HELD_MS) this.figures = { at: Date.now(), reply: this.buildStats() };
+    return this.figures.reply;
+  }
+
+  /**
+   * One read of the call records not set aside, one of the station callsigns, and the
+   * score copies those calls can be matched to. The gate's figures come from the Gate 0
+   * analysis's own counting.
+   */
+  private buildStats() {
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    const outcomes = sql
+      .exec<{ id: number; at: number; sender: string; record: string }>(
+        `SELECT id, at, sender, record FROM outcome_rows WHERE record ->> 'kind' = 'call' AND NOT ${SET_ASIDE.outcome_rows}`)
+      .toArray()
+      .map((r) => ({ id: r.id, at: r.at, from: r.sender, record: JSON.parse(r.record) as CallOutcome }));
+    const described = sql
+      .exec<{ call: string }>(`SELECT DISTINCT record ->> 'call' AS call FROM station_rows WHERE NOT ${SET_ASIDE.station_rows}`)
+      .toArray()
+      .map((r) => r.call);
+    const gate = countCalls(outcomes, this.notesFor(outcomes));
+    return {
+      asOf: Math.floor(now / 1000),
+      records: recordStats(outcomes.map((o) => o.record), described, gate.matched.length, now),
+      gate: { callsNeeded: MIN_ATTEMPTS, operatorsNeeded: MIN_USERS, calls: gate.counted.length, operators: new Set(gate.counted.map((a) => a.user)).size },
+    };
+  }
+
+  /**
+   * The score copies (not set aside) that the Gate 0 matching could pair with `calls`,
+   * each cut to the stations those calls went to, as the hourly sweep cuts kept copies.
+   * A copy is matched only to a call by the same callsign, band and mode made within
+   * WINDOW_S after it, and only by the station called, so the matching finds exactly what
+   * it would in the whole list, while what is read stays small.
+   */
+  private notesFor(calls: { record: CallOutcome }[]): StoredNote[] {
+    const sql = this.ctx.storage.sql;
+    const byKey = new Map<string, { ms: number; dx: string }[]>();
+    for (const { record: r } of calls) {
+      const key = `${r.call} ${r.band} ${r.mode}`;
+      (byKey.get(key) ?? byKey.set(key, []).get(key)!).push({ ms: r.t * 1000, dx: base(r.dx) });
+    }
+    for (const list of byKey.values()) list.sort((a, b) => a.ms - b.ms);
+    const heads = sql
+      .exec<{ id: number; at: number; key: string }>(
+        `SELECT id, at, (note ->> 'call') || ' ' || (note ->> 'band') || ' ' || (note ->> 'mode') AS key FROM score_rows WHERE NOT ${SET_ASIDE.score_rows}`)
+      .toArray();
+    const notes: StoredNote[] = [];
+    for (const h of heads) {
+      const list = byKey.get(h.key);
+      if (!list) continue;
+      const dx = new Set<string>();
+      for (let i = firstAtOrAfter(list, h.at); i < list.length && list[i]!.ms <= h.at + WINDOW_S * 1000; i++) dx.add(list[i]!.dx);
+      if (dx.size === 0) continue;
+      const note = JSON.parse(sql.exec<{ note: string }>("SELECT note FROM score_rows WHERE id = ?", h.id).one().note) as ScoreNote;
+      notes.push({ id: h.id, at: h.at, note: { ...note, scores: note.scores.filter((x) => dx.has(base(x.call))) } });
+    }
+    return notes;
+  }
+
   private todaysSalt(): string {
     const sql = this.ctx.storage.sql;
     const day = Math.floor(Date.now() / 86_400_000);
@@ -393,4 +459,15 @@ export class Outcomes extends DurableObject<Env> {
   listScores(after: number, limit: number) {
     return this.intake.listScores(after, limit);
   }
+}
+
+/** The index of the first entry at or after `ms` in a list sorted by time. */
+function firstAtOrAfter(list: { ms: number }[], ms: number): number {
+  let lo = 0, hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (list[mid]!.ms < ms) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
