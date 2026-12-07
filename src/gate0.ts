@@ -183,7 +183,9 @@ function judgeReading(
   const coverage = attempts.length / (attempts.length + noScore);
 
   const gate = judge(graded, (a) => a.ok);
-  const confirmed = o.confirmed ? judge(cap(attempts.filter((a) => o.confirmed!.has(a.key))), (a) => a.ok).arm : null;
+  // The information figures, each on its own calls under both caps, as the verdict's are (decision 120).
+  const bothCaps = (xs: Attempt[]) => markerCap(cap(xs));
+  const confirmed = o.confirmed ? judge(bothCaps(attempts.filter((a) => o.confirmed!.has(a.key))), (a) => a.ok).arm : null;
 
   let worst: Result["leaveOneOut"]["worst"] = null;
   let looPass = true;
@@ -220,12 +222,12 @@ function judgeReading(
     markerCapped: counted.length - graded.length,
     gate: gate.arm,
     gateLogged: judge(graded, (a) => a.logged).arm,
-    hidden: judge(cap(attempts.filter((a) => !a.show)), (a) => a.ok).arm,
-    shown: judge(cap(attempts.filter((a) => a.show)), (a) => a.ok).arm,
-    own: judge(cap(attempts.filter((a) => a.basis === "own")), (a) => a.ok).arm,
-    area: judge(cap(attempts.filter((a) => a.basis === "area")), (a) => a.ok).arm,
-    withDb: judge(cap(attempts.filter((a) => a.withDb)), (a) => a.ok).arm,
-    withoutDb: judge(cap(attempts.filter((a) => !a.withDb)), (a) => a.ok).arm,
+    hidden: judge(bothCaps(attempts.filter((a) => !a.show)), (a) => a.ok).arm,
+    shown: judge(bothCaps(attempts.filter((a) => a.show)), (a) => a.ok).arm,
+    own: judge(bothCaps(attempts.filter((a) => a.basis === "own")), (a) => a.ok).arm,
+    area: judge(bothCaps(attempts.filter((a) => a.basis === "area")), (a) => a.ok).arm,
+    withDb: judge(bothCaps(attempts.filter((a) => a.withDb)), (a) => a.ok).arm,
+    withoutDb: judge(bothCaps(attempts.filter((a) => !a.withDb)), (a) => a.ok).arm,
     confirmed,
     leaveOneOut: { pass: looPass, worst },
     bands,

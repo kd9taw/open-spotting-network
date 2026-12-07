@@ -41,6 +41,7 @@ let env: Env;
 let asked: { curves?: unknown }[];
 
 const PARAMS = {
+  cut: "2027-01-14T00:00:00Z", // the fit cut, before NOW0 (decision 120 (7))
   contact: { own: [0.2, 0.9], area: [-0.1, 0.8], snr: { own: [0.3, 0.9, 0.5], area: [0, 0.8, 0.4] } },
   hearsYou: { own: { weights: [0.6, 0.7, 0.2, 0.5], table: CURVES.own.table }, area: { weights: [0.1, 0.9, 0.3], table: CURVES.area.table } },
 };
@@ -391,7 +392,11 @@ describe("promises 5 and 6: the read", () => {
     await alarmsUntil(S1 - 20 * 60_000, 20 * HOUR);
     at(S1 + 5 * HOUR);
     await busyDay(25, 40);
-    await alarmsUntil(S1 + DAY + HOUR + 5 * 60_000);
+    // A day past the read's midnight, so hours after the graded ones have blind salts too:
+    // only [start, read) may be handed out.
+    await alarmsUntil(S1 + 2 * DAY + HOUR + 5 * 60_000);
+    expect((await listed()).versions[0]!.read).toBe(hourName(S1 + DAY));
+    expect((db.prepare("SELECT count(*) AS n FROM fingerprints WHERE hour >= ?").get(S1 + DAY) as { n: number }).n).toBeGreaterThanOrEqual(24);
     const read = (await (await readRoute(1)).json()) as { graded: { hour: string; rows: string[] }[]; owner_only: { blind_salts: Record<string, string> } };
     const stored = db.prepare("SELECT hour, blind FROM fingerprints WHERE hour >= ? AND hour < ? ORDER BY hour").all(S1, S1 + DAY) as { hour: number; blind: string }[];
     expect(stored).toHaveLength(24);
@@ -508,7 +513,7 @@ describe("promises 5 and 6: the read", () => {
 
 describe("promise 7: a version's numbers are fixed once announced", () => {
   it("hashes the canonical numbers, refuses a hash that does not match, and refuses the same version twice", async () => {
-    const reordered = { hearsYou: PARAMS.hearsYou, contact: { snr: PARAMS.contact.snr, area: PARAMS.contact.area, own: PARAMS.contact.own } };
+    const reordered = { cut: PARAMS.cut, hearsYou: PARAMS.hearsYou, contact: { snr: PARAMS.contact.snr, area: PARAMS.contact.area, own: PARAMS.contact.own } };
     expect((await announce(1, S1, PARAMS, "0".repeat(64))).status).toBe(400);
     expect((await announce(1, S1, reordered, await hashOf(PARAMS))).status).toBe(201); // key order does not matter
     expect((await listed()).versions[0]!.hash).toBe(await hashOf(PARAMS));
@@ -524,12 +529,24 @@ describe("promise 7: a version's numbers are fixed once announced", () => {
   });
 
   it("takes the fit cut under the hash (D5): an ISO time, refused in any other form", async () => {
-    const cut = { ...PARAMS, cut: "2027-01-14T00:00:00Z" };
+    const cut = { ...PARAMS, cut: "2027-01-13T00:00:00Z" };
     expect((await announce(1, S1, { ...PARAMS, cut: "2027-01-14" })).status).toBe(400);
     expect((await announce(1, S1, { ...PARAMS, cut: 1_800_000_000_000 })).status).toBe(400);
     expect((await announce(1, S1, cut)).status).toBe(201);
     expect((await listed()).versions[0]!.hash).toBe(await hashOf(cut));
     expect(await hashOf(cut)).not.toBe(await hashOf(PARAMS));
+  });
+
+  it("requires the fit cut, no later than the announcement (decision 120 (7))", async () => {
+    const { cut: _, ...noCut } = PARAMS;
+    const r = await announce(1, S1, noCut);
+    expect(r.status).toBe(400);
+    expect(((await r.json()) as { why: string }).why).toMatch(/params\.cut/);
+    const late = await announce(1, S1, { ...PARAMS, cut: new Date(NOW0 + 1000).toISOString() });
+    expect(late.status).toBe(400);
+    expect(((await late.json()) as { why: string }).why).toMatch(/params\.cut: .*later than the announcement/);
+    expect((await listed()).versions).toEqual([]);
+    expect((await announce(1, S1, { ...PARAMS, cut: new Date(NOW0).toISOString() })).status).toBe(201); // the announcement's own time is not later
   });
 
   it("refuses numbers that are not a contact step and hears-you curves", async () => {

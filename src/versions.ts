@@ -25,8 +25,8 @@ export interface VersionParams {
   contact: ContactCurve;
   hearsYou: Curves;
   baseline?: unknown;
-  /** The fit cut, under the hash (D5, the owner's call of 2026-12-07): an ISO time, 2027-01-08T00:00:00Z. */
-  cut?: string;
+  /** The fit cut, under the hash (D5, the owner's call of 2026-12-07): an ISO time, 2027-01-08T00:00:00Z, required and no later than the announcement (decision 120 (7)). */
+  cut: string;
 }
 
 /** A version as stored; times in ms. */
@@ -60,7 +60,8 @@ export function checkParams(json: unknown): { ok: true; params: VersionParams } 
   const p = json as Record<string, unknown>;
   const extra = Object.keys(p).find((k) => !["contact", "hearsYou", "baseline", "cut"].includes(k));
   if (extra) return { ok: false, why: `params.${extra}: not a known field` };
-  if ("cut" in p && !(typeof p.cut === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(p.cut) && Number.isFinite(Date.parse(p.cut)))) {
+  // Decision 120 (7): the fit cut is required.
+  if (!(typeof p.cut === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(p.cut) && Number.isFinite(Date.parse(p.cut)))) {
     return { ok: false, why: "params.cut: must be the fit cut as an ISO time, written as 2027-01-08T00:00:00Z" };
   }
   const contact = parseContact(JSON.stringify(p.contact ?? null));

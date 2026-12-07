@@ -12,6 +12,9 @@ name: Fingerprints
 on:
   schedule:
     - cron: "41 * * * *"
+    # GitHub delays and drops this account's schedules (an hourly one has never fired);
+    # slower ones do fire, late. The job catches up every missed hour.
+    - cron: "11 */3 * * *"
   workflow_dispatch:
 
 permissions:

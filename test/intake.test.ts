@@ -699,3 +699,39 @@ describe("reading a request body", () => {
     expect(await readCapped(new Request("https://example.test/", { method: "POST" }), 100)).toMatchObject({ error: { status: 400 } });
   });
 });
+
+// Decision 121: the operator's own callsign must be shaped as an amateur callsign can be
+// (ITU Radio Regulations, Article 19). Its base, the longest part between slashes, ends in
+// a letter, does not start with two digits, has a digit second, third or fourth, and has
+// no run of six digits. `dx` and `targets` keep the looser rule.
+describe("the operator's own callsign", () => {
+  const WHY = "call: must be an amateur callsign in capitals, at most 11 characters";
+  const ask = { v: 1, call: "KD9TAW", grid: "EN52", band: "20m", mode: "FT8", targets: [], keep: false };
+  const all = (c: string) => [why(checkOutcome(call({ call: c }), nowS())), why(checkStation(station({ call: c }))), why(checkScore({ ...ask, call: c }))];
+
+  it.each([
+    ["digits, letters, digits", "14QQ999"],
+    ["a letter, six digits, two letters", "Q999999QQ"],
+    ["ends in a digit", "K1ABC1"],
+    ["starts with two digits", "11ABC"],
+    ["no digit in the second to fourth place", "KABC1D"],
+    ["a run of six digits", "K1A123456B"],
+    ["only a letter after a single digit, too short", "K1"],
+    ["a bad base behind a good prefix", "VE3/14QQ999"],
+    ["lower case", "k1abc"],
+  ])("refuses %s (%s) on every route", (_, c) => {
+    expect(all(c)).toEqual([WHY, WHY, WHY]);
+  });
+
+  it.each(["Q0TEST", "Q0TEST/P", "VE3/Q0TEST", "Q0TEST/MM", "Q0TEST/QRP", "PJ4/K1ABC", "K1ABC/3", "K4X", "YW18FIFA", "I20000X", "KD9TAW", "4X1AB", "3DA0AB"])(
+    "accepts %s on every route",
+    (c) => {
+      expect(all(c)).toEqual(["accepted", "accepted", "accepted"]);
+    },
+  );
+
+  it("leaves the stations called and the stations to score to today's rule", () => {
+    expect(why(checkOutcome(call({ dx: "14QQ999" }), nowS()))).toBe("accepted");
+    expect(why(checkScore({ ...ask, targets: ["14QQ999", { call: "Q999999QQ", snr: -3 }] }))).toBe("accepted");
+  });
+});

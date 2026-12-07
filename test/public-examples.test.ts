@@ -133,6 +133,11 @@ describe("the schemas agree with the server's validation", () => {
     ["a callsign with no digit", { ...call, dx: "QQDX" }],
     ["a callsign over 11 characters", { ...call, dx: "Q1DX/ABCDEFG" }],
     ["a portable callsign", { ...call, dx: "Q1DX/P" }],
+    ["an operator's call of digits, letters, digits", { ...call, call: "14QQ999" }],
+    ["an operator's call with six digits in a row", { ...call, call: "Q999999QQ" }],
+    ["an operator's call with a prefix", { ...call, call: "VE3/Q0TEST" }],
+    ["a station called of digits, letters, digits", { ...call, dx: "14QQ999" }],
+    ["a qsy record's operator call of digits, letters, digits", { ...qsy, call: "14QQ999" }],
     ["an unknown key", { ...call, power: 100 }],
     ["a call-only key on a qsy record", { ...qsy, snr: -10 }],
     ["snr below -40", { ...call, snr: -41 }],
@@ -176,6 +181,10 @@ describe("the schemas agree with the server's validation", () => {
     ["everything null", { v: 1, call: "Q0TEST", powerW: null, antenna: null, grid: null }],
     ["call left out", drop(station, "call")],
     ["a lower-case call", { ...station, call: "q0test" }],
+    ["a call of digits, letters, digits", { ...station, call: "14QQ999" }],
+    ["a call with six digits in a row", { ...station, call: "Q999999QQ" }],
+    ["a call with five digits in a row", { ...station, call: "Q00000X" }],
+    ["a portable call", { ...station, call: "Q0TEST/P" }],
     ["powerW of 0", { ...station, powerW: 0 }],
     ["powerW over 2000", { ...station, powerW: 2001 }],
     ["an unknown key", { ...station, height: 10 }],
@@ -211,6 +220,9 @@ describe("the schemas agree with the server's validation", () => {
     ["as given", score],
     ["no targets", { ...score, targets: [] }],
     ["a lower-case target", { ...score, targets: ["q1dx"] }],
+    ["a call of digits, letters, digits", { ...score, call: "14QQ999" }],
+    ["a call that ends in a digit", { ...score, call: "Q0TEST1" }],
+    ["a target of digits, letters, digits", { ...score, targets: ["14QQ999", { call: "Q999999QQ", snr: -3 }] }],
     ["101 targets", { ...score, targets: Array.from({ length: 101 }, (_, i) => `Q${i % 10}DX${i}`) }],
     ["targets not a list", { ...score, targets: "Q1DX" }],
     ["targets with a dB", { ...score, targets: [{ call: "Q1DX", snr: -12 }, "Q2DX"] }],
@@ -238,5 +250,22 @@ describe("the schemas agree with the server's validation", () => {
   ];
   it.each(scores)("score request: %s", (_, body) => {
     expect(valid(scoreRequestSchema, body)).toBe(checkScore(body).ok);
+  });
+
+  // Decision 121. The operator's own callsign is judged by its base, the longest part between
+  // slashes (the first, on a tie). Letters, digits and slashes each act alike in the rule, so
+  // every string of A, 1 and / up to 11 characters covers every case it has.
+  it("the operator's callsign: the schemas agree with the server on every string of A, 1 and / up to 11 characters", () => {
+    const own = (s: unknown) => ((s as { properties: { call: { pattern: string } } }).properties.call.pattern);
+    const pattern = own(stationRequestSchema);
+    expect(own(scoreRequestSchema)).toBe(pattern);
+    expect(outcomeRequestSchema.$defs.ownCallsign.pattern).toBe(pattern);
+    const differ: string[] = [];
+    const walk = (s: string) => {
+      if (valid(stationRequestSchema, { v: 1, call: s }) !== checkStation({ v: 1, call: s }).ok) differ.push(s);
+      if (s.length < 11) for (const c of ["A", "1", "/"]) walk(s + c);
+    };
+    walk("");
+    expect(differ).toEqual([]);
   });
 });

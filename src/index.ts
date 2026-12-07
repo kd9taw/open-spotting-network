@@ -135,7 +135,9 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
  * The owner's score versions (decision 118, with the owner's answers of 2026-12-07):
  * nothing about them is public yet. GET /v0/versions lists them; POST /v0/versions
  * announces one; POST /v0/versions/withdraw withdraws one before its read; POST
- * /v0/versions/read gives a version's read for publication, once 118's conditions hold.
+ * /v0/versions/read gives the owner a version's read, once 118's conditions hold. Its reply
+ * holds `owner_only` (the blind salts, decision 120) and is never published as it is: only
+ * what `tools/verify-read.mjs --publish` writes from it is.
  */
 async function versions(request: Request, env: Env, url: URL): Promise<Response> {
   const routes: Record<string, string[]> = { "/v0/versions": ["GET", "POST"], "/v0/versions/withdraw": ["POST"], "/v0/versions/read": ["POST"] };

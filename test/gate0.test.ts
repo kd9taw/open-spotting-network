@@ -269,6 +269,15 @@ describe("the marker cap (decision 118, built 2026-12-07)", () => {
     expect(r.markerCapped).toBe(20);
     expect(r.capped).toBe(0);
   });
+
+  it("works the information figures out on the graded calls, after the marker cap", () => {
+    const a = day(25, 40, (u) => (u < 3 ? "club" : `m${u}`));
+    const all = new Set(a.outcomes.map((s) => attemptKey(s.record as CallOutcome)));
+    const r = analyse(a.outcomes, a.notes, { confirmed: all });
+    // Every score hidden, none with a dB, every call confirmed: each figure is the graded set.
+    expect([r.hidden.attempts, r.withoutDb.attempts, r.confirmed!.attempts]).toEqual([980, 980, 980]);
+    expect([r.shown.attempts, r.withDb.attempts]).toEqual([0, 0]);
+  });
 });
 
 describe("the server's copy of the score", () => {

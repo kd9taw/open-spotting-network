@@ -131,6 +131,12 @@ const yesNo: Field = { test: (v) => typeof v === "boolean", want: "true or false
 
 export const isCall = (v: unknown) => typeof v === "string" && /^(?=.*[A-Z])(?=.*\d)[A-Z0-9/]{3,11}$/.test(v);
 const callsign: Field = { test: isCall, want: "a callsign in capitals, at most 11 characters" };
+// Decision 121: the operator's own callsign must be shaped as an amateur callsign can be
+// (ITU Radio Regulations, Article 19). Its base ends in a letter, does not start with two
+// digits, has a digit second, third or fourth, and has no run of six digits. This turns
+// away 11-metre group numbers and listener numbers; it proves nothing about a licence.
+const AMATEUR = /^(?![0-9]{2})(?!.*[0-9]{6})[A-Z0-9]{1,3}[0-9][A-Z0-9]*[A-Z]$/;
+const ownCall: Field = { test: (v) => isCall(v) && AMATEUR.test(base(v as string)), want: "an amateur callsign in capitals, at most 11 characters" };
 const version = oneOf(1);
 const mode = oneOf("FT8", "FT4");
 const band = text(8);
@@ -141,7 +147,7 @@ const locator: Field = { ...matching(/^[A-Ra-r]{2}\d{2}([A-Xa-x]{2})?$/, "a loca
 const ANTENNAS = ["dipole", "vertical", "yagi", "loop", "endfed", "magloop", "other"];
 
 const COMMON = {
-  v: version, kind: oneOf("call", "qsy"), call: callsign, app: text(40), t: whole(0, Number.MAX_SAFE_INTEGER), band, mode,
+  v: version, kind: oneOf("call", "qsy"), call: ownCall, app: text(40), t: whole(0, Number.MAX_SAFE_INTEGER), band, mode,
   me: { ...matching(/^[A-Ra-r]{2}\d{2}$/, "a four-character locator"), tidy: usual }, dx: callsign,
 };
 const SCORED = { p: orNull(within(0, 1)), shown: orNull(yesNo), ok: yesNo, logged: yesNo };
@@ -151,7 +157,7 @@ const FIELDS: Record<string, Record<string, Field>> = {
   qsy: { ...COMMON, surface: text(24), rule: text(24), ...SCORED, decoded: yesNo },
 };
 const STATION: Record<string, Field> = {
-  v: version, call: callsign, powerW: orNull(within(0.01, 2000)),
+  v: version, call: ownCall, powerW: orNull(within(0.01, 2000)),
   antenna: orNull({
     test: (v) => check(v, {
       kind: oneOf(...ANTENNAS),
@@ -172,7 +178,7 @@ const target = (v: unknown) =>
   (typeof v === "object" && v !== null && !Array.isArray(v) && Object.keys(v).every((k) => k === "call" || k === "snr") &&
     isCall((v as { call?: unknown }).call) && (((v as { snr?: unknown }).snr ?? null) === null || decodeDb.test((v as { snr: unknown }).snr)));
 const SCORE: Record<string, Field> = {
-  v: version, call: callsign, grid: locator, band, mode,
+  v: version, call: ownCall, grid: locator, band, mode,
   targets: {
     test: (v) => Array.isArray(v) && v.length <= MAX_TARGETS && v.every(target),
     want: `a list of at most ${MAX_TARGETS} items, each a callsign in capitals or {call, snr} with snr a whole number from -40 to 60`,

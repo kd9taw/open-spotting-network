@@ -183,14 +183,14 @@
       "title": "gate.operators and gate.calls in GET /v0/stats count operators by base callsign",
       "what": "The Gate 0 analysis, and so gate.operators and gate.calls, now counts an operator by base callsign, as every other count of operators does: a callsign sent with and without a suffix or prefix (such as /P) is one operator, for the count, for the cap of 100 calls per operator and for the floor. The test callsign Q0TEST is left out in any form. The server already stores new records under the base callsign, so only records stored before it began doing so can change either figure, and only downwards. The server does this from its next deploy; effective is null until then.",
       "do": "Nothing, unless a program counted the gate's operators itself by full callsign: count them by base callsign.",
-      "effective": null, "sunset": null, "surface": "sha256:23afe26f0e3599135475c7ce2378318ee2d6716d28cb08ba618c37953197e8c3"
+      "effective": "2026-12-06", "sunset": null, "surface": "sha256:23afe26f0e3599135475c7ce2378318ee2d6716d28cb08ba618c37953197e8c3"
     },
     {
       "rev": 27, "date": "2026-12-06", "kind": "added", "applies": ["POST /v0/score"],
       "title": "A score request may carry the operator's decode strength for each station",
       "what": "Each item of targets may now be a callsign, as before, or an object {call, snr}; the two forms mix freely. snr is the signal report in whole dB (-40 to 60) of the program's latest decode of that station on the request's band and mode, at most 300 seconds old; it may be null or left out. One bad item refuses the whole request with a 400 whose why names targets. A request of plain callsigns is answered as before. The reply is unchanged. While the request's keep is true the server keeps the snr with its copy of the reply, for as long as it keeps that entry (eight days; the called station's as long as its record). A server that has not been updated refuses the object form with a 400. examples/v0/score-request-snr.json shows the new form. The server does this from its next deploy; effective is null until then.",
       "do": "To get a score that uses your decode strength, send {call, snr} for each station you decoded and a plain callsign for any other. Round to a whole number; send the plain callsign rather than a value outside -40 to 60. Before your program first sends snr, change what you tell the operator (Task F points 2 and 4 of INTEGRATING.md) and say so in its release notes. A program that sends plain callsigns need do nothing.",
-      "effective": null, "sunset": null, "surface": "sha256:6e9f69b73b3642bf80befb1d4d55b301c9280bcba4795e6ceafb25924e1d663d"
+      "effective": "2026-12-06", "sunset": null, "surface": "sha256:6e9f69b73b3642bf80befb1d4d55b301c9280bcba4795e6ceafb25924e1d663d"
     },
     {
       "rev": 28, "date": "2026-12-06", "kind": "changed", "applies": ["POST /v0/score"],
@@ -204,7 +204,14 @@
       "title": "GET /v0/fingerprints: the hourly hash chain over the records that decide Gate 0",
       "what": "Each UTC hour, once the hour after it has passed, the server hashes the call records stored in that hour, each with its kept score copy entry, into a chain (decisions 118 and 119). The reply is {v: 1, genesis, hours: [{hour, commitment, hash}], more}: at most 500 hours, oldest first, after the hour given as ?after= (an hour as the reply writes it, ISO 8601 UTC), and more is true when there are later ones. hash = SHA-256 of the previous hash, the hour and the commitment, joined by newlines, as lowercase hex; the first hour's previous hash is genesis. The commitment covers the hour, random values kept on the server until the version's read, and digests of the hour's records and of the removals committed in it, so it shows nothing about them, not even whether there were any. At the read the graded hours are opened as src/fingerprints.ts says, and tools/verify-read.mjs checks them against the copy. Hashes only: no record, callsign or random value is in the reply. Open to all and cacheable for five minutes. A workflow in the public repository copies it hour by hour into fingerprints/v0.jsonl. The server does this from its next deploy; effective is null until then.",
       "do": "Nothing is required. To check the public copy, check each link as the rule above says; tools/fingerprints.mjs does it.",
-      "effective": null, "sunset": null, "surface": "sha256:6628f5bfe3c2e6392308a4e6f82935365c3c170cd21878606a35931a94954839"
+      "effective": "2026-12-07", "sunset": null, "surface": "sha256:6628f5bfe3c2e6392308a4e6f82935365c3c170cd21878606a35931a94954839"
+    },
+    {
+      "rev": 30, "date": "2026-12-07", "kind": "changed", "applies": ["POST /v0/outcome", "POST /v0/check", "POST /v0/station", "POST /v0/score"],
+      "title": "The operator's own callsign must be shaped as an amateur callsign",
+      "what": "call, the operator's own callsign, in an outcome record, a check, a station description or a score request, must now also be shaped as an amateur callsign can be (ITU Radio Regulations, Article 19). Its base, the longest part between slashes, ends in a letter, does not start with two digits, has a digit as its second, third or fourth character, and has no run of six digits. The other parts are not judged, so Q0TEST/P and VE3/Q0TEST pass, as do special-event callsigns with a long suffix or several digits. An 11-metre (CB) group number or a shortwave listener's number is refused: a 400 for a station description or a score request (which then does not reach the score and does not count against the hour's limit), an entry in refused for an outcome record or a check, each with a why that starts call: must be an amateur callsign. It is counted under call in the refused totals of GET /v0/programs. dx and targets keep the earlier rule. Rows stored before are not changed. The schemas in schema/v0 carry the rule as a pattern (ownCallsign in the outcome request). The server does this from its next deploy; effective is null until then.",
+      "do": "Nothing, for a program that sends the operator's amateur callsign. Do not refuse callsigns by a rule stricter than the server's. A program may check call by this rule before sending and tell the operator that the network needs an amateur callsign; when the server refuses call, stop sending under it rather than asking again each minute.",
+      "effective": "2026-12-07", "sunset": null, "surface": "sha256:684995dba174ac8f26950ab241cf7bca2e783465d1fdfd75c95deb71dfb25dc4"
     }
   ]
 }

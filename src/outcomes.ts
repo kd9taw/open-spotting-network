@@ -300,6 +300,8 @@ export class Outcomes extends DurableObject<Env> {
     if (bad) return { error: bad };
     const checked = checkParams(b.params);
     if (!checked.ok) return { error: { status: 400, why: checked.why } };
+    // Decision 118: calls made during the notice are not in the fit, so the cut is not after now.
+    if (Date.parse(checked.params.cut) > now) return { error: { status: 400, why: "params.cut: the fit cut cannot be later than the announcement" } };
     const hash = await paramsHash(checked.params);
     if (b.hash !== hash) return { error: { status: 400, why: `hash: must be the SHA-256 of the canonical params, ${hash}` } };
     const refused = refuseAnnouncement(list, id, start, now);

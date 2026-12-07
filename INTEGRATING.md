@@ -78,6 +78,14 @@ Three rules hold for every body. A callsign is 3 to 11 characters from `A-Z`, `0
 capitals, with at least one letter and one digit. A key the server does not know is refused. A field
 that may be null may be left out; every other field is required.
 
+The operator's own callsign, `call` in every request, must also be shaped as an amateur callsign can
+be. Its base, the longest part between slashes, ends in a letter, does not start with two digits, has
+a digit as its second, third or fourth character, and has no run of six digits. The other parts are
+not judged, so `Q0TEST/P` and `VE3/Q0TEST` pass. An 11-metre (CB) group number or a shortwave
+listener's number is refused: a 400, or an entry in `refused`, whose `why` starts
+`call: must be an amateur callsign`. The stations called (`dx`) and the stations to score (`targets`)
+keep the first rule only. The schemas in `schema/v0` give the same rule as a pattern.
+
 What the host program must provide:
 
 | Input | Used for |
@@ -174,6 +182,10 @@ running. The next request then follows 60 seconds after it. With nothing decoded
 - Display a score only when its `shown` is true: `p` times 100, as a whole percentage. For every
   other station show a dash or nothing. A withheld score and a missing score MUST look the same.
 - Show the `attribution` text wherever scores can appear, exactly as the reply gives it.
+- A score is for the band and mode it was asked for. FT8 and FT4 decode far weaker signals than CW
+  or phone, so a station workable in FT8 may be unworkable in CW and is often unworkable on phone.
+  Do not show an FT8 or FT4 score for a CW or phone contact. A low score does carry over: a path
+  that is not workable in FT8 is very unlikely to be workable in CW or phone.
 - Remember when each successful request was made, for Task C. Keep each time for 1,980 seconds.
 
 **Today** every `p` is null and every `show` is false, because the score is still being learned.
@@ -434,6 +446,12 @@ The developer, or the agent, ticks each item. Each can be shown to be true or fa
 - **Callsigns are plain and in capitals.** `q0test` is refused. Send `Q0TEST`, not `Q0TEST/P`: the
   server accepts a suffix or prefix on `call` but stores the plain form, the longest part between
   slashes. `Q1DX/P` and `Q1DX` are one station, so send `dx` plain too.
+- **The server decides what a callsign is.** Do not refuse a callsign by a rule stricter than the
+  server's (section 2): special-event callsigns may have a long suffix or several digits, and a
+  prefix of three characters is allowed. A program may check the operator's `call` by the server's
+  rule before sending and tell the operator that the network needs an amateur callsign. When the
+  server refuses `call`, stop sending under it and say why; asking again each minute gets the same
+  answer.
 - **`t` is in whole seconds, UTC.** A time in milliseconds is refused as `t: in the future`. Keep
   the computer's clock right: the server compares `t` with its own clock.
 - **A 200 does not mean every record was taken.** Read `refused`. It names one fault per record.
