@@ -9,8 +9,11 @@ import { cap, matchCalls, type StoredNote } from "./gate0";
 import type { StoredOutcome } from "./intake";
 import { chance, fitLogistic } from "./workability";
 
-/** h is kept within [H_MIN, 1 - H_MIN] before the logit, so a 0 or a 1 stays finite. */
-const H_MIN = 0.001;
+/**
+ * h is kept within [H_MIN, 1 - H_MIN] before the logit, so a 0 or a 1 stays finite: the
+ * clamp scoreReply applies and tools/fit-version.mjs fits at (D7, 2026-12-07; 1e-3 before).
+ */
+const H_MIN = 1e-6;
 const RESAMPLES = 200;
 const SEED = 20261204;
 

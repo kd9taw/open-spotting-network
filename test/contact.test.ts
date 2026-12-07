@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fitContact } from "../src/contact";
+import { fitLogistic } from "../src/workability";
 import type { StoredNote } from "../src/gate0";
 import type { CallOutcome, StoredOutcome } from "../src/intake";
 
@@ -81,6 +82,19 @@ describe("the fit", () => {
     const r = fitContact(outcomes, notes);
     expect(r.calls).toBe(2);
     expect([...r.own, ...r.area].every(Number.isFinite)).toBe(true);
+  });
+
+  it("clamps h at 1e-6 before the logit, as scoreReply applies it and fit-version fits it (D7)", () => {
+    const hs = [1e-5, 2e-4, 0.3, 0.6, 1 - 1e-5, 1e-4];
+    const outcomes = hs.map((_, i) => stored(call({ t: T0 + i * 600, dx: `JA${i}XYZ`, ok: i % 2 === 0, logged: i % 2 === 0 }), i + 1));
+    const notes = hs.map((h, i) => note(T0 + i * 600, [entry({ call: `JA${i}XYZ`, h })], {}, i + 1));
+    const r = fitContact(outcomes, notes);
+    const x = hs.map((h) => {
+      const c = Math.min(1 - 1e-6, Math.max(1e-6, h));
+      return Math.log(c / (1 - c));
+    });
+    const [a, b] = fitLogistic(x.map((v) => [v, 0]), hs.map((_, i) => +(i % 2 === 0)));
+    expect(r.own).toEqual([a, b]);
   });
 
   it("tabulates what the curve said against what happened, in 10% bands", () => {

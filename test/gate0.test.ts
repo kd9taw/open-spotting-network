@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyse, attemptKey, type StoredNote } from "../src/gate0";
+import { analyse, attemptKey, countCalls, markerCap, type StoredNote } from "../src/gate0";
 import type { CallOutcome, QsyOutcome, StoredOutcome } from "../src/intake";
 
 const T0 = 1_780_000_000;
@@ -10,7 +10,8 @@ function call(over: Partial<CallOutcome> = {}): CallOutcome {
     snr: -10, snrAge: 5, ntx: 3, init: "me", p: 0.5, shown: false, ok: true, logged: true, ...over,
   };
 }
-const stored = (record: CallOutcome | QsyOutcome, id = 1, from = "aa"): StoredOutcome => ({ id, at: record.t * 1000, from, record });
+// Each callsign its own address marker unless told: decision 118's marker cap is tested on its own below.
+const stored = (record: CallOutcome | QsyOutcome, id = 1, from = `m-${record.call}`): StoredOutcome => ({ id, at: record.t * 1000, from, record });
 const note = (atS: number, scores: StoredNote["note"]["scores"], over: Partial<StoredNote["note"]> = {}, id = 1): StoredNote =>
   ({ id, at: atS * 1000, note: { call: "W9XYZ", band: "20m", mode: "FT8", scores, ...over } });
 
@@ -211,6 +212,62 @@ describe("which records count", () => {
     const outcomes = [stored(call(), 1), stored(call({ t: T0 + 600 }), 2)];
     const notes = [note(T0, [{ call: "JA1XYZ", p: 0.5, show: false }]), note(T0 + 600, [{ call: "JA1XYZ", p: 0.5, show: false }])];
     expect(analyse(outcomes, notes, { since: T0 + 1 }).gate.attempts).toBe(1);
+  });
+});
+
+describe("the marker cap (decision 118, built 2026-12-07)", () => {
+  const DAY0 = T0 - (T0 % 86400) + 86400; // a 00:00 UTC, seconds
+  /** `users` operators, `per` calls each on the day starting at `day`, one a minute; `marker` gives each its address marker. */
+  function day(users: number, per: number, marker: (u: number) => string, day = DAY0, idFrom = 0) {
+    const outcomes: StoredOutcome[] = [];
+    const notes: StoredNote[] = [];
+    for (let u = 0; u < users; u++)
+      for (let i = 0; i < per; i++) {
+        const t = day + i * 60 + u;
+        const id = idFrom + outcomes.length + 1;
+        outcomes.push(stored(call({ call: `K${u}ABC`, t, dx: `JA${i}XYZ`, ok: (i + u) % 3 === 0, p: 0.4 }), id, marker(u)));
+        notes.push(note(t - 30, [{ call: `JA${i}XYZ`, p: 0.4, show: false }], { call: `K${u}ABC` }, id));
+      }
+    return { outcomes, notes };
+  }
+
+  it("grades at most 100 calls a UTC day from one marker, whatever callsigns, after each operator's first 100, in time order", () => {
+    // 30 operators, 40 calls each on one day; operators 0 to 4 send through one marker (200 calls).
+    const a = day(30, 40, (u) => (u < 5 ? "club" : `m${u}`));
+    // The next day the club sends 100 more: a new day, so they are graded.
+    const b = day(5, 20, () => "club", DAY0 + 86400, 10_000);
+    const c = countCalls([...a.outcomes, ...b.outcomes], [...a.notes, ...b.notes]);
+    expect(c.counted.length).toBe(1300);
+    expect(c.graded.length).toBe(1200);
+    const club = c.graded.filter((x) => x.marker.startsWith("club ") && x.t < DAY0 + 86400);
+    expect(club.length).toBe(100);
+    // The earliest 100 by time: the club's calls of the first 20 minutes.
+    expect(Math.max(...club.map((x) => x.t))).toBeLessThan(DAY0 + 20 * 60);
+    expect(c.graded.filter((x) => x.t >= DAY0 + 86400).length).toBe(100);
+  });
+
+  it("applies the operator cap first: an operator's 101st call is not graded even under a quiet marker", () => {
+    const a = day(1, 120, () => "solo");
+    const c = countCalls(a.outcomes, a.notes);
+    expect(c.counted.length).toBe(100);
+    expect(c.graded.length).toBe(100);
+    // One marker shared by two operators of 100 calls each on one day: 100 graded, the earliest.
+    const b = day(2, 100, () => "pair");
+    const d = countCalls(b.outcomes, b.notes);
+    expect(d.counted.length).toBe(200);
+    expect(d.graded).toEqual(markerCap(d.counted));
+    expect(d.graded.length).toBe(100);
+    expect(d.graded.every((x) => x.t < DAY0 + 50 * 60)).toBe(true);
+  });
+
+  it("tests the size on the count before the marker cap, and judges the calls left after it", () => {
+    // 25 operators, 1,000 calls; three share a marker: 120 calls through it, 100 graded.
+    const a = day(25, 40, (u) => (u < 3 ? "club" : `m${u}`));
+    const r = analyse(a.outcomes, a.notes);
+    expect(r.verdict).not.toBe("too few");
+    expect(r.gate.attempts).toBe(980);
+    expect(r.markerCapped).toBe(20);
+    expect(r.capped).toBe(0);
   });
 });
 

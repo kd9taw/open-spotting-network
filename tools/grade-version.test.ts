@@ -10,7 +10,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { canonicalJson, gradingRow, hourName, publicPart } from "../src/fingerprints";
+import { blind, canonicalJson, gradingRow, hourName, publicPart } from "../src/fingerprints";
 import { countCalls, noteIndex, scoreFor } from "../src/gate0";
 import { scoreReply, type ContactCurve, type ScoreRequest } from "../src/intake";
 import { gradeVersion, BAR } from "./grade-version.mjs";
@@ -59,7 +59,7 @@ function world(calls: Call[], o: { version?: number; contact?: ContactCurve; to?
 /** As src/outcomes.ts checkReads and countVersion find it: the first midnight after START at which the size is met, or null. */
 function serverRead(outcomes: { at: number; record: { kind: string; t: number } }[], notes: unknown[], version: number) {
   const met = (m: number) => {
-    const since = outcomes.filter((o) => o.record.kind === "call" && o.at < m && o.record.t * 1000 < m && o.record.t * 1000 >= START);
+    const since = outcomes.filter((o) => o.record.kind === "call" && o.at >= START && o.at < m && o.record.t * 1000 < m && o.record.t * 1000 >= START);
     const { counted } = countCalls(since as never, notes as never, S0, undefined, version);
     return counted.length >= 1000 && new Set(counted.map((a) => a.user)).size >= 25;
   };
@@ -79,7 +79,16 @@ function versionsOf(w: { readAt: number | null; read: { version: number } }, doc
   };
 }
 
-/** As src/outcomes.ts builds a read: per stored hour, the rows of `version`, the others by hash. */
+/** Each hour's blind salt, made up; the server's are random. */
+const blindSalt = (hour: number) => createHash("sha256").update(`blind ${hour}`).digest("hex");
+/** src/fingerprints.ts's blind, synchronously (a test below holds the two together). */
+const blindOf = (salt: string, record: unknown, copy: unknown, marker: string) =>
+  createHash("sha256").update(`${salt}\n${canonicalJson({ record, copy, marker })}`).digest("hex");
+
+/**
+ * As src/outcomes.ts builds a read: per stored hour, the rows of `version`, the others by
+ * hash; with the owner's blind salts of the graded hours, as POST /v0/versions/read gives them.
+ */
 function readOf(outcomes: ReturnType<typeof world>["outcomes"], notes: ReturnType<typeof world>["notes"], version: number, to: number, from = START) {
   const index = noteIndex(notes as never);
   const numbers = new Map<string, number>();
@@ -91,13 +100,14 @@ function readOf(outcomes: ReturnType<typeof world>["outcomes"], notes: ReturnTyp
       const copy = scoreFor(index, r);
       const v = copy ? (copy.version ?? 0) : r.t * 1000 >= START ? version : 0;
       if (!numbers.has(r.call)) numbers.set(r.call, 500 - numbers.size * 7);
-      const row = gradingRow(publicPart(numbers.get(r.call)!, v, r, copy), `${o.id}`.padStart(64, "0"));
+      const row = gradingRow(publicPart(numbers.get(r.call)!, v, r, copy), blindOf(blindSalt(hour), r, copy, o.from));
       if (v === version) rows.push(row);
       else others.push({ version: v, row: `${o.id}` });
     }
     graded.push({ hour: hourName(hour), salt: "0".repeat(64), rows: rows.sort(), others, gone: [], line_salt: "0".repeat(64), lines: [] });
   }
-  return { v: 1, version, from: hourName(from), to: hourName(to), until: hourName(to), at: hourName(to), graded, after: [] };
+  const salts = Object.fromEntries(graded.map((e) => [e.hour, blindSalt(Date.parse(e.hour))]));
+  return { v: 1, version, from: hourName(from), to: hourName(to), until: hourName(to), at: hourName(to), graded, after: [], owner_only: { blind_salts: salts } };
 }
 
 /** `ops` operators, 40 calls each over 10 days, half contacts; p is `e` closer to the truth than a coin. */
@@ -229,13 +239,18 @@ describe("grade-version: what is graded", { timeout: 120_000 }, () => {
     expect(() => grade(tampered)).toThrow(/worked out again/);
   });
 
-  it("grades at most 100 calls a day from one marker, and lists operators graded from more than one marker in a day", () => {
+  it("grades at most 100 calls a day from one marker, by src/gate0.ts's own rule, and lists operators graded from more than one marker in a day", () => {
     const calls = exact(0.1);
     // Operators 1 to 3 send through one marker; they make 12 calls on day 0 between them.
     const shared = calls.map((c) => (["K1OP", "K2OP", "K3OP"].includes(c.user) ? { ...c, marker: "shared" } : c));
     // 95 more calls on day 0 through that marker, by operator 4 (so operator 4 has two markers that day).
     const more: Call[] = Array.from({ length: 95 }, (_, i) => ({ user: "K4OP", t: S0 + 80000 + i, h: 0.6, ok: true, marker: "shared" }));
-    const r = grade(world([...shared, ...more]));
+    const w = world([...shared, ...more]);
+    const r = grade(w);
+    const to = Date.parse(w.read.to);
+    const gate = countCalls(w.outcomes.filter((o) => o.at < to && o.record.t * 1000 < to) as never, w.notes as never, S0, undefined, 1);
+    expect(r.calls).toBe(gate.graded.length);
+    expect(r.markerCapped).toBe(gate.counted.length - gate.graded.length);
     expect(r.markerCapped).toBe(7);
     expect(r.manyMarkers.length).toBe(1);
     expect(typeof r.manyMarkers[0].op).toBe("number");
@@ -245,6 +260,8 @@ describe("grade-version: what is graded", { timeout: 120_000 }, () => {
     const w = world(exact(0.1));
     const r0 = grade(w);
     for (const o of w.outcomes.slice(0, 3)) o.record.p = 0.123;
+    // As stored, and so as hashed: the read is built from these records.
+    w.read = readOf(w.outcomes, w.notes, 1, Date.parse(w.read.to));
     const r = grade(w);
     expect(r.margin).toBe(r0.margin);
     expect(Object.values(r.disagree as Record<string, number>)).toEqual([3]);
@@ -256,6 +273,33 @@ describe("grade-version: what is graded", { timeout: 120_000 }, () => {
     expect(r.graded.length).toBe(r.calls);
     expect(new Set(r.graded).size).toBe(r.calls);
     expect(r.graded.every((h: string) => /^[0-9a-f]{64}$/.test(h))).toBe(true);
+  });
+
+  it("binds the export's private fields to the chain through each row's blind (D3)", async () => {
+    const w = world(exact(0.1));
+    // The test's blind is the server's.
+    const o = w.outcomes[0]!, copy = scoreFor(noteIndex(w.notes as never), o.record as never);
+    expect(blindOf("ab".repeat(32), o.record, copy, o.from)).toBe(await blind("ab".repeat(32), o.record as never, copy, o.from));
+    expect(grade(w).verdict).toBe("pass");
+    // Each of these changes nothing published, so only the blind can show it.
+    const changes: [string, (r: Record<string, unknown>, o: { from: string }) => void][] = [
+      ["init", (r) => (r.init = "cq")], ["app", (r) => (r.app = "nexus/1.25.0")], ["ntx", (r) => (r.ntx = 1)],
+      ["logged", (r) => (r.logged = !r.logged)], ["exact time", (r) => (r.t = (r.t as number) + 1)], ["marker", (_r, o) => (o.from = "elsewhere")],
+    ];
+    for (const [what, change] of changes) {
+      const v = world(exact(0.1));
+      for (const x of v.outcomes.slice(0, 3)) change(x.record as never, x);
+      expect(() => grade(v), what).toThrow(/the read and the export disagree/);
+    }
+  });
+
+  it("refuses a read without the owner's blind salts, or missing one of its hours", () => {
+    const w = world(exact(0.1));
+    const { owner_only: _o, ...published } = w.read;
+    expect(() => grade({ ...w, read: published as never })).toThrow(/blind salts/);
+    const salts = { ...w.read.owner_only.blind_salts };
+    delete salts[w.read.graded.find((e) => e.rows.length)!.hour];
+    expect(() => grade({ ...w, read: { ...w.read, owner_only: { blind_salts: salts } } })).toThrow(/blind salt/);
   });
 
   it("refuses a read whose version is not a whole number", () => {
@@ -366,19 +410,23 @@ describe("grade-version: the verdict", { timeout: 120_000 }, () => {
     expect(r.reasons.join(" ")).toMatch(/past-only baseline the 95% lower bound/);
   });
 
-  it("tests the size before the marker cap, as the server does, and sends a read short after the cap to the owner", () => {
+  it("tests the size before the marker cap, as the server does, and grades the calls left after it (D2)", () => {
     // 1,080 counted calls from 30 operators at the read, all through one marker: 100 a day after the cap, 900 from 25 in all.
     const w = world(exact(0.1).map((c) => ({ ...c, marker: "club" })));
-    expect(() => grade(w)).toThrow(/size met by the count before the marker cap \(1080 calls from 30 operators\), short after it \(900 calls from 25 operators;.*send it to the owner \(D2\)/);
+    const r = grade(w);
+    expect([r.counted, r.calls, r.operators, r.markerCapped]).toEqual([1080, 900, 25, 180]);
+    expect(["pass", "fail"]).toContain(r.verdict);
   });
 
-  it("sends to the owner a read whose size the server met only with a record stored before the start", () => {
-    // 25 operators, 1,000 calls, one of them made after the start but stored before it: the server counts it (D1), the grader does not.
+  it("counts the size as the server does since D1: a record stored before the start makes no size", () => {
+    // 25 operators, 1,000 calls, one of them made after the start but stored before it: neither the server nor the grader counts it.
     const calls = exact(0.1, 25);
     calls.pop();
     const w = world([...calls, { user: "K25OP", t: S0 + 120, h: 0.6, ok: true, delay: -180 }]);
-    expect(w.readAt).toBe(START + 10 * DAY_MS);
-    expect(() => grade(w)).toThrow(/999 calls from 25 operators.*stored before the start.*send it to the owner \(D1\)/);
+    expect(w.readAt).toBeNull();
+    const at = START + 10 * DAY_MS;
+    w.read = readOf(w.outcomes, w.notes, 1, at);
+    expect(() => grade(w, { versions: versionsOf(w, DOC, { read: at }) })).toThrow(/not met at its read/);
   });
 
   it("grades nothing short of decision 13's size: such a version has no read", () => {

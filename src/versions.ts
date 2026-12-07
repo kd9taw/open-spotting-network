@@ -1,9 +1,10 @@
 // Decision 118's scheduled versions, with the owner's answers of 2026-12-07. A version is
 // everything that decides the number a request gets: the contact step (`contact`, as
-// tools/fit-contact.mjs prints it) and the "hears you" curves (`hearsYou`, as
-// src/score-curves.ts holds them), with the past-only baseline's numbers (`baseline`)
-// under the same hash. It is announced by an owner-only call at least seven days before
-// its start, a 00:00 UTC, and is fixed from then: its numbers are stored once, and its
+// tools/fit-version.mjs prints it) and the "hears you" curves (`hearsYou`, as
+// src/score-curves.ts holds them), with the past-only baseline's numbers (`baseline`) and
+// the fit cut (`cut`, since 2026-12-07) under the same hash. It is announced by an
+// owner-only call at least seven days before its start, a 00:00 UTC, and is fixed from
+// then: its numbers are stored once, and its
 // hash is SHA-256 of their canonical JSON (src/fingerprints.ts). Every score before
 // version 1 starts, and while a withdrawn version would run, is version 0: today's
 // learning (the CONTACT_CURVE setting and the bridge's own curves), never graded, never
@@ -24,6 +25,8 @@ export interface VersionParams {
   contact: ContactCurve;
   hearsYou: Curves;
   baseline?: unknown;
+  /** The fit cut, under the hash (D5, the owner's call of 2026-12-07): an ISO time, 2027-01-08T00:00:00Z. */
+  cut?: string;
 }
 
 /** A version as stored; times in ms. */
@@ -55,8 +58,11 @@ const curve = (v: unknown, inputs: number) => {
 export function checkParams(json: unknown): { ok: true; params: VersionParams } | { ok: false; why: string } {
   if (typeof json !== "object" || json === null || Array.isArray(json)) return { ok: false, why: "params: not an object" };
   const p = json as Record<string, unknown>;
-  const extra = Object.keys(p).find((k) => !["contact", "hearsYou", "baseline"].includes(k));
+  const extra = Object.keys(p).find((k) => !["contact", "hearsYou", "baseline", "cut"].includes(k));
   if (extra) return { ok: false, why: `params.${extra}: not a known field` };
+  if ("cut" in p && !(typeof p.cut === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(p.cut) && Number.isFinite(Date.parse(p.cut)))) {
+    return { ok: false, why: "params.cut: must be the fit cut as an ISO time, written as 2027-01-08T00:00:00Z" };
+  }
   const contact = parseContact(JSON.stringify(p.contact ?? null));
   if (!contact || Object.keys(p.contact as object).some((k) => !["own", "area", "snr"].includes(k))) {
     return { ok: false, why: "params.contact: must be {own: [a, b], area: [a, b]} with an optional snr: {own: [a, b, c], area: [a, b, c]}" };

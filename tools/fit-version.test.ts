@@ -172,6 +172,35 @@ describe("fit-version", { timeout: 120_000 }, () => {
     expect(r2.stats.withDb.calls).toBe(5300);
   });
 
+  it("fits only calls whose init is certain (decision 112, D4), and fits them as sent only when asked, for information", async () => {
+    const base = makeLines({ ops: 50, perOp: 100 });
+    const r0 = await fitVersion(base, { cut: CUT });
+    // 300 calls from programs on the old or an unknown init rule, contacts turned over: they would move every number.
+    const old = makeLines({ ops: 10, perOp: 30, seed: 9, idFrom: 400000 }).map((l, i) => ({
+      ...l, record: { ...l.record, call: `U${l.record.call}`, app: i % 2 ? "nexus/1.25.0" : "wsjt-x/2.7.0", ok: !l.record.ok },
+    }));
+    const r1 = await fitVersion([...base, ...old], { cut: CUT });
+    expect(r1.hash).toBe(r0.hash);
+    expect(r1.stats.dropped.notCounted).toBe(300);
+    const asSent = await fitVersion([...base, ...old], { cut: CUT, init: "as sent" });
+    expect(asSent.stats.withDb.calls).toBe(5300);
+    expect(asSent.stats.dropped.notCounted).toBe(0);
+    expect(asSent.hash).not.toBe(r0.hash);
+    await expect(fitVersion(base, { cut: CUT, init: "cq" })).rejects.toThrow(/init/);
+  });
+
+  it("puts the fit cut under the hash, as an ISO time the server takes (D5)", async () => {
+    const lines = makeLines({ ops: 20, perOp: 40 });
+    const r = await fitVersion(lines, { cut: CUT });
+    expect(r.doc.cut).toBe(new Date(CUT).toISOString().replace(".000Z", "Z"));
+    expect(checkParams(JSON.parse(r.canonical)).ok).toBe(true);
+    expect(r.hash).toBe(await paramsHash(r.doc));
+    // The same calls under a later cut: the same numbers, another hash.
+    const later = await fitVersion(lines, { cut: CUT + 86_400_000 });
+    expect(later.doc.contact).toEqual(r.doc.contact);
+    expect(later.hash).not.toBe(r.hash);
+  });
+
   it("gives the same output whatever the export's order, calls tied in time included", async () => {
     // 20 operators, 130 calls each, two to an FT8 slot: the cap of 100 cuts between ties.
     const lines = makeLines({ ops: 20, perOp: 130, seed: 21, slot: (i) => Math.floor(i / 2) * 15 });
@@ -241,9 +270,10 @@ describe("golden: the tool's numbers through the server's own step", { timeout: 
     { h: 0.42, basis: "own", db: null }, { h: 0.88, basis: "area", db: null }, { h: 0.0001, basis: "area", db: 60 },
   ];
   // The p for each, stored: a change that moves a digit without a new version fails here.
-  // (The hash moved on 2026-12-07 when the numbers took the server's `params` shape; the
-  // fitted numbers and this table did not move.)
-  const GOLDEN_HASH = "477a3ba799ef5367707675e2a5fd77723a3ede2fce49bd08a93a7fa89ea2beae";
+  // (The hash moved on 2026-12-07 when the numbers took the server's `params` shape, and
+  // again that day when the fit cut went under it (D5); the fitted numbers and this table
+  // did not move.)
+  const GOLDEN_HASH = "9f28a590d8d599b8b28f694780445b82b6981f7a09302af40dd4f31ec30b67f0";
   const GOLDEN_P = [
     0.00747727788301566, 0.03487853434194756, 0.14487388557429556, 0.17256022773745697,
     0.47821869133027767, 0.6551540010124187, 0.9999689852650535, 0.000008081805865485992,

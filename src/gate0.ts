@@ -1,5 +1,5 @@
 // The Gate 0 analysis (docs/gate-0-proposal.md; decisions 11 to 16, 20, 21, 28, 29, 31, 32,
-// 34, 37, 40, 43, 112, 116 and 117). Pure functions over what GET /v0/outcomes and GET /v0/scores return.
+// 34, 37, 40, 43, 112, 116, 117 and 118). Pure functions over what GET /v0/outcomes and GET /v0/scores return.
 // Only type imports from ./intake, so tools can load this file under plain Node.
 import type { CallOutcome, Outcome, QsyOutcome, ScoreNote, StoredOutcome } from "./intake";
 
@@ -26,6 +26,12 @@ const DAY_MS = 86400_000;
 
 /** The longest part between slashes is the station itself, as the clients and the server take it. */
 export const base = (call: string) => call.split("/").reduce((a, b) => (b.length > a.length ? b : a));
+/**
+ * Decision 118's marker cap counts by this: the address marker a record came with (decision
+ * 34, stored as its sender) and the UTC day of the call. Shared with tools/fit-version.mjs
+ * and tools/grade-version.mjs, so the three apply one rule.
+ */
+export const markerDay = (from: string, t: number) => `${from} ${Math.floor(t / 86400)}`;
 /** Identifies one call: decision 43's "same callsign, station, band, mode and time". */
 export const attemptKey = (r: Outcome) => `${r.call} ${r.dx} ${r.band} ${r.mode} ${r.t}`;
 
@@ -45,6 +51,8 @@ interface Attempt {
   basis: NoteScore["basis"];
   /** Decision 117: the score request carried the operator's dB for this station. */
   withDb: boolean;
+  /** markerDay: the record's address marker and the call's UTC day. */
+  marker: string;
 }
 
 export interface Arm {
@@ -75,6 +83,8 @@ export interface Result {
   disagree: number;
   coverage: number;
   capped: number;
+  /** Counted calls past a marker's 100 in a day (decision 118): counted toward the size, not graded. */
+  markerCapped: number;
   gate: Arm;
   gateLogged: Arm;
   /** The calls whose score the operator could not see, and those where they could. */
@@ -148,9 +158,9 @@ export function initRule(app: unknown): InitRule {
   return "unknown";
 }
 
-const asSent = (r: CallOutcome) => r.init !== "cq";
+export const asSent = (r: CallOutcome) => r.init !== "cq";
 /** Decision 112: the calls that decide Gate 0, those whose `init` label is certain. */
-const certain = (r: CallOutcome) => asSent(r) && initRule(r.app) === "latest5";
+export const certain = (r: CallOutcome) => asSent(r) && initRule(r.app) === "latest5";
 
 export function analyse(outcomes: StoredOutcome[], notes: StoredNote[], o: { confirmed?: Set<string>; since?: number } = {}): Result {
   const reading = (counts: (r: CallOutcome) => boolean): Reading => {
@@ -167,22 +177,24 @@ export function analyse(outcomes: StoredOutcome[], notes: StoredNote[], o: { con
 function judgeReading(
   outcomes: StoredOutcome[], notes: StoredNote[], o: { confirmed?: Set<string>; since?: number }, counts: (r: CallOutcome) => boolean,
 ): Omit<Result, "rules" | "readings"> {
-  const { kept, conflicting, notCounted, noNote, noScore, disagree, attempts, counted } = countCalls(outcomes, notes, o.since, counts);
+  // Decision 118 (the owner, 2026-12-07): the size is tested on `counted`, the count before
+  // the marker cap, and the verdict judged on `graded`, the calls left after it.
+  const { kept, conflicting, notCounted, noNote, noScore, disagree, attempts, counted, graded } = countCalls(outcomes, notes, o.since, counts);
   const coverage = attempts.length / (attempts.length + noScore);
 
-  const gate = judge(counted, (a) => a.ok);
+  const gate = judge(graded, (a) => a.ok);
   const confirmed = o.confirmed ? judge(cap(attempts.filter((a) => o.confirmed!.has(a.key))), (a) => a.ok).arm : null;
 
   let worst: Result["leaveOneOut"]["worst"] = null;
   let looPass = true;
-  for (const user of new Set(counted.map((a) => a.user))) {
-    const { arm } = judge(counted.filter((a) => a.user !== user), (a) => a.ok);
+  for (const user of new Set(graded.map((a) => a.user))) {
+    const { arm } = judge(graded.filter((a) => a.user !== user), (a) => a.ok);
     looPass &&= arm.pass;
     if (!worst || arm.lower < worst.lower) worst = { user, skill: arm.skill, lower: arm.lower };
   }
   if (!worst) looPass = false;
 
-  const bands = [...group(counted.map((a, i) => ({ a, b: gate.baselinePred[i]! })), (x) => x.a.band)]
+  const bands = [...group(graded.map((a, i) => ({ a, b: gate.baselinePred[i]! })), (x) => x.a.band)]
     .sort(([x], [y]) => (x < y ? -1 : 1))
     .map(([band, xs]) => ({
       band,
@@ -193,8 +205,9 @@ function judgeReading(
     }));
 
   const reasons: string[] = [];
-  const enough = gate.arm.attempts >= MIN_ATTEMPTS && gate.arm.users >= MIN_USERS;
-  if (!enough) reasons.push(`${gate.arm.attempts} counted attempts from ${gate.arm.users} users; at least ${MIN_ATTEMPTS} from ${MIN_USERS} are needed`);
+  const countedUsers = new Set(counted.map((a) => a.user)).size;
+  const enough = counted.length >= MIN_ATTEMPTS && countedUsers >= MIN_USERS;
+  if (!enough) reasons.push(`${counted.length} counted attempts from ${countedUsers} users; at least ${MIN_ATTEMPTS} from ${MIN_USERS} are needed`);
   if (!(coverage >= MIN_COVERAGE)) reasons.push(`the model gave a score for ${pct(coverage)} of attempts; at least ${pct(MIN_COVERAGE)} is needed`);
   if (!(gate.arm.skill >= MIN_SKILL)) reasons.push(`the score is ${pct(gate.arm.skill)} better than the baseline; at least ${pct(MIN_SKILL)} is needed`);
   if (!(gate.arm.lower > 0)) reasons.push("the score is not better than the baseline with 95% confidence");
@@ -204,8 +217,9 @@ function judgeReading(
   return {
     verdict, reasons, conflicting, notCounted, noNote, noScore, disagree, coverage,
     capped: attempts.length - counted.length,
+    markerCapped: counted.length - graded.length,
     gate: gate.arm,
-    gateLogged: judge(counted, (a) => a.logged).arm,
+    gateLogged: judge(graded, (a) => a.logged).arm,
     hidden: judge(cap(attempts.filter((a) => !a.show)), (a) => a.ok).arm,
     shown: judge(cap(attempts.filter((a) => a.show)), (a) => a.ok).arm,
     own: judge(cap(attempts.filter((a) => a.basis === "own")), (a) => a.ok).arm,
@@ -221,14 +235,19 @@ function judgeReading(
 }
 
 /**
- * The attempts the gate is judged on (`counted`), as `analyse` takes them (by default the
- * deciding ones, decision 112); also used by GET /v0/stats, so the progress shown publicly
- * cannot disagree with the verdict. With `version`, only calls whose matched copy names
- * that score version (decision 118; a copy without one is version 0), so the cap of 100
- * restarts with each version.
+ * The attempts the gate is sized on (`counted`) and judged on (`graded`), as `analyse`
+ * takes them (by default the deciding ones, decision 112); also used by GET /v0/stats, so
+ * the progress shown publicly cannot disagree with the size the verdict is read at. With
+ * `version`, only calls whose matched copy names that score version (decision 118; a copy
+ * without one is version 0), so the cap of 100 restarts with each version. `counted` is
+ * each operator's earliest 100, the count the size (decision 13) and the read are tested
+ * on; `graded` is what is left of it after the marker cap, the calls a verdict is judged on
+ * (decision 118, the owner's call of 2026-12-07).
  */
 export function countCalls(outcomes: StoredOutcome[], notes: StoredNote[], since?: number, counts = certain, version?: number) {
   const m = matchCalls(outcomes, notes, since, counts);
+  // matchCalls keeps the record objects it was given, so each finds its stored marker.
+  const fromOf = new Map(outcomes.map((s) => [s.record, s.from]));
   let noScore = 0, disagree = 0;
   const attempts: Attempt[] = [];
   for (const { record: r, score: s } of m.matched) {
@@ -236,10 +255,11 @@ export function countCalls(outcomes: StoredOutcome[], notes: StoredNote[], since
     if (r.p !== s.p || r.shown !== s.show) disagree++;
     if (s.p === null) { noScore++; continue; }
     // Decision 116: a user is a base callsign, so K1ABC and K1ABC/P are one operator.
-    attempts.push({ user: base(r.call), band: r.band, t: r.t, snr: r.snr, p: s.p, show: s.show, ok: r.ok, logged: r.logged, key: attemptKey(r), basis: s.basis, withDb: typeof s.snr === "number" });
+    attempts.push({ user: base(r.call), band: r.band, t: r.t, snr: r.snr, p: s.p, show: s.show, ok: r.ok, logged: r.logged, key: attemptKey(r), basis: s.basis, withDb: typeof s.snr === "number", marker: markerDay(fromOf.get(r) ?? "", r.t) });
   }
   // Decision 44: hidden and shown scores are tested together.
-  return { ...m, noScore, disagree, attempts, counted: cap(attempts) };
+  const counted = cap(attempts);
+  return { ...m, noScore, disagree, attempts, counted, graded: markerCap(counted) };
 }
 
 /**
@@ -305,6 +325,19 @@ export function cap<T extends { user: string; t: number }>(list: T[]): T[] {
   return [...list].sort((a, b) => a.t - b.t).filter((a) => {
     const n = seen.get(a.user) ?? 0;
     seen.set(a.user, n + 1);
+    return n < CAP;
+  });
+}
+
+/**
+ * Decision 118: at most CAP calls from one address marker in one UTC day are graded, whatever
+ * callsigns they carry, the earliest by time. Applied after `cap`, to its output.
+ */
+export function markerCap<T extends { marker: string; t: number }>(list: T[]): T[] {
+  const seen = new Map<string, number>();
+  return [...list].sort((a, b) => a.t - b.t).filter((a) => {
+    const n = seen.get(a.marker) ?? 0;
+    seen.set(a.marker, n + 1);
     return n < CAP;
   });
 }

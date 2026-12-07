@@ -71,6 +71,7 @@ Records set aside:
   ${r.noNote} with no server copy of the score within 180 s before the call
   ${r.noScore} where the server's copy had no score
   ${r.capped} beyond a user's first 100
+  ${r.markerCapped} beyond a marker's 100 in a day (counted toward the size, not judged; decision 118)
   ${r.disagree} whose own score or shown flag differs from the server's copy (kept, using the server's)
 
 Callsigns sent from more than 3 places in one day (kept, listed to look at):

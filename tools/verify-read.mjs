@@ -15,8 +15,15 @@
 // and `until` is the newest hour hashed at `at`, the read's time: two hours before the
 // hour `at` falls in. Anyone checks `from` and `to` against the announced versions, and
 // `at` against when the read was published; this script prints all four.
+//
+// The owner's read, as POST /v0/versions/read gives it, also holds `owner_only`: the blind
+// salts of the graded hours, for the owner's grader (tools/grade-version.mjs; D3). They are
+// never published. `--publish out.json` checks the read and writes it without them, the
+// copy to publish; this script refuses to check a read holding them otherwise.
+//
+//   node tools/verify-read.mjs <owner's read.json> <fingerprints/v0.jsonl> --publish <out.json>
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { appendable } from "./fingerprints.mjs";
 
@@ -26,6 +33,9 @@ const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 const digest = (leaves) => sha256([...leaves].sort().join("\n"));
 const part = (salt, d) => sha256(`${salt}\n${d}`);
 const leaf = (version, rowHash) => sha256(`${version}\n${rowHash}`);
+
+/** The read as published: everything but the owner's blind salts (D3). */
+export const publishable = ({ owner_only: _owner, ...read }) => read;
 
 /** Throws on any mismatch; returns the number of graded hours, rows shown and rows removed. */
 export async function verifyRead(read, chain) {
@@ -105,17 +115,26 @@ export async function verifyRead(read, chain) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [readFile, chainFile] = process.argv.slice(2);
-  if (!readFile || !chainFile) {
-    console.error("usage: node tools/verify-read.mjs <read.json> <fingerprints/v0.jsonl>");
+  const args = process.argv.slice(2);
+  const i = args.indexOf("--publish");
+  const out = i < 0 ? undefined : args.splice(i, 2)[1];
+  const [readFile, chainFile] = args;
+  if (!readFile || !chainFile || args.length !== 2 || (i >= 0 && !out)) {
+    console.error("usage: node tools/verify-read.mjs <read.json> <fingerprints/v0.jsonl> [--publish <out.json>]");
     process.exit(2);
   }
   try {
-    const read = JSON.parse(readFileSync(readFile, "utf8"));
+    const given = JSON.parse(readFileSync(readFile, "utf8"));
+    if (given.owner_only !== undefined && !out) throw new Error("this read holds the owner's blind salts (owner_only), which are never published: check it with --publish <out.json>, and publish that file");
+    const read = publishable(given);
     const chain = readFileSync(chainFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
     const r = await verifyRead(read, chain);
     console.log(`ok: ${r.hours} graded hour(s), ${r.rows} row(s) shown, ${r.removed} removed`);
     console.log(`version ${read.version}: graded ${read.from} to before ${read.to}, lines to ${read.until}, read at ${read.at}`);
+    if (out) {
+      writeFileSync(out, `${JSON.stringify(read)}\n`);
+      console.log(`wrote ${out}: the read to publish, without the owner's blind salts`);
+    }
   } catch (e) {
     console.error(e.message);
     process.exit(1);

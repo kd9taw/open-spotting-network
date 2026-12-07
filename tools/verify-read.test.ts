@@ -2,12 +2,12 @@
 // file and the outside copy of the chain, anyone recomputes every graded hour's commitment
 // and checks each removal. Built here from the server's own functions, then broken.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { GENESIS, canonicalJson, commitment, digest, hourName, link, part, rowLeaf, sha256 } from "../src/fingerprints";
-import { verifyRead } from "./verify-read.mjs";
+import { publishable, verifyRead } from "./verify-read.mjs";
 
 const H0 = 1_800_000_000_000;
 const name = (i: number) => hourName(H0 + i * 3_600_000);
@@ -154,5 +154,21 @@ describe("the read verifier", () => {
     expect(run()).toMatch(/1 graded hour/);
     writeFileSync(join(dir, "read.json"), JSON.stringify({ ...read, graded: [{ ...(read.graded[0] as object), rows: [] }] }));
     expect(run).toThrow();
+  });
+
+  it("writes the owner's read without the blind salts for publication, and will not check it otherwise (D3)", async () => {
+    const { chain, read } = await build([{ rows: [row(1, 0)] }], 1);
+    const owners = { ...read, owner_only: { blind_salts: { [name(0)]: salt(0, "b") } } };
+    expect(publishable(owners)).toEqual(read);
+    expect(await verifyRead(owners, chain)).toEqual(await verifyRead(read, chain));
+    const dir = mkdtempSync(join(tmpdir(), "osn-read-"));
+    writeFileSync(join(dir, "read.json"), JSON.stringify(owners));
+    writeFileSync(join(dir, "v0.jsonl"), chain.map((e) => JSON.stringify(e) + "\n").join(""));
+    const args = ["tools/verify-read.mjs", join(dir, "read.json"), join(dir, "v0.jsonl")];
+    expect(() => execFileSync(process.execPath, args, { encoding: "utf8", stdio: "pipe" })).toThrow(/owner_only/);
+    expect(execFileSync(process.execPath, [...args, "--publish", join(dir, "out.json")], { encoding: "utf8" })).toMatch(/without the owner's blind salts/);
+    const out = readFileSync(join(dir, "out.json"), "utf8");
+    expect(JSON.parse(out)).toEqual(read);
+    expect(out).not.toContain(salt(0, "b"));
   });
 });

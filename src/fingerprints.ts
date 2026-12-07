@@ -7,8 +7,11 @@
 // A grading row is one call record, with the kept-copy entry it is graded by:
 //   row   = canonical {blind, pub}
 //   pub   = decision 119's public part: {band, called, contact, db, hour, mode, op, p, version}
-//   blind = SHA-256(blind salt + "\n" + canonical {record, copy}), the record whole and the
-//           copy entry whole (or null), so everything else enters the hash but stays private
+//   blind = SHA-256(blind salt + "\n" + canonical {copy, marker, record}), the record whole,
+//           the copy entry whole (or null) and the address marker the record came with
+//           (decision 34), so everything else enters the hash but stays private. (Rows
+//           hashed before 2026-12-07's change hashed {copy, record} alone; no version's
+//           rows did.)
 // A line is canonical {hour, removed: leaf} or {hour, restored: leaf}: a removal or undo
 // (decision 75) of a row of an hour already hashed, committed in a later hour.
 // For the hour starting at `hour` (written as 2027-01-15T08:00:00Z):
@@ -24,10 +27,11 @@
 //   hash       = SHA-256(previous hash + "\n" + hour + "\n" + commitment)
 // all as lowercase hex, the first hour's previous hash being GENESIS. The salts are 32
 // random bytes each, fresh every hour, empty hours included. The salt and line salt are
-// published at the read for the hours it opens; the blind salt never is. "Canonical" is
-// JSON with keys sorted at every depth (by UTF-16 code unit), no spaces, strings and
-// numbers as ECMAScript JSON.stringify writes them (numbers in their shortest round-trip
-// form, so 0.31, -14, 1e-7).
+// published at the read for the hours it opens; the blind salt never is: the owner alone
+// is given it, for the graded hours, so the owner's grader can bind the private export to
+// the rows (D3, 2026-12-07). "Canonical" is JSON with keys sorted at every depth (by
+// UTF-16 code unit), no spaces, strings and numbers as ECMAScript JSON.stringify writes
+// them (numbers in their shortest round-trip form, so 0.31, -14, 1e-7).
 // Only type imports, so tools can load this file under plain Node.
 import type { NoteScore } from "./gate0";
 import type { CallOutcome } from "./intake";
@@ -63,7 +67,8 @@ export const publicPart = (op: number, version: number, r: CallOutcome, copy: No
   op, hour: hourName(Math.floor(r.t / 3600) * HOUR_MS), band: r.band, mode: r.mode, p: copy?.p ?? null, version, contact: r.ok, db: r.snr, called: r.dx,
 });
 
-export const blind = (blindSalt: string, record: CallOutcome, copy: NoteScore | null) => sha256(`${blindSalt}\n${canonicalJson({ record, copy })}`);
+export const blind = (blindSalt: string, record: CallOutcome, copy: NoteScore | null, marker: string) =>
+  sha256(`${blindSalt}\n${canonicalJson({ record, copy, marker })}`);
 
 export const gradingRow = (pub: ReturnType<typeof publicPart>, blindHex: string) => canonicalJson({ blind: blindHex, pub });
 

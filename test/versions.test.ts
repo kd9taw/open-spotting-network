@@ -20,7 +20,7 @@ const { canonicalJson, hourName, sha256 } = await import("../src/fingerprints");
 const { CURVES } = await import("../src/score-curves");
 const { PUBLIC } = await import("../src/intake");
 // @ts-expect-error: a plain Node script, without types; tools/verify-read.test.ts tests it alone.
-const { verifyRead } = await import("../tools/verify-read.mjs");
+const { verifyRead, publishable } = await import("../tools/verify-read.mjs");
 
 const subtle = crypto.subtle as SubtleCrypto & { timingSafeEqual?: (a: ArrayBuffer, b: ArrayBuffer) => boolean };
 subtle.timingSafeEqual ??= (a, b) => {
@@ -374,16 +374,73 @@ describe("promises 5 and 6: the read", () => {
     expect(rows.every((p) => p.version === 1)).toBe(true);
     expect(rows.some((p) => p.called === "ZL3CC")).toBe(false); // the version-0 call is not shown...
     expect(read.graded[0]!.others).toEqual([{ version: 0, row: expect.stringMatching(/^[0-9a-f]{64}$/) }]); // ...only its hash
-    // The salts given are the hours' own; the blind salt never leaves.
+    // The salts given are the hours' own; the blind salt goes to the owner alone (D3).
     for (const h of read.graded) {
       const stored = db.prepare("SELECT salt, blind FROM fingerprints WHERE hour = ?").get(Date.parse(h.hour)) as { salt: string; blind: string };
       expect(h.salt).toBe(stored.salt);
-      expect(JSON.stringify(read)).not.toContain(stored.blind);
+      expect(JSON.stringify(publishable(read))).not.toContain(stored.blind);
     }
     expect(await verifyRead(read, await publicChain())).toMatchObject({ hours: 24, rows: 1000 });
     // The public count agrees with the read: the version's calls only.
     const stats = (await (await call("/v0/stats", { auth: false })).json()) as { gate: { calls: number; operators: number } };
     expect([stats.gate.calls, stats.gate.operators]).toEqual([1000, 25]);
+  });
+
+  it("gives the owner the blind salts of the graded hours apart from what is published, and no public route gives them (D3)", async () => {
+    await announce(1, S1);
+    await alarmsUntil(S1 - 20 * 60_000, 20 * HOUR);
+    at(S1 + 5 * HOUR);
+    await busyDay(25, 40);
+    await alarmsUntil(S1 + DAY + HOUR + 5 * 60_000);
+    const read = (await (await readRoute(1)).json()) as { graded: { hour: string; rows: string[] }[]; owner_only: { blind_salts: Record<string, string> } };
+    const stored = db.prepare("SELECT hour, blind FROM fingerprints WHERE hour >= ? AND hour < ? ORDER BY hour").all(S1, S1 + DAY) as { hour: number; blind: string }[];
+    expect(stored).toHaveLength(24);
+    expect(read.owner_only.blind_salts).toEqual(Object.fromEntries(stored.map((r) => [hourName(r.hour), r.blind])));
+    // With them each row's blind comes out again from the owner's export: record, copy and marker.
+    const busy = read.graded.find((h) => h.rows.length > 0)!;
+    const kept = db.prepare("SELECT o.sender, o.record FROM chain_rows c JOIN outcome_rows o ON o.id = c.id WHERE c.hour = ?").all(Date.parse(busy.hour)) as { sender: string; record: string }[];
+    const copies = notes().flatMap((n) => n.scores.map((e: Record<string, unknown>) => ({ call: n.call, e })));
+    const blinds = await Promise.all(kept.map(async (k) => {
+      const record = JSON.parse(k.record);
+      const copy = copies.find((c) => c.call === record.call)!.e;
+      return sha256(`${read.owner_only.blind_salts[busy.hour]}\n${canonicalJson({ record, copy, marker: k.sender })}`);
+    }));
+    expect(blinds.sort()).toEqual(busy.rows.map((r) => JSON.parse(r).blind).sort());
+    // The published read is the read without them, and verifies.
+    const published = publishable(read);
+    expect(Object.keys(published)).not.toContain("owner_only");
+    expect(Object.keys(read).filter((k) => k !== "owner_only").sort()).toEqual(Object.keys(published).sort());
+    expect(await verifyRead(published, await publicChain())).toMatchObject({ hours: 24, rows: 1000 });
+    const secret = stored.map((r) => r.blind);
+    expect(JSON.stringify(published)).not.toMatch(new RegExp(secret.join("|")));
+    for (const path of ["/v0/fingerprints", "/v0/stats", "/v0/programs"]) {
+      const text = await (await call(path, { auth: false })).text();
+      for (const b of secret) expect(text, path).not.toContain(b);
+    }
+    for (const path of ["/v0/versions", "/v0/outcomes", "/v0/scores"]) {
+      const text = await (await call(path)).text();
+      for (const b of secret) expect(text, path).not.toContain(b);
+    }
+  });
+
+  it("counts toward the read and /v0/stats only records stored from the start (D1)", async () => {
+    await announce(1, S1);
+    // Stored a minute before the start, made two minutes after it (within intake's 600 s
+    // ahead), graded by a version-1 copy made after the start.
+    at(S1 - 60_000);
+    await send([record("K0ABC", "ZL3CC", S1 / 1000 + 120)], "192.0.2.9");
+    at(S1 + 10_000);
+    await score("K0ABC", ["ZL3CC"], "192.0.2.9");
+    // 24 operators with 40 calls, and K0ABC's 39 more: 1,000 from 25 only with that record.
+    at(S1 + 5 * HOUR);
+    await busyDay(24, 40);
+    await score("K0ABC", ["K1ABC"], "192.0.2.9");
+    await send(Array.from({ length: 39 }, (_, k) => record("K0ABC", "K1ABC", nowS() + 5 + k)), "192.0.2.9");
+    at(S1 + DAY + 2 * HOUR);
+    await outcomes.alarm();
+    expect((await listed()).versions[0]!.read).toBeNull();
+    const stats = (await (await call("/v0/stats", { auth: false })).json()) as { gate: { calls: number; operators: number } };
+    expect([stats.gate.calls, stats.gate.operators]).toEqual([999, 25]);
   });
 
   it("refuses a read short of the size, and records it undecided at eight weeks", async () => {
@@ -464,6 +521,15 @@ describe("promise 7: a version's numbers are fixed once announced", () => {
     // What scores is what was announced.
     const stored = JSON.parse((db.prepare("SELECT params FROM score_versions WHERE id = 1").get() as { params: string }).params);
     expect(await hashOf(stored)).toBe(await hashOf(PARAMS));
+  });
+
+  it("takes the fit cut under the hash (D5): an ISO time, refused in any other form", async () => {
+    const cut = { ...PARAMS, cut: "2027-01-14T00:00:00Z" };
+    expect((await announce(1, S1, { ...PARAMS, cut: "2027-01-14" })).status).toBe(400);
+    expect((await announce(1, S1, { ...PARAMS, cut: 1_800_000_000_000 })).status).toBe(400);
+    expect((await announce(1, S1, cut)).status).toBe(201);
+    expect((await listed()).versions[0]!.hash).toBe(await hashOf(cut));
+    expect(await hashOf(cut)).not.toBe(await hashOf(PARAMS));
   });
 
   it("refuses numbers that are not a contact step and hears-you curves", async () => {

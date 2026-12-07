@@ -133,7 +133,9 @@ export class Outcomes extends DurableObject<Env> {
     // The operators figure as of each Monday 00:00 UTC (in ms), stored once and never changed.
     sql.exec("CREATE TABLE IF NOT EXISTS stats_weeks (week INTEGER PRIMARY KEY, operators INTEGER)");
     // Decision 118: the hash chain, one line per UTC hour (`hour` in ms), as src/fingerprints.ts
-    // says. No route gives `salt` or `line_salt` before the version's read, nor `blind` ever.
+    // says. No route gives `salt` or `line_salt` before the version's read. `blind` is given
+    // only to the owner, by the owner-only read of a version and for its graded hours alone
+    // (D3, the owner's call of 2026-12-07), and is never published.
     sql.exec("CREATE TABLE IF NOT EXISTS fingerprints (hour INTEGER PRIMARY KEY, salt TEXT, blind TEXT, line_salt TEXT, commitment TEXT, hash TEXT)");
     // Each row as hashed (decision 119), by the hour and the record's id. A row removed since
     // is `gone`, and loses its text when the record is deleted; its leaf stays for the read.
@@ -225,7 +227,7 @@ export class Outcomes extends DurableObject<Env> {
 
   /**
    * Decision 118's read: at the first 00:00 UTC after a version's start at which its
-   * counted calls (calls made from its start, and records stored, before that midnight,
+   * counted calls (calls made, and records stored, from its start and before that midnight,
    * each graded by a copy naming the version) reach 1,000 from 25 operators, at most 100
    * from one, the version is read there; if the midnight eight weeks after its start passes
    * short of that, it is undecided. Every midnight is looked at once, in order, even after
@@ -255,9 +257,14 @@ export class Outcomes extends DurableObject<Env> {
     }
   }
 
-  /** The Gate 0 count of version `v`: calls made from its start, graded by copies naming it. */
+  /**
+   * The Gate 0 count of version `v`: calls made, and records stored, from its start (D1, the
+   * owner's call of 2026-12-07: a record the server held before the start was not made after
+   * it, and its row lies in an hour the read does not open), graded by copies naming it. Its
+   * `counted` is the size the read is tested on, before decision 118's marker cap.
+   */
   private countVersion(v: Version, calls: { id: number; at: number; from: string; record: CallOutcome }[]) {
-    const since = calls.filter((c) => c.record.t * 1000 >= v.start);
+    const since = calls.filter((c) => c.record.t * 1000 >= v.start && c.at >= v.start);
     return countCalls(since, this.notesFor(since), v.start / 1000, undefined, v.id);
   }
 
@@ -321,9 +328,12 @@ export class Outcomes extends DurableObject<Env> {
    * Decision 118's read of a version, owner-only, for publication: the salts and rows of
    * the hours from its start to its read (readOut). Refused for version 0, before the
    * read's midnight has been reached, for an undecided or withdrawn version, and until the
-   * chain holds the read's last hour.
+   * chain holds the read's last hour. Beside it, in `owner_only`, the blind salts of the
+   * graded hours, so the owner's grader can work out each row's blind again from the
+   * private export (D3, the owner's call of 2026-12-07). They are never published:
+   * tools/verify-read.mjs --publish writes the read without them.
    */
-  async readVersion(id: unknown): Promise<{ error?: OwnerRefusal; value?: Awaited<ReturnType<Outcomes["readOut"]>> }> {
+  async readVersion(id: unknown): Promise<{ error?: OwnerRefusal; value?: Awaited<ReturnType<Outcomes["readOut"]>> & { owner_only: { blind_salts: Record<string, string> } } }> {
     if (id === 0) return { error: { status: 409, why: "version 0 is never graded and never read" } };
     this.checkReads();
     const v = this.versions().find((x) => x.id === id);
@@ -332,7 +342,11 @@ export class Outcomes extends DurableObject<Env> {
     if (v.undecided !== null) return { error: { status: 409, why: `version ${v.id}: undecided at ${hourName(v.undecided)}, short of the size; no attempt used` } };
     if (v.read === null) return { error: { status: 409, why: `version ${v.id}: the read's conditions have not been met at any midnight yet` } };
     try {
-      return { value: await this.readOut(v.start, v.read, v.id) };
+      const read = await this.readOut(v.start, v.read, v.id);
+      const salts = this.ctx.storage.sql
+        .exec<{ hour: number; blind: string }>("SELECT hour, blind FROM fingerprints WHERE hour >= ? AND hour < ? ORDER BY hour", v.start, v.read)
+        .toArray();
+      return { value: { ...read, owner_only: { blind_salts: Object.fromEntries(salts.map((s) => [hourName(s.hour), s.blind])) } } };
     } catch (e) {
       return { error: { status: 409, why: e instanceof Error ? e.message : String(e) } };
     }
@@ -385,22 +399,22 @@ export class Outcomes extends DurableObject<Env> {
       const versions = this.versions();
       for (let hour = last ? last.hour + HOUR_MS : current - 2 * HOUR_MS, n = 0; hour < current - HOUR_MS && n < CHAIN_HOURS_PER_ALARM; hour += HOUR_MS, n++) {
         const calls = sql
-          .exec<{ id: number; record: string }>(
-            `SELECT id, record FROM outcome_rows WHERE record ->> 'kind' = 'call' AND at >= ? AND at < ? AND NOT ${SET_ASIDE.outcome_rows} ORDER BY id`,
+          .exec<{ id: number; sender: string; record: string }>(
+            `SELECT id, sender, record FROM outcome_rows WHERE record ->> 'kind' = 'call' AND at >= ? AND at < ? AND NOT ${SET_ASIDE.outcome_rows} ORDER BY id`,
             hour, hour + HOUR_MS)
           .toArray()
-          .map((r) => ({ id: r.id, record: JSON.parse(r.record) as CallOutcome }));
+          .map((r) => ({ id: r.id, sender: r.sender, record: JSON.parse(r.record) as CallOutcome }));
         const index = calls.length ? noteIndex(this.notesFor(calls)) : new Map<string, StoredNote[]>();
         const random = [...crypto.getRandomValues(new Uint8Array(96))].map((b) => b.toString(16).padStart(2, "0")).join("");
         const [salt, blindSalt, lineSalt] = [0, 64, 128].map((i) => random.slice(i, i + 64)) as [string, string, string];
         const rows: { id: number; row: string; leaf: string }[] = [];
         const numbered = new Map<string, { version: number; call: string; n: number }>();
-        for (const { id, record } of calls) {
+        for (const { id, sender, record } of calls) {
           const copy = scoreFor(index, record);
           // The copy's version (decision 118); a copy kept before versions is version 0; a
           // call no copy grades takes the version in force when it was made.
           const version = copy ? (copy.version ?? 0) : inForce(versions, record.t * 1000).id;
-          const row = gradingRow(publicPart(this.operatorNumber(record.call, version, numbered), version, record, copy), await blind(blindSalt, record, copy));
+          const row = gradingRow(publicPart(this.operatorNumber(record.call, version, numbered), version, record, copy), await blind(blindSalt, record, copy, sender));
           rows.push({ id, row, leaf: await rowLeaf(version, row) });
         }
         const lines = sql.exec<{ line: string }>("SELECT line FROM chain_lines WHERE hour IS NULL").toArray();

@@ -100,6 +100,8 @@ const secrets = () =>
   (db.prepare("SELECT salt, blind, line_salt FROM fingerprints ORDER BY hour").all() as Record<string, string>[]).flatMap((r) => Object.values(r));
 const column = (name: string, hour: number) =>
   (db.prepare(`SELECT ${name} AS v FROM fingerprints WHERE hour = ?`).get(hour) as { v: string }).v;
+/** The address marker a record was stored with (decision 34). */
+const sender = (r: object) => (db.prepare("SELECT sender FROM outcome_rows WHERE record = ?").get(canonicalJson(r)) as { sender: string }).sender;
 const hashed = () => (db.prepare("SELECT hour FROM fingerprints ORDER BY hour").all() as { hour: number }[]).map((r) => r.hour);
 /** The operator's number in the current version, as stored. */
 const num = (call: string) => (db.prepare("SELECT n FROM chain_operators WHERE call = ?").get(call) as { n: number }).n;
@@ -176,7 +178,7 @@ describe("the hourly fingerprint chain", () => {
     const { read } = await verified(START, START + HOUR);
     const entry = { call: "K1ABC", p: null, show: false, h: 0.3, basis: "own", x: [0, -0], version: 0 };
     const row = JSON.parse(read.graded[0]!.rows[0]!) as { blind: string };
-    expect(row.blind).toBe(await blind(column("blind", START), r as never, entry as never));
+    expect(row.blind).toBe(await blind(column("blind", START), r as never, entry as never, sender(r)));
   });
 
   it("publishes per row only the owner's fields, the operator as a number, the rest blinded", async () => {
@@ -199,11 +201,13 @@ describe("the hourly fingerprint chain", () => {
     expect(byCalled("K1ABC", w9)).toEqual({ band: "20m", called: "K1ABC", contact: true, db: -14, hour: hourName(START), mode: "FT8", op: w9, p: null, version: 0 });
     expect(byCalled("ZL3CC", w9)).toBeDefined();
     expect(byCalled("K1ABC", k9)).toBeDefined();
-    // The blind is the salted hash of the whole record and its copy entry: not guessable without the salt.
+    // The blind is the salted hash of the whole record, its copy entry and the address marker
+    // it came with (decision 119): not guessable without the salt.
     const entry = { call: "K1ABC", p: null, show: false, h: 0.2, basis: "area", x: [1, -1], version: 0 };
     const mine = rows.find((r) => r.pub.op === w9 && r.pub.called === "K1ABC")!;
-    expect(mine.blind).toBe(await sha256(`${column("blind", START)}\n${canonicalJson({ record: a, copy: entry })}`));
-    expect(mine.blind).not.toBe(await sha256(`\n${canonicalJson({ record: a, copy: entry })}`));
+    expect(mine.blind).toBe(await sha256(`${column("blind", START)}\n${canonicalJson({ copy: entry, marker: sender(a), record: a })}`));
+    expect(mine.blind).not.toBe(await sha256(`${column("blind", START)}\n${canonicalJson({ record: a, copy: entry })}`));
+    expect(mine.blind).not.toBe(await sha256(`\n${canonicalJson({ copy: entry, marker: sender(a), record: a })}`));
     // Nothing private in the read: no caller's callsign, locator or exact time, no blind salt.
     const text = JSON.stringify(read);
     for (const s of ["W9XYZ", "K9AAA", "EN52", String(a.t), "osn-companion", column("blind", START)]) expect(text).not.toContain(s);

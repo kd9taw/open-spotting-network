@@ -9,7 +9,8 @@
 // (`params`: {contact, hearsYou, baseline}, src/versions.ts checkParams) in canonical JSON
 // (the rules of src/fingerprints.ts) and their SHA-256, the hash the server checks the
 // announcement against (paramsHash); or refuses under decision 118's guards. The version's
-// number is the announcement's, not part of the numbers or their hash.
+// number is the announcement's, not part of the numbers or their hash; the fit cut is part
+// of both (`cut`, D5, the owner's call of 2026-12-07).
 //
 //   node tools/fit-version.mjs export.jsonl --cut 2027-01-08T00:00:00Z
 //        [--versions 0] [--curves curves.json] [--out params.json] [--force-test]
@@ -32,9 +33,12 @@
 // WHAT IS FITTED (decision 118): call records stored before the fit cut (`at` < cut), whose
 // copy names one of `--versions` (default version 0 alone), with h and basis; test callsign
 // and records that disagree with another of the same call (decision 43) left out; two or
-// more transmissions and not answering the operator's own CQ (as src/contact.ts). Then each
-// operator's earliest 100 calls by base callsign, then at most 100 a day from one marker.
-// The dB form is fitted on the calls whose request carried the dB, capped on their own.
+// more transmissions and an `init` that is certain (decision 112: not "cq", from a program
+// on the new rule; D4, the owner's call of 2026-12-07), the population Gate 0 grades. Then
+// each operator's earliest 100 calls by base callsign, then at most 100 a day from one
+// marker (src/gate0.ts's cap and markerCap, the rule the grader and the server apply). The
+// dB form is fitted on the calls whose request carried the dB, capped on their own. The
+// fit on every `init` as sent (not "cq") is printed beside, for information only.
 //
 // THE GUARDS (decision 118's bad-fit rule), on each form: at least 300 calls from 15
 // operators; the slope b's 2.5th percentile, operators redrawn, above zero; and no one
@@ -47,19 +51,19 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { canonicalJson, sha256 } from "../src/fingerprints.ts";
-import { attemptKey, base, cap, noteIndex, scoreFor } from "../src/gate0.ts";
+import { asSent, attemptKey, base, cap, certain, markerCap, markerDay, noteIndex, scoreFor } from "../src/gate0.ts";
 import { CURVES } from "../src/score-curves.ts";
 import { fitLogistic } from "../src/workability.ts";
 
 export const MIN_CALLS = 300;
 export const MIN_OPERATORS = 15;
-const CAP = 100;
 const MOVE = 0.05;
 const RESAMPLES = 200;
 const SEED = 20261204;
 /** scoreReply's clamp on h before the logit: fitted the way it is applied. */
 const H_MIN = 1e-6;
-const DAY_MS = 86_400_000;
+/** Which `init` a fitted call must have: decision 112's certain one; as sent for information only. */
+const INIT = { certain, "as sent": asSent };
 
 const logit = (h) => {
   const c = Math.min(1 - H_MIN, Math.max(H_MIN, h));
@@ -94,7 +98,8 @@ export function joinExport(outcomes, notes) {
 }
 
 /** The calls decision 118 lets a fit use, and what was set aside. */
-export function eligible(lines, { cut, versions = [0] }) {
+export function eligible(lines, { cut, versions = [0], init = "certain" }) {
+  const counts = INIT[init];
   const dropped = { afterCut: 0, testCall: 0, conflicting: 0, notCounted: 0, noCopy: 0, otherVersion: 0, noH: 0 };
   const held = lines.filter((l) => {
     if (l.record.kind !== "call") return false;
@@ -112,12 +117,12 @@ export function eligible(lines, { cut, versions = [0] }) {
     if (new Set(g.map((l) => canonicalJson(l.record))).size > 1) { dropped.conflicting += g.length; continue; }
     const l = g[0];
     const r = l.record;
-    if (r.ntx < 2 || r.init === "cq") { dropped.notCounted++; continue; }
+    if (r.ntx < 2 || !counts(r)) { dropped.notCounted++; continue; }
     if (!l.copy) { dropped.noCopy++; continue; }
     if (!versions.includes(l.copy.version ?? 0)) { dropped.otherVersion++; continue; }
     if (typeof l.copy.h !== "number" || !l.copy.basis) { dropped.noH++; continue; }
     calls.push({
-      user: base(r.call), t: r.t, marker: `${l.from} ${Math.floor((r.t * 1000) / DAY_MS)}`,
+      user: base(r.call), t: r.t, marker: markerDay(l.from, r.t),
       x: logit(l.copy.h), area: +(l.copy.basis === "area"), ok: +r.ok,
       db: typeof l.copy.snr === "number" ? l.copy.snr / 10 : null, snr: r.snr,
     });
@@ -126,14 +131,7 @@ export function eligible(lines, { cut, versions = [0] }) {
 }
 
 /** Each operator's earliest 100, then at most 100 a day from one marker (decision 118). */
-function capped(calls) {
-  const seen = new Map();
-  return cap(calls).filter((c) => {
-    const n = seen.get(c.marker) ?? 0;
-    seen.set(c.marker, n + 1);
-    return n < CAP;
-  });
-}
+const capped = (calls) => markerCap(cap(calls));
 
 /** fitLogistic's ridge (src/workability.ts), for the convergence check. */
 const RIDGE = 1e-3;
@@ -290,10 +288,11 @@ export function snrBaseline(calls) {
  * the numbers "test": true. `dbNotUsed`: why the dB form was left out, the version then
  * using the form without it.
  */
-export async function fitVersion(lines, { cut, versions = [0], curves = CURVES, forceTest = false }) {
+export async function fitVersion(lines, { cut, versions = [0], curves = CURVES, forceTest = false, init = "certain" }) {
   if (!Number.isFinite(cut)) throw new Error("a fit cut is needed");
   if (!versions.every(Number.isInteger)) throw new Error("versions are whole numbers");
-  const { calls, dropped } = eligible([...lines].sort((p, q) => p.id - q.id), { cut, versions });
+  if (!Object.hasOwn(INIT, init)) throw new Error(`init: "certain" or "as sent", not ${JSON.stringify(init)}`);
+  const { calls, dropped } = eligible([...lines].sort((p, q) => p.id - q.id), { cut, versions, init });
   const all = capped(calls);
   const heard = capped(calls.filter((c) => c.db !== null));
   dropped.capped = calls.length - all.length;
@@ -313,6 +312,8 @@ export async function fitVersion(lines, { cut, versions = [0], curves = CURVES, 
     },
     hearsYou: curves,
     baseline: { rate: round4(bl.rate), snr: { a: round4(bl.snr.a), b: round4(bl.snr.b), none: round4(bl.snr.none) } },
+    // Under the hash (D5): which calls the past-only baseline and the step were fitted on.
+    cut: new Date(cut).toISOString().replace(".000Z", "Z"),
     ...(forceTest && { test: true }),
   };
   const canonical = canonicalJson(doc);
@@ -348,8 +349,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const lines = readFileSync(args[0], "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
   const curves = curvesFile ? JSON.parse(readFileSync(curvesFile, "utf8")) : CURVES;
   const r = await fitVersion(lines, { cut, versions, curves, forceTest });
+  // D4: every init as sent, beside the certain fit, for information only.
+  const sent = await fitVersion(lines, { cut, versions, curves, forceTest: true, init: "as sent" });
   const n = (x) => (Number.isFinite(x) ? x.toFixed(4) : "n/a");
-  for (const [name, s] of [["without the dB", r.stats.withoutDb], ["with the dB", r.stats.withDb]]) {
+  for (const [name, s] of [["without the dB", r.stats.withoutDb], ["with the dB", r.stats.withDb], ["for information only, init as sent, without the dB", sent.stats.withoutDb], ["for information only, init as sent, with the dB", sent.stats.withDb]]) {
     if (!s.calls) { console.log(`${name}: no calls`); continue; }
     const terms = s.se.c === undefined ? ["a", "b", "d"] : ["a", "b", "d", "c"];
     const w = [s.own[0], s.own[1], s.area[0] - s.own[0], s.own[2]];
