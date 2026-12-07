@@ -1,8 +1,9 @@
 The OSN Companion listens to WSJT-X on your computer and reports how your calls end. Once the score is ready, it will show for each station it decodes how likely a call is to end in a contact; while the score is being learned, every station shows a dash. It never sends WSJT-X anything and never keys your radio.
 
-## What is new in 0.2.5
+## What is new in 0.2.6
 
-- **The text under "What is sent" and the first screen now say** that after each test of the score, the calls it was tested on are published without your callsign: a number in its place, the hour, band and mode, the score, the signal report, whether a contact was made, and the callsign of the station you called. Nothing else changes.
+- **The text under "What is sent" and the first screen is shorter and plainer.** It now says that after each test of the score, every call made between the start of the tested version and the test is published without your callsign, and that someone comparing those calls with public reception reports may be able to tell which number is you. Apart from the callsign change below, what the program sends has not changed.
+- **A callsign with a prefix or suffix is now held under the callsign part, as the server holds it** (for example VE3/K1A as K1A). Before, the program took the longest part, so a callsign behind a prefix of the same length went under the prefix, and the server refused it when it was your own callsign. This applies to your callsign and to the stations you call and decode.
 
 ## It sends contact outcomes once you press Carry on
 

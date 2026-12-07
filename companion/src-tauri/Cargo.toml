@@ -1,6 +1,6 @@
 [package]
 name = "osn-companion"
-version = "0.2.5"
+version = "0.2.6"
 license = "Apache-2.0"
 description = "Listens to WSJT-X, shows the Open Spotting Network score beside decoded stations, and, if the operator opts in, sends contact-outcome records. It never sends WSJT-X anything."
 edition = "2021"

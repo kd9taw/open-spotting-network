@@ -270,3 +270,36 @@ fn a_finer_locator_given_to_the_tracker_is_cut_to_four_characters() {
     call_twice(&mut tr, 1000);
     assert_eq!(calls(&tr.tick(2000))[0].me, "EN52");
 }
+
+// The server's rule (decision 121, rule A): the longest part shaped as an amateur callsign,
+// the later on a tie; with no such part, the longest, the first on a tie. These are the cases
+// of the server's test/gate0.test.ts, "the base callsign": keep the two lists the same.
+#[test]
+fn the_base_is_the_servers() {
+    let cases = [
+        ("VE3/K1A", "K1A"),
+        ("KH6/K4X", "K4X"),
+        ("K1A/QRPP", "K1A"),
+        ("VK9X/W1AW", "W1AW"),
+        ("K1ABC/P", "K1ABC"),
+        ("PJ4/K1ABC", "K1ABC"),
+        ("K1ABC/VE3", "K1ABC"),
+        ("DL/G4ABC/P", "G4ABC"),
+        ("K1ABC", "K1ABC"),
+        ("VE3/14QQ999", "14QQ999"),
+        ("14QQ999/P", "14QQ999"),
+        ("VE3/KH6", "VE3"),
+    ];
+    for (sent, want) in cases {
+        assert_eq!(base_call(sent), want, "{sent}");
+    }
+}
+
+// What no rule by shape can solve, as the server leaves it: a longer prefix ending in a
+// letter wins, and a same-length prefix written after the call is taken as the station.
+#[test]
+fn the_servers_residual_cases_come_out_as_the_servers() {
+    assert_eq!(base_call("VP2E/K4X"), "VP2E");
+    assert_eq!(base_call("W1AW/VK9X"), "VK9X");
+    assert_eq!(base_call("<ve3/k1a>"), "K1A");
+}

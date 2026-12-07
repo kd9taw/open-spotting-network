@@ -14,18 +14,14 @@
       <p class="promise">Listens to WSJT-X on this computer. It never sends WSJT-X anything and never keys your radio.</p>
       <h1>This program sends your contact outcomes.</h1>
       <ul>
-        <li>Each time you call a station at least twice, it records your callsign, whom you called, the band, and whether a contact was made, and sends that to the server.</li>
-        <li>A record contains: when you first called, the band and mode, your four-character locator, the station you called, how strongly your radio last decoded it, how many times you transmitted, who started the contact, the score you had for that station and whether you could see it, whether a contact was made within ten minutes and whether it was logged, and this program's name and version.</li>
-        <li>After each test of the score, the calls it was tested on are published without your callsign: a number in its place, the hour, band and mode, the score, the signal report, whether a contact was made, and the callsign of the station you called.</li>
-        <li>About once a minute it also sends the server your callsign, your four-character locator, your band and mode, and the callsigns your radio is decoding with how strongly it hears each, and the server keeps them with its own copy of each reply for eight days, then only for a station you called.</li>
-        <li>The server sees your internet address, as any server does.</li>
-        <li>Each record carries your callsign, so it says when you were on the air and whom you called.</li>
-        <li>No audio and no logbook are sent.</li>
-        <li>To have your records removed, write to hello@openspotting.org and name the callsign.</li>
-        <li>The full detail is at https://openspotting.org/your-data.</li>
+        <li>Each time you call a station at least twice, it sends the server one record, with your callsign on it. A record says when you first called, the band and mode, your four-character locator, the station you called, how strongly your radio last decoded it, how many times you transmitted, and whether a contact was made within ten minutes.</li>
+        <li>About once a minute it also sends the server your callsign, your four-character locator, your band and mode, and the callsigns your radio is decoding with how strongly it hears each. The server keeps its own copy of each reply, with those signal reports, for eight days, then only the part for a station you called, for as long as that call's record.</li>
+        <li>After each test of the score, every call made between the start of the tested version and the test is published without your callsign: a number in its place (the same for all your calls in that test), the hour, band and mode, the score, the signal report, whether a contact was made, and the callsign of the station you called. Published calls cannot be taken back.</li>
+        <li>Someone who compares these calls with public reception reports, or the station you called, may be able to tell which number is you, and so see all your calls in that test. This is more likely while few operators take part.</li>
+        <li>The server sees your internet address, as any server does. No audio and no logbook are sent.</li>
+        <li>To have your records removed, write to hello@openspotting.org and name the callsign. The full detail is at https://openspotting.org/your-data.</li>
+        <li>To stop everything it sends, press "Stop sending" now, or later turn off both switches under "What is sent", in the side bar of the main window: "Send contact outcomes" and "Show scores".</li>
         <li>It starts when you press "Carry on".</li>
-        <li>To stop everything it sends, press "Stop sending" now, or later turn off both switches under "What is sent": "Send contact outcomes" and "Show scores".</li>
-        <li>The full list is under "What is sent", in the side bar of the main window.</li>
       </ul>
       <div class="choice">
         <button type="button" id="carry-on" class="primary">Carry on</button>
@@ -49,13 +45,11 @@
 
     <main class="main view" id="view-stations" aria-labelledby="h-stations">
       <section id="sending-notice" class="notice" aria-label="Sending notice">
-        <p><strong>This program is sending your contact outcomes.</strong> Each time you call a station at
-          least twice, it records your callsign, whom you called, the band, and whether a contact was
-          made, and sends that to the server. About once a minute it also sends the server your
-          callsign, your four-character locator, your band and mode, and the callsigns your radio is
-          decoding with how strongly it hears each, and the server keeps them with its own copy of
-          each reply for eight days, then only for a station you called. It started when you pressed
-          "Carry on" or turned on "Send contact outcomes". The full list is under "What is sent" in the side bar.</p>
+        <p><strong>This program is sending your contact outcomes.</strong> Each time you call a station at least twice, it sends the server one record, with your
+          callsign on it. About once a minute it also sends the server your callsign, your
+          four-character locator, your band and mode, and the callsigns your radio is decoding
+          with how strongly it hears each. The full list is under "What is sent" in the side
+          bar.</p>
         <label class="switch"><span class="lbl">Send contact outcomes</span><input type="checkbox" id="send-outcomes-top"><span class="track" aria-hidden="true"></span><span class="state"></span></label>
       </section>
       <p class="note msg" role="status"></p>
@@ -81,58 +75,54 @@
         <h1 id="h-sent">What is sent</h1>
         <label class="switch row"><span class="lbl">Send contact outcomes</span><input type="checkbox" id="send-outcomes"><span class="track" aria-hidden="true"></span><span class="state"></span></label>
         <div class="consent">
-          <p>On unless you turn it off. While it is off, nothing is recorded or kept. While it is on, each
-            time you call a station at least twice, one record is written to "Records waiting to be sent" and later sent. A record
-            contains: when you first called, the band and mode, your four-character locator, the station
-            you called, how strongly your radio last decoded it, how many times you transmitted, who
-            started the contact, the score you had for that station and whether you could see it, whether
-            a contact was made within ten minutes and whether it was logged, and this program's
-            name and version.</p>
-          <p>While this is on, about once a minute this program also asks the server for scores,
-            even if "Show scores" is off. To ask, it sends your callsign, your four-character locator,
-            your band and mode, and the callsigns your radio is decoding, each with how strongly your
-            radio heard it (its signal report in dB). The server keeps its own copy of each reply: your
-            callsign, band and mode, the stations scored with their signal reports, and the time. After
-            eight days it keeps only the part for a station you called, for as long as that call's
-            record. The check of
-            whether the score predicts contacts uses that copy, so that nobody can alter a score
-            afterwards. With "Show scores" off, the scores are used only in the records and are not
-            displayed, and each record says you could not see them. After each test of the score, the
-            calls it was tested on are published without your callsign: a number in its place, the hour,
-            band and mode, the score, the signal report, whether a contact was made, and the callsign of
-            the station you called.</p>
-          <p>A call made when the server could not be reached makes no record, because the server
-            would have no copy to check it against.</p>
-          <p>A contact counts when it is logged, or when the other station ends the exchange with
-            RR73, RRR or 73 to you; the record says which. Each record is also stored with a scrambled
-            marker of the internet address it came from. The marker is the same for one address on
-            one day (UTC), and it is kept as long as the record. The server does not store your
-            address itself. For about a month, though, whoever runs the server could match a marker
-            to the address it came from. Cloudflare, which hosts the server, also keeps the address
-            in its request logs for up to seven days. The marker is there so that records sent
-            from many places under one callsign can be noticed.</p>
-          <p>Each record carries your callsign, so it says when you were on the air and whom you
-            called. Your callsign is what lets one operator
-            count once, however many programs or computers they use.</p>
+          <p>On unless you turn it off. While it is off, nothing is recorded or kept. While it is on,
+            each time you call a station at least twice, one record, with your callsign on it, is
+            written to "Records waiting to be sent" and later sent. A record says when you first
+            called, the band and mode, your four-character locator, the station you called, how
+            strongly your radio last decoded it, how many times you transmitted, and whether a
+            contact was made within ten minutes. It also says who started the contact, the score you
+            had for that station and whether you could see it, whether the contact was logged, and
+            this program's name and version.</p>
+          <p>While this is on, about once a minute this program also asks the server for scores, even
+            if "Show scores" is off. To ask, it sends your callsign, your four-character locator,
+            your band and mode, and the callsigns your radio is decoding, each with how strongly
+            your radio heard it (its signal report in dB). The server keeps its own copy of each
+            reply, with those signal reports, for eight days, then only the part for a station you
+            called, for as long as that call's record. The copy also holds your callsign, band and
+            mode, and the time.</p>
+          <p>After each test of the score, every call made between the start of the tested version and
+            the test is published without your callsign: a number in its place (the same for all
+            your calls in that test), the hour, band and mode, the score, the signal report, whether
+            a contact was made, and the callsign of the station you called. Published calls cannot
+            be taken back. Someone who compares these calls with public reception reports, or the
+            station you called, may be able to tell which number is you, and so see all your calls
+            in that test. This is more likely while few operators take part.</p>
+          <p>The server sees your internet address, as any server does. It does not store the address
+            itself: each record is stored with a scrambled marker of it. For about a month, though,
+            whoever runs the server could match a marker to the address it came from. Cloudflare,
+            which hosts the server, also keeps the address in its request logs for up to seven days.</p>
           <p>Records are sent at most every five minutes, for as long as "Send contact outcomes" is on.
-            The trial's test counts at most 100 of one operator's calls, so that no one station decides
-            the result; the rest still help the score learn. The "Records waiting to be sent" box is the file that will be sent, exactly as it is.</p>
-          <p>No audio and no logbook are sent. To have your records removed, write to hello@openspotting.org
-            and name the callsign. The full detail is at https://openspotting.org/your-data.</p>
+            The "Records waiting to be sent" box is the file that will be sent, exactly as it is. A
+            contact counts when it is logged, or when the other station ends the exchange with RR73,
+            RRR or 73 to you; the record says which. A call made when the server could not be
+            reached makes no record.</p>
+          <p>No audio and no logbook are sent. To have your records removed, write to
+            hello@openspotting.org and name the callsign. The full detail is at
+            https://openspotting.org/your-data.</p>
         </div>
         <label class="switch row"><span class="lbl">Show scores</span><input type="checkbox" id="show-scores"><span class="track" aria-hidden="true"></span><span class="state"></span></label>
         <div class="consent">
-          <p>On unless you turn it off. This switch only controls whether scores are displayed under "Stations".
-            While it or "Send contact outcomes" is on, about once a minute this program sends the server:
-            your callsign, your four-character locator, your band and mode, and the callsigns your radio
-            is decoding, each with how strongly your radio heard it (its signal report in dB). The server sees your internet address, as any server does.
-            Unless "Send contact outcomes" is on, the server keeps none of this beyond a scrambled
-            marker of your address, held for up to an hour to limit how often one address can ask,
-            and Cloudflare's request logs, described on this page.</p>
-          <p>The score is an estimate, from 0 to 100, of the chance that a call to that station ends in a
-            contact. The server deliberately withholds a share of scores from each operator, so that contacts made
-            with and without a score can be compared and the score checked honestly. A withheld score
-            shows as a dash, the same as a station with no score.</p>
+          <p>On unless you turn it off. This switch only controls whether scores are displayed under
+            "Stations". While it or "Send contact outcomes" is on, about once a minute this program
+            asks the server for scores, sending your callsign, your four-character locator, your band
+            and mode, and the callsigns your radio is decoding, each with its signal report. While
+            only this switch is on, the server keeps none of it beyond a scrambled marker of your
+            address, held for up to an hour to limit how often one address can ask, and Cloudflare's
+            request logs.</p>
+          <p>The score is an estimate, from 0 to 100, of the chance that a call to that station ends in
+            a contact. The server deliberately withholds a share of scores from each operator, so
+            that contacts made with and without a score can be compared and the score checked
+            honestly. A withheld score shows as a dash, the same as a station with no score.</p>
         </div>
       </div>
       <div class="outbox">

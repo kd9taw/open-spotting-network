@@ -136,16 +136,30 @@ pub fn has_fresh_reply(record: &Record, replies: &[u64]) -> bool {
     }
 }
 
-/// The callsign without a portable suffix or a visiting prefix: the longest part.
+/// The callsign without a portable suffix or a visiting prefix, as the server takes it: of the
+/// parts between slashes, the longest shaped as an amateur callsign, the later on a tie, since
+/// a prefix goes before the callsign (VE3/K1A is K1A, K1A/QRPP is K1A). With no such part, the
+/// longest, the first on a tie.
 pub fn base_call(call: &str) -> String {
     let call = call.trim().trim_matches(|c| c == '<' || c == '>').to_ascii_uppercase();
-    let mut best = "";
-    for part in call.split('/') {
-        if part.len() > best.len() {
-            best = part;
-        }
-    }
+    let parts = || call.split('/');
+    let best = match parts().filter(|p| is_amateur(p)).reduce(|a, b| if b.len() >= a.len() { b } else { a }) {
+        Some(p) => p,
+        None => parts().reduce(|a, b| if b.len() > a.len() { b } else { a }).unwrap_or(""),
+    };
     best.to_string()
+}
+
+/// Decision 121: shaped as an amateur callsign can be (ITU Radio Regulations, Article 19):
+/// capitals and digits, ends in a letter, does not start with two digits, has a digit second,
+/// third or fourth, and has no run of six digits. The server's AMATEUR.
+fn is_amateur(p: &str) -> bool {
+    let b = p.as_bytes();
+    b.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && b.last().is_some_and(u8::is_ascii_uppercase)
+        && !(b.len() >= 2 && b[0].is_ascii_digit() && b[1].is_ascii_digit())
+        && b.iter().skip(1).take(3).any(u8::is_ascii_digit)
+        && !b.windows(6).any(|w| w.iter().all(u8::is_ascii_digit))
 }
 
 type Key = (String, String, String);

@@ -1,69 +1,30 @@
 //! The window's notice, consent and "What is sent" text is the owner's decided wording.
-//! `fixtures/decided-index.html` is the window as the owner approved that wording; every
+//! `fixtures/decided-index.html` holds that wording, in the window's first layout; every
 //! paragraph of it has to appear in the window, unchanged and whole. A change of layout may
-//! move a paragraph; it may not rewrite, shorten, reorder or drop one. The only changes
-//! allowed are those in `REPLACEMENTS` (and `FIRST_RUN_REPLACEMENTS` on the first-run
-//! screen). New words of any other kind are limited to the short lists `NEW_UI` and `NEW_JS`.
+//! move a paragraph; it may not rewrite, shorten, reorder or drop one. The first-run screen is
+//! made of the window's own sentences, with the changes in `FIRST_RUN_REPLACEMENTS` and the
+//! sentences in `FIRST_RUN_NEW_SENTENCES`. New words of any other kind are limited to the short
+//! lists `NEW_UI` and `NEW_JS`.
+//!
+//! Until 2026-12-07 the fixture was the first approved window and this file listed each later
+//! change to it. On that day the owner asked for shorter, calmer text, and the fixture was
+//! rewritten to hold the shortened wording whole (consent wording: the owner approves it
+//! before it ships). The sentences on what is published (`PUBLISHED_CALLS`, `REIDENTIFY`) were
+//! not shortened.
 
-/// Words about position that the side-bar layout made untrue, and what replaces each
-/// (the owner, 2026-12-05: only these, and the owner approves the exact text before merge).
-/// Each is applied to the fixture's text before comparing; any other difference fails.
-const REPLACEMENTS: [(&str, &str); 13] = [
-    // The notice, on the main view and the first-run screen.
-    (r#"The full list is under "What is sent" below."#, r#"The full list is under "What is sent" in the side bar."#),
-    // "What is sent": the record box is beside the text, not below it.
-    ("one record is written below and later sent", r#"one record is written to "Records waiting to be sent" and later sent"#),
-    ("The box below is the file that will be sent", r#"The "Records waiting to be sent" box is the file that will be sent"#),
-    // "Show scores" now sits under "What is sent"; the scores show under "Stations".
-    ("This switch only controls whether scores are displayed here.", r#"This switch only controls whether scores are displayed under "Stations"."#),
-    (r#"described under "What is sent""#, "described on this page"),
-    // Owner's request 2026-12-06: scores on by default / one Save.
-    ("Off unless you turn it on. This switch", "On unless you turn it off. This switch"),
-    (
-        r#"They are sent only if "Send contact outcomes" is on and you press "Send station details", and then they are stored with your callsign."#,
-        r#"When you save while "Send contact outcomes" is on, they are also sent to the server and stored with your callsign."#,
-    ),
-    // Owner's request 2026-12-06: no limit. The program no longer stops at 100; the analysis does.
-    (
-        r#"Records are sent at most every five minutes. Sending stops for good after 100 records that count towards the test and carried a score. After that it stops asking for scores too, unless "Show scores" is on, and then the server keeps no copy. While the server is still learning, it gives no scores, so every record is sent and none of them count towards the 100."#,
-        r#"Records are sent at most every five minutes, for as long as "Send contact outcomes" is on. The trial's test counts at most 100 of one operator's calls, so that no one station decides the result; the rest still help the score learn."#,
-    ),
-    // Owner's decision 2026-12-06: hold until answered. Nothing is sent before the first-run
-    // screen is answered, so on the main view sending began with that answer or the switch.
-    ("It started doing so when it was first opened.", r#"It started when you pressed "Carry on" or turned on "Send contact outcomes"."#),
-    // Decision 117, Companion 0.2.4 (owner-approved 2026-12-06): score requests carry the dB,
-    // the server keeps it with its copy of each reply, and "no signal reports" goes.
-    (
-        "and the callsigns your radio is decoding, and the server keeps its own copy of each reply.",
-        "and the callsigns your radio is decoding with how strongly it hears each, and the server keeps them with its own copy of each reply for eight days, then only for a station you called.",
-    ),
-    (
-        "and the callsigns your radio is decoding. The server keeps its own copy of each reply: your callsign, band and mode, the stations scored, and the time.",
-        "and the callsigns your radio is decoding, each with how strongly your radio heard it (its signal report in dB). The server keeps its own copy of each reply: your callsign, band and mode, the stations scored with their signal reports, and the time. After eight days it keeps only the part for a station you called, for as long as that call's record.",
-    ),
-    ("and the callsigns your radio is decoding (no signal reports).", "and the callsigns your radio is decoding, each with how strongly your radio heard it (its signal report in dB)."),    // Decision 119, Companion 0.2.5 (wording owner-approved 2026-12-07, without the sentence on
-    // telling which number is you): each test of the score publishes its calls without the callsign.
-    ("and each record says you could not see them.", "and each record says you could not see them. After each test of the score, the calls it was tested on are published without your callsign: a number in its place, the hour, band and mode, the score, the signal report, whether a contact was made, and the callsign of the station you called."),
-];
-
-/// Whole paragraphs added to the decided text (Companion 0.2.4, so that the window states all
-/// seven points of INTEGRATING.md Task F, in the Your data page's words).
-const NEW_PARAGRAPHS: [&str; 1] = [
-    "No audio and no logbook are sent. To have your records removed, write to hello@openspotting.org and name the callsign. The full detail is at https://openspotting.org/your-data.",
-];
-
-/// On the first-run screen only, which has no side bar (the owner, 2026-12-05).
-const FIRST_RUN_REPLACEMENTS: [(&str, &str); 3] = [
-    (r#"The full list is under "What is sent" in the side bar."#, r#"The full list is under "What is sent", in the side bar of the main window."#),
-    // Owner's decision 2026-12-06: hold until answered. On this screen nothing has been sent yet.
+/// On the first-run screen only: it has no side bar, and nothing has been sent yet
+/// (the owner, 2026-12-05 and 2026-12-06). The notice's pointer to "What is sent" becomes
+/// the screen's way to stop, which names that section and where it is (Task F point 5; cut
+/// approved by the owner 2026-12-07).
+const FIRST_RUN_REPLACEMENTS: [(&str, &str); 2] = [
+    (r#"The full list is under "What is sent" in the side bar."#, r#"To stop everything it sends, press "Stop sending" now, or later turn off both switches under "What is sent", in the side bar of the main window: "Send contact outcomes" and "Show scores"."#),
     ("This program is sending your contact outcomes.", "This program sends your contact outcomes."),
-    (r#"It started when you pressed "Carry on" or turned on "Send contact outcomes"."#, r#"It starts when you press "Carry on"."#),
 ];
 
-/// Sentences the first-run screen adds (Task F point 5): the site's published words, "the
-/// first time it opens" made "now" (the owner, via the lead, 2026-12-06).
+/// Sentences only the first-run screen has: that nothing is sent until "Carry on" is pressed
+/// (the owner, 2026-12-06).
 const FIRST_RUN_NEW_SENTENCES: [&str; 1] = [
-    r#"To stop everything it sends, press "Stop sending" now, or later turn off both switches under "What is sent": "Send contact outcomes" and "Show scores"."#,
+    r#"It starts when you press "Carry on"."#,
 ];
 
 /// Words the rebuilt window adds that are not prose: the program's sub-title, section names,
@@ -177,32 +138,9 @@ fn sentences(paragraph: &str) -> Vec<String> {
     out
 }
 
-/// The fixture's paragraphs with the allowed replacements made, and the added ones.
+/// The fixture's paragraphs.
 fn decided() -> Vec<String> {
     texts(DECIDED, &["p", "small"])
-        .into_iter()
-        .map(|mut p| {
-            for (old, new) in REPLACEMENTS {
-                p = p.replace(old, new);
-            }
-            p
-        })
-        .chain(NEW_PARAGRAPHS.map(String::from))
-        .collect()
-}
-
-#[test]
-fn each_allowed_replacement_matches_the_decided_text_exactly_once() {
-    let fixture = texts(DECIDED, &["p", "small"]).join("\n");
-    for (old, new) in REPLACEMENTS {
-        assert_eq!(fixture.matches(old).count(), 1, "{old}");
-        assert!(!fixture.contains(new), "{new}");
-    }
-    let window = texts(WINDOW, &["p", "small", "li"]).join("\n");
-    // An addition keeps the old text as the start of the new: it may stand only inside that.
-    for (old, new) in REPLACEMENTS {
-        assert!(!window.replace(new, "").contains(old), "still in the window: {old}");
-    }
 }
 
 #[test]
@@ -210,12 +148,9 @@ fn the_fixture_holds_the_decided_notice_and_consent_text() {
     let d = decided().join("\n");
     for must in [
         "This program is sending your contact outcomes.",
-        // Owner's request 2026-12-06: scores on by default / one Save.
         "On unless you turn it off. This switch only controls whether scores are displayed",
         "On unless you turn it off. While it is off",
         "When you save while \"Send contact outcomes\" is on, they are also sent",
-        // Owner's request 2026-12-06: no limit.
-        "The trial's test counts at most 100 of one operator's calls",
         "These are what you declare about your own station.",
         "Listens to WSJT-X on this computer.",
     ] {
@@ -259,21 +194,27 @@ fn first_run_sentences() -> Vec<String> {
         .collect()
 }
 
+/// The sentences the first-run screen shows, in order: its heading, then each item's.
+fn first_run_shown() -> Vec<String> {
+    texts(first_run(), &["h1", "li"]).iter().flat_map(|item| sentences(item)).collect()
+}
+
 #[test]
 fn each_first_run_replacement_matches_a_decided_sentence() {
     let all: Vec<String> = decided().iter().flat_map(|p| sentences(p)).collect();
+    let shown = first_run_shown();
     for (old, new) in FIRST_RUN_REPLACEMENTS {
         assert!(all.iter().any(|s| s == old), "{old}");
         // The heading as well as the list (owner's decision 2026-12-06: hold until answered).
-        assert!(texts(first_run(), &["h1", "li"]).iter().any(|s| s == new), "{new}");
-        assert!(!texts(first_run(), &["h1", "li"]).iter().any(|s| s == old), "still on the first-run screen: {old}");
+        assert!(shown.iter().any(|s| s == new), "{new}");
+        assert!(!shown.iter().any(|s| s == old), "still on the first-run screen: {old}");
     }
 }
 
 #[test]
 fn the_first_run_screen_shows_the_notice_in_full_in_its_order_in_decided_sentences_only() {
     let allowed = first_run_sentences();
-    let shown = texts(first_run(), &["h1", "li"]);
+    let shown = first_run_shown();
     for s in &shown {
         assert!(allowed.contains(s), "not a decided sentence: {s}");
     }
@@ -294,8 +235,8 @@ fn every_paragraph_item_and_note_in_the_window_is_decided_text() {
         assert!(decided.contains(&p), "not decided text: {p}");
     }
     let first_run = first_run_sentences();
-    for li in texts(WINDOW, &["li"]) {
-        assert!(first_run.contains(&li), "not decided text: {li}");
+    for s in texts(WINDOW, &["li"]).iter().flat_map(|li| sentences(li)) {
+        assert!(first_run.contains(&s), "not decided text: {s}");
     }
 }
 
@@ -336,7 +277,8 @@ fn the_window_adds_no_words_beyond_the_listed_new_ones() {
     let old = segments(DECIDED);
     let prose: Vec<String> = decided().into_iter().chain(first_run_sentences()).collect();
     for s in segments(WINDOW) {
-        let known = old.contains(&s) || NEW_UI.contains(&s.as_str()) || prose.iter().any(|p| p.contains(&s));
+        // An item of the first-run screen may join sentences from different paragraphs.
+        let known = old.contains(&s) || NEW_UI.contains(&s.as_str()) || sentences(&s).iter().all(|x| prose.iter().any(|p| p.contains(x.as_str())));
         assert!(known, "new words in the window: {s:?}");
     }
 }
@@ -430,8 +372,8 @@ fn the_controls_the_decided_text_names_keep_their_labels() {
 fn the_window_states_the_seven_points_of_the_guide_and_no_longer_says_no_signal_reports() {
     let window = texts(WINDOW, &["p", "small", "li", "h1"]).join("\n");
     let points: [(&str, &[&str]); 7] = [
-        ("1. a record per station called twice, and what it holds", &["Each time you call a station at least twice", "how strongly your radio last decoded it", "how many times you transmitted", "whether a contact was made"]),
-        ("2. once a minute: the callsigns decoded, each with its dB, kept eight days", &["the callsigns your radio is decoding with how strongly it hears each", "each with how strongly your radio heard it (its signal report in dB)", "for eight days, then only for a station you called"]),
+        ("1. a record per station called twice, and what it holds", &["Each time you call a station at least twice", "with your callsign on it", "when you first called, the band and mode, your four-character locator, the station you called", "how strongly your radio last decoded it", "how many times you transmitted", "whether a contact was made"]),
+        ("2. once a minute: the callsigns decoded, each with its dB, kept eight days", &["the callsigns your radio is decoding with how strongly it hears each", "each with how strongly your radio heard it (its signal report in dB)", "with those signal reports, for eight days, then only the part for a station you called", "as long as that call's record"]),
         ("3. the internet address", &["The server sees your internet address, as any server does."]),
         ("4. not sent", &["No audio and no logbook are sent."]),
         ("5. how to stop", &["Stop sending", "Send contact outcomes", "Show scores", "in the side bar"]),
@@ -453,11 +395,11 @@ fn the_window_states_the_seven_points_of_the_guide_and_no_longer_says_no_signal_
 fn the_first_run_screen_states_the_seven_points_of_the_guide() {
     let screen = texts(first_run(), &["h1", "li"]).join("\n");
     let points: [(&str, &[&str]); 7] = [
-        ("1. a record per station called twice, and what it holds", &["Each time you call a station at least twice", "the band and mode, your four-character locator", "how strongly your radio last decoded it", "how many times you transmitted", "whether a contact was made"]),
-        ("2. once a minute: the callsigns decoded, each with its dB, kept eight days", &["the callsigns your radio is decoding with how strongly it hears each", "for eight days, then only for a station you called"]),
+        ("1. a record per station called twice, and what it holds", &["Each time you call a station at least twice", "with your callsign on it", "when you first called, the band and mode, your four-character locator, the station you called", "how strongly your radio last decoded it", "how many times you transmitted", "whether a contact was made"]),
+        ("2. once a minute: the callsigns decoded, each with its dB, kept eight days", &["the callsigns your radio is decoding with how strongly it hears each", "with those signal reports, for eight days, then only the part for a station you called", "as long as that call's record"]),
         ("3. the internet address", &["The server sees your internet address, as any server does."]),
         ("4. not sent", &["No audio and no logbook are sent."]),
-        ("5. how to stop", &[r#"under "What is sent": "Send contact outcomes" and "Show scores"."#, "in the side bar of the main window"]),
+        ("5. how to stop", &[r#"under "What is sent", in the side bar of the main window: "Send contact outcomes" and "Show scores"."#]),
         ("6. the full detail", &["The full detail is at https://openspotting.org/your-data."]),
         ("7. removal", &["To have your records removed, write to hello@openspotting.org and name the callsign."]),
     ];
@@ -469,16 +411,22 @@ fn the_first_run_screen_states_the_seven_points_of_the_guide() {
     assert!(first_run().contains(">Stop sending</button>"), "Task F point 5: the screen's own way to stop");
 }
 
-/// Decision 119 (wording owner-approved 2026-12-07, Companion 0.2.5): each test of the score
-/// publishes its calls without the callsign. Said under "What is sent" and on the first-run
+/// Decision 119 (wording owner-approved 2026-12-07, Companion 0.2.5; corrected on the consent
+/// review the same day): each test of the score publishes every call made under its version
+/// without the callsign. Said under "What is sent" and on the first-run
 /// screen, before anything is sent.
-const PUBLISHED_CALLS: &str = "After each test of the score, the calls it was tested on are published without your callsign: a number in its place, the hour, band and mode, the score, the signal report, whether a contact was made, and the callsign of the station you called.";
+const PUBLISHED_CALLS: &str = "After each test of the score, every call made between the start of the tested version and the test is published without your callsign: a number in its place (the same for all your calls in that test), the hour, band and mode, the score, the signal report, whether a contact was made, and the callsign of the station you called. Published calls cannot be taken back.";
+
+/// The owner, 2026-12-07, on the consent review: wherever consent is given or explained, say
+/// that the number may be matched to the operator.
+const REIDENTIFY: &str = "Someone who compares these calls with public reception reports, or the station you called, may be able to tell which number is you, and so see all your calls in that test. This is more likely while few operators take part.";
 
 #[test]
 fn the_window_and_the_first_run_screen_say_each_test_publishes_its_calls_without_the_callsign() {
     let at = WINDOW.find("id=\"view-sent\"").expect("a What is sent view");
     let sent = &WINDOW[at..];
     let sent = &sent[..sent.find("</main>").unwrap()];
-    assert!(texts(sent, &["p"]).iter().any(|p| p.ends_with(&format!("each record says you could not see them. {PUBLISHED_CALLS}"))), "not under \"What is sent\"");
+    assert!(texts(sent, &["p"]).contains(&format!("{PUBLISHED_CALLS} {REIDENTIFY}")), "not under \"What is sent\"");
     assert!(texts(first_run(), &["li"]).iter().any(|s| s == PUBLISHED_CALLS), "not on the first-run screen");
+    assert!(texts(first_run(), &["li"]).iter().any(|s| s == REIDENTIFY), "the number may be matched: not on the first-run screen");
 }

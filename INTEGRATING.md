@@ -235,8 +235,12 @@ reads WSJT-X's UDP messages can use `crates/osn-wsjtx`, which feeds the library 
 
 **The rules, for a port.** All times are whole seconds. `t` is the first transmission.
 
-1. A station is its plain callsign: capitals, the longest part between slashes. `Q1DX/P` and `Q1DX`
-   are one station. An attempt is kept per station, band and mode.
+1. A station is its plain callsign, in capitals: of the parts between slashes, the longest shaped as
+   an amateur callsign (ends in a letter, does not start with two digits, has a digit as its second,
+   third or fourth character, has no run of six digits), the later on a tie; with no such part, the
+   longest, the first on a tie. `Q1DX/P`, `VE3/Q1DX`, `Q2/Q1DX` and `Q1DX` are one station. This
+   rule came with `osn-outcome` 0.2.1; older versions took the longest part. An attempt is kept per
+   station, band and mode.
 2. The first transmission addressed to a station starts an attempt and sets `t`.
 3. `ntx` counts the transmissions to that station from `t` to `t + 600`, both included. An attempt
    with fewer than 2 makes no record.
@@ -369,9 +373,13 @@ operator's language. Leave none of these out:
 1. While sending is on, each time the operator calls a station at least twice, one record is sent.
    It carries their callsign. It says when they called, on which band and mode, from which
    four-character locator, which station, how strongly the radio heard it, how many times they
-   transmitted, and whether it ended in a contact. After each test of the score, its graded calls
-   are published without the callsign: a number in its place, the hour, band, mode, score, signal
-   report, whether a contact was made, and the station called.
+   transmitted, and whether it ended in a contact. After each test of the score, every call made
+   between the start of the tested version and the test is published without the callsign: a number
+   in its place, the same for all of one operator's calls in that test, the hour, band, mode, score,
+   signal report, whether a contact was made, and the station called. Published calls cannot be
+   taken back. Someone who compares these calls with public reception reports, or the station
+   called, may be able to tell which number is the operator, and so see all their calls in that
+   test. This is more likely while few operators take part.
 2. About once a minute the program also sends their callsign, four-character locator, band and mode,
    and the callsigns the radio is decoding, each with how strongly the radio heard it (the dB
    figure). While records are being sent, the server keeps its own copy of each reply, with the
