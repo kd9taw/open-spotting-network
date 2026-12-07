@@ -16,6 +16,7 @@
       <ul>
         <li>Each time you call a station at least twice, it records your callsign, whom you called, the band, and whether a contact was made, and sends that to the server.</li>
         <li>A record contains: when you first called, the band and mode, your four-character locator, the station you called, how strongly your radio last decoded it, how many times you transmitted, who started the contact, the score you had for that station and whether you could see it, whether a contact was made within ten minutes and whether it was logged, and this program's name and version.</li>
+        <li>After each test of the score, the calls it was tested on are published without your callsign: a number in its place, the hour, band and mode, the score, the signal report, whether a contact was made, and the callsign of the station you called.</li>
         <li>About once a minute it also sends the server your callsign, your four-character locator, your band and mode, and the callsigns your radio is decoding with how strongly it hears each, and the server keeps them with its own copy of each reply for eight days, then only for a station you called.</li>
         <li>The server sees your internet address, as any server does.</li>
         <li>Each record carries your callsign, so it says when you were on the air and whom you called.</li>
@@ -96,7 +97,10 @@
             record. The check of
             whether the score predicts contacts uses that copy, so that nobody can alter a score
             afterwards. With "Show scores" off, the scores are used only in the records and are not
-            displayed, and each record says you could not see them.</p>
+            displayed, and each record says you could not see them. After each test of the score, the
+            calls it was tested on are published without your callsign: a number in its place, the hour,
+            band and mode, the score, the signal report, whether a contact was made, and the callsign of
+            the station you called.</p>
           <p>A call made when the server could not be reached makes no record, because the server
             would have no copy to check it against.</p>
           <p>A contact counts when it is logged, or when the other station ends the exchange with

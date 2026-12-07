@@ -1,11 +1,8 @@
 The OSN Companion listens to WSJT-X on your computer and reports how your calls end. Once the score is ready, it will show for each station it decodes how likely a call is to end in a contact; while the score is being learned, every station shows a dash. It never sends WSJT-X anything and never keys your radio.
 
-## What is new in 0.2.4
+## What is new in 0.2.5
 
-- **Score requests now carry signal reports.** About once a minute the program asks the server for scores for the stations your radio is decoding. Each callsign now goes with how strongly your radio heard it: its signal report in dB, the number WSJT-X shows beside the decode. The score can then use what you hear, as you do. While "Send contact outcomes" is on, the server keeps these with its copy of each reply for eight days, then only for a station you called, for as long as that call's record. The text under "What is sent" now says so, and no longer says "no signal reports". If you do not want this, turn off both switches under "What is sent".
-- **Only stations from your band and mode.** After a change of band or mode, the list and the score requests used to name stations heard on the old band or mode for up to five minutes. Now they name only stations decoded on the band and mode you are on.
-- **A score as soon as you start calling.** When you pick a station in WSJT-X that your radio decoded on this band and mode in the last five minutes and that the last score request did not name, the program asks at once instead of waiting up to a minute, so that the call has a score and its record counts. It does this at most once for each station, and still waits as long as the server asks after a refusal. The station you are calling is sent only when your radio decoded it like this, and it is never left out of a request because the band is busy.
-- **"What is sent" and the first screen also say** that no audio and no logbook are sent, how to have your records removed, and where the full detail is. The first screen now also says what a record contains and that the server sees your internet address.
+- **The text under "What is sent" and the first screen now say** that after each test of the score, the calls it was tested on are published without your callsign: a number in its place, the hour, band and mode, the score, the signal report, whether a contact was made, and the callsign of the station you called. Nothing else changes.
 
 ## It sends contact outcomes once you press Carry on
 

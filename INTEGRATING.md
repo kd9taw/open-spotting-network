@@ -354,7 +354,9 @@ operator's language. Leave none of these out:
 1. While sending is on, each time the operator calls a station at least twice, one record is sent.
    It carries their callsign. It says when they called, on which band and mode, from which
    four-character locator, which station, how strongly the radio heard it, how many times they
-   transmitted, and whether it ended in a contact.
+   transmitted, and whether it ended in a contact. After each test of the score, its graded calls
+   are published without the callsign: a number in its place, the hour, band, mode, score, signal
+   report, whether a contact was made, and the station called.
 2. About once a minute the program also sends their callsign, four-character locator, band and mode,
    and the callsigns the radio is decoding, each with how strongly the radio heard it (the dB
    figure). While records are being sent, the server keeps its own copy of each reply, with the

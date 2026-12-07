@@ -8,7 +8,7 @@
 /// Words about position that the side-bar layout made untrue, and what replaces each
 /// (the owner, 2026-12-05: only these, and the owner approves the exact text before merge).
 /// Each is applied to the fixture's text before comparing; any other difference fails.
-const REPLACEMENTS: [(&str, &str); 12] = [
+const REPLACEMENTS: [(&str, &str); 13] = [
     // The notice, on the main view and the first-run screen.
     (r#"The full list is under "What is sent" below."#, r#"The full list is under "What is sent" in the side bar."#),
     // "What is sent": the record box is beside the text, not below it.
@@ -41,7 +41,9 @@ const REPLACEMENTS: [(&str, &str); 12] = [
         "and the callsigns your radio is decoding. The server keeps its own copy of each reply: your callsign, band and mode, the stations scored, and the time.",
         "and the callsigns your radio is decoding, each with how strongly your radio heard it (its signal report in dB). The server keeps its own copy of each reply: your callsign, band and mode, the stations scored with their signal reports, and the time. After eight days it keeps only the part for a station you called, for as long as that call's record.",
     ),
-    ("and the callsigns your radio is decoding (no signal reports).", "and the callsigns your radio is decoding, each with how strongly your radio heard it (its signal report in dB)."),
+    ("and the callsigns your radio is decoding (no signal reports).", "and the callsigns your radio is decoding, each with how strongly your radio heard it (its signal report in dB)."),    // Decision 119, Companion 0.2.5 (wording owner-approved 2026-12-07, without the sentence on
+    // telling which number is you): each test of the score publishes its calls without the callsign.
+    ("and each record says you could not see them.", "and each record says you could not see them. After each test of the score, the calls it was tested on are published without your callsign: a number in its place, the hour, band and mode, the score, the signal report, whether a contact was made, and the callsign of the station you called."),
 ];
 
 /// Whole paragraphs added to the decided text (Companion 0.2.4, so that the window states all
@@ -197,8 +199,9 @@ fn each_allowed_replacement_matches_the_decided_text_exactly_once() {
         assert!(!fixture.contains(new), "{new}");
     }
     let window = texts(WINDOW, &["p", "small", "li"]).join("\n");
-    for (old, _) in REPLACEMENTS {
-        assert!(!window.contains(old), "still in the window: {old}");
+    // An addition keeps the old text as the start of the new: it may stand only inside that.
+    for (old, new) in REPLACEMENTS {
+        assert!(!window.replace(new, "").contains(old), "still in the window: {old}");
     }
 }
 
@@ -464,4 +467,18 @@ fn the_first_run_screen_states_the_seven_points_of_the_guide() {
         }
     }
     assert!(first_run().contains(">Stop sending</button>"), "Task F point 5: the screen's own way to stop");
+}
+
+/// Decision 119 (wording owner-approved 2026-12-07, Companion 0.2.5): each test of the score
+/// publishes its calls without the callsign. Said under "What is sent" and on the first-run
+/// screen, before anything is sent.
+const PUBLISHED_CALLS: &str = "After each test of the score, the calls it was tested on are published without your callsign: a number in its place, the hour, band and mode, the score, the signal report, whether a contact was made, and the callsign of the station you called.";
+
+#[test]
+fn the_window_and_the_first_run_screen_say_each_test_publishes_its_calls_without_the_callsign() {
+    let at = WINDOW.find("id=\"view-sent\"").expect("a What is sent view");
+    let sent = &WINDOW[at..];
+    let sent = &sent[..sent.find("</main>").unwrap()];
+    assert!(texts(sent, &["p"]).iter().any(|p| p.ends_with(&format!("each record says you could not see them. {PUBLISHED_CALLS}"))), "not under \"What is sent\"");
+    assert!(texts(first_run(), &["li"]).iter().any(|s| s == PUBLISHED_CALLS), "not on the first-run screen");
 }
