@@ -1,0 +1,423 @@
+// The read of a version (decision 118): graded from the owner's private export through
+// src/gate0.ts's own counting, checked row for row against the published read, then the
+// score's Brier against both baselines, worked out both ways, under operators-redrawn and
+// days-redrawn bootstraps, and the 6% bar. Made-up records only. The copies are the
+// entries the server's scoreReply keeps, and the read is built as the server's chain builds
+// its rows (src/outcomes.ts chainHours and readOut).
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { canonicalJson, gradingRow, hourName, publicPart } from "../src/fingerprints";
+import { countCalls, noteIndex, scoreFor } from "../src/gate0";
+import { scoreReply, type ContactCurve, type ScoreRequest } from "../src/intake";
+import { gradeVersion, BAR } from "./grade-version.mjs";
+
+const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
+const START = 1_800_000_000_000 - (1_800_000_000_000 % DAY_MS); // a 00:00 UTC, ms
+const S0 = START / 1000;
+/** p = h, to the last bit or so: the step changes nothing, so a call's p is chosen by its h. */
+const CONTACT: ContactCurve = { own: [0, 1], area: [0, 1] };
+const DOC = { contact: CONTACT, hearsYou: {}, baseline: { rate: 0.5, snr: { a: 0, b: 0, none: 0.5 } } };
+
+/** A made-up call: by `user`, at `t` seconds, scored `h` (null: no score; undefined: no copy). */
+interface Call {
+  user: string; t: number; h?: number | null; ok: boolean; db?: number | null;
+  marker?: string; delay?: number; version?: number; ntx?: number; init?: string; app?: string; dx?: string;
+}
+
+/**
+ * The owner's export (what GET /v0/outcomes and GET /v0/scores give) and the read the
+ * server would publish for `version`, its graded hours from START to `to`.
+ */
+function world(calls: Call[], o: { version?: number; contact?: ContactCurve; to?: number } = {}) {
+  const version = o.version ?? 1;
+  const contact = o.contact ?? CONTACT;
+  const outcomes = [], notes = [];
+  for (const [i, c] of calls.entries()) {
+    const dx = c.dx ?? `JA${i}ABC`;
+    let entry = null;
+    if (c.h !== undefined) {
+      const request: ScoreRequest = { v: 1, call: c.user, grid: "EN52", band: "20m", mode: "FT8", keep: true, targets: [dx], ...(c.db != null && { snr: [c.db] }) };
+      entry = scoreReply(request, c.t - 20, c.h === null ? [] : [{ h: c.h, basis: "own" }], contact, c.version ?? version).kept[0]!;
+      notes.push({ id: i + 1, at: (c.t - 20) * 1000, note: { call: c.user, band: "20m", mode: "FT8", scores: [entry] } });
+    }
+    const record = {
+      v: 1, kind: "call", call: c.user, app: c.app ?? "osn-companion/0.2.3", t: c.t, band: "20m", mode: "FT8", me: "EN52", dx,
+      snr: c.db ?? null, snrAge: 10, ntx: c.ntx ?? 3, init: c.init ?? "me", p: entry?.p ?? null, shown: entry?.show ?? false, ok: c.ok, logged: c.ok,
+    };
+    outcomes.push({ id: i + 1, at: (c.t + (c.delay ?? 30)) * 1000, from: c.marker ?? `m-${c.user}`, record });
+  }
+  const readAt = serverRead(outcomes, notes, version);
+  const to = o.to ?? readAt ?? Math.ceil((Math.max(...calls.map((c) => c.t + (c.delay ?? 30))) * 1000 + 1) / DAY_MS) * DAY_MS;
+  return { outcomes, notes, readAt, read: readOf(outcomes, notes, version, to) };
+}
+
+/** As src/outcomes.ts checkReads and countVersion find it: the first midnight after START at which the size is met, or null. */
+function serverRead(outcomes: { at: number; record: { kind: string; t: number } }[], notes: unknown[], version: number) {
+  const met = (m: number) => {
+    const since = outcomes.filter((o) => o.record.kind === "call" && o.at < m && o.record.t * 1000 < m && o.record.t * 1000 >= START);
+    const { counted } = countCalls(since as never, notes as never, S0, undefined, version);
+    return counted.length >= 1000 && new Set(counted.map((a) => a.user)).size >= 25;
+  };
+  for (let m = START + DAY_MS; m <= START + 56 * DAY_MS; m += DAY_MS) if (met(m)) return m;
+  return null;
+}
+
+/** GET /v0/versions as the server would give it for this world. */
+function versionsOf(w: { readAt: number | null; read: { version: number } }, doc: object = DOC, o: { read?: number | null; withdrawn?: string | null } = {}) {
+  const read = o.read === undefined ? w.readAt : o.read;
+  return {
+    attempts: 1,
+    versions: [{
+      version: w.read.version, hash: createHash("sha256").update(canonicalJson(doc)).digest("hex"), start: hourName(START), announced: new Date(START - 8 * DAY_MS).toISOString(),
+      withdrawn: o.withdrawn ?? null, read: read === null ? null : hourName(read), undecided: null, params: doc,
+    }],
+  };
+}
+
+/** As src/outcomes.ts builds a read: per stored hour, the rows of `version`, the others by hash. */
+function readOf(outcomes: ReturnType<typeof world>["outcomes"], notes: ReturnType<typeof world>["notes"], version: number, to: number, from = START) {
+  const index = noteIndex(notes as never);
+  const numbers = new Map<string, number>();
+  const graded = [];
+  for (let hour = from; hour < to; hour += HOUR_MS) {
+    const rows: string[] = [], others: { version: number; row: string }[] = [];
+    for (const o of outcomes.filter((x) => x.at >= hour && x.at < hour + HOUR_MS)) {
+      const r = o.record as never as Parameters<typeof scoreFor>[1];
+      const copy = scoreFor(index, r);
+      const v = copy ? (copy.version ?? 0) : r.t * 1000 >= START ? version : 0;
+      if (!numbers.has(r.call)) numbers.set(r.call, 500 - numbers.size * 7);
+      const row = gradingRow(publicPart(numbers.get(r.call)!, v, r, copy), `${o.id}`.padStart(64, "0"));
+      if (v === version) rows.push(row);
+      else others.push({ version: v, row: `${o.id}` });
+    }
+    graded.push({ hour: hourName(hour), salt: "0".repeat(64), rows: rows.sort(), others, gone: [], line_salt: "0".repeat(64), lines: [] });
+  }
+  return { v: 1, version, from: hourName(from), to: hourName(to), until: hourName(to), at: hourName(to), graded, after: [] };
+}
+
+/** `ops` operators, 40 calls each over 10 days, half contacts; p is `e` closer to the truth than a coin. */
+function exact(skill: number, ops = 30): Call[] {
+  const e = 0.5 - Math.sqrt((1 - skill) / 4);
+  const calls: Call[] = [];
+  for (let op = 1; op <= ops; op++)
+    for (let i = 0; i < 40; i++) {
+      const y = Math.floor(i / 10) % 2 === 0; // two of each on every day
+      calls.push({ user: `K${op}OP`, t: S0 + (i % 10) * 86400 + ((op * 3600) % 86400) + i, h: y ? 0.5 + e : 0.5 - e, ok: y });
+    }
+  return calls;
+}
+
+function rng(seed: number) {
+  let s = seed;
+  return () => {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+  };
+}
+/** Noisy made-up calls: contact follows a hidden chance; the score sees it, blurred; the dB a little. */
+function noisy(seed = 3): Call[] {
+  const rnd = rng(seed);
+  const calls: Call[] = [];
+  for (let op = 1; op <= 30; op++)
+    for (let i = 0; i < 40; i++) {
+      const q = 0.1 + 0.8 * rnd();
+      const y = rnd() < q;
+      const h = Math.min(0.99, Math.max(0.01, q + (rnd() - 0.5) * 0.5));
+      calls.push({ user: `K${op}OP`, t: S0 + Math.floor(rnd() * 14) * 86400 + Math.floor(rnd() * 24) * 3600 + i, h, ok: y, db: Math.round(-20 + 20 * q + 10 * (rnd() - 0.5)) });
+    }
+  return calls;
+}
+
+const grade = (w: ReturnType<typeof world>, o: Record<string, unknown> = {}) =>
+  gradeVersion(w.read, { doc: DOC, versions: versionsOf(w, (o.doc as object) ?? DOC), outcomes: w.outcomes, notes: w.notes, resamples: 200, ...o });
+
+describe("grade-version: what is graded", { timeout: 120_000 }, () => {
+  /**
+   * The review's probe: 30 operators with 120 scored calls each, 5 of them with 30 unscored
+   * calls first; and, beside them, every kind of record Gate 0 does not count. A grader that
+   * caps before dropping the unscored grades 2,850, and gives coverage over the capped calls.
+   */
+  function probe(): Call[] {
+    const calls: Call[] = [];
+    for (let op = 1; op <= 30; op++)
+      for (let i = 0; i < (op <= 5 ? 150 : 120); i++) {
+        const t = S0 + i * 500 + op; // all on the first day, so the read is at the midnight after it
+        calls.push({ user: `K${op}OP`, t, h: op <= 5 && i < 30 ? null : 0.3 + 0.4 * ((i * 7 + op) % 10) / 10, ok: (i + op) % 3 === 0, db: -10 });
+      }
+    const t = S0 + 5250;
+    calls.push(
+      { user: "K1OP", t: t + 1, h: 0.5, ok: true, ntx: 1 }, // one transmission
+      { user: "K2OP", t: t + 2, h: 0.5, ok: true, init: "cq" }, // answering their own CQ
+      { user: "K3OP", t: t + 3, h: 0.5, ok: true, app: "wsjt-x/2.7.0" }, // init rule not certain (decision 112)
+      { user: "Q0TEST", t: t + 4, h: 0.5, ok: true }, { user: "Q0TEST", t: t + 5, h: 0.4, ok: false }, // the test callsign (stored as a base callsign)
+      { user: "K4OP", t: t + 6, h: 0.5, ok: true, dx: "JA9DUP" }, { user: "K4OP", t: t + 6, h: 0.5, ok: false, dx: "JA9DUP" }, // decision 43
+      { user: "K6OP", t: t + 7, ok: true }, // no copy
+    );
+    return calls;
+  }
+
+  it("grades exactly the calls src/gate0.ts counts on the same export, cap after the unscored are dropped, coverage uncapped", () => {
+    const w = world(probe());
+    const r = grade(w);
+    const gate = countCalls(w.outcomes as never, w.notes as never, S0, undefined, 1);
+    expect(gate.counted.length).toBe(3000);
+    expect(r.calls).toBe(3000);
+    expect(r.unscored).toBe(150);
+    expect(r.coverage).toBeCloseTo(3600 / 3750, 12);
+    expect(r.coverage).toBe(gate.attempts.length / (gate.attempts.length + gate.noScore));
+    expect(r.operators).toBe(30);
+    expect(r.capped).toBe(600);
+  });
+
+  it("refuses a read missing a counted call", () => {
+    const w = world(probe());
+    // A row with a score, by an operator with fewer than 100 calls before it: a graded call.
+    const e = w.read.graded.find((x) => x.rows.some((r) => JSON.parse(r).pub.p !== null))!;
+    e.rows = e.rows.filter((r) => r !== e.rows.find((x) => JSON.parse(x).pub.p !== null));
+    expect(() => grade(w)).toThrow(/not in the read \(1 of them graded\)/);
+  });
+
+  it("refuses a read holding a row of the version that no record of the export makes", () => {
+    const w = world(probe());
+    const e = w.read.graded.find((x) => x.rows.length > 0)!;
+    const o = JSON.parse(e.rows[0]!);
+    e.rows.push(canonicalJson({ blind: "f".repeat(64), pub: { ...o.pub, called: "ZZ9ZZZ" } }));
+    expect(() => grade(w)).toThrow(/rows of version 1 that no record of the export makes/);
+  });
+
+  it("refuses a read that numbers one operator twice", () => {
+    const w = world(probe());
+    const e = w.read.graded.find((x) => x.rows.length > 1)!;
+    const o = JSON.parse(e.rows[0]!);
+    e.rows[0] = canonicalJson({ ...o, pub: { ...o.pub, op: 9999 } });
+    expect(() => grade(w)).toThrow(/does not number operators one to one/);
+  });
+
+  it("does not grade calls made before the start, even when stored after it under the version", () => {
+    const calls = probe();
+    const r0 = grade(world(calls));
+    // 40 calls by five new operators, made an hour before the start, stored after it, their copies naming version 1.
+    const early: Call[] = Array.from({ length: 40 }, (_, i) => ({ user: `N${i % 5}EW`, t: S0 - 3600 + i, h: 0.6, ok: i % 2 === 0, delay: 7200 }));
+    const w = world([...calls, ...early]);
+    expect(w.read.graded.flatMap((e) => e.rows).filter((x) => x.includes('"hour":"' + hourName(START - HOUR_MS))).length).toBe(40);
+    const r = grade(w);
+    expect(r.calls).toBe(r0.calls);
+    expect(r.operators).toBe(r0.operators);
+  });
+
+  it("neither grades nor expects a call made after the start but stored before it (the second review's Q1)", () => {
+    const calls = exact(0.1);
+    const r0 = grade(world(calls));
+    // Made 2 minutes after the start, stored 1 minute before it (t 3 minutes ahead, within intake's 600 s).
+    const r = grade(world([...calls, { user: "K1OP", t: S0 + 120, h: 0.6, ok: true, delay: -180 }]));
+    expect(r.calls).toBe(r0.calls);
+    expect(r.graded).toEqual(r0.graded);
+  });
+
+  it("refuses when a copy's p does not come out again from its h, basis, dB and the version's numbers", () => {
+    const w = world(exact(0.1));
+    (w.notes[5]!.note.scores[0] as { p: number }).p += 1e-9;
+    // The read is rebuilt from the copies, as the server's chain would have it.
+    const tampered = { ...w, read: readOf(w.outcomes, w.notes, 1, Date.parse(w.read.to)) };
+    expect(() => grade(tampered)).toThrow(/worked out again/);
+  });
+
+  it("grades at most 100 calls a day from one marker, and lists operators graded from more than one marker in a day", () => {
+    const calls = exact(0.1);
+    // Operators 1 to 3 send through one marker; they make 12 calls on day 0 between them.
+    const shared = calls.map((c) => (["K1OP", "K2OP", "K3OP"].includes(c.user) ? { ...c, marker: "shared" } : c));
+    // 95 more calls on day 0 through that marker, by operator 4 (so operator 4 has two markers that day).
+    const more: Call[] = Array.from({ length: 95 }, (_, i) => ({ user: "K4OP", t: S0 + 80000 + i, h: 0.6, ok: true, marker: "shared" }));
+    const r = grade(world([...shared, ...more]));
+    expect(r.markerCapped).toBe(7);
+    expect(r.manyMarkers.length).toBe(1);
+    expect(typeof r.manyMarkers[0].op).toBe("number");
+  });
+
+  it("counts records whose p or shown differs from their copy, per operator, and grades them by the copy", () => {
+    const w = world(exact(0.1));
+    const r0 = grade(w);
+    for (const o of w.outcomes.slice(0, 3)) o.record.p = 0.123;
+    const r = grade(w);
+    expect(r.margin).toBe(r0.margin);
+    expect(Object.values(r.disagree as Record<string, number>)).toEqual([3]);
+  });
+
+  it("gives the SHA-256 of each graded row", () => {
+    const w = world(exact(0.1));
+    const r = grade(w);
+    expect(r.graded.length).toBe(r.calls);
+    expect(new Set(r.graded).size).toBe(r.calls);
+    expect(r.graded.every((h: string) => /^[0-9a-f]{64}$/.test(h))).toBe(true);
+  });
+
+  it("refuses a read whose version is not a whole number", () => {
+    const w = world(exact(0.1));
+    expect(() => grade({ ...w, read: { ...w.read, version: "1" as never } })).toThrow(/whole number/);
+  });
+});
+
+describe("grade-version: the read's window and hash, against GET /v0/versions", { timeout: 120_000 }, () => {
+  // The second review's probe: 45 operators, so that a read cut short still has the size.
+  const big = () => world(exact(0.1, 45));
+
+  it("grades a read that starts at the version's start and ends at its read", () => {
+    const w = big();
+    expect(w.readAt).not.toBeNull();
+    expect(Date.parse(w.read.to)).toBe(w.readAt);
+    expect(grade(w).verdict).toBe("pass");
+  });
+
+  it("refuses a read re-cut to start two days late", () => {
+    const w = big();
+    const versions = versionsOf(w);
+    w.read = readOf(w.outcomes, w.notes, 1, w.readAt!, START + 2 * DAY_MS);
+    expect(() => grade(w, { versions })).toThrow(/version 1 starts/);
+  });
+
+  it("refuses a read cut to end before the version's read", () => {
+    const w = big();
+    const versions = versionsOf(w);
+    w.read = readOf(w.outcomes, w.notes, 1, w.readAt! - 3 * DAY_MS);
+    expect(() => grade(w, { versions })).toThrow(/was read at/);
+  });
+
+  it("refuses when the export does not meet the size at the listed read", () => {
+    const w = big();
+    const early = w.readAt! - 3 * DAY_MS;
+    w.read = readOf(w.outcomes, w.notes, 1, early);
+    expect(() => grade(w, { versions: versionsOf(w, DOC, { read: early }) })).toThrow(/not met at its read/);
+  });
+
+  it("refuses when the export already met the size at the midnight before the listed read", () => {
+    const w = big();
+    const late = w.readAt! + DAY_MS;
+    w.read = readOf(w.outcomes, w.notes, 1, late);
+    expect(() => grade(w, { versions: versionsOf(w, DOC, { read: late }) })).toThrow(/already met at the midnight before/);
+  });
+
+  it("refuses params whose hash is not the announced one", () => {
+    const w = big();
+    const other = { ...DOC, baseline: { ...DOC.baseline, rate: 0.4 } };
+    expect(() => grade(w, { doc: other, versions: versionsOf(w, DOC) })).toThrow(/not version 1's announced hash/);
+  });
+
+  it("refuses a withdrawn version, one with no read, one not listed, and no list at all", () => {
+    const w = big();
+    expect(() => grade(w, { versions: versionsOf(w, DOC, { withdrawn: hourName(START) }) })).toThrow(/withdrawn/);
+    expect(() => grade(w, { versions: versionsOf(w, DOC, { read: null }) })).toThrow(/has no read/);
+    expect(() => grade({ ...w, read: { ...w.read, version: 2 } }, { versions: versionsOf(w) })).toThrow(/not in the versions list/);
+    expect(() => grade(w, { versions: undefined })).toThrow(/not in the versions list/);
+  });
+});
+
+describe("grade-version: the verdict", { timeout: 120_000 }, () => {
+  it(`passes at a margin just over ${BAR * 100}% and fails just under it`, () => {
+    const over = grade(world(exact(BAR + 0.001)));
+    const under = grade(world(exact(BAR - 0.001)));
+    for (const r of [over, under]) {
+      // Read at the midnight before the last day: 36 of each operator's 40 calls.
+      expect(r.calls).toBe(1080);
+      expect(r.operators).toBe(30);
+      for (const b of [r.baselines.today, r.baselines.pastOnly]) {
+        expect(b.lower.operators).toBeGreaterThan(0);
+        expect(b.lower.days).toBeGreaterThan(0);
+      }
+    }
+    expect(over.margin).toBeCloseTo(BAR + 0.001, 9);
+    expect(under.margin).toBeCloseTo(BAR - 0.001, 9);
+    expect(over.verdict).toBe("pass");
+    expect(under.verdict).toBe("fail");
+    expect(under.reasons.join(" ")).toMatch(/6\.0% is needed/);
+  });
+
+  it("judges the margin over the stricter baseline, and fails when one baseline is not beaten", () => {
+    // The past-only rate is off (0.3 against a true 0.5), so today's way is the stricter.
+    const off = { ...DOC, baseline: { rate: 0.3, snr: { a: 0, b: 0, none: 0.3 } } };
+    const r = grade(world(exact(0.08)), { doc: off });
+    expect(r.stricter).toBe("today");
+    expect(r.baselines.pastOnly.skill).toBeGreaterThan(r.baselines.today.skill);
+    expect(r.margin).toBe(r.baselines.today.skill);
+    expect(r.verdict).toBe("pass");
+    // A flat 0.45 beats the off past-only rate by about 13% but loses to today's 0.5.
+    const one = grade(world(exact(0.08).map((x) => ({ ...x, h: 0.45 }))), { doc: off });
+    expect(one.baselines.pastOnly.skill).toBeGreaterThan(0.1);
+    expect(one.baselines.today.skill).toBeLessThan(0);
+    expect(one.verdict).toBe("fail");
+  });
+
+  it("fails a read that passes with operators redrawn but not with days redrawn", () => {
+    // Every contact on even days, none on odd ones: against a past-only rate of 0.3 the gain
+    // swings by day, the same for every operator.
+    const days = exact(0.08).map((x) => ({ ...x, ok: Math.floor((x.t - S0) / 86400) % 2 === 0 }));
+    const fixed = days.map((x) => ({ ...x, h: x.ok ? 0.9 : 0.6 }));
+    const r = grade(world(fixed), { doc: { ...DOC, baseline: { rate: 0.3, snr: { a: 0, b: 0, none: 0.3 } } } });
+    expect(r.baselines.pastOnly.skill).toBeGreaterThan(BAR);
+    expect(r.baselines.pastOnly.lower.operators).toBeGreaterThan(0);
+    expect(r.baselines.pastOnly.lower.days).toBeLessThan(0);
+    expect(r.verdict).toBe("fail");
+    expect(r.reasons.join(" ")).toMatch(/past-only baseline the 95% lower bound/);
+  });
+
+  it("tests the size before the marker cap, as the server does, and sends a read short after the cap to the owner", () => {
+    // 1,080 counted calls from 30 operators at the read, all through one marker: 100 a day after the cap, 900 from 25 in all.
+    const w = world(exact(0.1).map((c) => ({ ...c, marker: "club" })));
+    expect(() => grade(w)).toThrow(/size met by the count before the marker cap \(1080 calls from 30 operators\), short after it \(900 calls from 25 operators;.*send it to the owner \(D2\)/);
+  });
+
+  it("sends to the owner a read whose size the server met only with a record stored before the start", () => {
+    // 25 operators, 1,000 calls, one of them made after the start but stored before it: the server counts it (D1), the grader does not.
+    const calls = exact(0.1, 25);
+    calls.pop();
+    const w = world([...calls, { user: "K25OP", t: S0 + 120, h: 0.6, ok: true, delay: -180 }]);
+    expect(w.readAt).toBe(START + 10 * DAY_MS);
+    expect(() => grade(w)).toThrow(/999 calls from 25 operators.*stored before the start.*send it to the owner \(D1\)/);
+  });
+
+  it("grades nothing short of decision 13's size: such a version has no read", () => {
+    const w = world(exact(0.1).filter((x) => Number(x.user.slice(1, -2)) <= 24));
+    expect(w.readAt).toBeNull();
+    expect(() => grade(w)).toThrow(/has no read/);
+  });
+
+  it("gives the same bootstrap for the same seed, and another for another seed", () => {
+    const w = world(noisy());
+    const a = grade(w, { resamples: 300, seed: 7 });
+    const b = grade(w, { resamples: 300, seed: 7 });
+    const c = grade(w, { resamples: 300, seed: 8 });
+    expect(JSON.stringify(b)).toBe(JSON.stringify(a));
+    expect(c.baselines.today.skill).toBe(a.baselines.today.skill);
+    expect(c.baselines.today.lower.days).not.toBe(a.baselines.today.lower.days);
+    expect(c.baselines.today.lower.operators).not.toBe(a.baselines.today.lower.operators);
+  });
+
+  it("counts a call without a score against coverage, and fails under 80%", () => {
+    const calls = exact(0.1, 40).map((x, i) => (i % 4 === 0 ? { ...x, h: null } : x));
+    const r = grade(world(calls));
+    // Read at the midnight before the last day, with 26 scored of each operator's 36 calls.
+    expect(r.coverage).toBeCloseTo(26 / 36, 9);
+    expect(r.verdict).toBe("fail");
+    expect(r.reasons.join(" ")).toMatch(/80/);
+  });
+
+  it("prints no verdict without --chain", () => {
+    const w = world(exact(0.1));
+    const dir = mkdtempSync(join(tmpdir(), "grade-"));
+    for (const [name, v] of Object.entries({ read: w.read, doc: DOC, outcomes: w.outcomes, scores: w.notes, versions: versionsOf(w) })) writeFileSync(join(dir, `${name}.json`), JSON.stringify(v));
+    const files = [join(dir, "read.json"), join(dir, "doc.json"), "--outcomes", join(dir, "outcomes.json"), "--scores", join(dir, "scores.json"), "--resamples", "50"];
+    // Without the versions list nothing is graded.
+    expect(spawnSync(process.execPath, ["tools/grade-version.mjs", ...files], { encoding: "utf8" }).status).toBe(2);
+    const out = spawnSync(process.execPath, ["tools/grade-version.mjs", ...files, "--versions", join(dir, "versions.json")], { encoding: "utf8" });
+    expect(out.status).toBe(0);
+    expect(out.stdout).toContain(`from ${w.read.from} to ${w.read.to}`);
+    expect(out.stdout).toMatch(/practice only: not a verdict/);
+    expect(out.stdout).not.toMatch(/VERDICT/);
+  });
+});

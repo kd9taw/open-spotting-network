@@ -1,10 +1,12 @@
 // The Durable Object around the intake: the storage for what clients send in.
 
 import { DurableObject } from "cloudflare:workers";
-import { GENESIS, blind, commitment, digest, gradingRow, hourName, link, part, publicPart, removalLine, sha256 } from "./fingerprints";
+import { GENESIS, blind, canonicalJson, commitment, digest, gradingRow, hourName, link, part, publicPart, removalLine, rowLeaf, sha256 } from "./fingerprints";
 import { MIN_ATTEMPTS, MIN_USERS, WINDOW_S, base, countCalls, matchCalls, noteIndex, scoreFor, type StoredNote } from "./gate0";
 import { Intake, SCORES_KEPT_MS, SCORE_USED_MS, canonical, markerFor, parseContact, type AddResult, type CallOutcome, type Estimate, type IntakeRows, type Refusal, type ScoreRequest, type Outcome, type ScoreNote, type Station } from "./intake";
 import { FLOOR as STATS_FLOOR, atLeastFloor, monday, recordStats, todayStats, weekOperators } from "./stats";
+import type { Curves } from "./live-score";
+import { READ_BY_MS, attempts, badAnnouncement, checkParams, inForce, paramsHash, refuseAnnouncement, type Version } from "./versions";
 
 const SET_ASIDE_KEPT_MS = 30 * 86_400_000;
 
@@ -30,8 +32,10 @@ const CHAIN_HOURS_PER_ALARM = 24;
 const FINGERPRINTS_PER_REPLY = 500;
 /** An operator's number is drawn from the unused ones up to twice the count so far, and at least this. */
 const OPERATOR_NUMBERS_MIN = 100;
-/** The score version the kept copies belong to; null until versions are built (decision 118). */
-const SCORE_VERSION: string | null = null;
+/** An owner's call refused. */
+type OwnerRefusal = { status: 400 | 404 | 409; why: string };
+/** One version as the owner's routes list it. */
+type Listed = ReturnType<Outcomes["listVersions"]>["versions"][number];
 
 /**
  * The program names counted under their own names. A name is added here by a change to
@@ -97,6 +101,8 @@ const SET_ASIDE = Object.fromEntries(
 
 export class Outcomes extends DurableObject<Env> {
   private intake: Intake;
+  /** Version 0's contact step: the CONTACT_CURVE setting, as before versions. */
+  private contact: ReturnType<typeof parseContact>;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -138,6 +144,12 @@ export class Outcomes extends DurableObject<Env> {
     // unused number at the first hashed call (a record's call is stored as its base callsign).
     // Forgotten when the operator's records are deleted.
     sql.exec("CREATE TABLE IF NOT EXISTS chain_operators (version TEXT, call TEXT, n INTEGER, PRIMARY KEY (version, call))");
+    // Decision 118: the announced score versions, add-only. `params` is the canonical JSON
+    // its `hash` was taken over, never changed; `checked` is the last midnight whose count
+    // was looked at, `read` the first at which it met the size, `undecided` the eight-week
+    // midnight it did not.
+    sql.exec(`CREATE TABLE IF NOT EXISTS score_versions (id INTEGER PRIMARY KEY, hash TEXT NOT NULL, params TEXT NOT NULL, start INTEGER NOT NULL,
+      announced INTEGER NOT NULL, withdrawn INTEGER, read INTEGER, undecided INTEGER, checked INTEGER)`);
 
     const rows: IntakeRows = {
       insertOutcome: (at, r, from) => {
@@ -179,7 +191,8 @@ export class Outcomes extends DurableObject<Env> {
           before, windowMs,
         ),
     };
-    this.intake = new Intake({ now: Date.now, rows, contact: parseContact(env.CONTACT_CURVE) });
+    this.contact = parseContact(env.CONTACT_CURVE);
+    this.intake = new Intake({ now: Date.now, rows, contact: this.contact });
     // Requests alone would leave the last hour's counts and the last day's salt in place
     // for as long as nobody sends anything, so an alarm clears them on every hour.
     ctx.blockConcurrencyWhile(async () => {
@@ -198,6 +211,131 @@ export class Outcomes extends DurableObject<Env> {
     this.weeks();
     // Last, so that a fault in the chain cannot cost anything above.
     await this.chainHours();
+    this.checkReads();
+  }
+
+  /** The announced versions, oldest first. */
+  private versions(): Version[] {
+    return this.ctx.storage.sql
+      .exec<{ id: number; hash: string; params: string; start: number; announced: number; withdrawn: number | null; read: number | null; undecided: number | null }>(
+        "SELECT id, hash, params, start, announced, withdrawn, read, undecided FROM score_versions ORDER BY id")
+      .toArray()
+      .map((r) => ({ ...r, params: JSON.parse(r.params) as Version["params"] }));
+  }
+
+  /**
+   * Decision 118's read: at the first 00:00 UTC after a version's start at which its
+   * counted calls (calls made from its start, and records stored, before that midnight,
+   * each graded by a copy naming the version) reach 1,000 from 25 operators, at most 100
+   * from one, the version is read there; if the midnight eight weeks after its start passes
+   * short of that, it is undecided. Every midnight is looked at once, in order, even after
+   * missed alarms, and what is found is stored and never changed.
+   */
+  private checkReads() {
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    for (const v of this.versions()) {
+      if (v.withdrawn !== null || v.read !== null || v.undecided !== null) continue;
+      const checked = sql.exec<{ checked: number | null }>("SELECT checked FROM score_versions WHERE id = ?", v.id).one().checked;
+      for (let m = (checked ?? v.start) + DAY_MS; m <= now && m <= v.start + READ_BY_MS; m += DAY_MS) {
+        const calls = sql
+          .exec<{ id: number; at: number; sender: string; record: string }>(
+            `SELECT id, at, sender, record FROM outcome_rows
+             WHERE record ->> 'kind' = 'call' AND at < ? AND (record ->> 't') < ? AND (record ->> 't') >= ? AND NOT ${SET_ASIDE.outcome_rows}`,
+            m, m / 1000, v.start / 1000)
+          .toArray()
+          .map((r) => ({ id: r.id, at: r.at, from: r.sender, record: JSON.parse(r.record) as CallOutcome }));
+        const { counted } = this.countVersion(v, calls);
+        const met = counted.length >= MIN_ATTEMPTS && new Set(counted.map((a) => a.user)).size >= MIN_USERS;
+        if (met) sql.exec("UPDATE score_versions SET read = ? WHERE id = ?", m, v.id);
+        else if (m === v.start + READ_BY_MS) sql.exec("UPDATE score_versions SET undecided = ? WHERE id = ?", m, v.id);
+        sql.exec("UPDATE score_versions SET checked = ? WHERE id = ?", m, v.id);
+        if (met) break;
+      }
+    }
+  }
+
+  /** The Gate 0 count of version `v`: calls made from its start, graded by copies naming it. */
+  private countVersion(v: Version, calls: { id: number; at: number; from: string; record: CallOutcome }[]) {
+    const since = calls.filter((c) => c.record.t * 1000 >= v.start);
+    return countCalls(since, this.notesFor(since), v.start / 1000, undefined, v.id);
+  }
+
+  /** The owner's list of versions, with the attempts used. */
+  listVersions() {
+    const iso = (ms: number | null) => (ms === null ? null : hourName(ms));
+    const list = this.versions();
+    return {
+      attempts: attempts(list),
+      versions: list.map((v) => ({
+        version: v.id, hash: v.hash, start: iso(v.start), announced: new Date(v.announced).toISOString(),
+        withdrawn: v.withdrawn === null ? null : new Date(v.withdrawn).toISOString(), read: iso(v.read), undecided: iso(v.undecided), params: v.params,
+      })),
+    };
+  }
+
+  /**
+   * Records an announcement (decision 118, owner-only): `version` the next number, `start`
+   * a 00:00 UTC at least seven days ahead, `params` the version's numbers and `hash` their
+   * SHA-256 as the owner announces it. Refused unless the hash matches, the version before
+   * it has been read or withdrawn, and an attempt is left. Nothing about it can be changed
+   * afterwards; it can only be withdrawn.
+   */
+  async announce(json: unknown): Promise<{ error?: OwnerRefusal; value?: Listed }> {
+    const b = (typeof json === "object" && json !== null && !Array.isArray(json) ? json : {}) as Record<string, unknown>;
+    const extra = Object.keys(b).find((k) => !["version", "start", "hash", "params"].includes(k));
+    if (extra) return { error: { status: 400, why: `${extra}: not a known field` } };
+    const id = b.version as number;
+    const start = typeof b.start === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(b.start) ? Date.parse(b.start) : NaN;
+    const now = Date.now();
+    const list = this.versions();
+    const bad = badAnnouncement(id, start);
+    if (bad) return { error: bad };
+    const checked = checkParams(b.params);
+    if (!checked.ok) return { error: { status: 400, why: checked.why } };
+    const hash = await paramsHash(checked.params);
+    if (b.hash !== hash) return { error: { status: 400, why: `hash: must be the SHA-256 of the canonical params, ${hash}` } };
+    const refused = refuseAnnouncement(list, id, start, now);
+    if (refused) return { error: refused };
+    this.ctx.storage.sql.exec("INSERT INTO score_versions (id, hash, params, start, announced) VALUES (?, ?, ?, ?, ?)", id, hash, canonicalJson(checked.params), start, now);
+    return { value: this.listVersions().versions.find((v) => v.version === id) };
+  }
+
+  /**
+   * Withdraws a version before its read (decision 118: a fail). Before its start it never
+   * starts; while it runs, scores are version 0's, hidden, until the next one starts. A
+   * midnight already passed is looked at first, so a version whose read has come is read,
+   * not withdrawn.
+   */
+  withdraw(id: unknown): { error?: OwnerRefusal; value?: Listed } {
+    this.checkReads();
+    const v = this.versions().find((x) => x.id === id);
+    if (!v) return { error: { status: 404, why: "version: no such version" } };
+    if (v.read !== null || v.undecided !== null) return { error: { status: 409, why: `version ${v.id}: already read` } };
+    if (v.withdrawn !== null) return { error: { status: 409, why: `version ${v.id}: already withdrawn` } };
+    this.ctx.storage.sql.exec("UPDATE score_versions SET withdrawn = ? WHERE id = ?", Date.now(), v.id);
+    return { value: this.listVersions().versions.find((x) => x.version === v.id) };
+  }
+
+  /**
+   * Decision 118's read of a version, owner-only, for publication: the salts and rows of
+   * the hours from its start to its read (readOut). Refused for version 0, before the
+   * read's midnight has been reached, for an undecided or withdrawn version, and until the
+   * chain holds the read's last hour.
+   */
+  async readVersion(id: unknown): Promise<{ error?: OwnerRefusal; value?: Awaited<ReturnType<Outcomes["readOut"]>> }> {
+    if (id === 0) return { error: { status: 409, why: "version 0 is never graded and never read" } };
+    this.checkReads();
+    const v = this.versions().find((x) => x.id === id);
+    if (!v) return { error: { status: 404, why: "version: no such version" } };
+    if (v.withdrawn !== null) return { error: { status: 409, why: `version ${v.id}: withdrawn, a fail; it has no read` } };
+    if (v.undecided !== null) return { error: { status: 409, why: `version ${v.id}: undecided at ${hourName(v.undecided)}, short of the size; no attempt used` } };
+    if (v.read === null) return { error: { status: 409, why: `version ${v.id}: the read's conditions have not been met at any midnight yet` } };
+    try {
+      return { value: await this.readOut(v.start, v.read, v.id) };
+    } catch (e) {
+      return { error: { status: 409, why: e instanceof Error ? e.message : String(e) } };
+    }
   }
 
   /**
@@ -244,6 +382,7 @@ export class Outcomes extends DurableObject<Env> {
       const last = sql.exec<{ hour: number; hash: string }>("SELECT hour, hash FROM fingerprints ORDER BY hour DESC LIMIT 1").toArray()[0];
       let prev = last?.hash ?? GENESIS;
       const none = await digest([]); // most hours have no calls and no lines
+      const versions = this.versions();
       for (let hour = last ? last.hour + HOUR_MS : current - 2 * HOUR_MS, n = 0; hour < current - HOUR_MS && n < CHAIN_HOURS_PER_ALARM; hour += HOUR_MS, n++) {
         const calls = sql
           .exec<{ id: number; record: string }>(
@@ -255,11 +394,14 @@ export class Outcomes extends DurableObject<Env> {
         const random = [...crypto.getRandomValues(new Uint8Array(96))].map((b) => b.toString(16).padStart(2, "0")).join("");
         const [salt, blindSalt, lineSalt] = [0, 64, 128].map((i) => random.slice(i, i + 64)) as [string, string, string];
         const rows: { id: number; row: string; leaf: string }[] = [];
-        const numbered = new Map<string, number>();
+        const numbered = new Map<string, { version: number; call: string; n: number }>();
         for (const { id, record } of calls) {
           const copy = scoreFor(index, record);
-          const row = gradingRow(publicPart(this.operatorNumber(record.call, numbered), SCORE_VERSION, record, copy), await blind(blindSalt, record, copy));
-          rows.push({ id, row, leaf: await sha256(row) });
+          // The copy's version (decision 118); a copy kept before versions is version 0; a
+          // call no copy grades takes the version in force when it was made.
+          const version = copy ? (copy.version ?? 0) : inForce(versions, record.t * 1000).id;
+          const row = gradingRow(publicPart(this.operatorNumber(record.call, version, numbered), version, record, copy), await blind(blindSalt, record, copy));
+          rows.push({ id, row, leaf: await rowLeaf(version, row) });
         }
         const lines = sql.exec<{ line: string }>("SELECT line FROM chain_lines WHERE hour IS NULL").toArray();
         const name = hourName(hour);
@@ -268,7 +410,7 @@ export class Outcomes extends DurableObject<Env> {
         const c = await commitment(name, rowsPart, linesPart);
         const hash = await link(prev, name, c);
         this.ctx.storage.transactionSync(() => {
-          for (const [call, n] of numbered) sql.exec("INSERT INTO chain_operators (version, call, n) VALUES (?, ?, ?)", SCORE_VERSION ?? "", call, n);
+          for (const o of numbered.values()) sql.exec("INSERT INTO chain_operators (version, call, n) VALUES (?, ?, ?)", String(o.version), o.call, o.n);
           sql.exec("INSERT INTO fingerprints (hour, salt, blind, line_salt, commitment, hash) VALUES (?, ?, ?, ?, ?, ?)", hour, salt, blindSalt, lineSalt, c, hash);
           for (const r of rows) sql.exec("INSERT INTO chain_rows (hour, id, leaf, row) VALUES (?, ?, ?, ?)", hour, r.id, r.leaf, r.row);
           sql.exec("UPDATE chain_lines SET hour = ? WHERE hour IS NULL", hour);
@@ -279,21 +421,23 @@ export class Outcomes extends DurableObject<Env> {
   }
 
   /**
-   * Decision 119: the operator's number in the current version, given at its first hashed
-   * call: a random one of the numbers not yet given, so that a number shows neither the
-   * order operators first called in nor lines up with the same operator's in another
-   * version. A number given in this hour is in `numbered` until the hour is written.
+   * Decision 119: the operator's number in `version`, given at its first hashed call in it:
+   * a random one of the numbers not yet given, so that a number shows neither the order
+   * operators first called in nor lines up with the same operator's in another version. A
+   * number given in this hour is in `numbered` until the hour is written.
    */
-  private operatorNumber(call: string, numbered: Map<string, number>): number {
+  private operatorNumber(call: string, version: number, numbered: Map<string, { version: number; call: string; n: number }>): number {
     const sql = this.ctx.storage.sql;
-    const version = SCORE_VERSION ?? "";
-    const known = numbered.get(call) ?? sql.exec<{ n: number }>("SELECT n FROM chain_operators WHERE version = ? AND call = ?", version, call).toArray()[0]?.n;
+    const known = numbered.get(`${version} ${call}`)?.n ?? sql.exec<{ n: number }>("SELECT n FROM chain_operators WHERE version = ? AND call = ?", String(version), call).toArray()[0]?.n;
     if (known !== undefined) return known;
-    const used = new Set([...sql.exec<{ n: number }>("SELECT n FROM chain_operators WHERE version = ?", version).toArray().map((r) => r.n), ...numbered.values()]);
+    const used = new Set([
+      ...sql.exec<{ n: number }>("SELECT n FROM chain_operators WHERE version = ?", String(version)).toArray().map((r) => r.n),
+      ...[...numbered.values()].filter((o) => o.version === version).map((o) => o.n),
+    ]);
     const free: number[] = [];
     for (let n = 1; n <= Math.max(OPERATOR_NUMBERS_MIN, 2 * (used.size + 1)); n++) if (!used.has(n)) free.push(n);
     const n = free[crypto.getRandomValues(new Uint32Array(1))[0]! % free.length]!;
-    numbered.set(call, n);
+    numbered.set(`${version} ${call}`, { version, call, n });
     return n;
   }
 
@@ -319,21 +463,22 @@ export class Outcomes extends DurableObject<Env> {
   }
 
   /**
-   * Decision 119: what is published at a version's read, checked by tools/verify-read.mjs:
-   * for each hour in [from, to) (ms, on the hour) its salts, its rows and, of a row removed
-   * since, only the leaf; for every later hour up to `until`, the newest hour hashed by now,
-   * its lines alone, so that a removal committed after the graded hours shows. The read
-   * states from, to, until and its time, `at`, so the verifier can tell a short read. Run
-   * after the hour's alarm, once every line before the read is committed. No route gives
-   * it yet.
+   * Decision 119: what is published at `version`'s read, checked by tools/verify-read.mjs:
+   * for each hour in [from, to) (ms, on the hour) its salts, its rows of that version, of a
+   * row of another version only its version and hash (`others`), and of a row removed since
+   * only the leaf; for every later hour up to `until`, the newest hour hashed by now, its
+   * lines alone, so that a removal committed after the graded hours shows. The read states
+   * from, to, until and its time, `at`, so the verifier can tell a short read. Run after the
+   * hour's alarm, once every line before the read is committed. Given by readVersion.
    */
-  async readOut(from: number, to: number) {
+  async readOut(from: number, to: number, version: number) {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
     const until = Math.floor(now / HOUR_MS) * HOUR_MS - 2 * HOUR_MS;
     if (sql.exec("SELECT 1 FROM fingerprints WHERE hour = ?", until).toArray().length === 0) {
       throw new Error(`the chain does not reach ${hourName(until)} yet: read after this hour's alarm`);
     }
+    if (to > until + HOUR_MS) throw new Error(`the chain does not reach ${hourName(to - HOUR_MS)} yet: read after the alarm of ${hourName(to + HOUR_MS)}`);
     const hours = sql.exec<{ hour: number; salt: string; line_salt: string }>(
       "SELECT hour, salt, line_salt FROM fingerprints WHERE hour >= ? AND hour <= ? ORDER BY hour", from, until).toArray();
     const graded = [], after = [];
@@ -341,16 +486,22 @@ export class Outcomes extends DurableObject<Env> {
       const rows = sql.exec<{ leaf: string; row: string | null; gone: number }>("SELECT leaf, row, gone FROM chain_rows WHERE hour = ?", h.hour).toArray();
       const lines = sql.exec<{ line: string }>("SELECT line FROM chain_lines WHERE hour = ? ORDER BY line", h.hour).toArray().map((l) => l.line);
       if (h.hour < to) {
+        const shown: string[] = [], others: { version: number; row: string }[] = [];
+        for (const r of rows.filter((x) => !x.gone)) {
+          const v = (JSON.parse(r.row!) as { pub: { version: number } }).pub.version;
+          if (v === version) shown.push(r.row!);
+          else others.push({ version: v, row: await sha256(r.row!) });
+        }
         graded.push({
           hour: hourName(h.hour), salt: h.salt,
-          rows: rows.filter((r) => !r.gone).map((r) => r.row!).sort(), gone: rows.filter((r) => r.gone).map((r) => r.leaf).sort(),
+          rows: shown.sort(), others: others.sort((a, b) => (a.row < b.row ? -1 : 1)), gone: rows.filter((r) => r.gone).map((r) => r.leaf).sort(),
           line_salt: h.line_salt, lines,
         });
       } else {
         after.push({ hour: hourName(h.hour), rows_part: await part(h.salt, await digest(rows.map((r) => r.leaf))), line_salt: h.line_salt, lines });
       }
     }
-    return { v: 1, version: SCORE_VERSION, from: hourName(from), to: hourName(to), until: hourName(until), at: new Date(now).toISOString(), graded, after };
+    return { v: 1, version, from: hourName(from), to: hourName(to), until: hourName(until), at: new Date(now).toISOString(), graded, after };
   }
 
   /** The chain for the public copy: hashes only, oldest first, the hours after `after`. */
@@ -563,8 +714,11 @@ export class Outcomes extends DurableObject<Env> {
     if (!this.figures || Date.now() - this.figures.at >= PROGRAMS_HELD_MS) this.figures = { at: Date.now(), reply: this.buildStats() };
     const { asOf, records, gate } = this.figures.reply;
     const weeks = this.weeks();
+    // "testing" once the version in force has a contact step; version 0's is the setting's.
+    const now = inForce(this.versions(), Date.now());
+    const phase = now.params || this.contact ? "testing" : "learning";
     // The operators figure is the latest weekly one (decision 114), not the midnight count.
-    return { asOf, records: { ...records, operators: weeks.at(-1)!.operators, operatorsByWeek: weeks, today: this.today() }, gate };
+    return { asOf, records: { ...records, operators: weeks.at(-1)!.operators, operatorsByWeek: weeks, today: this.today() }, gate, phase };
   }
 
   /**
@@ -650,7 +804,9 @@ export class Outcomes extends DurableObject<Env> {
       .toArray()
       .map((r) => r.call);
     const notes = this.notesFor(outcomes);
-    const gate = countCalls(outcomes, notes);
+    // Decision 118: once a version is in force, the count is of its calls alone, as its read counts them.
+    const running = this.versions().find((v) => v.id === inForce(this.versions(), midnight).id);
+    const gate = running ? this.countVersion(running, outcomes) : countCalls(outcomes, notes, undefined, undefined, 0);
     const counted = new Set(gate.counted.map((a) => a.user)).size;
     // Paired with a score copy counts every rule's calls; only the gate keeps to the certain ones.
     const paired = matchCalls(outcomes, notes).matched.map((m) => m.record.call);
@@ -726,14 +882,23 @@ export class Outcomes extends DurableObject<Env> {
     return this.intake.listStations();
   }
 
-  async admitScore(json: unknown, ip: string, userAgent: string | null = null) {
+  /**
+   * Admits a score request, and names the version in force that will score it (decision
+   * 118), with that version's "hears you" curves for the bridge (none for version 0).
+   */
+  async admitScore(json: unknown, ip: string, userAgent: string | null = null): Promise<{ request?: ScoreRequest; error?: Refusal; version?: number; curves?: Curves }> {
     const got = this.intake.admitScore(json, await markerFor(this.todaysSalt(), ip));
     this.count("score", programOf(fieldOf(json, "app"), userAgent), got.error ? resultOf(got.error) : "accepted", isTest(fieldOf(json, "call")));
-    return got;
+    if (!got.request) return got;
+    const version = inForce(this.versions(), Date.now());
+    return { ...got, version: version.id, curves: version.params?.hearsYou };
   }
 
-  answerScore(request: ScoreRequest, estimates: Estimate[]) {
-    return this.intake.answerScore(request, estimates);
+  /** The reply, scored by `version` (as admitted; by default the one in force now), its copy naming it. */
+  answerScore(request: ScoreRequest, estimates: Estimate[], version?: number) {
+    const id = version ?? inForce(this.versions(), Date.now()).id;
+    const params = this.versions().find((v) => v.id === id)?.params;
+    return this.intake.answerScore(request, estimates, params ? { id, contact: params.contact } : undefined);
   }
 
   listScores(after: number, limit: number) {

@@ -99,7 +99,7 @@ describe("the hourly sweep cuts a kept copy", () => {
     const [after] = await scores();
     expect(after).toEqual({ ...before, note: { ...before.note, cut: true, scores: [before.note.scores[1]] } });
     // The kept entry keeps its own fields, inputs and shown/hidden included.
-    expect(after.note.scores[0]).toEqual({ call: "K1ABC", p: null, show: false, h: 0.2, basis: "area", x: [1, -1] });
+    expect(after.note.scores[0]).toEqual({ call: "K1ABC", p: null, show: false, h: 0.2, basis: "area", x: [1, -1], version: 0 });
   });
 
   it("to both stations when two calls follow inside the window", async () => {
@@ -229,7 +229,7 @@ describe("the dB sent with a score request", () => {
     later(8 * DAY + HOUR);
     await outcomes.alarm();
     const [after] = await scores();
-    expect(after.note.scores).toEqual([{ call: "K1ABC", p: null, show: false, h: null, basis: null, snr: 3 }]);
+    expect(after.note.scores).toEqual([{ call: "K1ABC", p: null, show: false, h: null, basis: null, snr: 3, version: 0 }]);
     expect(JSON.stringify(after)).not.toMatch(/-12|-20/);
   });
 
@@ -261,7 +261,7 @@ describe("the dB sent with a score request", () => {
     const r2 = await call("POST", "/v0/score", ask([{ call: "JA1XYZ", snr: -12 }, { call: "K1ABC", snr: 3 }]));
     expect(await r2.text()).toBe(await (await call("POST", "/v0/score", ask(["JA1XYZ", "K1ABC"]))).text());
     expect(JSON.stringify((await scores())[0].note)).toBe(
-      '{"call":"W9XYZ","band":"20m","mode":"FT8","scores":[{"call":"JA1XYZ","p":null,"show":false,"h":null,"basis":null},{"call":"K1ABC","p":null,"show":false,"h":null,"basis":null}]}',
+      '{"call":"W9XYZ","band":"20m","mode":"FT8","scores":[{"call":"JA1XYZ","p":null,"show":false,"h":null,"basis":null,"version":0},{"call":"K1ABC","p":null,"show":false,"h":null,"basis":null,"version":0}]}',
     );
   });
 

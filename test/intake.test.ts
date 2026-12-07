@@ -617,14 +617,14 @@ describe("answering a score request", () => {
     const { reply } = intake.score(ask(), "1.2.3.4");
     expect(reply).toMatchObject({ asOf: nowS(), scores: [{ call: "K1ABC", p: null }, { call: "JA1XYZ", p: null }] });
     expect(intake.listScores(0, 10)).toEqual([{ id: 1, at: now, note: { call: "KD9TAW", band: "20m", mode: "FT8", scores: [
-      { call: "K1ABC", p: null, show: false, h: null, basis: null }, { call: "JA1XYZ", p: null, show: false, h: null, basis: null },
+      { call: "K1ABC", p: null, show: false, h: null, basis: null, version: 0 }, { call: "JA1XYZ", p: null, show: false, h: null, basis: null, version: 0 },
     ] } }]);
   });
 
   it("keeps, with its copy, how likely it thought each station was to hear the operator and on what basis", () => {
     intake.score(ask(), "1.2.3.4", [{ h: 0.31, basis: "own" }, { h: 0.12, basis: "area" }]);
     expect(intake.listScores(0, 10)[0]!.note.scores).toEqual([
-      { call: "K1ABC", p: null, show: false, h: 0.31, basis: "own" }, { call: "JA1XYZ", p: null, show: false, h: 0.12, basis: "area" },
+      { call: "K1ABC", p: null, show: false, h: 0.31, basis: "own", version: 0 }, { call: "JA1XYZ", p: null, show: false, h: 0.12, basis: "area", version: 0 },
     ]);
   });
 
@@ -650,9 +650,9 @@ describe("answering a score request", () => {
   it("keeps the dB sent with each station in its copy, and never puts it in the reply", () => {
     const reply = intake.score(ask({ targets: [{ call: "K1ABC", snr: -17 }, "JA1XYZ", { call: "DL1AA", snr: null }] }), "1.2.3.4", [{ h: 0.31, basis: "own", x: [1, 2] }, null, null]).reply!;
     expect(intake.listScores(0, 10)[0]!.note.scores).toEqual([
-      { call: "K1ABC", p: null, show: false, h: 0.31, basis: "own", x: [1, 2], snr: -17 },
-      { call: "JA1XYZ", p: null, show: false, h: null, basis: null },
-      { call: "DL1AA", p: null, show: false, h: null, basis: null },
+      { call: "K1ABC", p: null, show: false, h: 0.31, basis: "own", x: [1, 2], snr: -17, version: 0 },
+      { call: "JA1XYZ", p: null, show: false, h: null, basis: null, version: 0 },
+      { call: "DL1AA", p: null, show: false, h: null, basis: null, version: 0 },
     ]);
     expect(JSON.stringify(reply)).not.toContain("-17");
   });

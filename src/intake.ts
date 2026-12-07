@@ -93,9 +93,10 @@ export interface ScoreNote {
    * holds the inputs `h` was worked out from, so a different curve can be applied to
    * the same request afterwards. All three are absent on copies made before the live
    * score. `snr` is the dB the request sent for the station (decision 117), absent when
-   * it sent none.
+   * it sent none. `version` is the score version that gave `p` (decision 118), absent on
+   * copies made before versions, which were all version 0.
    */
-  scores: { call: string; p: number | null; show: boolean; h?: number | null; basis?: "own" | "area" | null; x?: number[]; snr?: number }[];
+  scores: { call: string; p: number | null; show: boolean; h?: number | null; basis?: "own" | "area" | null; x?: number[]; snr?: number; version?: number }[];
   /** Set once the hourly sweep has cut a kept copy to the stations called (decision 78). */
   cut?: true;
 }
@@ -282,12 +283,13 @@ export function parseContact(text: string | undefined): ContactCurve | undefined
 }
 
 /**
- * The reply to a score request, and the copy the server keeps of it. Without a frozen
- * `contact` curve the score is still being learned: nothing is shown to anyone, and the
- * copy holds what the server thought. With one, each station gets the chance of a
- * contact, shown or hidden by the fixed rule.
+ * The reply to a score request, and the copy the server keeps of it, each entry naming
+ * the score `version` that gave it (decision 118). Without a `contact` curve the score is
+ * still being learned: nothing is shown to anyone, and the copy holds what the server
+ * thought. With one, each station gets the chance of a contact, shown or hidden by the
+ * fixed rule.
  */
-export function scoreReply(request: ScoreRequest, nowS: number, estimates: Estimate[] = [], contact?: ContactCurve) {
+export function scoreReply(request: ScoreRequest, nowS: number, estimates: Estimate[] = [], contact?: ContactCurve, version = 0) {
   const kept = request.targets.map((call, i) => {
     const est = estimates[i] ?? null;
     const db = request.snr?.[i] ?? null;
@@ -298,7 +300,7 @@ export function scoreReply(request: ScoreRequest, nowS: number, estimates: Estim
       const h = Math.min(1 - 1e-6, Math.max(1e-6, est.h));
       p = 1 / (1 + Math.exp(-(a + b * Math.log(h / (1 - h)) + (withDb ? c! * db / 10 : 0))));
     }
-    return { call, p, show: contact ? shows(request.call, call) : false, h: est?.h ?? null, basis: est?.basis ?? null, ...(est?.x && { x: est.x }), ...(db !== null && { snr: db }) };
+    return { call, p, show: contact ? shows(request.call, call) : false, h: est?.h ?? null, basis: est?.basis ?? null, ...(est?.x && { x: est.x }), ...(db !== null && { snr: db }), version };
   });
   return {
     reply: { v: 1, asOf: nowS, ttl: 120, me: null, scores: kept.map(({ call, p, show }) => ({ call, p, show })), attribution: ATTRIBUTION },
@@ -502,10 +504,13 @@ export class Intake {
     return { request: asked.request };
   }
 
-  /** The reply to an admitted request, keeping a copy of it if the request says to. */
-  answerScore(request: ScoreRequest, estimates: Estimate[] = []) {
+  /**
+   * The reply to an admitted request, keeping a copy of it if the request says to. Scored
+   * by `version`'s contact step; by default version 0, whose step is `contact`.
+   */
+  answerScore(request: ScoreRequest, estimates: Estimate[] = [], version: { id: number; contact?: ContactCurve } = { id: 0, contact: this.o.contact }) {
     const now = this.o.now();
-    const { reply, kept } = scoreReply(request, Math.floor(now / 1000), estimates, this.o.contact);
+    const { reply, kept } = scoreReply(request, Math.floor(now / 1000), estimates, version.contact, version.id);
     // Kept under the base callsign, as outcome records carry it, so that a request made as
     // K1ABC/P is found by the records of its calls and by a removal of K1ABC.
     if (request.keep) this.o.rows.insertScore(now, { call: base(request.call), band: request.band, mode: request.mode, scores: kept });

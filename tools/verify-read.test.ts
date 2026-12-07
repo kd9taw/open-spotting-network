@@ -6,33 +6,36 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { GENESIS, canonicalJson, commitment, digest, hourName, link, part, sha256 } from "../src/fingerprints";
+import { GENESIS, canonicalJson, commitment, digest, hourName, link, part, rowLeaf, sha256 } from "../src/fingerprints";
 import { verifyRead } from "./verify-read.mjs";
 
 const H0 = 1_800_000_000_000;
 const name = (i: number) => hourName(H0 + i * 3_600_000);
 const salt = (i: number, k: string) => `${k}${i}`.padStart(64, "0");
-const row = (op: number, i: number, called = "K1ABC") =>
-  canonicalJson({ blind: salt(op * 100 + i, "b"), pub: { band: "20m", called, contact: true, db: -14, hour: name(i), mode: "FT8", op, p: 0.31, version: "1" } });
+const row = (op: number, i: number, called = "K1ABC", version = 1) =>
+  canonicalJson({ blind: salt(op * 100 + i, "b"), pub: { band: "20m", called, contact: true, db: -14, hour: name(i), mode: "FT8", op, p: 0.31, version } });
 const removed = (i: number, leaf: string) => canonicalJson({ hour: name(i), removed: leaf });
 const restored = (i: number, leaf: string) => canonicalJson({ hour: name(i), restored: leaf });
 
-type Spec = { rows?: string[]; gone?: string[]; lines?: string[] };
+type Spec = { rows?: string[]; others?: string[]; gone?: string[]; lines?: string[] };
+/** A row's leaf, by the version it names. */
+const leafOf = (r: string) => rowLeaf(JSON.parse(r).pub.version, r);
 /** The chain and the read file over hours 0.. with the given contents; the first `graded` are graded. */
 async function build(specs: Spec[], graded: number) {
   const chain: { hour: string; commitment: string; hash: string }[] = [];
   // Made a minute into the second hour after the last one: that hour is the newest hashed by then.
   const at = new Date(H0 + (specs.length + 1) * 3_600_000 + 60_000).toISOString();
-  const read = { v: 1, version: "1", from: name(0), to: name(graded), until: name(specs.length - 1), at, graded: [] as unknown[], after: [] as unknown[] };
+  const read = { v: 1, version: 1, from: name(0), to: name(graded), until: name(specs.length - 1), at, graded: [] as unknown[], after: [] as unknown[] };
   let prev = GENESIS;
   for (const [i, s] of specs.entries()) {
-    const rows = s.rows ?? [], gone = s.gone ?? [], lines = s.lines ?? [];
-    const rowsPart = await part(salt(i, "s"), await digest([...(await Promise.all(rows.map(sha256))), ...gone]));
+    const rows = s.rows ?? [], others = s.others ?? [], gone = s.gone ?? [], lines = s.lines ?? [];
+    const rowsPart = await part(salt(i, "s"), await digest([...(await Promise.all([...rows, ...others].map(leafOf))), ...gone]));
     const linesPart = await part(salt(i, "l"), await digest(await Promise.all(lines.map(sha256))));
     const c = await commitment(name(i), rowsPart, linesPart);
     prev = await link(prev, name(i), c);
     chain.push({ hour: name(i), commitment: c, hash: prev });
-    if (i < graded) read.graded.push({ hour: name(i), salt: salt(i, "s"), rows, gone, line_salt: salt(i, "l"), lines });
+    const held = await Promise.all(others.map(async (r) => ({ version: JSON.parse(r).pub.version as number, row: await sha256(r) })));
+    if (i < graded) read.graded.push({ hour: name(i), salt: salt(i, "s"), rows, others: held, gone, line_salt: salt(i, "l"), lines });
     else read.after.push({ hour: name(i), rows_part: rowsPart, line_salt: salt(i, "l"), lines });
   }
   return { chain, read };
@@ -41,7 +44,7 @@ async function build(specs: Spec[], graded: number) {
 describe("the read verifier", () => {
   it("accepts a read whose rows, removals and undos all match the chain", async () => {
     const [a, b, c] = [row(1, 0), row(2, 0), row(1, 1, "JA1XYZ")];
-    const [la, lb] = [await sha256(a), await sha256(b)];
+    const [la, lb] = [await leafOf(a), await leafOf(b)];
     const { chain, read } = await build([
       { rows: [a], gone: [lb] },
       { rows: [c], lines: [removed(0, la), removed(0, lb)] },
@@ -61,7 +64,7 @@ describe("the read verifier", () => {
 
   it("rejects a row called removed with no removal committed, or one undone since", async () => {
     const a = row(1, 0);
-    const la = await sha256(a);
+    const la = await leafOf(a);
     const none = await build([{ gone: [la] }, {}], 1);
     await expect(verifyRead(none.read, none.chain)).rejects.toThrow(/no removal/);
     const undone = await build([{ gone: [la] }, { lines: [removed(0, la)] }, { lines: [restored(0, la)] }], 1);
@@ -71,7 +74,7 @@ describe("the read verifier", () => {
   });
 
   it("rejects a removal committed no later than the hour it removes from, or of an unknown row", async () => {
-    const la = await sha256(row(1, 0));
+    const la = await leafOf(row(1, 0));
     const same = await build([{ gone: [la], lines: [removed(0, la)] }], 1);
     await expect(verifyRead(same.read, same.chain)).rejects.toThrow(/before/);
     const unknown = await build([{ rows: [row(1, 0)] }, { lines: [removed(0, "f".repeat(64))] }], 1);
@@ -93,7 +96,7 @@ describe("the read verifier", () => {
   });
 
   it("rejects a read whose later hours stop short, which would hide an undo (the review's repro)", async () => {
-    const la = await sha256(row(1, 0));
+    const la = await leafOf(row(1, 0));
     const { chain, read } = await build([{ gone: [la] }, { lines: [removed(0, la)] }, { lines: [restored(0, la)] }], 1);
     await expect(verifyRead(read, chain)).rejects.toThrow(/restored/);
     await expect(verifyRead({ ...read, after: read.after.slice(0, 1) }, chain)).rejects.toThrow(/later hours/);
@@ -114,7 +117,32 @@ describe("the read verifier", () => {
 
   it("rejects a row of another version", async () => {
     const { chain, read } = await build([{ rows: [row(1, 0)] }], 1);
-    await expect(verifyRead({ ...read, version: "2" }, chain)).rejects.toThrow(/version/);
+    await expect(verifyRead({ ...read, version: 2 }, chain)).rejects.toThrow(/version/);
+  });
+
+  it("checks a row of another version by its version and hash alone, and refuses one of the read's own held back", async () => {
+    const [a, early] = [row(1, 0), row(2, 0, "ZL3CC", 0)];
+    const { chain, read } = await build([{ rows: [a], others: [early] }, { lines: [removed(0, await leafOf(early))] }], 1);
+    expect(await verifyRead(read, chain)).toEqual({ hours: 1, rows: 1, removed: 0 });
+    const h = read.graded[0] as { others: { version: number; row: string }[] };
+    // Claiming the held-back row is of another version than it is breaks the commitment...
+    await expect(verifyRead({ ...read, graded: [{ ...h, others: [{ ...h.others[0]!, version: 2 }] }] }, chain)).rejects.toThrow(/commitment/);
+    // ...and a row of the read's own version cannot be held back.
+    const own = await build([{ rows: [], others: [a] }], 1);
+    await expect(verifyRead(own.read, own.chain)).rejects.toThrow(/held back/);
+  });
+
+  it("rejects a version that is not a whole number, so a read's own row cannot be held back as \"1\" (the security scan's)", async () => {
+    const a = row(1, 0);
+    const own = await build([{ rows: [], others: [a] }], 1);
+    const h = own.read.graded[0] as { others: { version: unknown; row: string }[] };
+    // "1" hashes to the same leaf as 1, so only the type check stops it.
+    await expect(verifyRead({ ...own.read, graded: [{ ...h, others: [{ ...h.others[0]!, version: "1" }] }] }, own.chain)).rejects.toThrow(/whole number/);
+    const { chain, read } = await build([{ rows: [a] }], 1);
+    await expect(verifyRead({ ...read, version: "1" }, chain)).rejects.toThrow(/whole number/);
+    const text = canonicalJson({ blind: salt(100, "b"), pub: { ...JSON.parse(a).pub, version: "1" } });
+    const str = await build([{ rows: [text] }], 1);
+    await expect(verifyRead({ ...str.read, version: "1" }, str.chain)).rejects.toThrow(/whole number/);
   });
 
   it("runs from the command line, exiting non-zero on a broken read", async () => {

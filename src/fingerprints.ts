@@ -12,7 +12,11 @@
 // A line is canonical {hour, removed: leaf} or {hour, restored: leaf}: a removal or undo
 // (decision 75) of a row of an hour already hashed, committed in a later hour.
 // For the hour starting at `hour` (written as 2027-01-15T08:00:00Z):
-//   leaf       = SHA-256(row) or SHA-256(line)
+//   leaf       = SHA-256(version + "\n" + SHA-256(row)), `version` being the row's
+//                pub.version, or SHA-256(line). A read shows a row of another version
+//                than its own by {version, row: SHA-256(row)} alone, so the verifier can
+//                tell it is not the version's without seeing it. (Rows hashed before
+//                versions were built, with version null, have leaf SHA-256(row).)
 //   digest(L)  = SHA-256 of the leaves L, sorted, joined by "\n" (of nothing when L is empty)
 //   rows part  = SHA-256(salt + "\n" + digest(leaves of every row hashed in the hour))
 //   lines part = SHA-256(line salt + "\n" + digest(leaves of the lines committed in it))
@@ -51,15 +55,20 @@ export const canonicalJson = (v: unknown) => JSON.stringify(sorted(v));
  * Decision 119: what a row shows at the read. `op` numbers the operator (by base callsign)
  * within the version; `hour` is the UTC hour of the call; `p` the score the kept copy gave
  * (null where none); `contact` the record's `ok`; `db` the record's `snr`; `called` the
- * station called, as the record gives it.
+ * station called, as the record gives it; `version` the version the kept copy names
+ * (decision 118; 0 for a copy kept before versions), or for a call no copy grades, the
+ * version in force when it was made.
  */
-export const publicPart = (op: number, version: string | null, r: CallOutcome, copy: NoteScore | null) => ({
+export const publicPart = (op: number, version: number, r: CallOutcome, copy: NoteScore | null) => ({
   op, hour: hourName(Math.floor(r.t / 3600) * HOUR_MS), band: r.band, mode: r.mode, p: copy?.p ?? null, version, contact: r.ok, db: r.snr, called: r.dx,
 });
 
 export const blind = (blindSalt: string, record: CallOutcome, copy: NoteScore | null) => sha256(`${blindSalt}\n${canonicalJson({ record, copy })}`);
 
 export const gradingRow = (pub: ReturnType<typeof publicPart>, blindHex: string) => canonicalJson({ blind: blindHex, pub });
+
+/** A row's leaf: its version, then its hash, so a read can show the version of a row it does not open. */
+export const rowLeaf = async (version: number, row: string) => sha256(`${version}\n${await sha256(row)}`);
 
 export const removalLine = (hour: string, leaf: string, undo = false) => canonicalJson(undo ? { hour, restored: leaf } : { hour, removed: leaf });
 

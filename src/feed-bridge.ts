@@ -3,6 +3,7 @@
 import { connect } from "cloudflare:sockets";
 import { DurableObject } from "cloudflare:workers";
 import { BandStore, captureRows } from "./band-store";
+import type { Curves } from "./live-score";
 import { CURVES, SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR, bandName, bandOrder } from "./stats";
 import { Bridge, LAG_BUCKETS_S, TICK_MS, type BackoffState, type Dial, type MinuteRow } from "./bridge";
@@ -137,10 +138,14 @@ export class FeedBridge extends DurableObject<Env> {
     sql.exec("DELETE FROM band_hours WHERE hour < ?", hour - KEEP_MS);
   }
 
-  /** For a score request: how likely each target is to decode the operator. See BandStore.hearsYou. */
-  hearsYou(q: { call: string; grid: string; band: string; mode: string; targets: string[] }) {
+  /**
+   * For a score request: how likely each target is to decode the operator. See
+   * BandStore.hearsYou. `curves` are the score version's (decision 118); version 0 sends
+   * none and these are used.
+   */
+  hearsYou(q: { call: string; grid: string; band: string; mode: string; targets: string[]; curves?: Curves }) {
     if (!SCORED_BANDS.has(q.band) || !SCORED_MODES.has(q.mode)) return q.targets.map(() => null);
-    return this.store.hearsYou(CURVES, q, q.band, q.mode, q.targets);
+    return this.store.hearsYou(q.curves ?? CURVES, q, q.band, q.mode, q.targets);
   }
 
   heard(call: string, minutes: number, band?: string) {

@@ -1,0 +1,425 @@
+// Grades a version at its read (decision 118): the score's Brier against decision 15's two
+// rules (the contact rate, and the rate given the record's dB), each picked the better on
+// the graded calls and worked out two ways: today's (each operator's numbers fitted on every
+// other operator's graded calls) and from the past only (the numbers fixed in the version's
+// params at its fit cut, tools/fit-version.mjs). The edge must be 6% or more against each,
+// with the one-sided 95% lower bound of the mean per-operator Brier gain above zero under
+// both bootstraps, operators redrawn and whole UTC days redrawn (the stricter deciding); a
+// score for 80% of calls; and the same with any one operator's calls taken out (decision
+// 29). Decision 13's size is tested on the count before the marker cap, as the server's
+// read is; a read short of it in the grader's count is sent to the owner, never called
+// undecided. Seeded, so a rerun prints the same.
+//
+//   node tools/grade-version.mjs <read.json> <params.json> --outcomes outcomes.json
+//        --scores scores.json --versions versions.json [--chain fingerprints/v0.jsonl]
+//        [--graded graded.txt] [--seed 20261204] [--resamples 2000]
+//
+// THE READ'S WINDOW AND HASH come from versions.json, GET /v0/versions as saved: the read is
+// refused unless it runs from the version's start to its read, the version is not
+// withdrawn, and the params' SHA-256 is the announced hash. The export must then meet
+// decision 13's size (1,000 counted calls from 25 operators, counted as the server's
+// checkReads counts) at the read's midnight and not at the midnight before it, so that no
+// one chooses when counting stops. Pull the export right after POST /v0/versions/read,
+// before any removal: a row removed in between makes the read refused.
+//
+// WHAT IS GRADED comes from the owner's private export, not from the read: a read holds
+// every call record of the version, counted or not, and no published field tells them
+// apart. outcomes.json and scores.json are what GET /v0/outcomes and GET /v0/scores return,
+// every page joined into one list (as tools/gate0.mjs and fit-version's --join take them):
+//   outcomes.json: [{"id", "at": <ms stored>, "from": "<that day's marker>", "record": <CallOutcome>}, ...]
+//   scores.json:   [{"id", "at": <ms the copy was made>, "note": <ScoreNote, each entry naming its version>}, ...]
+// The calls are those the server's read counts (src/outcomes.ts checkReads): call records
+// stored from the start (`from`; the server does not yet ask this, D1) and before the read's
+// midnight (`to`), made from the start and before that
+// midnight, counted by src/gate0.ts's own countCalls with the version (decisions 16, 20, 43,
+// 112, 116: each operator's earliest 100 scored calls, coverage over every call before that
+// cap); then at most 100 a UTC day from one marker (decision 118). Each graded copy's p
+// must come out again, bit for bit, from its h, basis and dB under the params (predictP):
+// any that does not stops the verdict.
+//
+// THE READ is then checked against the export, row for row: every row of the version that
+// a record of the export makes (src/outcomes.ts chainHours, in the hour the record was
+// stored), and every graded call, must be in the read, and the read must hold no other row
+// of the version; the read's operator numbers must stand one to one for base callsigns.
+// Operators are printed by those numbers only. `--graded` writes the SHA-256 of each graded
+// row, so that anyone can redo the Brier from the published read.
+//
+// read.json is tools/verify-read.mjs's read file; with --chain it is checked first, and a
+// read that fails the check is not graded. Without --chain nothing printed is a verdict.
+// params.json is what fit-version printed (and the version's announcement carries).
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { canonicalJson, hourName, publicPart } from "../src/fingerprints.ts";
+import { attemptKey, base, countCalls, noteIndex, scoreFor } from "../src/gate0.ts";
+import { predictP } from "./fit-version.mjs";
+
+export const BAR = 0.06;
+const MIN_COVERAGE = 0.8;
+const MIN_CALLS = 1000;
+const MIN_OPERATORS = 25;
+const CAP = 100;
+const SEED = 20261204;
+const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
+
+const mean = (xs) => xs.reduce((s, x) => s + x, 0) / xs.length;
+const sigmoid = (z) => 1 / (1 + Math.exp(-z));
+const pct = (x) => `${(100 * x).toFixed(1)}%`;
+
+function mulberry32(seed) {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+  };
+}
+
+/** src/gate0.ts's snrRule: Newton with ridge 1 on dB / 10; no dB gets the rate of such calls. */
+function snrRule(rows) {
+  const y = rows.map((r) => r.y);
+  const all = mean(y);
+  const nulls = rows.filter((r) => r.db === null).map((r) => r.y);
+  const none = nulls.length ? mean(nulls) : all;
+  const x = rows.flatMap((r) => (r.db === null ? [] : [r.db / 10]));
+  const yx = rows.filter((r) => r.db !== null).map((r) => r.y);
+  if (x.length === 0) return () => all;
+  const RIDGE = 1;
+  let a = 0, b = 0;
+  for (let it = 0; it < 100; it++) {
+    let ga = -RIDGE * a, gb = -RIDGE * b, haa = RIDGE, hab = 0, hbb = RIDGE;
+    x.forEach((xi, i) => {
+      const p = sigmoid(a + b * xi);
+      const w = p * (1 - p);
+      ga += yx[i] - p;
+      gb += (yx[i] - p) * xi;
+      haa += w;
+      hab += w * xi;
+      hbb += w * xi * xi;
+    });
+    const det = haa * hbb - hab * hab;
+    const da = (hbb * ga - hab * gb) / det, db = (haa * gb - hab * ga) / det;
+    a += da;
+    b += db;
+    if (Math.abs(da) + Math.abs(db) < 1e-10) break;
+  }
+  return (db) => (db === null ? none : sigmoid(a + (b * db) / 10));
+}
+
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+const push = (m, k, v) => (m.get(k) ?? m.set(k, []).get(k)).push(v);
+/** What the export and the read must agree on for a row: the hour it was stored in and its public part, the operator's number aside. */
+const rowKey = (storedHour, { op: _op, ...pub }) => `${storedHour} ${canonicalJson(pub)}`;
+
+/**
+ * The read against the version as GET /v0/versions lists it (`versions`): its hours run
+ * from the start to the read, the params are the announced ones, and by the export the size
+ * is met at the read's midnight and not at the one before (src/outcomes.ts checkReads).
+ */
+export function checkRead(read, versions, doc, { outcomes, notes }) {
+  if (!Number.isInteger(read.version) || read.version < 1) throw new Error(`the read's version ${JSON.stringify(read.version)} is not a whole number from 1`);
+  const v = versions?.versions?.find((x) => x.version === read.version);
+  if (!v) throw new Error(`version ${JSON.stringify(read.version)} is not in the versions list (GET /v0/versions, --versions)`);
+  if (v.withdrawn !== null) throw new Error(`version ${v.version} was withdrawn at ${v.withdrawn}: it is not graded`);
+  if (v.read === null) throw new Error(`version ${v.version} has no read${v.undecided ? ` (undecided at ${v.undecided})` : ""}: it is not graded`);
+  const start = Date.parse(v.start), at = Date.parse(v.read);
+  if (Date.parse(read.from) !== start || Date.parse(read.to) !== at) {
+    throw new Error(`the read's hours run from ${read.from} to ${read.to}, but version ${v.version} starts ${v.start} and was read at ${v.read}`);
+  }
+  const hash = sha256(canonicalJson(doc));
+  if (hash !== v.hash) throw new Error(`the params' sha256 ${hash} is not version ${v.version}'s announced hash ${v.hash}`);
+  const sorted = [...outcomes].sort((p, q) => p.id - q.id);
+  const met = (m) => {
+    const since = sorted.filter((o) => o.record.kind === "call" && o.at < m && o.record.t * 1000 < m && o.record.t * 1000 >= start);
+    const { counted } = countCalls(since, notes, start / 1000, undefined, v.version);
+    return counted.length >= MIN_CALLS && new Set(counted.map((a) => a.user)).size >= MIN_OPERATORS;
+  };
+  if (!met(at)) throw new Error(`by the export, version ${v.version}'s size (${MIN_CALLS} counted calls from ${MIN_OPERATORS} operators) is not met at its read ${v.read}`);
+  if (at - DAY_MS > start && met(at - DAY_MS)) throw new Error(`by the export, version ${v.version}'s size was already met at the midnight before its read, ${hourName(at - DAY_MS)}`);
+}
+
+/**
+ * The calls graded at `read`, from the export through src/gate0.ts's counting, each tied to
+ * its row of the read; throws when the read and the export disagree, or a p does not come
+ * out again.
+ */
+export function gradedCalls(read, { doc, outcomes, notes }) {
+  const version = read.version;
+  if (!Number.isInteger(version) || version < 1) throw new Error(`the read's version ${JSON.stringify(version)} is not a whole number from 1`);
+  const from = Date.parse(read.from), to = Date.parse(read.to);
+  if (!(from < to)) throw new Error(`the read's hours from ${read.from} to ${read.to} are empty`);
+  const sorted = [...outcomes].sort((p, q) => p.id - q.id);
+  // Stored from the start too: a record stored before it was not made after it by the
+  // server's clock, and its row lies in an hour the read does not open. The server's
+  // countVersion (src/outcomes.ts) still counts such a record until the owner decides D1.
+  const window = sorted.filter((o) => o.record.kind === "call" && o.at >= from && o.at < to && o.record.t * 1000 < to);
+  const c = countCalls(window, notes, from / 1000, undefined, version);
+  const stored = new Map(window.map((o) => [attemptKey(o.record), o]));
+  const scoreOf = new Map(c.matched.map((m) => [attemptKey(m.record), m.score]));
+
+  // Decision 118: at most 100 calls a UTC day from one marker, in time order.
+  const perMarker = new Map();
+  const graded = c.counted.filter((a) => {
+    const k = `${stored.get(a.key).from} ${Math.floor((a.t * 1000) / DAY_MS)}`;
+    const n = perMarker.get(k) ?? 0;
+    perMarker.set(k, n + 1);
+    return n < CAP;
+  });
+
+  const differ = graded.filter((a) => {
+    const s = scoreOf.get(a.key);
+    return predictP(doc.contact, s.h, s.basis, typeof s.snr === "number" ? s.snr : null) !== s.p;
+  }).length;
+  if (differ) throw new Error(`${differ} graded calls' p does not come out the same when worked out again from the copy's h, basis and dB under the version's numbers: the verdict stops`);
+
+  // The rows of the version the export makes, as src/outcomes.ts chainHours makes them. A
+  // call no copy grades takes the version in force when it was made: the read's from its
+  // start (no later version starts before this one's read, and a withdrawn one has none),
+  // an earlier one before it.
+  const index = noteIndex(notes);
+  const gradedKeys = new Set(graded.map((a) => a.key));
+  const expected = new Map();
+  for (const o of sorted) {
+    const r = o.record;
+    if (r.kind !== "call") continue;
+    const isGraded = gradedKeys.has(attemptKey(r)) && stored.get(attemptKey(r)) === o;
+    if (!isGraded && !(o.at >= from && o.at < to)) continue;
+    const copy = scoreFor(index, r);
+    const v = copy ? (copy.version ?? 0) : r.t * 1000 >= from ? version : null;
+    if (v !== version) continue;
+    push(expected, rowKey(hourName(Math.floor(o.at / HOUR_MS) * HOUR_MS), publicPart(0, v, r, copy)), { user: base(r.call), key: isGraded ? attemptKey(r) : null });
+  }
+  const shown = new Map();
+  for (const e of read.graded) for (const row of e.rows) {
+    const { pub } = JSON.parse(row);
+    if (pub.version !== version) throw new Error(`hour ${e.hour}: a row of version ${JSON.stringify(pub.version)} among those of version ${version}`);
+    push(shown, rowKey(e.hour, pub), { op: pub.op, row });
+  }
+  let missing = 0, missingGraded = 0, extra = 0;
+  for (const [k, xs] of expected) {
+    const n = shown.get(k)?.length ?? 0;
+    missing += Math.max(0, xs.length - n);
+    missingGraded += Math.max(0, xs.filter((x) => x.key).length - n);
+  }
+  for (const [k, xs] of shown) extra += Math.max(0, xs.length - (expected.get(k)?.length ?? 0));
+  const wrong = [];
+  if (missing) wrong.push(`${missing} rows of version ${version} that the export makes are not in the read (${missingGraded} of them graded)`);
+  if (extra) wrong.push(`the read holds ${extra} rows of version ${version} that no record of the export makes`);
+  if (wrong.length) throw new Error(`the read and the export disagree: ${wrong.join("; ")}`);
+
+  // The read's numbers stand one to one for operators. Rows alike but for the operator are
+  // told apart by numbers learnt from the rows that are not.
+  const opOf = new Map(), userOf = new Map();
+  for (const [k, xs] of expected) {
+    if (xs.length !== 1) continue;
+    const { op } = shown.get(k)[0], { user } = xs[0];
+    if ((opOf.get(user) ?? op) !== op || (userOf.get(op) ?? user) !== user) throw new Error(`the read does not number operators one to one (operator ${op})`);
+    opOf.set(user, op);
+    userOf.set(op, user);
+  }
+  const rowOf = new Map();
+  for (const [k, xs] of expected) {
+    const rows = [...shown.get(k)];
+    for (const x of xs) {
+      const i = rows.findIndex((r) => r.op === opOf.get(x.user));
+      if (i < 0) throw new Error(`hour ${k.split(" ")[0]}: rows alike but for the operator cannot be told apart`);
+      if (x.key) rowOf.set(x.key, rows[i].row);
+      rows.splice(i, 1);
+    }
+  }
+
+  const calls = graded.map((a) => {
+    const o = stored.get(a.key), s = scoreOf.get(a.key);
+    return {
+      op: opOf.get(a.user), day: Math.floor((a.t * 1000) / DAY_MS), marker: o.from, p: a.p, y: +a.ok, db: a.snr,
+      disagrees: o.record.p !== s.p || o.record.shown !== s.show, row: sha256(rowOf.get(a.key)),
+    };
+  });
+  return { calls, attempts: c.attempts.length, noScore: c.noScore, counted: c.counted.length, countedOperators: new Set(c.counted.map((a) => a.user)).size };
+}
+
+/** Brier per operator of the score and of a baseline's predictions, and the edge with both lower bounds. */
+function judgeAgainst(rows, base, { seed, resamples }) {
+  const ops = [...new Set(rows.map((r) => r.op))];
+  const days = [...new Set(rows.map((r) => r.day))];
+  const opIx = new Map(ops.map((o, i) => [o, i]));
+  const dayIx = new Map(days.map((d, i) => [d, i]));
+  // Sums per operator and day, so a redraw adds whole cells.
+  const n = ops.map(() => new Float64Array(days.length));
+  const s = ops.map(() => new Float64Array(days.length));
+  const b = ops.map(() => new Float64Array(days.length));
+  rows.forEach((r, i) => {
+    const o = opIx.get(r.op), d = dayIx.get(r.day);
+    n[o][d] += 1;
+    s[o][d] += (r.p - r.y) ** 2;
+    b[o][d] += (base[i] - r.y) ** 2;
+  });
+  const sum = (a) => a.reduce((x, y) => x + y, 0);
+  const scoreOp = ops.map((_, o) => sum(s[o]) / sum(n[o]));
+  const baseOp = ops.map((_, o) => sum(b[o]) / sum(n[o]));
+  const gain = ops.map((_, o) => baseOp[o] - scoreOp[o]);
+  const skill = 1 - mean(scoreOp) / mean(baseOp);
+
+  const rnd = mulberry32(seed);
+  const fifth = (xs) => xs.sort((p, q) => p - q)[Math.floor(0.05 * xs.length)];
+  const byOperator = Array.from({ length: resamples }, () => {
+    let t = 0;
+    for (let k = 0; k < ops.length; k++) t += gain[Math.floor(rnd() * ops.length)];
+    return t / ops.length;
+  });
+  const byDay = Array.from({ length: resamples }, () => {
+    const nn = new Float64Array(ops.length), ss = new Float64Array(ops.length), bb = new Float64Array(ops.length);
+    for (let k = 0; k < days.length; k++) {
+      const d = Math.floor(rnd() * days.length);
+      for (let o = 0; o < ops.length; o++) {
+        nn[o] += n[o][d];
+        ss[o] += s[o][d];
+        bb[o] += b[o][d];
+      }
+    }
+    let t = 0, m = 0;
+    for (let o = 0; o < ops.length; o++) if (nn[o] > 0) { t += (bb[o] - ss[o]) / nn[o]; m++; }
+    return m ? t / m : 0;
+  });
+  const lower = { operators: fifth(byOperator), days: fifth(byDay) };
+  return { scoreBrier: mean(scoreOp), baselineBrier: mean(baseOp), skill, lower };
+}
+
+/** Decision 15's two rules with given predictions; the better of the two on these rows is used. */
+function pick(rows, rate, snr, opts) {
+  const perOp = (pred) => {
+    const by = new Map();
+    rows.forEach((r, i) => (by.get(r.op) ?? by.set(r.op, []).get(r.op)).push((pred[i] - r.y) ** 2));
+    return mean([...by.values()].map(mean));
+  };
+  const useSnr = perOp(snr) < perOp(rate);
+  return { rule: useSnr ? "decode strength" : "contact rate", ...judgeAgainst(rows, useSnr ? snr : rate, opts) };
+}
+
+/** Today's way: each operator's predictions from every other operator's graded calls. */
+function today(rows, opts) {
+  const rate = Array(rows.length), snr = Array(rows.length);
+  for (const op of new Set(rows.map((r) => r.op))) {
+    const train = rows.filter((r) => r.op !== op);
+    const r0 = mean(train.map((r) => r.y)), rule = snrRule(train);
+    rows.forEach((r, i) => {
+      if (r.op === op) { rate[i] = r0; snr[i] = rule(r.db); }
+    });
+  }
+  return pick(rows, rate, snr, opts);
+}
+
+/** From the past only: the numbers the version's document fixed at its fit cut. */
+function pastOnly(rows, baseline, opts) {
+  const { a, b, none } = baseline.snr;
+  return pick(rows, rows.map(() => baseline.rate), rows.map((r) => (r.db === null ? none : sigmoid(a + (b * r.db) / 10))), opts);
+}
+
+function judgeAll(rows, doc, opts) {
+  const baselines = { today: today(rows, opts), pastOnly: pastOnly(rows, doc.baseline, opts) };
+  const stricter = baselines.today.skill <= baselines.pastOnly.skill ? "today" : "pastOnly";
+  const fails = Object.entries(baselines).flatMap(([way, b]) => {
+    const name = way === "today" ? "today's baseline" : "the past-only baseline";
+    const out = [];
+    if (!(b.skill >= BAR)) out.push(`the score is ${pct(b.skill)} better than ${name} (${b.rule}); ${pct(BAR)} is needed`);
+    if (!(Math.min(b.lower.operators, b.lower.days) > 0)) out.push(`against ${name} the 95% lower bound is not above zero (operators redrawn ${b.lower.operators.toExponential(2)}, days redrawn ${b.lower.days.toExponential(2)})`);
+    return out;
+  });
+  return { baselines, stricter, margin: baselines[stricter].skill, fails };
+}
+
+/**
+ * The verdict at a read. `doc` is the version's params (its contact step and past-only
+ * baseline); `versions` GET /v0/versions; `outcomes` and `notes` the owner's export. A read
+ * exists only once the size is met, so the server has counted the version as an attempt:
+ * when the grader's count falls short of the size, nothing about skill is worked out and
+ * the read goes to the owner, never "undecided" (which by 118 would use no attempt).
+ */
+export function gradeVersion(read, { doc, versions, outcomes, notes, seed = SEED, resamples = 2000 }) {
+  if (!doc?.baseline || !doc?.contact) throw new Error("the version's params, with its contact step and past-only baseline, are needed");
+  checkRead(read, versions, doc, { outcomes, notes });
+  const g = gradedCalls(read, { doc, outcomes, notes });
+  const rows = g.calls;
+  const ops = new Set(rows.map((r) => r.op));
+  const markers = new Map(), disagree = {};
+  for (const r of rows) {
+    push(markers, `${r.op} ${r.day}`, r.marker);
+    if (r.disagrees) disagree[r.op] = (disagree[r.op] ?? 0) + 1;
+  }
+  const manyMarkers = [...markers].filter(([, m]) => new Set(m).size > 1).map(([k, m]) => {
+    const [op, day] = k.split(" ").map(Number);
+    return { op, day: hourName(day * DAY_MS).slice(0, 10), markers: new Set(m).size };
+  });
+  const coverage = g.attempts / (g.attempts + g.noScore);
+  const head = {
+    version: read.version, calls: rows.length, unscored: g.noScore, operators: ops.size, days: new Set(rows.map((r) => r.day)).size, coverage,
+    counted: g.counted, capped: g.attempts - g.counted, markerCapped: g.counted - rows.length, manyMarkers, disagree, graded: rows.map((r) => r.row),
+  };
+  // The size is tested on the count before the marker cap, as the server's read is.
+  const size = `at least ${MIN_CALLS} from ${MIN_OPERATORS} are needed`;
+  if (g.counted < MIN_CALLS || g.countedOperators < MIN_OPERATORS) {
+    throw new Error(`${g.counted} calls from ${g.countedOperators} operators are counted, ${size}: the server met the size only with records stored before the start, which it counts until D1 is decided. No verdict: send it to the owner (D1)`);
+  }
+  if (rows.length < MIN_CALLS || ops.size < MIN_OPERATORS) {
+    throw new Error(`size met by the count before the marker cap (${g.counted} calls from ${g.countedOperators} operators), short after it (${rows.length} calls from ${ops.size} operators; ${size}). No verdict: send it to the owner (D2)`);
+  }
+  const opts = { seed, resamples };
+  const whole = judgeAll(rows, doc, opts);
+  const reasons = [...whole.fails];
+  if (!(coverage >= MIN_COVERAGE)) reasons.push(`a score for ${pct(coverage)} of calls; at least ${pct(MIN_COVERAGE)} is needed`);
+  // Decision 29: the same with any one operator's calls taken out.
+  let worst = null, looPass = true;
+  for (const op of ops) {
+    const j = judgeAll(rows.filter((r) => r.op !== op), doc, opts);
+    looPass &&= j.fails.length === 0;
+    if (!worst || j.margin < worst.margin) worst = { op, margin: j.margin, pass: j.fails.length === 0 };
+  }
+  if (!looPass) reasons.push(`it does not pass with operator ${worst.op} taken out`);
+  return { ...head, verdict: reasons.length ? "fail" : "pass", reasons, baselines: whole.baselines, stricter: whole.stricter, margin: whole.margin, leaveOneOut: { pass: looPass, worst } };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const args = process.argv.slice(2);
+  const opt = (name) => {
+    const i = args.indexOf(name);
+    return i < 0 ? undefined : args.splice(i, 2)[1];
+  };
+  const chainFile = opt("--chain"), outcomesFile = opt("--outcomes"), scoresFile = opt("--scores"), versionsFile = opt("--versions"), gradedFile = opt("--graded");
+  const seed = Number(opt("--seed") ?? SEED), resamples = Number(opt("--resamples") ?? 2000);
+  if (args.length !== 2 || !outcomesFile || !scoresFile || !versionsFile || !Number.isInteger(seed) || !(resamples > 0)) {
+    console.error("usage: node tools/grade-version.mjs <read.json> <params.json> --outcomes outcomes.json --scores scores.json --versions versions.json [--chain fingerprints/v0.jsonl] [--graded graded.txt] [--seed n] [--resamples n]");
+    process.exit(2);
+  }
+  const [read, doc, outcomes, notes, versions] = [...args, outcomesFile, scoresFile, versionsFile].map((f) => JSON.parse(readFileSync(f, "utf8")));
+  try {
+    if (chainFile) {
+      const { verifyRead } = await import("./verify-read.mjs");
+      const chain = readFileSync(chainFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+      await verifyRead(read, chain);
+      console.log("the read matches the outside copy of the chain");
+    } else {
+      console.log("NOT CHECKED against the outside copy of the chain (no --chain): practice only");
+    }
+    const r = gradeVersion(read, { doc, versions, outcomes, notes, seed, resamples });
+    console.log(`version ${read.version}: the read's hours from ${read.from} to ${read.to} (the chain until ${read.until}, read at ${read.at}); params sha256 ${sha256(canonicalJson(doc))}, the announced hash`);
+    if (gradedFile) writeFileSync(gradedFile, r.graded.map((h) => `${h}\n`).join(""));
+    console.log(`version ${r.version}: ${r.counted} counted calls (the size is tested on these), ${r.calls} graded after the marker cap, from ${r.operators} operators over ${r.days} days; ${r.unscored} without a score (coverage ${pct(r.coverage)}); ${r.capped} past an operator's first 100; ${r.markerCapped} past a marker's 100 in a day`);
+    for (const m of r.manyMarkers) console.log(`  operator ${m.op} graded from ${m.markers} markers on ${m.day}`);
+    const differ = Object.entries(r.disagree);
+    if (differ.length) console.log(`  records whose p or shown differs from the copy, graded by the copy: ${differ.map(([op, n]) => `operator ${op} ${n}`).join(", ")}`);
+    if (r.baselines) {
+      for (const [way, b] of Object.entries(r.baselines)) {
+        console.log(`  ${way === "today" ? "today's baseline   " : "past-only baseline "} ${b.rule}: Brier ${b.baselineBrier.toFixed(5)}, score ${b.scoreBrier.toFixed(5)}, edge ${pct(b.skill)}; lower bound of the gain, operators redrawn ${b.lower.operators.toExponential(3)}, days redrawn ${b.lower.days.toExponential(3)}`);
+      }
+      console.log(`  margin over the stricter (${r.stricter === "today" ? "today's" : "past-only"}): ${pct(r.margin)}; bar ${pct(BAR)}`);
+      console.log(`  with one operator out, the smallest margin: ${pct(r.leaveOneOut.worst.margin)} (operator ${r.leaveOneOut.worst.op})`);
+    }
+    const said = `${r.verdict}${r.reasons.length ? `\n${r.reasons.map((x) => `  ${x}`).join("\n")}` : ""}`;
+    console.log(chainFile ? `VERDICT: ${said}` : `practice only: not a verdict (no --chain): ${said}`);
+  } catch (e) {
+    console.error(e.message);
+    process.exit(1);
+  }
+}

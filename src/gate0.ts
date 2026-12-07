@@ -223,13 +223,16 @@ function judgeReading(
 /**
  * The attempts the gate is judged on (`counted`), as `analyse` takes them (by default the
  * deciding ones, decision 112); also used by GET /v0/stats, so the progress shown publicly
- * cannot disagree with the verdict.
+ * cannot disagree with the verdict. With `version`, only calls whose matched copy names
+ * that score version (decision 118; a copy without one is version 0), so the cap of 100
+ * restarts with each version.
  */
-export function countCalls(outcomes: StoredOutcome[], notes: StoredNote[], since?: number, counts = certain) {
+export function countCalls(outcomes: StoredOutcome[], notes: StoredNote[], since?: number, counts = certain, version?: number) {
   const m = matchCalls(outcomes, notes, since, counts);
   let noScore = 0, disagree = 0;
   const attempts: Attempt[] = [];
   for (const { record: r, score: s } of m.matched) {
+    if (version !== undefined && (s.version ?? 0) !== version) continue;
     if (r.p !== s.p || r.shown !== s.show) disagree++;
     if (s.p === null) { noScore++; continue; }
     // Decision 116: a user is a base callsign, so K1ABC and K1ABC/P are one operator.

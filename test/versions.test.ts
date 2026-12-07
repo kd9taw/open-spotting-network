@@ -1,0 +1,495 @@
+// Decision 118's scheduled versions, with the owner's answers of 2026-12-07: every score
+// until version 1 starts is version 0, never graded; a version is announced by an
+// owner-only call at least seven days ahead, starts by itself at its 00:00 UTC, and is read
+// by an owner-only call once 118's read conditions hold. Through the routes and the alarm,
+// against a real SQLite; each read is checked by the public verifier, tools/verify-read.mjs.
+
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("cloudflare:workers", () => ({
+  DurableObject: class {
+    constructor(public ctx: unknown, public env: unknown) {}
+  },
+}));
+vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sockets in tests"); } }));
+
+const { Outcomes } = await import("../src/outcomes");
+const { default: worker } = await import("../src/index");
+const { canonicalJson, hourName, sha256 } = await import("../src/fingerprints");
+const { CURVES } = await import("../src/score-curves");
+const { PUBLIC } = await import("../src/intake");
+// @ts-expect-error: a plain Node script, without types; tools/verify-read.test.ts tests it alone.
+const { verifyRead } = await import("../tools/verify-read.mjs");
+
+const subtle = crypto.subtle as SubtleCrypto & { timingSafeEqual?: (a: ArrayBuffer, b: ArrayBuffer) => boolean };
+subtle.timingSafeEqual ??= (a, b) => {
+  const [x, y] = [a, b].map((v) => new Uint8Array(v as ArrayBuffer)) as [Uint8Array, Uint8Array];
+  return x.length === y.length && x.every((v, i) => v === y[i]);
+};
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const NOW0 = 1_800_000_000_000 + 10 * 60_000; // 2027-01-15T08:10:00Z
+const D0 = Date.UTC(2027, 0, 15); // that day's 00:00 UTC
+const S1 = D0 + 8 * DAY; // 2027-01-23T00:00:00Z, more than seven days after NOW0
+const TOKEN = "owner-token";
+let db: DatabaseSync;
+let outcomes: InstanceType<typeof Outcomes>;
+let env: Env;
+/** What the bridge was asked, by score request. */
+let asked: { curves?: unknown }[];
+
+const PARAMS = {
+  contact: { own: [0.2, 0.9], area: [-0.1, 0.8], snr: { own: [0.3, 0.9, 0.5], area: [0, 0.8, 0.4] } },
+  hearsYou: { own: { weights: [0.6, 0.7, 0.2, 0.5], table: CURVES.own.table }, area: { weights: [0.1, 0.9, 0.3], table: CURVES.area.table } },
+};
+const logistic = (z: number) => 1 / (1 + Math.exp(-z));
+const logit = (h: number) => Math.log(h / (1 - h));
+
+/** A fresh object; `contact` is version 0's step (the CONTACT_CURVE setting), none by default. */
+function fresh(contact = "") {
+  db = new DatabaseSync(":memory:");
+  const sql = {
+    exec(query: string, ...bindings: unknown[]) {
+      const rows = db.prepare(query).all(...bindings) as Record<string, unknown>[];
+      return { toArray: () => rows, one: () => rows[0]!, [Symbol.iterator]: () => rows[Symbol.iterator]() };
+    },
+  };
+  const transactionSync = <T>(f: () => T): T => {
+    db.prepare("BEGIN").all();
+    try {
+      const r = f();
+      db.prepare("COMMIT").all();
+      return r;
+    } catch (e) {
+      db.prepare("ROLLBACK").all();
+      throw e;
+    }
+  };
+  const ctx = {
+    storage: { sql, transactionSync, getAlarm: async () => null, setAlarm: async () => {} },
+    blockConcurrencyWhile: <T>(f: () => Promise<T>) => f(),
+  };
+  outcomes = new Outcomes(ctx as never, { CONTACT_CURVE: contact } as never);
+  // caches.default, holding nothing, so every stats request is built afresh.
+  (globalThis as { caches?: unknown }).caches = { default: { match: async () => undefined, put: async () => {} } };
+  asked = [];
+  env = {
+    OUTCOMES: { getByName: () => outcomes },
+    BRIDGE: {
+      getByName: () => ({
+        hearsYou: async (q: { targets: string[]; curves?: unknown }) => {
+          asked.push({ curves: q.curves });
+          return q.targets.map(() => ({ h: 0.3, basis: "own", x: [0, 0, 0] }));
+        },
+        stats: async () => ({ asOf: 0 }),
+      }),
+    },
+    QUERY_TOKEN: TOKEN,
+    CONTACT_CURVE: "",
+  } as unknown as Env;
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW0);
+  fresh();
+});
+afterEach(() => vi.useRealTimers());
+
+const at = (ms: number) => vi.setSystemTime(ms);
+const nowS = () => Math.floor(Date.now() / 1000);
+const call = (path: string, init: { method?: string; body?: unknown; auth?: boolean; ip?: string } = {}) =>
+  worker.fetch(
+    new Request(`https://api.example${path}`, {
+      method: init.method ?? (init.body === undefined ? "GET" : "POST"),
+      headers: { ...(init.auth === false ? {} : { authorization: `Bearer ${TOKEN}` }), "content-type": "application/json", "cf-connecting-ip": init.ip ?? "203.0.113.7" },
+      ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+    }),
+    env,
+  );
+const hashOf = (params: unknown) => sha256(canonicalJson(params));
+async function announce(version: number, start: number, params: unknown = PARAMS, hash?: string) {
+  return call("/v0/versions", { body: { version, start: hourName(start), hash: hash ?? (await hashOf(params)), params } });
+}
+const withdraw = (version: number) => call("/v0/versions/withdraw", { body: { version } });
+const readRoute = (version: number, auth = true) => call("/v0/versions/read", { body: { version }, auth });
+type Listed = { version: number; hash: string; start: string; withdrawn: string | null; read: string | null; undecided: string | null };
+const listed = async () => ((await (await call("/v0/versions")).json()) as { attempts: number; versions: Listed[] });
+
+/** A score request through the public route; returns the reply. */
+async function score(op: string, targets: (string | { call: string; snr: number })[], ip = "203.0.113.7") {
+  const r = await call("/v0/score", { body: { v: 1, call: op, grid: "EN52", band: "20m", mode: "FT8", targets, keep: true }, auth: false, ip });
+  expect(r.status).toBe(200);
+  return (await r.json()) as Record<string, unknown> & { scores: Record<string, unknown>[] };
+}
+const notes = () =>
+  (db.prepare("SELECT at, note FROM score_rows ORDER BY id").all() as { at: number; note: string }[]).map((r) => ({ at: r.at, ...JSON.parse(r.note) }));
+function record(op: string, dx: string, t: number) {
+  return {
+    v: 1, kind: "call", call: op, app: "osn-companion/0.2.3", t, band: "20m", mode: "FT8",
+    me: "EN52", dx, snr: -14, snrAge: 30, ntx: 4, init: "me", p: null, shown: false, ok: true, logged: true,
+  };
+}
+async function send(records: object[], ip = "203.0.113.7") {
+  const got = await outcomes.addOutcomes(records, ip);
+  expect(got.accepted).toBe(records.length);
+}
+/** Alarms every `step` from just past the next hour until `until`, as the object's hourly alarm. */
+async function alarmsUntil(until: number, step = HOUR) {
+  for (let t = Math.floor(Date.now() / HOUR) * HOUR + HOUR + 60_000; t <= until; t += step) {
+    at(t);
+    await outcomes.alarm();
+  }
+  at(until);
+  await outcomes.alarm();
+}
+/** The fingerprint rows as hashed, each row's public part. */
+const pubs = () =>
+  (db.prepare("SELECT row FROM chain_rows ORDER BY hour, id").all() as { row: string }[]).map((r) => (JSON.parse(r.row) as { pub: Record<string, unknown> }).pub);
+async function publicChain() {
+  const hours: { hour: string; commitment: string; hash: string }[] = [];
+  for (let after = ""; ; ) {
+    const page = (await (await call(`/v0/fingerprints${after ? `?after=${after}` : ""}`, { auth: false })).json()) as { hours: typeof hours; more: boolean };
+    hours.push(...page.hours);
+    if (!page.more) return hours;
+    after = hours.at(-1)!.hour;
+  }
+}
+
+/** `ops` operators each ask once and make `each` calls to K1ABC within the copy's window, from their own address. */
+async function busyDay(ops: number, each: number, from = 0) {
+  for (let i = from; i < from + ops; i++) {
+    const op = `K${i}OP`.replace(/^K(\d)(\d)OP$/, "K$1A$2B");
+    const ip = `198.51.100.${i + 1}`;
+    await score(op, ["K1ABC"], ip);
+    const t0 = nowS();
+    await send(Array.from({ length: each }, (_, k) => record(op, "K1ABC", t0 + 5 + k)), ip);
+  }
+}
+
+describe("promise 1: every kept copy carries its version", () => {
+  it("stamps version 0 on every entry of a copy before any version starts", async () => {
+    await score("W9XYZ", ["K1ABC", { call: "JA1XYZ", snr: -12 }]);
+    const [n] = notes();
+    expect(n.scores.map((s: { version: unknown }) => s.version)).toEqual([0, 0]);
+    // Version 0 is today's learning: nothing is scored or shown.
+    expect(n.scores.map((s: { p: unknown; show: unknown }) => [s.p, s.show])).toEqual([[null, false], [null, false]]);
+  });
+
+  it("gives the matched copy's version to the hashed row, and 0 for a copy kept before versions existed", async () => {
+    // A copy as kept before this change: its entries have no version.
+    db.prepare("INSERT INTO score_rows (at, note) VALUES (?, ?)").all(
+      Date.now(), JSON.stringify({ call: "W9XYZ", band: "20m", mode: "FT8", scores: [{ call: "K1ABC", p: null, show: false, h: 0.3, basis: "own" }] }));
+    await send([record("W9XYZ", "K1ABC", nowS() + 30)]);
+    await alarmsUntil(NOW0 + 2 * HOUR);
+    expect(pubs().map((p) => p.version)).toEqual([0]);
+  });
+});
+
+describe("promise 2: announcing", () => {
+  it("refuses a start less than seven days ahead, or not at 00:00 UTC, and takes one seven days ahead", async () => {
+    expect((await announce(1, D0 + 7 * DAY)).status).toBe(409); // 2027-01-22 00:00, under seven days from 01-15 08:10
+    expect((await announce(1, S1 + HOUR)).status).toBe(400); // not on a midnight
+    const ok = await announce(1, S1);
+    expect(ok.status).toBe(201);
+    expect((await listed()).versions.map((v) => [v.version, v.start])).toEqual([[1, hourName(S1)]]);
+  });
+
+  it("takes a fourth and lists it with attempts 4; a withdrawn version is an attempt", async () => {
+    let start = S1;
+    for (const v of [1, 2, 3]) {
+      expect((await announce(v, start)).status).toBe(201);
+      // The next is announced only after this one is finished: here, withdrawn (a fail).
+      expect((await announce(v + 1, start + 7 * DAY)).status).toBe(409);
+      expect((await withdraw(v)).status).toBe(200);
+      start += DAY;
+    }
+    expect((await listed()).attempts).toBe(3);
+    // After a pass versions go on and are reported, not judged: the three-try limit is the verdict's, not a refusal.
+    expect((await announce(4, start)).status).toBe(201);
+    const list = await listed();
+    expect(list.attempts).toBe(4);
+    expect(list.versions.map((v) => v.version)).toEqual([1, 2, 3, 4]);
+  });
+
+  it("does not count an undecided read as an attempt", async () => {
+    expect((await announce(1, S1)).status).toBe(201);
+    at(S1 + 57 * DAY + 2 * HOUR); // past eight weeks, no calls: undecided
+    await outcomes.alarm();
+    expect((await listed()).versions[0]!.undecided).toBe(hourName(S1 + 56 * DAY));
+    expect((await listed()).attempts).toBe(0);
+    let start = Math.floor(Date.now() / DAY) * DAY + 8 * DAY;
+    for (const v of [2, 3, 4]) {
+      expect((await announce(v, start)).status).toBe(201);
+      expect((await withdraw(v)).status).toBe(200);
+      start += DAY;
+    }
+    expect((await listed()).attempts).toBe(3);
+  });
+
+  it("needs the owner's token on every version route, and gives them no CORS headers", async () => {
+    for (const [path, body] of [["/v0/versions", undefined], ["/v0/versions", { version: 1 }], ["/v0/versions/withdraw", { version: 1 }], ["/v0/versions/read", { version: 1 }]] as const) {
+      const r = await call(path, { body, auth: false });
+      expect(r.status).toBe(401);
+      expect(r.headers.get("access-control-allow-origin")).toBeNull();
+    }
+    expect(Object.keys(PUBLIC).some((p) => p.startsWith("/v0/versions"))).toBe(false);
+  });
+});
+
+describe("promise 3: the switch at the start instant", () => {
+  it("scores with version 0 one millisecond before the start, and with the announced numbers from it", async () => {
+    await announce(1, S1);
+    at(S1 - 1);
+    const before = await score("W9XYZ", ["K1ABC"]);
+    expect(before.scores[0]).toEqual({ call: "K1ABC", p: null, show: false });
+    expect(asked.at(-1)!.curves).toBeUndefined(); // the bridge's own curves: version 0's
+    at(S1);
+    const after = await score("W9XYZ", ["K1ABC", { call: "JA1XYZ", snr: -10 }]);
+    expect(asked.at(-1)!.curves).toEqual(PARAMS.hearsYou);
+    const [own, withDb] = after.scores;
+    expect(own!.p).toBeCloseTo(logistic(0.2 + 0.9 * logit(0.3)), 12);
+    expect(withDb!.p).toBeCloseTo(logistic(0.3 + 0.9 * logit(0.3) + 0.5 * -1), 12);
+    const [n0, n1] = notes();
+    expect(n0.scores[0].version).toBe(0);
+    expect(n1.scores.map((s: { version: unknown }) => s.version)).toEqual([1, 1]);
+  });
+
+  it("never starts a version withdrawn before its start, and hides scores when a running one is withdrawn", async () => {
+    await announce(1, S1);
+    await withdraw(1);
+    at(S1 + HOUR);
+    expect((await score("W9XYZ", ["K1ABC"])).scores[0]!.p).toBeNull();
+    expect(notes()[0].scores[0].version).toBe(0);
+
+    fresh();
+    at(NOW0);
+    await announce(1, S1);
+    at(S1 + HOUR);
+    expect((await score("W9XYZ", ["K1ABC"])).scores[0]!.p).not.toBeNull();
+    expect((await withdraw(1)).status).toBe(200);
+    const hidden = await score("W9XYZ", ["K1ABC"]);
+    expect(hidden.scores[0]).toEqual({ call: "K1ABC", p: null, show: false });
+    expect(notes()[1].scores[0].version).toBe(0);
+  });
+
+  it("keeps a read version scoring past the start of a later one withdrawn before it", async () => {
+    await announce(1, S1);
+    at(S1 + 5 * HOUR);
+    await busyDay(25, 40);
+    at(S1 + DAY + 2 * HOUR);
+    await outcomes.alarm();
+    expect((await listed()).versions[0]!.read).toBe(hourName(S1 + DAY));
+    const S2 = S1 + 10 * DAY;
+    expect((await announce(2, S2)).status).toBe(201);
+    expect((await withdraw(2)).status).toBe(200);
+    at(S2 + HOUR);
+    expect((await score("W9XYZ", ["K1ABC"])).scores[0]!.p).not.toBeNull();
+    expect(notes().at(-1).scores[0].version).toBe(1);
+  });
+
+  it("keeps a running version past the dead start of one withdrawn before it, announced with a later start", async () => {
+    await announce(1, S1);
+    await withdraw(1);
+    const S2 = S1 + 2 * DAY;
+    const S3 = S1 + DAY;
+    expect((await announce(2, S2)).status).toBe(201);
+    expect((await withdraw(2)).status).toBe(200);
+    expect((await announce(3, S3)).status).toBe(201);
+    at(S2 + HOUR);
+    expect((await score("W9XYZ", ["K1ABC"])).scores[0]!.p).not.toBeNull();
+    expect(notes().at(-1).scores[0].version).toBe(3);
+  });
+});
+
+describe("promise 4: the hashed row names the copy's version", () => {
+  it("is 1 for a call graded by a version-1 copy, and 0 for one whose copy came before the start", async () => {
+    await announce(1, S1);
+    at(S1 - 60_000);
+    await score("W9XYZ", ["K1ABC"]); // version 0
+    await send([record("W9XYZ", "K1ABC", nowS() + 90)]); // made after the start, graded by the version-0 copy
+    at(S1 + 30 * 60_000);
+    await score("K9AAA", ["K1ABC"]);
+    await send([record("K9AAA", "K1ABC", nowS() + 10)]);
+    await alarmsUntil(S1 + 3 * HOUR);
+    const rows = pubs();
+    const copies = notes();
+    expect(rows.map((p) => p.version)).toEqual([0, 1]);
+    expect(copies.map((n) => n.scores[0].version)).toEqual([0, 1]);
+    expect(rows.every((p) => p.version !== null)).toBe(true);
+  });
+
+  it("gives K1ABC and K1ABC/P one operator number in a version (decision 116)", async () => {
+    await announce(1, S1);
+    at(S1 + 30 * 60_000);
+    await score("W9XYZ/P", ["K1ABC", "JA1XYZ"]);
+    await send([record("W9XYZ", "K1ABC", nowS() + 10), record("W9XYZ/P", "JA1XYZ", nowS() + 20)]);
+    await score("K9AAA", ["K1ABC"]);
+    await send([record("K9AAA", "K1ABC", nowS() + 30)]);
+    await alarmsUntil(S1 + 3 * HOUR);
+    const rows = pubs();
+    expect(rows.map((p) => p.version)).toEqual([1, 1, 1]);
+    expect(rows[0]!.op).toBe(rows[1]!.op);
+    expect(rows[2]!.op).not.toBe(rows[0]!.op);
+  });
+});
+
+describe("promises 5 and 6: the read", () => {
+  it("refuses before the size is met at a midnight; then gives the version's hours only, checked by the verifier", async () => {
+    expect((await announce(1, S1)).status).toBe(201);
+    await alarmsUntil(S1 - 20 * 60_000, 20 * HOUR);
+    // A call made before the start, its copy version 0, its record sent after the start.
+    at(S1 - 10 * 60_000);
+    await score("K0ABC", ["ZL3CC"], "192.0.2.9");
+    const early = record("K0ABC", "ZL3CC", nowS() + 30);
+    at(S1 + 40 * 60_000);
+    await send([early], "192.0.2.9");
+    // 25 operators, 40 calls each, all graded by version-1 copies.
+    at(S1 + 5 * HOUR);
+    await busyDay(25, 40);
+    expect((await readRoute(1)).status).toBe(409); // the day is not over
+    await alarmsUntil(S1 + DAY + 30 * 60_000);
+    // The size was met at the first midnight, but the chain does not yet reach its last hour.
+    expect((await listed()).versions[0]!.read).toBe(hourName(S1 + DAY));
+    const tooSoon = await readRoute(1);
+    expect(tooSoon.status).toBe(409);
+    // A version-1 call after the read is not graded.
+    await score("K1A1B", ["K1ABC"], "198.51.100.2");
+    await send([record("K1A1B", "K1ABC", nowS() + 5)], "198.51.100.2");
+    await alarmsUntil(S1 + DAY + HOUR + 5 * 60_000);
+    expect((await readRoute(1, false)).status).toBe(401);
+    expect((await readRoute(0)).status).toBe(409); // version 0 is never read
+    const r = await readRoute(1);
+    expect(r.status).toBe(200);
+    const read = (await r.json()) as {
+      version: number; from: string; to: string;
+      graded: { hour: string; salt: string; rows: string[]; others: { version: number; row: string }[] }[];
+    };
+    expect([read.version, read.from, read.to]).toEqual([1, hourName(S1), hourName(S1 + DAY)]);
+    expect(read.graded.map((h) => h.hour)).toEqual(Array.from({ length: 24 }, (_, i) => hourName(S1 + i * HOUR)));
+    const rows = read.graded.flatMap((h) => h.rows.map((s) => JSON.parse(s).pub as { version: number; called: string }));
+    expect(rows).toHaveLength(1000);
+    expect(rows.every((p) => p.version === 1)).toBe(true);
+    expect(rows.some((p) => p.called === "ZL3CC")).toBe(false); // the version-0 call is not shown...
+    expect(read.graded[0]!.others).toEqual([{ version: 0, row: expect.stringMatching(/^[0-9a-f]{64}$/) }]); // ...only its hash
+    // The salts given are the hours' own; the blind salt never leaves.
+    for (const h of read.graded) {
+      const stored = db.prepare("SELECT salt, blind FROM fingerprints WHERE hour = ?").get(Date.parse(h.hour)) as { salt: string; blind: string };
+      expect(h.salt).toBe(stored.salt);
+      expect(JSON.stringify(read)).not.toContain(stored.blind);
+    }
+    expect(await verifyRead(read, await publicChain())).toMatchObject({ hours: 24, rows: 1000 });
+    // The public count agrees with the read: the version's calls only.
+    const stats = (await (await call("/v0/stats", { auth: false })).json()) as { gate: { calls: number; operators: number } };
+    expect([stats.gate.calls, stats.gate.operators]).toEqual([1000, 25]);
+  });
+
+  it("refuses a read short of the size, and records it undecided at eight weeks", async () => {
+    await announce(1, S1);
+    at(S1 + 5 * HOUR);
+    await busyDay(24, 50); // 1,200 calls but 24 operators
+    at(S1 + DAY + 2 * HOUR);
+    await outcomes.alarm();
+    expect((await listed()).versions[0]!.read).toBeNull();
+    expect((await readRoute(1)).status).toBe(409);
+    at(S1 + 56 * DAY + 2 * HOUR);
+    await outcomes.alarm();
+    expect((await listed()).versions[0]!.undecided).toBe(hourName(S1 + 56 * DAY));
+    const r = await readRoute(1);
+    expect(r.status).toBe(409);
+    expect(((await r.json()) as { why: string }).why).toMatch(/undecided/);
+  });
+
+  it("does not let a read wait for a later midnight: it is at the first one the size is met", async () => {
+    await announce(1, S1);
+    at(S1 + 5 * HOUR);
+    await busyDay(25, 40);
+    at(S1 + 3 * DAY + 2 * HOUR); // the alarm missed two midnights
+    await outcomes.alarm();
+    expect((await listed()).versions[0]!.read).toBe(hourName(S1 + DAY));
+  });
+
+  it("counts toward the read only calls whose copy names the version, not those a version-0 copy grades after the start", async () => {
+    fresh(JSON.stringify({ own: [0, 1], area: [0, 1] })); // version 0 scores too, so its calls would count if let in
+    await announce(1, S1);
+    at(S1 - 60_000);
+    await score("K9EDG", ["K1ABC"], "192.0.2.50"); // version 0, and within the window of calls after the start
+    expect(notes()[0].scores[0]).toMatchObject({ version: 0, p: expect.any(Number) });
+    at(S1 + 60_000);
+    await send(Array.from({ length: 40 }, (_, k) => record("K9EDG", "K1ABC", S1 / 1000 + k)), "192.0.2.50");
+    at(S1 + 5 * HOUR);
+    await busyDay(24, 40); // 960 version-1 calls from 24 operators
+    at(S1 + DAY + 2 * HOUR);
+    await outcomes.alarm();
+    expect((await listed()).versions[0]!.read).toBeNull(); // 1,000 from 25 only if the version-0 calls counted
+  });
+
+  it("counts in /v0/stats only version 0's own calls once a running version is withdrawn", async () => {
+    fresh(JSON.stringify({ own: [0, 1], area: [0, 1] })); // version 0 scores, so its calls count
+    await announce(1, S1);
+    at(S1 + 5 * HOUR);
+    await busyDay(25, 40); // 1,000 version-1 calls
+    expect((await withdraw(1)).status).toBe(200);
+    at(S1 + 7 * HOUR);
+    await busyDay(25, 20, 30); // 500 version-0 calls from 25 other operators
+    at(S1 + DAY + 2 * HOUR);
+    const stats = (await (await call("/v0/stats", { auth: false })).json()) as { gate: { calls: number; operators: number } };
+    expect(stats.gate.calls).toBe(500);
+  });
+
+  it("refuses to withdraw a version after its read", async () => {
+    await announce(1, S1);
+    at(S1 + 5 * HOUR);
+    await busyDay(25, 40);
+    at(S1 + DAY + 2 * HOUR);
+    await outcomes.alarm();
+    expect((await withdraw(1)).status).toBe(409);
+  });
+});
+
+describe("promise 7: a version's numbers are fixed once announced", () => {
+  it("hashes the canonical numbers, refuses a hash that does not match, and refuses the same version twice", async () => {
+    const reordered = { hearsYou: PARAMS.hearsYou, contact: { snr: PARAMS.contact.snr, area: PARAMS.contact.area, own: PARAMS.contact.own } };
+    expect((await announce(1, S1, PARAMS, "0".repeat(64))).status).toBe(400);
+    expect((await announce(1, S1, reordered, await hashOf(PARAMS))).status).toBe(201); // key order does not matter
+    expect((await listed()).versions[0]!.hash).toBe(await hashOf(PARAMS));
+    const changed = { ...PARAMS, contact: { ...PARAMS.contact, own: [0.25, 0.9] } };
+    expect((await announce(1, S1 + DAY, changed)).status).toBe(409);
+    expect((await announce(1, S1, PARAMS)).status).toBe(409);
+    // Not even once withdrawn: a version's number names one set of numbers for good.
+    expect((await withdraw(1)).status).toBe(200);
+    expect((await announce(1, S1 + DAY, changed)).status).toBe(409);
+    // What scores is what was announced.
+    const stored = JSON.parse((db.prepare("SELECT params FROM score_versions WHERE id = 1").get() as { params: string }).params);
+    expect(await hashOf(stored)).toBe(await hashOf(PARAMS));
+  });
+
+  it("refuses numbers that are not a contact step and hears-you curves", async () => {
+    for (const bad of [
+      { hearsYou: PARAMS.hearsYou },
+      { contact: { own: [1], area: [0, 1] }, hearsYou: PARAMS.hearsYou },
+      { contact: PARAMS.contact, hearsYou: { own: { weights: [1], table: [0, 1] }, area: PARAMS.hearsYou.area } },
+      { ...PARAMS, extra: 1 },
+    ]) {
+      expect((await announce(1, S1, bad)).status).toBe(400);
+    }
+  });
+});
+
+describe("promise 8: nothing new on a public route", () => {
+  it("keeps the score reply, stats and fingerprints the same shape once a version runs", async () => {
+    await announce(1, S1);
+    at(S1 + HOUR);
+    const reply = await score("W9XYZ", ["K1ABC"]);
+    expect(Object.keys(reply).sort()).toEqual(["asOf", "attribution", "me", "scores", "ttl", "v"]);
+    expect(Object.keys(reply.scores[0]!).sort()).toEqual(["call", "p", "show"]);
+    const stats = (await (await call("/v0/stats", { auth: false })).json()) as Record<string, Record<string, unknown>>;
+    expect(Object.keys(stats).sort()).toEqual(["asOf", "feed", "floor", "gate", "records", "score"]);
+    expect(Object.keys(stats.gate!).sort()).toEqual(["calls", "callsNeeded", "operators", "operatorsNeeded", "phase"]);
+    expect(stats.gate!.phase).toBe("testing");
+    const fp = (await (await call("/v0/fingerprints", { auth: false })).json()) as Record<string, unknown>;
+    expect(Object.keys(fp).sort()).toEqual(["genesis", "hours", "more", "v"]);
+  });
+});

@@ -15,7 +15,7 @@ vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sock
 
 const { Outcomes } = await import("../src/outcomes");
 const { default: worker } = await import("../src/index");
-const { GENESIS, blind, canonicalJson, hourName, link, sha256 } = await import("../src/fingerprints");
+const { GENESIS, blind, canonicalJson, hourName, link, rowLeaf, sha256 } = await import("../src/fingerprints");
 // @ts-expect-error: a plain Node script, without types; tools/verify-read.test.ts tests it alone.
 const { verifyRead } = await import("../tools/verify-read.mjs");
 
@@ -112,7 +112,7 @@ async function alarmsUntil(until: number) {
 }
 /** The read of the hours [from, to), checked by the public verifier against the public chain. */
 async function verified(from: number, to: number) {
-  const read = await outcomes.readOut(from, to);
+  const read = await outcomes.readOut(from, to, 0); // version 0's rows: the chain's mechanics, not a version's read
   const hours: Hour[] = [];
   for (let page = await chain(); ; page = await chain(hours.at(-1)!.hour)) {
     hours.push(...page.hours);
@@ -174,7 +174,7 @@ describe("the hourly fingerprint chain", () => {
     await copy("W9XYZ", ["K1ABC"], 0.3);
     await alarmsUntil(START + 2 * HOUR + 60_000);
     const { read } = await verified(START, START + HOUR);
-    const entry = { call: "K1ABC", p: null, show: false, h: 0.3, basis: "own", x: [0, -0] };
+    const entry = { call: "K1ABC", p: null, show: false, h: 0.3, basis: "own", x: [0, -0], version: 0 };
     const row = JSON.parse(read.graded[0]!.rows[0]!) as { blind: string };
     expect(row.blind).toBe(await blind(column("blind", START), r as never, entry as never));
   });
@@ -196,11 +196,11 @@ describe("the hourly fingerprint chain", () => {
     const byCalled = (dx: string, op: number) => rows.find((r) => r.pub.called === dx && r.pub.op === op)!.pub;
     const [w9, k9] = [num("W9XYZ"), num("K9AAA")];
     expect(w9).not.toBe(k9);
-    expect(byCalled("K1ABC", w9)).toEqual({ band: "20m", called: "K1ABC", contact: true, db: -14, hour: hourName(START), mode: "FT8", op: w9, p: null, version: null });
+    expect(byCalled("K1ABC", w9)).toEqual({ band: "20m", called: "K1ABC", contact: true, db: -14, hour: hourName(START), mode: "FT8", op: w9, p: null, version: 0 });
     expect(byCalled("ZL3CC", w9)).toBeDefined();
     expect(byCalled("K1ABC", k9)).toBeDefined();
     // The blind is the salted hash of the whole record and its copy entry: not guessable without the salt.
-    const entry = { call: "K1ABC", p: null, show: false, h: 0.2, basis: "area", x: [1, -1] };
+    const entry = { call: "K1ABC", p: null, show: false, h: 0.2, basis: "area", x: [1, -1], version: 0 };
     const mine = rows.find((r) => r.pub.op === w9 && r.pub.called === "K1ABC")!;
     expect(mine.blind).toBe(await sha256(`${column("blind", START)}\n${canonicalJson({ record: a, copy: entry })}`));
     expect(mine.blind).not.toBe(await sha256(`\n${canonicalJson({ record: a, copy: entry })}`));
@@ -303,7 +303,7 @@ describe("the hourly fingerprint chain", () => {
     expect(read).toMatchObject({ from: hourName(START), to: hourName(START + HOUR), until: hourName(START + 2 * HOUR), at: new Date(START + 4 * HOUR + 60_000).toISOString() });
     expect(read.after.map((h: { hour: string }) => h.hour)).toEqual([hourName(START + HOUR), hourName(START + 2 * HOUR)]);
     at(START + 5 * HOUR + 60_000); // before this hour's alarm: the chain is an hour short of what the read must cover
-    await expect(outcomes.readOut(START, START + HOUR)).rejects.toThrow(/alarm/);
+    await expect(outcomes.readOut(START, START + HOUR, 0)).rejects.toThrow(/alarm/);
   });
 
   it("commits to the rows: an edited, added or dropped row fails the verifier", async () => {
@@ -318,7 +318,7 @@ describe("the hourly fingerprint chain", () => {
     await expect(verifyRead({ ...read, graded: [edited] }, hours)).rejects.toThrow(/commitment/);
     await expect(verifyRead({ ...read, graded: [{ ...h, rows: h.rows.slice(1) }] }, hours)).rejects.toThrow(/commitment/);
     // Dropping a row by calling it removed, with no removal committed, fails too.
-    const leaf = await sha256(h.rows[0]!);
+    const leaf = await rowLeaf(0, h.rows[0]!);
     await expect(verifyRead({ ...read, graded: [{ ...h, rows: h.rows.slice(1), gone: [leaf] }] }, hours)).rejects.toThrow(/no removal/);
   });
 
@@ -336,7 +336,7 @@ describe("the hourly fingerprint chain", () => {
     await called("K9AAA", "JA1XYZ", 40);
     await alarmsUntil(START + 2 * HOUR + 60_000); // 08:00 hashed
     const before = (await verified(START, START + HOUR)).read.graded[0]!;
-    const leaf = await sha256(before.rows.find((s: string) => s.includes('"called":"K1ABC"'))!);
+    const leaf = await rowLeaf(0, before.rows.find((s: string) => s.includes('"called":"K1ABC"'))!);
     const published = (await chain()).hours[1]!.commitment;
     at(START + 2 * HOUR + 30 * 60_000);
     await outcomes.setAside("W9XYZ");

@@ -6,8 +6,10 @@
 //   node tools/verify-read.mjs <read.json> <fingerprints/v0.jsonl>
 //
 // The read file: {v: 1, version, from, to, until, at, graded: [...], after: [...]}, where
-// each graded hour is {hour, salt, rows, gone, line_salt, lines} (rows and lines as the
-// exact strings hashed, gone as the leaves of rows removed since) and each later hour is
+// each graded hour is {hour, salt, rows, others, gone, line_salt, lines} (rows and lines as
+// the exact strings hashed, others as {version, row: SHA-256 of the row} for each row of
+// another version, which the read does not open, gone as the leaves of rows removed since;
+// a row's leaf is SHA-256(version + "\n" + SHA-256(row))) and each later hour is
 // {hour, rows_part, line_salt, lines}, which shows its lines without its rows. The graded
 // hours are exactly from to the hour before `to`, the later ones exactly `to` to `until`,
 // and `until` is the newest hour hashed at `at`, the read's time: two hours before the
@@ -23,6 +25,7 @@ const PUBLIC = "band,called,contact,db,hour,mode,op,p,version";
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 const digest = (leaves) => sha256([...leaves].sort().join("\n"));
 const part = (salt, d) => sha256(`${salt}\n${d}`);
+const leaf = (version, rowHash) => sha256(`${version}\n${rowHash}`);
 
 /** Throws on any mismatch; returns the number of graded hours, rows shown and rows removed. */
 export async function verifyRead(read, chain) {
@@ -34,6 +37,9 @@ export async function verifyRead(read, chain) {
     for (let t = a; t <= b; t += HOUR_MS) names.push(new Date(t).toISOString().replace(/\.\d{3}Z$/, "Z"));
     return names.join();
   };
+  // A version is a whole number: "1" hashes to the same leaf as 1, so a string would slip
+  // a row of the read's own version past the checks below.
+  if (!Number.isInteger(read.version)) throw new Error(`the read's version ${JSON.stringify(read.version)} is not a whole number`);
   const newest = Math.floor(Date.parse(read.at) / HOUR_MS) * HOUR_MS - 2 * HOUR_MS;
   if (!(Date.parse(read.until) === newest)) throw new Error(`the read stops at ${read.until}, not at the newest hour hashed at ${read.at}`);
   if (!(Date.parse(read.from) < Date.parse(read.to) && Date.parse(read.to) <= newest + HOUR_MS)) throw new Error(`the read's hours from ${read.from} to ${read.to} are not all hashed by its newest hour, ${read.until}`);
@@ -51,11 +57,17 @@ export async function verifyRead(read, chain) {
       for (const r of e.rows) {
         const o = JSON.parse(r);
         if (Object.keys(o).sort().join() !== "blind,pub" || Object.keys(o.pub).sort().join() !== PUBLIC) throw new Error(`hour ${e.hour}: a row has other fields than decision 119's: ${r}`);
+        if (!Number.isInteger(o.pub.version)) throw new Error(`hour ${e.hour}: a row's version ${JSON.stringify(o.pub.version)} is not a whole number`);
         if (o.pub.version !== read.version) throw new Error(`hour ${e.hour}: a row of version ${o.pub.version} in the read of version ${read.version}`);
       }
-      const shown = e.rows.map(sha256);
-      leaves.set(e.hour, { rows: new Set(shown), gone: new Set(e.gone) });
-      rowsPart = part(e.salt, digest([...shown, ...e.gone]));
+      for (const o of e.others) {
+        if (!Number.isInteger(o.version)) throw new Error(`hour ${e.hour}: a held-back row's version ${JSON.stringify(o.version)} is not a whole number`);
+        if (o.version === read.version) throw new Error(`hour ${e.hour}: a row of version ${o.version} is held back from its own read`);
+      }
+      const shown = e.rows.map((r) => leaf(JSON.parse(r).pub.version, sha256(r)));
+      const others = e.others.map((o) => leaf(o.version, o.row));
+      leaves.set(e.hour, { rows: new Set(shown), others: new Set(others), gone: new Set(e.gone) });
+      rowsPart = part(e.salt, digest([...shown, ...others, ...e.gone]));
       rows += e.rows.length;
       removed += e.gone.length;
     }
@@ -73,7 +85,7 @@ export async function verifyRead(read, chain) {
   for (const l of lines) {
     const h = leaves.get(l.hour);
     if (!h) continue; // about an hour this read does not open
-    if (!h.rows.has(l.leaf) && !h.gone.has(l.leaf)) throw new Error(`hour ${l.hour}: a line names ${l.leaf}, which is not a row of that hour`);
+    if (!h.rows.has(l.leaf) && !h.others.has(l.leaf) && !h.gone.has(l.leaf)) throw new Error(`hour ${l.hour}: a line names ${l.leaf}, which is not a row of that hour`);
     const key = `${l.hour} ${l.leaf}`;
     if (last.get(key)?.at === l.at) throw new Error(`hour ${l.hour}: two lines about one row in one hour`);
     last.set(key, l);

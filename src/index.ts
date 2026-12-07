@@ -69,6 +69,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 /** What clients send in and ask for. None of it reaches the bridge. */
 async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   if (["/v0/removal", "/v0/removals", "/v0/export"].includes(url.pathname)) return removal(request, env, url);
+  if (url.pathname === "/v0/versions" || url.pathname.startsWith("/v0/versions/")) return versions(request, env, url);
   const posts = ["/v0/outcome", "/v0/station", "/v0/score", "/v0/check"];
   const gets = ["/v0/outcomes", "/v0/stations", "/v0/scores", "/v0/programs", "/v0/stats", "/v0/fingerprints"];
   const method = posts.includes(url.pathname) ? "POST" : gets.includes(url.pathname) ? "GET" : null;
@@ -117,15 +118,42 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   // station is to hear the operator; if it cannot answer, the reply carries no scores.
   // The failure is logged (its message only, nothing from the request) so it shows in
   // Workers Logs.
-  const { request: asked, error } = await outcomes.admitScore(body.json, ip, userAgent);
-  if (!asked) return refuse(error!);
+  const admitted = await outcomes.admitScore(body.json, ip, userAgent);
+  if (!admitted.request) return refuse(admitted.error!);
   // The bridge is given what it needs and no more: never the operator's dB (decision 117).
+  // The version admitted scores the whole request, its curves included (decision 118).
+  const { request: asked, version, curves } = admitted;
   const { call, grid, band, mode, targets } = asked;
-  const estimates = await env.BRIDGE.getByName("feed").hearsYou({ call, grid, band, mode, targets }).catch((e: unknown) => {
+  const estimates = await env.BRIDGE.getByName("feed").hearsYou({ call, grid, band, mode, targets, ...(curves && { curves }) }).catch((e: unknown) => {
     console.error("score: hearsYou failed:", e instanceof Error ? e.message : String(e));
     return [];
   });
-  return Response.json(await outcomes.answerScore(asked, estimates));
+  return Response.json(await outcomes.answerScore(asked, estimates, version));
+}
+
+/**
+ * The owner's score versions (decision 118, with the owner's answers of 2026-12-07):
+ * nothing about them is public yet. GET /v0/versions lists them; POST /v0/versions
+ * announces one; POST /v0/versions/withdraw withdraws one before its read; POST
+ * /v0/versions/read gives a version's read for publication, once 118's conditions hold.
+ */
+async function versions(request: Request, env: Env, url: URL): Promise<Response> {
+  const routes: Record<string, string[]> = { "/v0/versions": ["GET", "POST"], "/v0/versions/withdraw": ["POST"], "/v0/versions/read": ["POST"] };
+  const methods = routes[url.pathname];
+  if (!methods) return new Response("Not found", { status: 404 });
+  if (!methods.includes(request.method)) return new Response("Method not allowed", { status: 405, headers: { allow: methods.join(", ") } });
+  if (!(await authorised(request, env))) return new Response("Unauthorized", { status: 401 });
+  const outcomes = env.OUTCOMES.getByName("log");
+  if (request.method === "GET") return Response.json(await outcomes.listVersions());
+  const body = await readCapped(request, MAX_BODY_BYTES);
+  if (body.error) return refuse(body.error);
+  const version = typeof body.json === "object" && body.json !== null ? (body.json as { version?: unknown }).version : undefined;
+  const got =
+    url.pathname === "/v0/versions" ? await outcomes.announce(body.json)
+    : url.pathname === "/v0/versions/withdraw" ? await outcomes.withdraw(version)
+    : await outcomes.readVersion(version);
+  if (got.error) return Response.json({ why: got.error.why }, { status: got.error.status });
+  return Response.json(got.value, { status: url.pathname === "/v0/versions" ? 201 : 200 });
 }
 
 /**
@@ -168,7 +196,8 @@ async function stats(env: Env, url: URL): Promise<Response> {
     section(() => env.BRIDGE.getByName("feed").stats()),
     section(() => env.OUTCOMES.getByName("log").stats()),
   ]);
-  const phase = parseContact(env.CONTACT_CURVE) ? "testing" : "learning";
+  // The version in force decides (decision 118); without the object, the setting does.
+  const phase = held?.phase ?? (parseContact(env.CONTACT_CURVE) ? "testing" : "learning");
   const { asOf: feedAsOf, ...feedFigures } = feed ?? { asOf: undefined };
   const built = [feedAsOf, held?.asOf].filter((t) => t !== undefined);
   const reply = Response.json(
