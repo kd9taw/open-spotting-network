@@ -219,6 +219,13 @@
       "what": "The base of the operator's own call, the part the server judges and stores it under, is now the longest part between slashes that is shaped as an amateur callsign (rev 30's rule), the later on a tie, since a prefix goes before the callsign. Before, it was the longest part, the first on a tie. So a short callsign behind a prefix of the same length that ends in a digit, or before a longer suffix without a digit (as Q1DX/QRPP), refused under rev 30, is now taken and held as the callsign; and of two parts of the same length that both have the shape, the later is held (Q2DX/Q1DX as Q1DX), no longer the first. A call is taken when some part between slashes has the shape; the schemas' pattern says the same. A plain callsign, and Q1DX/P, VE3/Q1DX or Q1DX/VE3, are held as before. Rows stored before are not changed. The server does this from its next deploy; effective is null until then. The same base is used for the stations called and scored (`dx`, `targets`), so a slashed target such as Q2/Q1DX is now scored as Q1DX's station, and the score a program gets for it may change. The shared rules library osn-outcome takes the same base from 0.2.1 (Companion 0.2.6), for the operator's own call and for the stations called and decoded, so Q2/Q1DX is sent as Q1DX; 0.2.0 and older took the longest part.",
       "do": "Nothing, for a program that sends the plain callsign, as the guide asks. A program that sends a slashed call and works out the base itself should take the same part. A program on osn-outcome should take up 0.2.1.",
       "effective": "2026-12-07", "sunset": null, "surface": "sha256:7138b620d9a95198f7a07b921fd71e63fc6e32e6763c450501e4228b97e0321c"
+    },
+    {
+      "rev": 32, "date": "2026-12-07", "kind": "added", "applies": ["GET /v0/stats", "GET /status"],
+      "title": "GET /v0/stats and GET /status carry the credit line in attribution",
+      "what": "The replies of GET /v0/stats and GET /status now carry attribution, the same credit text, word for word, that a score reply carries. Their feed figures are counts of the reports the server takes from PSK Reporter's live feed, and the feed's terms ask for one line of credit where those figures are seen. The stats reply's schema requires the field and its example shows it. The server does this from its next deploy; effective is null until then.",
+      "do": "A program that shows the figures of GET /v0/stats or GET /status shows the attribution text with them, exactly as the reply gives it. A program that checks the stats reply against a fixed list of keys should take the new one.",
+      "effective": "2026-12-07", "sunset": null, "surface": "sha256:88cd7bbf329906c914a05692d68786d2ad2d48b2df88d0cc3318b692e90f49fd"
     }
   ]
 }

@@ -189,5 +189,6 @@
     "state": "learning",
     "bandsScored": ["160m", "80m", "40m", "30m", "20m", "17m", "15m", "12m", "10m"],
     "modesScored": ["FT8"]
-  }
+  },
+  "attribution": "Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE."
 }

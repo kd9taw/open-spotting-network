@@ -33,7 +33,8 @@ export const SCORES_KEPT_MS = 8 * DAY_MS;
 /** The copy a call is checked against was made at most this long before it (as in `gate0.ts`). */
 export const SCORE_USED_MS = 180_000;
 
-const ATTRIBUTION = "Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE.";
+/** The credit the feed's terms ask for wherever figures from it are shown: score replies, GET /v0/stats and GET /status. */
+export const ATTRIBUTION = "Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE.";
 
 interface Common {
   v: 1;

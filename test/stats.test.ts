@@ -74,7 +74,7 @@ function setUp(curve = "") {
   outcomes = new Outcomes(ctxOver(new DatabaseSync(":memory:")) as never, { CONTACT_CURVE: curve } as never);
   feedDb = new DatabaseSync(":memory:");
   feed = new FeedBridge(ctxOver(feedDb) as never, { ARCHIVE: { put: async () => {} } } as never);
-  bridge = { hearsYou: async () => [], stats: () => feed.stats() };
+  bridge = { hearsYou: async () => [], stats: () => feed.stats(), status: (hours: number) => feed.status(hours) };
   env = {
     OUTCOMES: { getByName: () => outcomes },
     BRIDGE: { getByName: () => bridge },
@@ -1032,5 +1032,19 @@ describe("GET /v0/stats: serving", () => {
 
   it("refuses other methods", async () => {
     expect((await send("POST", "/v0/stats", {})).status).toBe(405);
+  });
+
+  // The feed's terms ask for one credit line where users see figures from it (decision 108 ended 2026-12-07).
+  it("credits PSK Reporter with the score reply's attribution, in /v0/stats and /status, even with no feed section", async () => {
+    const { default: scoreExample } = await import("../examples/v0/score-reply.json");
+    expect((await stats()).attribution).toBe(scoreExample.attribution);
+    const status = await send("GET", "/status");
+    expect(status.status).toBe(200);
+    expect(((await status.json()) as { attribution: string }).attribution).toBe(scoreExample.attribution);
+    setUp();
+    bridge.stats = () => { throw new Error("bridge down"); };
+    const reply = await stats();
+    expect(reply.feed).toBeNull();
+    expect(reply.attribution).toBe(scoreExample.attribution);
   });
 });

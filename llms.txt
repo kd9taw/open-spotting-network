@@ -41,7 +41,7 @@ Rules for anyone, or any tool, writing a program that uses OSN:
 - [Score request schema](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/score-request.schema.json): the body of POST /v0/score
 - [Score reply schema](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/score-reply.schema.json)
 - [Station request schema](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/station-request.schema.json): the body of POST /v0/station
-- [Stats reply schema](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/stats-reply.schema.json): the reply of GET /v0/stats
+- [Stats reply schema](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/stats-reply.schema.json): the reply of GET /v0/stats; show its attribution where you show these figures
 - [Outcome request example](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/examples/v0/outcome-request.json)
 - [Score request example](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/examples/v0/score-request.json)
 - [Score request example with signal reports](https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/examples/v0/score-request-snr.json)

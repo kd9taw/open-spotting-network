@@ -587,7 +587,7 @@ describe("promise 8: nothing new on a public route", () => {
     expect(Object.keys(reply).sort()).toEqual(["asOf", "attribution", "me", "scores", "ttl", "v"]);
     expect(Object.keys(reply.scores[0]!).sort()).toEqual(["call", "p", "show"]);
     const stats = (await (await call("/v0/stats", { auth: false })).json()) as Record<string, Record<string, unknown>>;
-    expect(Object.keys(stats).sort()).toEqual(["asOf", "feed", "floor", "gate", "records", "score"]);
+    expect(Object.keys(stats).sort()).toEqual(["asOf", "attribution", "feed", "floor", "gate", "records", "score"]);
     expect(Object.keys(stats.gate!).sort()).toEqual(["calls", "callsNeeded", "operators", "operatorsNeeded", "phase"]);
     expect(stats.gate!.phase).toBe("testing");
     const fp = (await (await call("/v0/fingerprints", { auth: false })).json()) as Record<string, unknown>;

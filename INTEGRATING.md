@@ -64,7 +64,8 @@ Records are made for FT8 and FT4 only. The program listens and reports. It never
     for calls that happened.
 11. **Never display a withheld score.** A score whose `show` is false MUST NOT reach the screen, a
     log, a tooltip or an export. Wherever scores are shown, the `attribution` text from the reply
-    MUST be shown too.
+    MUST be shown too. The same holds for the figures of `GET /v0/stats` (and `GET /status`): show
+    their `attribution` where you show these figures.
 12. **Do not get in the operator's way.** Requests run off the user-interface and radio threads,
     with a timeout (the Companion uses 20 seconds). A failed request shows no dialog. Nothing
     retries faster than the waits in Tasks B and D.

@@ -5,7 +5,7 @@
   "description": "Network-wide figures for the network's progress page: counts and shares only, never a callsign, locator, address or individual record. Built at most once in five minutes. A section is null when the part of the server that keeps it could not answer.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["asOf", "floor", "feed", "records", "gate", "score"],
+  "required": ["asOf", "floor", "feed", "records", "gate", "score", "attribution"],
   "properties": {
     "asOf": { "description": "Unix time in whole seconds when the figures were built.", "type": "integer", "minimum": 0 },
     "floor": { "description": "The fewest operators a figure on contact-outcome records broken down by day, band or mode must come from, and the fewest stations a feed band's senders or receivers count may describe; below it the figure is null.", "type": "integer", "minimum": 1 },
@@ -194,7 +194,8 @@
         "bandsScored": { "type": "array", "items": { "$ref": "#/$defs/band" } },
         "modesScored": { "type": "array", "items": { "enum": ["FT8", "FT4"] } }
       }
-    }
+    },
+    "attribution": { "description": "Credit the data sources ask for, the same text as a score reply's; show it wherever the feed figures are shown.", "type": "string" }
   },
   "$defs": {
     "count": { "description": "A count: 0 when there are no records; null when fewer operators than floor made it, or when it is withheld so that the one cell under the floor cannot be worked out from the total.", "type": ["integer", "null"], "minimum": 0 },

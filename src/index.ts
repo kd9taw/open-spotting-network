@@ -1,4 +1,4 @@
-import { MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, type Refusal } from "./intake";
+import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, type Refusal } from "./intake";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
 
@@ -39,7 +39,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
     if (url.pathname === "/health") return Response.json({ ok: true });
     if (url.pathname === "/status") {
       const hours = Math.min(Math.max(Number(url.searchParams.get("hours")) || 24, 1), 192);
-      return Response.json(await bridge.status(hours));
+      return Response.json({ ...(await bridge.status(hours)), attribution: ATTRIBUTION });
     }
 
     // Everything below returns spots. Whether spots from the feed may be served openly is
@@ -210,6 +210,7 @@ async function stats(env: Env, url: URL): Promise<Response> {
       records: held?.records ?? null,
       gate: held ? { ...held.gate, phase } : null,
       score: { state: phase, bandsScored: [...SCORED_BANDS], modesScored: [...SCORED_MODES] },
+      attribution: ATTRIBUTION,
     },
     { headers: { "cache-control": "public, max-age=300" } },
   );
