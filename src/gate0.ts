@@ -15,7 +15,8 @@ export const WINDOW_S = 180;
 const CAP = 100;
 export const MIN_ATTEMPTS = 1000;
 export const MIN_USERS = 25;
-const MIN_SKILL = 0.05;
+/** Decision 11 as decision 118 changed it: 6% better than the baseline, judged once, on every operator. */
+const MIN_SKILL = 0.06;
 /** The proposal: no pass if the model gave no score for more than 20% of attempts. */
 const MIN_COVERAGE = 0.8;
 const RESAMPLES = 2000;
@@ -24,8 +25,23 @@ const SEED = 20261204;
 const MANY_PLACES = 3;
 const DAY_MS = 86400_000;
 
-/** The longest part between slashes is the station itself, as the clients and the server take it. */
-export const base = (call: string) => call.split("/").reduce((a, b) => (b.length > a.length ? b : a));
+/**
+ * Decision 121: shaped as an amateur callsign can be (ITU Radio Regulations, Article 19):
+ * ends in a letter, does not start with two digits, has a digit second, third or fourth, and
+ * has no run of six digits.
+ */
+export const AMATEUR = /^(?![0-9]{2})(?!.*[0-9]{6})[A-Z0-9]{1,3}[0-9][A-Z0-9]*[A-Z]$/;
+/**
+ * The station itself: of the parts between slashes, the longest shaped as an amateur callsign,
+ * the later on a tie, since in the ITU and CEPT form a prefix goes before the callsign
+ * (Q2DX/Q1DX is Q1DX, Q1DX/QRPP is Q1DX, VE3/Q1DX is Q1DX). With no such part, the longest, the
+ * first on a tie, as before 2026-12-07.
+ */
+export const base = (call: string) => {
+  const parts = call.split("/");
+  const shaped = parts.filter((p) => AMATEUR.test(p));
+  return shaped.length ? shaped.reduce((a, b) => (b.length >= a.length ? b : a)) : parts.reduce((a, b) => (b.length > a.length ? b : a));
+};
 /**
  * Decision 118's marker cap counts by this: the address marker a record came with (decision
  * 34, stored as its sender) and the UTC day of the call. Shared with tools/fit-version.mjs
@@ -69,7 +85,7 @@ export interface Arm {
   skill: number;
   /** One-sided 95% bootstrap lower bound, over users, of the mean per-user Brier gain. */
   lower: number;
-  /** Skill of at least 5% and a lower bound above zero. Sample size and leave-one-out are judged apart. */
+  /** Skill of at least 6% and a lower bound above zero. Sample size and leave-one-out are judged apart. */
   pass: boolean;
 }
 
@@ -187,11 +203,13 @@ function judgeReading(
   const bothCaps = (xs: Attempt[]) => markerCap(cap(xs));
   const confirmed = o.confirmed ? judge(bothCaps(attempts.filter((a) => o.confirmed!.has(a.key))), (a) => a.ok).arm : null;
 
+  // Decision 29 (as the owner separated it on 2026-12-07): with any one operator removed the
+  // gain must stay real, the lower bound above zero; the 6% bar is judged once, on everyone.
   let worst: Result["leaveOneOut"]["worst"] = null;
   let looPass = true;
   for (const user of new Set(graded.map((a) => a.user))) {
     const { arm } = judge(graded.filter((a) => a.user !== user), (a) => a.ok);
-    looPass &&= arm.pass;
+    looPass &&= arm.lower > 0;
     if (!worst || arm.lower < worst.lower) worst = { user, skill: arm.skill, lower: arm.lower };
   }
   if (!worst) looPass = false;

@@ -79,9 +79,12 @@ capitals, with at least one letter and one digit. A key the server does not know
 that may be null may be left out; every other field is required.
 
 The operator's own callsign, `call` in every request, must also be shaped as an amateur callsign can
-be. Its base, the longest part between slashes, ends in a letter, does not start with two digits, has
-a digit as its second, third or fourth character, and has no run of six digits. The other parts are
-not judged, so `Q0TEST/P` and `VE3/Q0TEST` pass. An 11-metre (CB) group number or a shortwave
+be: some part between slashes ends in a letter, does not start with two digits, has a digit as its
+second, third or fourth character, and has no run of six digits. The server holds the callsign under
+its base, the longest part so shaped; on a tie, the later one, since a prefix goes before the
+callsign. So `Q1DX/P` and `VE3/Q1DX` are held as `Q1DX`, `Q1DX/QRPP` as `Q1DX` (`QRPP` has no
+digit), and `Q2DX/Q1DX` as `Q1DX`. The other parts are not judged, so `Q0TEST/P` and `VE3/Q0TEST` pass. Send the plain
+callsign all the same (section 4). An 11-metre (CB) group number or a shortwave
 listener's number is refused: a 400, or an entry in `refused`, whose `why` starts
 `call: must be an amateur callsign`. The stations called (`dx`) and the stations to score (`targets`)
 keep the first rule only. The schemas in `schema/v0` give the same rule as a pattern.
@@ -444,8 +447,8 @@ The developer, or the agent, ticks each item. Each can be shown to be true or fa
 ## 4. Facts an agent tends to get wrong
 
 - **Callsigns are plain and in capitals.** `q0test` is refused. Send `Q0TEST`, not `Q0TEST/P`: the
-  server accepts a suffix or prefix on `call` but stores the plain form, the longest part between
-  slashes. `Q1DX/P` and `Q1DX` are one station, so send `dx` plain too.
+  server accepts a suffix or prefix on `call` but stores the plain form, its base (section 2).
+  `Q1DX/P` and `Q1DX` are one station, so send `dx` plain too.
 - **The server decides what a callsign is.** Do not refuse a callsign by a rule stricter than the
   server's (section 2): special-event callsigns may have a long suffix or several digits, and a
   prefix of three characters is allowed. A program may check the operator's `call` by the server's

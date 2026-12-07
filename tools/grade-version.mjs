@@ -5,8 +5,9 @@
 // params at its fit cut, tools/fit-version.mjs). The edge must be 6% or more against each,
 // with the one-sided 95% lower bound of the mean per-operator Brier gain above zero under
 // both bootstraps, operators redrawn and whole UTC days redrawn (the stricter deciding); a
-// score for 80% of calls; and the same with any one operator's calls taken out (decision
-// 29). Decision 13's size is tested on the count before the marker cap, as the server's
+// score for 80% of calls; and, with any one operator's calls taken out, both lower bounds
+// still above zero against each baseline (decision 29 as the owner separated it on
+// 2026-12-07: the 6% bar is judged once, on every operator). Decision 13's size is tested on the count before the marker cap, as the server's
 // read is, and the calls left after the cap are graded, however many (D2, the owner's call
 // of 2026-12-07); both counts are printed. Seeded, so a rerun prints the same.
 //
@@ -331,7 +332,9 @@ function judgeAll(rows, doc, opts) {
     if (!(Math.min(b.lower.operators, b.lower.days) > 0)) out.push(`against ${name} the 95% lower bound is not above zero (operators redrawn ${b.lower.operators.toExponential(2)}, days redrawn ${b.lower.days.toExponential(2)})`);
     return out;
   });
-  return { baselines, stricter, margin: baselines[stricter].skill, fails };
+  // The smallest of the four lower bounds (two baselines, two bootstraps): decision 29 asks that it stay above zero.
+  const lower = Math.min(...Object.values(baselines).flatMap((b) => [b.lower.operators, b.lower.days]));
+  return { baselines, stricter, margin: baselines[stricter].skill, lower, fails };
 }
 
 /**
@@ -365,12 +368,14 @@ export function gradeVersion(read, { doc, versions, outcomes, notes, seed = SEED
   const whole = judgeAll(rows, doc, opts);
   const reasons = [...whole.fails];
   if (!(coverage >= MIN_COVERAGE)) reasons.push(`a score for ${pct(coverage)} of calls; at least ${pct(MIN_COVERAGE)} is needed`);
-  // Decision 29: the same with any one operator's calls taken out.
+  // Decision 29 (the owner, 2026-12-07): with any one operator's calls taken out, the gain
+  // stays real, every lower bound above zero. The 6% bar is not judged again.
   let worst = null, looPass = true;
   for (const op of ops) {
     const j = judgeAll(rows.filter((r) => r.op !== op), doc, opts);
-    looPass &&= j.fails.length === 0;
-    if (!worst || j.margin < worst.margin) worst = { op, margin: j.margin, pass: j.fails.length === 0 };
+    const pass = j.lower > 0;
+    looPass &&= pass;
+    if (!worst || !(j.lower >= worst.lower)) worst = { op, lower: j.lower, margin: j.margin, pass };
   }
   if (!looPass) reasons.push(`it does not pass with operator ${worst.op} taken out`);
   return { ...head, verdict: reasons.length ? "fail" : "pass", reasons, baselines: whole.baselines, stricter: whole.stricter, margin: whole.margin, leaveOneOut: { pass: looPass, worst } };
@@ -411,7 +416,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         console.log(`  ${way === "today" ? "today's baseline   " : "past-only baseline "} ${b.rule}: Brier ${b.baselineBrier.toFixed(5)}, score ${b.scoreBrier.toFixed(5)}, edge ${pct(b.skill)}; lower bound of the gain, operators redrawn ${b.lower.operators.toExponential(3)}, days redrawn ${b.lower.days.toExponential(3)}`);
       }
       console.log(`  margin over the stricter (${r.stricter === "today" ? "today's" : "past-only"}): ${pct(r.margin)}; bar ${pct(BAR)}`);
-      console.log(`  with one operator out, the smallest margin: ${pct(r.leaveOneOut.worst.margin)} (operator ${r.leaveOneOut.worst.op})`);
+      console.log(`  with one operator out, the smallest lower bound: ${r.leaveOneOut.worst.lower.toExponential(3)} (operator ${r.leaveOneOut.worst.op}, margin ${pct(r.leaveOneOut.worst.margin)}); it must stay above zero`);
     }
     const said = `${r.verdict}${r.reasons.length ? `\n${r.reasons.map((x) => `  ${x}`).join("\n")}` : ""}`;
     console.log(chainFile ? `VERDICT: ${said}` : `practice only: not a verdict (no --chain): ${said}`);

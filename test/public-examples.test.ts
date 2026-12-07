@@ -253,7 +253,8 @@ describe("the schemas agree with the server's validation", () => {
   });
 
   // Decision 121. The operator's own callsign is judged by its base, the longest part between
-  // slashes (the first, on a tie). Letters, digits and slashes each act alike in the rule, so
+  // slashes shaped as an amateur callsign (the later, on a tie), so some part must be so
+  // shaped. Letters, digits and slashes each act alike in the rule, so
   // every string of A, 1 and / up to 11 characters covers every case it has.
   it("the operator's callsign: the schemas agree with the server on every string of A, 1 and / up to 11 characters", () => {
     const own = (s: unknown) => ((s as { properties: { call: { pattern: string } } }).properties.call.pattern);

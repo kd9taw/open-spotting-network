@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyse, attemptKey, countCalls, markerCap, type StoredNote } from "../src/gate0";
+import { analyse, attemptKey, base, countCalls, markerCap, type StoredNote } from "../src/gate0";
 import type { CallOutcome, QsyOutcome, StoredOutcome } from "../src/intake";
 
 const T0 = 1_780_000_000;
@@ -50,6 +50,35 @@ function trial(o: { users: number; per: number; seed: number; score: (z: number,
 }
 const sigmoid = (z: number) => 1 / (1 + Math.exp(-z));
 
+/**
+ * 40 calls per operator, half contacts, no dB, so both baselines say 0.5 (Brier 0.25); each
+ * operator's score is set to gain `gains[u]` in Brier over it. `who` names operator u.
+ */
+function byGain(gains: number[], who = (u: number) => `K${u}ABC`) {
+  const outcomes: StoredOutcome[] = [];
+  const notes: StoredNote[] = [];
+  let id = 0;
+  gains.forEach((g, u) => {
+    const d = 0.5 - Math.sqrt(0.25 - g);
+    for (let i = 0; i < 40; i++) {
+      const ok = i % 2 === 0;
+      const p = ok ? 0.5 + d : 0.5 - d;
+      const t = T0 + i * 900 + u;
+      id++;
+      outcomes.push(stored(call({ call: who(u), t, dx: `JA${i}XYZ`, snr: null, p, ok, logged: ok }), id, `m-${who(u)}`));
+      notes.push(note(t, [{ call: `JA${i}XYZ`, p, show: false }], { call: who(u) }, id));
+    }
+  });
+  return analyse(outcomes, notes);
+}
+
+describe("the base callsign", () => {
+  it("is the longest part shaped as an amateur callsign, the later on a tie, else the longest part", () => {
+    const got = ["VE3/K1A", "KH6/K4X", "K1A/QRPP", "VK9X/W1AW", "K1ABC/P", "PJ4/K1ABC", "K1ABC/VE3", "DL/G4ABC/P", "K1ABC", "VE3/14QQ999", "14QQ999/P", "VE3/KH6"].map(base);
+    expect(got).toEqual(["K1A", "K4X", "K1A", "W1AW", "K1ABC", "K1ABC", "K1ABC", "G4ABC", "K1ABC", "14QQ999", "14QQ999", "VE3"]);
+  });
+});
+
 describe("the verdict", () => {
   it("passes a score that knows more than the operator's ears", () => {
     const { outcomes, notes } = trial({ users: 30, per: 40, seed: 3, score: (z, g) => sigmoid(z + g() * 0.3) });
@@ -71,26 +100,37 @@ describe("the verdict", () => {
     expect(r.verdict).toBe("fail");
   });
 
+  it("judges the bar at 6%: an edge of 5.5% with a sure lower bound fails", () => {
+    const r = byGain(Array(25).fill(0.25 * 0.055));
+    expect(r.gate.skill).toBeCloseTo(0.055, 9);
+    expect(r.gate.lower).toBeGreaterThan(0);
+    expect(r.gate.pass).toBe(false);
+    expect(r.verdict).toBe("fail");
+    expect(r.reasons).toContain("the score is 5.5% better than the baseline; at least 6.0% is needed");
+  });
+
+  it("judges the 6% bar once, on every operator: with one removed only the lower bound must stay above zero (decision 29, 2026-12-07)", () => {
+    // One operator has a perfect score, 24 a faint 4% edge each: 7.8% on every operator, and
+    // 4.0% with the perfect one removed, under the bar but a gain still sure.
+    const r = byGain([0.25, ...Array(24).fill(0.0099)]);
+    expect(r.gate.skill).toBeGreaterThan(0.06);
+    expect(r.gate.pass).toBe(true);
+    expect(r.leaveOneOut.worst?.skill).toBeLessThan(0.06);
+    expect(r.leaveOneOut.worst?.lower).toBeGreaterThan(0);
+    expect(r.leaveOneOut.pass).toBe(true);
+    expect(r.verdict).toBe("pass");
+  });
+
   it("fails when one user carries the result, through leave-one-out", () => {
-    // Every user succeeds on exactly half their calls and has no decode strength, so both
-    // baselines say 0.5. Ordinary users get a faint edge (4%); one gets a perfect score.
-    const outcomes: StoredOutcome[] = [];
-    const notes: StoredNote[] = [];
-    let id = 0;
-    for (let u = 0; u < 25; u++)
-      for (let i = 0; i < 40; i++) {
-        const ok = i % 2 === 0;
-        const p = u === 0 ? (ok ? 1 : 0) : ok ? 0.51 : 0.49;
-        const t = T0 + i * 900;
-        id++;
-        outcomes.push(stored(call({ call: `K${u}ABC`, t, dx: `JA${i}XYZ`, snr: null, p, ok, logged: ok }), id));
-        notes.push(note(t, [{ call: `JA${i}XYZ`, p, show: false }], { call: `K${u}ABC` }, id));
-      }
-    const r = analyse(outcomes, notes);
+    // One operator gains 0.2 in Brier; the other 24 gain 0.0113 on average, half of them
+    // 0.038 more and half 0.038 less. With all, the gain is sure; without the one, it is not.
+    const r = byGain([0.2, ...Array.from({ length: 24 }, (_, k) => 0.0113 + (k % 2 ? 0.038 : -0.038))]);
     expect(r.gate.pass).toBe(true);
     expect(r.leaveOneOut.pass).toBe(false);
     expect(r.leaveOneOut.worst?.user).toBe("K0ABC");
+    expect(r.leaveOneOut.worst?.lower).toBeLessThanOrEqual(0);
     expect(r.verdict).toBe("fail");
+    expect(r.reasons).toContain("it does not pass with K0ABC removed");
   });
 
   it("says too few below 1,000 attempts or 25 users", () => {
@@ -188,21 +228,9 @@ describe("which records count", () => {
   });
 
   it("leaves out an operator's every form together, in leave-one-out", () => {
-    // As "fails when one user carries the result", with the perfect user's calls split over two forms.
-    const outcomes: StoredOutcome[] = [];
-    const notes: StoredNote[] = [];
-    let id = 0;
-    for (let u = 0; u < 26; u++)
-      for (let i = 0; i < 40; i++) {
-        const ok = i % 2 === 0;
-        const p = u <= 1 ? (ok ? 1 : 0) : ok ? 0.51 : 0.49;
-        const who = u === 1 ? "K0ABC/P" : `K${u}ABC`;
-        const t = T0 + i * 900 + u;
-        id++;
-        outcomes.push(stored(call({ call: who, t, dx: `JA${i}XYZ`, snr: null, p, ok, logged: ok }), id));
-        notes.push(note(t, [{ call: `JA${i}XYZ`, p, show: false }], { call: who }, id));
-      }
-    const r = analyse(outcomes, notes);
+    // As "fails when one user carries the result", with the strong user's calls split over two forms.
+    const gains = [0.2, 0.2, ...Array.from({ length: 24 }, (_, k) => 0.0113 + (k % 2 ? 0.038 : -0.038))];
+    const r = byGain(gains, (u) => (u === 1 ? "K0ABC/P" : `K${u}ABC`));
     expect(r.gate.users).toBe(25);
     expect(r.leaveOneOut.worst?.user).toBe("K0ABC");
     expect(r.leaveOneOut.pass).toBe(false);

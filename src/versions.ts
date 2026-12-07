@@ -54,6 +54,19 @@ const curve = (v: unknown, inputs: number) => {
     Array.isArray(c.table) && c.table.length >= 2 && numbers(c.table, c.table.length) && (c.table as number[]).every((x) => x >= 0 && x <= 1);
 };
 
+/**
+ * Milliseconds of an ISO time written as 2027-01-08T00:00:00Z (with or without .mmm), or NaN.
+ * The text must be a real time that writes back the same: Date.parse takes 2027-02-30 and
+ * T24:00 and moves them on, and what is announced cannot be recalled.
+ */
+export function strictIso(text: unknown): number {
+  if (typeof text !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(text)) return NaN;
+  const ms = Date.parse(text);
+  if (!Number.isFinite(ms)) return NaN;
+  const back = new Date(ms).toISOString();
+  return back === text || back.replace(".000Z", "Z") === text ? ms : NaN;
+}
+
 /** The version's numbers, or what is wrong with them. Nothing else is taken. */
 export function checkParams(json: unknown): { ok: true; params: VersionParams } | { ok: false; why: string } {
   if (typeof json !== "object" || json === null || Array.isArray(json)) return { ok: false, why: "params: not an object" };
@@ -61,7 +74,7 @@ export function checkParams(json: unknown): { ok: true; params: VersionParams } 
   const extra = Object.keys(p).find((k) => !["contact", "hearsYou", "baseline", "cut"].includes(k));
   if (extra) return { ok: false, why: `params.${extra}: not a known field` };
   // Decision 120 (7): the fit cut is required.
-  if (!(typeof p.cut === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(p.cut) && Number.isFinite(Date.parse(p.cut)))) {
+  if (!Number.isFinite(strictIso(p.cut))) {
     return { ok: false, why: "params.cut: must be the fit cut as an ISO time, written as 2027-01-08T00:00:00Z" };
   }
   const contact = parseContact(JSON.stringify(p.contact ?? null));

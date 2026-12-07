@@ -3,12 +3,13 @@
 // gives under a known contact curve, and the copies are the entries that step keeps, so
 // the fit is tied to what scoreReply applies at both ends. The golden test feeds the
 // tool's numbers through the server's own scoring step and wants the very same p.
+import { spawnSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import { scoreReply, type ContactCurve, type ScoreRequest } from "../src/intake";
 import { CURVES } from "../src/score-curves";
 import { canonicalJson, sha256 } from "../src/fingerprints";
-import { checkParams, paramsHash } from "../src/versions";
-import { fitVersion, predictP, versionHash, joinExport, MIN_CALLS } from "./fit-version.mjs";
+import { checkParams, paramsHash, strictIso } from "../src/versions";
+import { fitVersion, predictP, versionHash, joinExport, MIN_CALLS, cutOf } from "./fit-version.mjs";
 
 const T0 = 1_800_000_000; // seconds
 const CUT = (T0 + 40 * 86400) * 1000; // ms: every made-up call below is held before it
@@ -294,5 +295,25 @@ describe("golden: the tool's numbers through the server's own step", { timeout: 
     expect(kept.every((k) => k.version === 1)).toBe(true);
     expect(r.hash).toBe(GOLDEN_HASH);
     expect(tool).toEqual(GOLDEN_P);
+  });
+});
+
+describe("the fit cut as typed (--cut)", () => {
+  // The server refuses an announced cut that does not write back as given, but fit-version
+  // would hand it a moved-on one (2027-02-30 as 2027-03-02), which passes: so the tool refuses too, by the server's rule.
+  const cases = [
+    "2027-01-08T00:00:00Z", "2027-01-08T23:59:59.999Z", "2027-01-08T12:00:00.000Z",
+    "2027-02-30T00:00:00Z", "2027-01-08T24:00:00Z", "2027-01-08T23:60:00Z", "2027-13-01T00:00:00Z",
+    "2027-01-08", "2027-01-08T00:00:00", "2027-01-08T00:00:00+00:00", "", "Jan 8 2027",
+  ];
+  it.each(cases)("takes %j exactly when the server would", (text) => {
+    expect(cutOf(text)).toBe(strictIso(text));
+  });
+  it("refuses 2027-02-30 and T24:00 on the command line, before reading the export", () => {
+    for (const cut of ["2027-02-30T00:00:00Z", "2027-01-08T24:00:00Z"]) {
+      const r = spawnSync(process.execPath, ["tools/fit-version.mjs", "no-such-export.jsonl", "--cut", cut], { encoding: "utf8" });
+      expect(r.status).toBe(2);
+      expect(r.stderr).toMatch(/--cut/);
+    }
   });
 });

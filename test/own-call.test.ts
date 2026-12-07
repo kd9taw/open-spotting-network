@@ -114,7 +114,7 @@ describe("the operator's own callsign (decision 121)", () => {
     expect((await post("/v0/score", ask())).status).toBe(200);
   });
 
-  // Portable forms are judged by their base, the longest part between slashes.
+  // Portable forms are judged by their base, the longest part shaped as an amateur callsign.
   it.each(["Q0TEST", "Q0TEST/P", "VE3/Q0TEST", "Q0TEST/MM", "Q0TEST/QRP", "PJ4/K1ABC", "K1ABC/3", "K4X", "YW18FIFA", "I20000X"])(
     "accepts %s on all four routes",
     async (call) => {

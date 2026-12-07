@@ -6,7 +6,7 @@ import { MIN_ATTEMPTS, MIN_USERS, WINDOW_S, base, countCalls, matchCalls, noteIn
 import { Intake, SCORES_KEPT_MS, SCORE_USED_MS, canonical, markerFor, parseContact, type AddResult, type CallOutcome, type Estimate, type IntakeRows, type Refusal, type ScoreRequest, type Outcome, type ScoreNote, type Station } from "./intake";
 import { FLOOR as STATS_FLOOR, atLeastFloor, monday, recordStats, todayStats, weekOperators } from "./stats";
 import type { Curves } from "./live-score";
-import { READ_BY_MS, attempts, badAnnouncement, checkParams, inForce, paramsHash, refuseAnnouncement, type Version } from "./versions";
+import { READ_BY_MS, attempts, badAnnouncement, checkParams, inForce, paramsHash, refuseAnnouncement, strictIso, type Version } from "./versions";
 
 const SET_ASIDE_KEPT_MS = 30 * 86_400_000;
 
@@ -293,7 +293,7 @@ export class Outcomes extends DurableObject<Env> {
     const extra = Object.keys(b).find((k) => !["version", "start", "hash", "params"].includes(k));
     if (extra) return { error: { status: 400, why: `${extra}: not a known field` } };
     const id = b.version as number;
-    const start = typeof b.start === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(b.start) ? Date.parse(b.start) : NaN;
+    const start = typeof b.start === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(b.start) ? strictIso(b.start) : NaN;
     const now = Date.now();
     const list = this.versions();
     const bad = badAnnouncement(id, start);

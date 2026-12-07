@@ -701,9 +701,9 @@ describe("reading a request body", () => {
 });
 
 // Decision 121: the operator's own callsign must be shaped as an amateur callsign can be
-// (ITU Radio Regulations, Article 19). Its base, the longest part between slashes, ends in
-// a letter, does not start with two digits, has a digit second, third or fourth, and has
-// no run of six digits. `dx` and `targets` keep the looser rule.
+// (ITU Radio Regulations, Article 19): some part between slashes ends in a letter, does not
+// start with two digits, has a digit second, third or fourth, and has no run of six digits;
+// the base is the longest such part. `dx` and `targets` keep the looser rule.
 describe("the operator's own callsign", () => {
   const WHY = "call: must be an amateur callsign in capitals, at most 11 characters";
   const ask = { v: 1, call: "KD9TAW", grid: "EN52", band: "20m", mode: "FT8", targets: [], keep: false };
@@ -723,12 +723,23 @@ describe("the operator's own callsign", () => {
     expect(all(c)).toEqual([WHY, WHY, WHY]);
   });
 
-  it.each(["Q0TEST", "Q0TEST/P", "VE3/Q0TEST", "Q0TEST/MM", "Q0TEST/QRP", "PJ4/K1ABC", "K1ABC/3", "K4X", "YW18FIFA", "I20000X", "KD9TAW", "4X1AB", "3DA0AB"])(
+  it.each(["Q0TEST", "Q0TEST/P", "VE3/Q0TEST", "Q0TEST/MM", "Q0TEST/QRP", "PJ4/K1ABC", "K1ABC/3", "K4X", "YW18FIFA", "I20000X", "KD9TAW", "4X1AB", "3DA0AB", "VE3/K1A", "KH6/K4X", "K1A/QRPP", "VK9X/W1AW"])(
     "accepts %s on every route",
     (c) => {
       expect(all(c)).toEqual(["accepted", "accepted", "accepted"]);
     },
   );
+
+  // The base is the longest part shaped as an amateur callsign, the later on a tie (in the
+  // ITU and CEPT form a prefix goes before the callsign); with no such part, the longest.
+  it.each([
+    ["VE3/K1A", "K1A"], ["KH6/K4X", "K4X"], ["K1A/QRPP", "K1A"], ["VK9X/W1AW", "W1AW"],
+    ["K1ABC/P", "K1ABC"], ["VE3/K1ABC", "K1ABC"], ["K1ABC/VE3", "K1ABC"], ["DL/G4ABC/P", "G4ABC"], ["KD9TAW", "KD9TAW"],
+  ])("stores %s as %s, on records and stations", (c, stored) => {
+    const r = checkOutcome(call({ call: c }), nowS());
+    const st = checkStation(station({ call: c }));
+    expect([r.ok && r.record.call, st.ok && st.record.call]).toEqual([stored, stored]);
+  });
 
   it("leaves the stations called and the stations to score to today's rule", () => {
     expect(why(checkOutcome(call({ dx: "14QQ999" }), nowS()))).toBe("accepted");

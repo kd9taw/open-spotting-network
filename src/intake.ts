@@ -3,7 +3,7 @@
 // shapes are those of crates/osn-outcome. Everything is checked field by field and rebuilt
 // from the known fields only, so nothing a client adds is ever stored.
 
-import { base } from "./gate0";
+import { AMATEUR, base } from "./gate0";
 
 /** The calls anyone may make, from a web page too, and the method each takes. */
 export const PUBLIC: Record<string, string> = {
@@ -132,10 +132,9 @@ const yesNo: Field = { test: (v) => typeof v === "boolean", want: "true or false
 export const isCall = (v: unknown) => typeof v === "string" && /^(?=.*[A-Z])(?=.*\d)[A-Z0-9/]{3,11}$/.test(v);
 const callsign: Field = { test: isCall, want: "a callsign in capitals, at most 11 characters" };
 // Decision 121: the operator's own callsign must be shaped as an amateur callsign can be
-// (ITU Radio Regulations, Article 19). Its base ends in a letter, does not start with two
-// digits, has a digit second, third or fourth, and has no run of six digits. This turns
-// away 11-metre group numbers and listener numbers; it proves nothing about a licence.
-const AMATEUR = /^(?![0-9]{2})(?!.*[0-9]{6})[A-Z0-9]{1,3}[0-9][A-Z0-9]*[A-Z]$/;
+// (ITU Radio Regulations, Article 19; AMATEUR in ./gate0). Its base is the longest part so
+// shaped when one is (./gate0 base), so this asks that some part between slashes be. This
+// turns away 11-metre group numbers and listener numbers; it proves nothing about a licence.
 const ownCall: Field = { test: (v) => isCall(v) && AMATEUR.test(base(v as string)), want: "an amateur callsign in capitals, at most 11 characters" };
 const version = oneOf(1);
 const mode = oneOf("FT8", "FT4");

@@ -6,7 +6,7 @@
 //
 // each with its own constant a for basis "area" (the same b and c), as src/intake.ts's
 // scoreReply applies them. Prints the version's numbers as POST /v0/versions takes them
-// (`params`: {contact, hearsYou, baseline}, src/versions.ts checkParams) in canonical JSON
+// (`params`: {cut, contact, hearsYou, baseline}, src/versions.ts checkParams) in canonical JSON
 // (the rules of src/fingerprints.ts) and their SHA-256, the hash the server checks the
 // announcement against (paramsHash); or refuses under decision 118's guards. The version's
 // number is the announcement's, not part of the numbers or their hash; the fit cut is part
@@ -283,11 +283,25 @@ export function snrBaseline(calls) {
 }
 
 /**
+ * The fit cut as typed, in ms, or NaN: src/versions.ts strictIso's rule (that file does not
+ * load under plain Node), so 2027-02-30 or T24:00 is refused here rather than moved on and
+ * announced. tools/fit-version.test.ts holds the two together.
+ */
+export function cutOf(text) {
+  if (typeof text !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(text)) return NaN;
+  const ms = Date.parse(text);
+  if (!Number.isFinite(ms)) return NaN;
+  const back = new Date(ms).toISOString();
+  return back === text || back.replace(".000Z", "Z") === text ? ms : NaN;
+}
+
+/**
  * The fit, its guards and the version's numbers (`doc`, the `params` of POST /v0/versions).
  * `refused` stops the version: `doc` and `hash` are null, unless `forceTest`, which marks
  * the numbers "test": true. `dbNotUsed`: why the dB form was left out, the version then
  * using the form without it.
  */
+
 export async function fitVersion(lines, { cut, versions = [0], curves = CURVES, forceTest = false, init = "certain" }) {
   if (!Number.isFinite(cut)) throw new Error("a fit cut is needed");
   if (!versions.every(Number.isInteger)) throw new Error("versions are whole numbers");
@@ -341,7 +355,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const cutText = opt("--cut"), versions = (opt("--versions") ?? "0").split(",").map(Number), curvesFile = opt("--curves"), out = opt("--out");
   const forceTest = flag("--force-test");
-  const cut = Date.parse(cutText ?? "");
+  const cut = cutOf(cutText);
+  if (cutText !== undefined && !Number.isFinite(cut)) {
+    console.error(`--cut ${JSON.stringify(cutText)}: not a real time written as 2027-01-08T00:00:00Z (the server refuses any other, and would take a moved-on one)`);
+    process.exit(2);
+  }
   if (args.length !== 1 || !Number.isFinite(cut) || !versions.every(Number.isInteger)) {
     console.error("usage: node tools/fit-version.mjs export.jsonl --cut <ISO time> [--versions 0[,1...]] [--curves curves.json] [--out params.json] [--force-test]");
     process.exit(2);

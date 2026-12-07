@@ -112,13 +112,19 @@ function readOf(outcomes: ReturnType<typeof world>["outcomes"], notes: ReturnTyp
 
 /** `ops` operators, 40 calls each over 10 days, half contacts; p is `e` closer to the truth than a coin. */
 function exact(skill: number, ops = 30): Call[] {
-  const e = 0.5 - Math.sqrt((1 - skill) / 4);
+  return bySkill(Array(ops).fill(skill));
+}
+/** As `exact`, operator K{k+1}OP's score with its own edge `skills[k]` (negative: worse than a coin). */
+function bySkill(skills: number[]): Call[] {
   const calls: Call[] = [];
-  for (let op = 1; op <= ops; op++)
+  skills.forEach((skill, k) => {
+    const op = k + 1;
+    const e = 0.5 - Math.sqrt((1 - skill) / 4);
     for (let i = 0; i < 40; i++) {
       const y = Math.floor(i / 10) % 2 === 0; // two of each on every day
       calls.push({ user: `K${op}OP`, t: S0 + (i % 10) * 86400 + ((op * 3600) % 86400) + i, h: y ? 0.5 + e : 0.5 - e, ok: y });
     }
+  });
   return calls;
 }
 
@@ -408,6 +414,37 @@ describe("grade-version: the verdict", { timeout: 120_000 }, () => {
     expect(r.baselines.pastOnly.lower.days).toBeLessThan(0);
     expect(r.verdict).toBe("fail");
     expect(r.reasons.join(" ")).toMatch(/past-only baseline the 95% lower bound/);
+  });
+
+  it("judges the 6% bar once, on every operator: with one taken out only the lower bounds must stay above zero (decision 29, 2026-12-07)", () => {
+    // One operator's score is perfect, 29 have a faint 4% edge: 7.2% on every operator, 4.0%
+    // with the perfect one out, under the bar but a gain still sure under both bootstraps.
+    const r = grade(world(bySkill([1, ...Array(29).fill(0.04)])));
+    expect(r.margin).toBeGreaterThan(BAR);
+    expect(r.leaveOneOut.worst.lower).toBeGreaterThan(0);
+    expect(r.leaveOneOut.pass).toBe(true);
+    // The 29 alone: under the bar, so the old rule, the bar again with each one out, failed it.
+    const rest = grade(world(bySkill(Array(29).fill(0.04))));
+    expect(rest.margin).toBeCloseTo(0.04, 9);
+    expect(rest.reasons).toEqual(["the score is 4.0% better than today's baseline (contact rate); 6.0% is needed", "the score is 4.0% better than the past-only baseline (contact rate); 6.0% is needed"]);
+    expect(r.reasons).toEqual([]);
+    expect(r.verdict).toBe("pass");
+  });
+
+  it("fails when one operator carries the gain: with it taken out a lower bound is not above zero (decision 29)", () => {
+    // One operator's score is perfect, 29 have an 8% edge, and one is far worse than a coin
+    // (-100%): 7.5% on every operator with a sure gain; with the perfect one out, the gain is
+    // no longer sure (operators redrawn).
+    const r = grade(world(bySkill([1, ...Array(29).fill(0.08), -1])));
+    for (const b of [r.baselines.today, r.baselines.pastOnly]) {
+      expect(b.skill).toBeGreaterThan(BAR);
+      expect(Math.min(b.lower.operators, b.lower.days)).toBeGreaterThan(0);
+    }
+    expect(r.leaveOneOut.worst.margin).toBeCloseTo((29 * 0.08 - 1) / 30, 9);
+    expect(r.leaveOneOut.pass).toBe(false);
+    expect(r.leaveOneOut.worst.lower).toBeLessThanOrEqual(0);
+    expect(r.verdict).toBe("fail");
+    expect(r.reasons).toEqual([`it does not pass with operator ${r.leaveOneOut.worst.op} taken out`]);
   });
 
   it("tests the size before the marker cap, as the server does, and grades the calls left after it (D2)", () => {

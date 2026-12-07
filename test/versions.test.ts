@@ -537,6 +537,24 @@ describe("promise 7: a version's numbers are fixed once announced", () => {
     expect(await hashOf(cut)).not.toBe(await hashOf(PARAMS));
   });
 
+  it("refuses a fit cut or a start that is not a real time, though a date parser would take it", async () => {
+    const post = (start: string, cut = PARAMS.cut) =>
+      hashOf({ ...PARAMS, cut }).then((hash) => call("/v0/versions", { body: { version: 1, start, hash, params: { ...PARAMS, cut } } }));
+    for (const cut of ["2026-02-30T00:00:00Z", "2027-01-13T24:00:00Z", "2027-01-13T23:60:00Z", "2026-13-01T00:00:00Z"]) {
+      const r = await post(hourName(S1), cut);
+      expect(r.status).toBe(400);
+      expect(((await r.json()) as { why: string }).why).toMatch(/^params\.cut: /);
+    }
+    for (const start of ["2027-02-30T00:00:00Z", "2027-01-22T24:00:00Z"]) {
+      const r = await post(start);
+      expect(r.status).toBe(400);
+      expect(((await r.json()) as { why: string }).why).toMatch(/^start: /);
+    }
+    expect((await listed()).versions).toEqual([]);
+    // A real time is taken, with or without its milliseconds.
+    expect((await post(hourName(S1), "2027-01-13T23:59:59.999Z")).status).toBe(201);
+  });
+
   it("requires the fit cut, no later than the announcement (decision 120 (7))", async () => {
     const { cut: _, ...noCut } = PARAMS;
     const r = await announce(1, S1, noCut);
