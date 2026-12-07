@@ -485,3 +485,4 @@ Paths in this file are paths in the public repository,
 | A complete client to read | `companion/src-tauri/src/` (`core.rs`, `score.rs`, `outbox.rs`). |
 | The server's own checks | `src/intake.ts`, `src/index.ts` |
 | The public totals by program | `GET /v0/programs` |
+| The hourly hash chain over the records Gate 0 is read from (hashes only), and its copy | `GET /v0/fingerprints`, `fingerprints/v0.jsonl`; a version's read is checked by `tools/verify-read.mjs` |

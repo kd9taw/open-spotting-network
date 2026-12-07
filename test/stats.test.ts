@@ -48,7 +48,7 @@ function ctxOver(db: DatabaseSync) {
     },
   };
   return {
-    storage: { sql, getAlarm: async () => null, setAlarm: async () => {} },
+    storage: { sql, transactionSync: <T>(f: () => T) => f(), getAlarm: async () => null, setAlarm: async () => {} },
     blockConcurrencyWhile: (f: () => Promise<void>) => f(),
   };
 }
@@ -951,7 +951,7 @@ describe("GET /v0/stats: operators by week", () => {
     expect(weeks).toHaveLength(52);
     expect(weeks[0]).toBe(new Date(Date.UTC(2027, 0, 18) + 8 * 7 * DAY).toISOString().slice(0, 10));
     expect(weeks).toEqual([...weeks].sort());
-  });
+  }, 30_000); // each of the 60 alarms also hashes 168 hours of decision 118's chain
 
   it("is stored by the hourly alarm with no request made", async () => {
     await calls(ops(5));

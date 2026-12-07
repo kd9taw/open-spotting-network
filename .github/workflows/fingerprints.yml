@@ -1,0 +1,40 @@
+# Keeps the outside copy of the server's hourly fingerprints (decision 118): each hour it
+# fetches the completed hours from GET /v0/fingerprints, checks that every one links to
+# the hour before (tools/fingerprints.mjs), appends them to fingerprints/v0.jsonl and
+# commits. Hashes only: no record, callsign or salt is ever in what it fetches.
+#
+# Meant for the public repository, the only place it runs; the file is written only here,
+# and scripts/publish-public.sh leaves the fingerprints folder as it finds it. A broken
+# link, or a server chain that has not advanced for three hours, fails the run and
+# commits nothing.
+name: Fingerprints
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fingerprints
+  cancel-in-progress: false
+
+jobs:
+  append:
+    if: github.repository == 'kd9taw/open-spotting-network'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+      - name: Fetch, check and append
+        run: node tools/fingerprints.mjs https://api.openspotting.org fingerprints/v0.jsonl
+      - name: Commit
+        run: |
+          git add fingerprints/v0.jsonl
+          if git diff --cached --quiet; then echo "no new hours"; exit 0; fi
+          git -c user.name=KD9TAW -c user.email=kd9taw@protonmail.com commit -q -m "Fingerprints to $(tail -n 1 fingerprints/v0.jsonl | cut -c10-29)"
+          git push -q origin HEAD:main

@@ -1,7 +1,8 @@
 // The Durable Object around the intake: the storage for what clients send in.
 
 import { DurableObject } from "cloudflare:workers";
-import { MIN_ATTEMPTS, MIN_USERS, WINDOW_S, base, countCalls, matchCalls, type StoredNote } from "./gate0";
+import { GENESIS, blind, commitment, digest, gradingRow, hourName, link, part, publicPart, removalLine, sha256 } from "./fingerprints";
+import { MIN_ATTEMPTS, MIN_USERS, WINDOW_S, base, countCalls, matchCalls, noteIndex, scoreFor, type StoredNote } from "./gate0";
 import { Intake, SCORES_KEPT_MS, SCORE_USED_MS, canonical, markerFor, parseContact, type AddResult, type CallOutcome, type Estimate, type IntakeRows, type Refusal, type ScoreRequest, type Outcome, type ScoreNote, type Station } from "./intake";
 import { FLOOR as STATS_FLOOR, atLeastFloor, monday, recordStats, todayStats, weekOperators } from "./stats";
 
@@ -20,6 +21,17 @@ const PROGRAM_DAYS_KEPT = 31;
 const PROGRAMS_HELD_MS = 300_000;
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
+/**
+ * At most this many hours are added to the chain by one alarm, so a catch-up after days
+ * without alarms blocks requests for well under the 30 s blockConcurrencyWhile allows;
+ * the next alarms go on from there.
+ */
+const CHAIN_HOURS_PER_ALARM = 24;
+const FINGERPRINTS_PER_REPLY = 500;
+/** An operator's number is drawn from the unused ones up to twice the count so far, and at least this. */
+const OPERATOR_NUMBERS_MIN = 100;
+/** The score version the kept copies belong to; null until versions are built (decision 118). */
+const SCORE_VERSION: string | null = null;
 
 /**
  * The program names counted under their own names. A name is added here by a change to
@@ -114,6 +126,18 @@ export class Outcomes extends DurableObject<Env> {
     sql.exec("CREATE TABLE IF NOT EXISTS stats_today (hour INTEGER PRIMARY KEY, reply TEXT)");
     // The operators figure as of each Monday 00:00 UTC (in ms), stored once and never changed.
     sql.exec("CREATE TABLE IF NOT EXISTS stats_weeks (week INTEGER PRIMARY KEY, operators INTEGER)");
+    // Decision 118: the hash chain, one line per UTC hour (`hour` in ms), as src/fingerprints.ts
+    // says. No route gives `salt` or `line_salt` before the version's read, nor `blind` ever.
+    sql.exec("CREATE TABLE IF NOT EXISTS fingerprints (hour INTEGER PRIMARY KEY, salt TEXT, blind TEXT, line_salt TEXT, commitment TEXT, hash TEXT)");
+    // Each row as hashed (decision 119), by the hour and the record's id. A row removed since
+    // is `gone`, and loses its text when the record is deleted; its leaf stays for the read.
+    sql.exec("CREATE TABLE IF NOT EXISTS chain_rows (hour INTEGER, id INTEGER, leaf TEXT, row TEXT, gone INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (hour, id))");
+    // Removals and undos of hashed rows; `hour` is the hour they are committed in, null until then.
+    sql.exec("CREATE TABLE IF NOT EXISTS chain_lines (id INTEGER PRIMARY KEY AUTOINCREMENT, hour INTEGER, line TEXT)");
+    // Decision 119's numbered operators, by base callsign, afresh in each version: a random
+    // unused number at the first hashed call (a record's call is stored as its base callsign).
+    // Forgotten when the operator's records are deleted.
+    sql.exec("CREATE TABLE IF NOT EXISTS chain_operators (version TEXT, call TEXT, n INTEGER, PRIMARY KEY (version, call))");
 
     const rows: IntakeRows = {
       insertOutcome: (at, r, from) => {
@@ -172,6 +196,8 @@ export class Outcomes extends DurableObject<Env> {
     // Built on the hour whether or not anyone asks, so no hour or week is missing for want of a visitor.
     this.today();
     this.weeks();
+    // Last, so that a fault in the chain cannot cost anything above.
+    await this.chainHours();
   }
 
   /**
@@ -201,6 +227,148 @@ export class Outcomes extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Decision 118: adds every UTC hour not yet in the chain, from two hours before the first
+   * alarm on. Hour H is hashed only once H + 1 has passed: a record's `t` may be up to ten
+   * minutes ahead, so a copy that grades a record stored in H can be made early in H + 1.
+   * An hour's rows are the call records stored in it and not set aside, each with the
+   * kept-copy entry it is graded by; its lines are the removals and undos not yet committed.
+   * Nothing else runs meanwhile, so a removal falls wholly before or after an hour's hash.
+   * Each hour is written in one transaction: a fault leaves whole hours only, and the next
+   * alarm goes on from the last of them.
+   */
+  private chainHours() {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const sql = this.ctx.storage.sql;
+      const current = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
+      const last = sql.exec<{ hour: number; hash: string }>("SELECT hour, hash FROM fingerprints ORDER BY hour DESC LIMIT 1").toArray()[0];
+      let prev = last?.hash ?? GENESIS;
+      const none = await digest([]); // most hours have no calls and no lines
+      for (let hour = last ? last.hour + HOUR_MS : current - 2 * HOUR_MS, n = 0; hour < current - HOUR_MS && n < CHAIN_HOURS_PER_ALARM; hour += HOUR_MS, n++) {
+        const calls = sql
+          .exec<{ id: number; record: string }>(
+            `SELECT id, record FROM outcome_rows WHERE record ->> 'kind' = 'call' AND at >= ? AND at < ? AND NOT ${SET_ASIDE.outcome_rows} ORDER BY id`,
+            hour, hour + HOUR_MS)
+          .toArray()
+          .map((r) => ({ id: r.id, record: JSON.parse(r.record) as CallOutcome }));
+        const index = calls.length ? noteIndex(this.notesFor(calls)) : new Map<string, StoredNote[]>();
+        const random = [...crypto.getRandomValues(new Uint8Array(96))].map((b) => b.toString(16).padStart(2, "0")).join("");
+        const [salt, blindSalt, lineSalt] = [0, 64, 128].map((i) => random.slice(i, i + 64)) as [string, string, string];
+        const rows: { id: number; row: string; leaf: string }[] = [];
+        const numbered = new Map<string, number>();
+        for (const { id, record } of calls) {
+          const copy = scoreFor(index, record);
+          const row = gradingRow(publicPart(this.operatorNumber(record.call, numbered), SCORE_VERSION, record, copy), await blind(blindSalt, record, copy));
+          rows.push({ id, row, leaf: await sha256(row) });
+        }
+        const lines = sql.exec<{ line: string }>("SELECT line FROM chain_lines WHERE hour IS NULL").toArray();
+        const name = hourName(hour);
+        const rowsPart = await part(salt, rows.length ? await digest(rows.map((r) => r.leaf)) : none);
+        const linesPart = await part(lineSalt, lines.length ? await digest(await Promise.all(lines.map((l) => sha256(l.line)))) : none);
+        const c = await commitment(name, rowsPart, linesPart);
+        const hash = await link(prev, name, c);
+        this.ctx.storage.transactionSync(() => {
+          for (const [call, n] of numbered) sql.exec("INSERT INTO chain_operators (version, call, n) VALUES (?, ?, ?)", SCORE_VERSION ?? "", call, n);
+          sql.exec("INSERT INTO fingerprints (hour, salt, blind, line_salt, commitment, hash) VALUES (?, ?, ?, ?, ?, ?)", hour, salt, blindSalt, lineSalt, c, hash);
+          for (const r of rows) sql.exec("INSERT INTO chain_rows (hour, id, leaf, row) VALUES (?, ?, ?, ?)", hour, r.id, r.leaf, r.row);
+          sql.exec("UPDATE chain_lines SET hour = ? WHERE hour IS NULL", hour);
+        });
+        prev = hash;
+      }
+    });
+  }
+
+  /**
+   * Decision 119: the operator's number in the current version, given at its first hashed
+   * call: a random one of the numbers not yet given, so that a number shows neither the
+   * order operators first called in nor lines up with the same operator's in another
+   * version. A number given in this hour is in `numbered` until the hour is written.
+   */
+  private operatorNumber(call: string, numbered: Map<string, number>): number {
+    const sql = this.ctx.storage.sql;
+    const version = SCORE_VERSION ?? "";
+    const known = numbered.get(call) ?? sql.exec<{ n: number }>("SELECT n FROM chain_operators WHERE version = ? AND call = ?", version, call).toArray()[0]?.n;
+    if (known !== undefined) return known;
+    const used = new Set([...sql.exec<{ n: number }>("SELECT n FROM chain_operators WHERE version = ?", version).toArray().map((r) => r.n), ...numbered.values()]);
+    const free: number[] = [];
+    for (let n = 1; n <= Math.max(OPERATOR_NUMBERS_MIN, 2 * (used.size + 1)); n++) if (!used.has(n)) free.push(n);
+    const n = free[crypto.getRandomValues(new Uint32Array(1))[0]! % free.length]!;
+    numbered.set(call, n);
+    return n;
+  }
+
+  /**
+   * Decision 118: a removal (or undo) of `call`'s rows already hashed is a line for each,
+   * committed in the next hour hashed; one that cancels a line not yet committed deletes
+   * that line instead. A record sent again since its removal has moved to a later hour, so
+   * an undo leaves its old row removed.
+   */
+  private markChainRows(call: string, undo: boolean) {
+    const sql = this.ctx.storage.sql;
+    const hit = sql.exec<{ hour: number; id: number; leaf: string }>(
+      `SELECT c.hour, c.id, c.leaf FROM chain_rows c JOIN outcome_rows o ON o.id = c.id
+       WHERE o.record ->> 'call' = ? AND c.gone = ? AND o.at >= c.hour AND o.at < c.hour + ?`,
+      call, undo ? 1 : 0, HOUR_MS).toArray();
+    for (const r of hit) {
+      const name = hourName(r.hour);
+      if (sql.exec("DELETE FROM chain_lines WHERE hour IS NULL AND line = ? RETURNING id", removalLine(name, r.leaf, !undo)).toArray().length === 0) {
+        sql.exec("INSERT INTO chain_lines (hour, line) VALUES (NULL, ?)", removalLine(name, r.leaf, undo));
+      }
+      sql.exec("UPDATE chain_rows SET gone = ? WHERE hour = ? AND id = ?", undo ? 0 : 1, r.hour, r.id);
+    }
+  }
+
+  /**
+   * Decision 119: what is published at a version's read, checked by tools/verify-read.mjs:
+   * for each hour in [from, to) (ms, on the hour) its salts, its rows and, of a row removed
+   * since, only the leaf; for every later hour up to `until`, the newest hour hashed by now,
+   * its lines alone, so that a removal committed after the graded hours shows. The read
+   * states from, to, until and its time, `at`, so the verifier can tell a short read. Run
+   * after the hour's alarm, once every line before the read is committed. No route gives
+   * it yet.
+   */
+  async readOut(from: number, to: number) {
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    const until = Math.floor(now / HOUR_MS) * HOUR_MS - 2 * HOUR_MS;
+    if (sql.exec("SELECT 1 FROM fingerprints WHERE hour = ?", until).toArray().length === 0) {
+      throw new Error(`the chain does not reach ${hourName(until)} yet: read after this hour's alarm`);
+    }
+    const hours = sql.exec<{ hour: number; salt: string; line_salt: string }>(
+      "SELECT hour, salt, line_salt FROM fingerprints WHERE hour >= ? AND hour <= ? ORDER BY hour", from, until).toArray();
+    const graded = [], after = [];
+    for (const h of hours) {
+      const rows = sql.exec<{ leaf: string; row: string | null; gone: number }>("SELECT leaf, row, gone FROM chain_rows WHERE hour = ?", h.hour).toArray();
+      const lines = sql.exec<{ line: string }>("SELECT line FROM chain_lines WHERE hour = ? ORDER BY line", h.hour).toArray().map((l) => l.line);
+      if (h.hour < to) {
+        graded.push({
+          hour: hourName(h.hour), salt: h.salt,
+          rows: rows.filter((r) => !r.gone).map((r) => r.row!).sort(), gone: rows.filter((r) => r.gone).map((r) => r.leaf).sort(),
+          line_salt: h.line_salt, lines,
+        });
+      } else {
+        after.push({ hour: hourName(h.hour), rows_part: await part(h.salt, await digest(rows.map((r) => r.leaf))), line_salt: h.line_salt, lines });
+      }
+    }
+    return { v: 1, version: SCORE_VERSION, from: hourName(from), to: hourName(to), until: hourName(until), at: new Date(now).toISOString(), graded, after };
+  }
+
+  /** The chain for the public copy: hashes only, oldest first, the hours after `after`. */
+  fingerprints(after: string | null) {
+    const from = after === null ? NaN : Date.parse(after);
+    const rows = this.ctx.storage.sql
+      .exec<{ hour: number; commitment: string; hash: string }>(
+        "SELECT hour, commitment, hash FROM fingerprints WHERE hour > ? ORDER BY hour LIMIT ?",
+        Number.isFinite(from) ? from : -1, FINGERPRINTS_PER_REPLY + 1)
+      .toArray();
+    return {
+      v: 1,
+      genesis: GENESIS,
+      hours: rows.slice(0, FINGERPRINTS_PER_REPLY).map((r) => ({ hour: hourName(r.hour), commitment: r.commitment, hash: r.hash })),
+      more: rows.length > FINGERPRINTS_PER_REPLY,
+    };
+  }
+
   /** Deletes what has been set aside for 30 days, and the requests that set it aside. */
   private dropSetAside() {
     const sql = this.ctx.storage.sql;
@@ -208,7 +376,17 @@ export class Outcomes extends DurableObject<Env> {
     for (const table of TABLES) {
       sql.exec(`DELETE FROM ${table} WHERE EXISTS (SELECT 1 FROM set_aside s WHERE s.call = ${CALL[table]} AND ${table}.at <= s.at AND s.at < ?)`, cut);
     }
-    sql.exec("DELETE FROM set_aside WHERE at < ?", cut);
+    // Decision 118: a row deleted, or sent again into a later hour, keeps only its leaf.
+    sql.exec(
+      `UPDATE chain_rows SET row = NULL WHERE gone = 1 AND row IS NOT NULL AND NOT EXISTS (
+         SELECT 1 FROM outcome_rows o WHERE o.id = chain_rows.id AND o.at >= chain_rows.hour AND o.at < chain_rows.hour + ?)`,
+      HOUR_MS);
+    if (sql.exec("DELETE FROM set_aside WHERE at < ? RETURNING call", cut).toArray().length === 0) return;
+    // Decision 119: an operator's number is forgotten with the last of their records.
+    const left = new Set(sql.exec<{ call: string }>("SELECT DISTINCT record ->> 'call' AS call FROM outcome_rows").toArray().map((r) => r.call));
+    for (const o of sql.exec<{ version: string; call: string }>("SELECT version, call FROM chain_operators").toArray()) {
+      if (!left.has(o.call)) sql.exec("DELETE FROM chain_operators WHERE version = ? AND call = ?", o.version, o.call);
+    }
   }
 
   /** How many rows under `call` are set aside, by kind. */
@@ -223,12 +401,14 @@ export class Outcomes extends DurableObject<Env> {
   /** Sets aside everything now held under `call`. What is sent in later is not touched. */
   setAside(call: string) {
     this.ctx.storage.sql.exec("INSERT OR IGNORE INTO set_aside (call, at) VALUES (?, ?)", call, Date.now());
+    this.markChainRows(call, false);
     return this.setAsideCounts(call);
   }
 
   /** Undoes a set-aside not yet deleted, for a request made by mistake. Returns what came back. */
   undoSetAside(call: string) {
     const back = this.setAsideCounts(call);
+    this.markChainRows(call, true);
     this.ctx.storage.sql.exec("DELETE FROM set_aside WHERE call = ?", call);
     return back;
   }
@@ -496,10 +676,19 @@ export class Outcomes extends DurableObject<Env> {
       const key = `${r.call} ${r.band} ${r.mode}`;
       (byKey.get(key) ?? byKey.set(key, []).get(key)!).push({ ms: r.t * 1000, dx: base(r.dx) });
     }
-    for (const list of byKey.values()) list.sort((a, b) => a.ms - b.ms);
+    // Only a copy made within WINDOW_S before one of the calls can be matched (not Math.min(...): `calls` may be long).
+    if (byKey.size === 0) return [];
+    let first = Infinity, last = -Infinity;
+    for (const list of byKey.values()) {
+      list.sort((a, b) => a.ms - b.ms);
+      first = Math.min(first, list[0]!.ms);
+      last = Math.max(last, list.at(-1)!.ms);
+    }
     const heads = sql
       .exec<{ id: number; at: number; key: string }>(
-        `SELECT id, at, (note ->> 'call') || ' ' || (note ->> 'band') || ' ' || (note ->> 'mode') AS key FROM score_rows WHERE NOT ${SET_ASIDE.score_rows}`)
+        `SELECT id, at, (note ->> 'call') || ' ' || (note ->> 'band') || ' ' || (note ->> 'mode') AS key FROM score_rows
+         WHERE at >= ? AND at <= ? AND NOT ${SET_ASIDE.score_rows}`,
+        first - WINDOW_S * 1000, last)
       .toArray();
     const notes: StoredNote[] = [];
     for (const h of heads) {

@@ -1,0 +1,111 @@
+// Checks a version's published read (decisions 118 and 119) against the outside copy of
+// the hourly chain: recomputes each hour's commitment from its salts, rows and lines, and
+// checks that every row shown as removed was removed by a line committed after its hour,
+// and not undone. Exits non-zero on any mismatch. The rule is in src/fingerprints.ts.
+//
+//   node tools/verify-read.mjs <read.json> <fingerprints/v0.jsonl>
+//
+// The read file: {v: 1, version, from, to, until, at, graded: [...], after: [...]}, where
+// each graded hour is {hour, salt, rows, gone, line_salt, lines} (rows and lines as the
+// exact strings hashed, gone as the leaves of rows removed since) and each later hour is
+// {hour, rows_part, line_salt, lines}, which shows its lines without its rows. The graded
+// hours are exactly from to the hour before `to`, the later ones exactly `to` to `until`,
+// and `until` is the newest hour hashed at `at`, the read's time: two hours before the
+// hour `at` falls in. Anyone checks `from` and `to` against the announced versions, and
+// `at` against when the read was published; this script prints all four.
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { appendable } from "./fingerprints.mjs";
+
+const HOUR_MS = 3_600_000;
+const PUBLIC = "band,called,contact,db,hour,mode,op,p,version";
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+const digest = (leaves) => sha256([...leaves].sort().join("\n"));
+const part = (salt, d) => sha256(`${salt}\n${d}`);
+
+/** Throws on any mismatch; returns the number of graded hours, rows shown and rows removed. */
+export async function verifyRead(read, chain) {
+  await appendable(chain, []);
+  const byHour = new Map(chain.map((e) => [e.hour, e]));
+  /** The names of the hours from `a` to `b` (ms), both included. */
+  const hoursFrom = (a, b) => {
+    const names = [];
+    for (let t = a; t <= b; t += HOUR_MS) names.push(new Date(t).toISOString().replace(/\.\d{3}Z$/, "Z"));
+    return names.join();
+  };
+  const newest = Math.floor(Date.parse(read.at) / HOUR_MS) * HOUR_MS - 2 * HOUR_MS;
+  if (!(Date.parse(read.until) === newest)) throw new Error(`the read stops at ${read.until}, not at the newest hour hashed at ${read.at}`);
+  if (!(Date.parse(read.from) < Date.parse(read.to) && Date.parse(read.to) <= newest + HOUR_MS)) throw new Error(`the read's hours from ${read.from} to ${read.to} are not all hashed by its newest hour, ${read.until}`);
+  if (read.graded.map((e) => e.hour).join() !== hoursFrom(Date.parse(read.from), Date.parse(read.to) - HOUR_MS)) throw new Error(`the graded hours are not exactly ${read.from} to the hour before ${read.to}`);
+  if (read.after.map((e) => e.hour).join() !== hoursFrom(Date.parse(read.to), Date.parse(read.until))) throw new Error(`the later hours are not exactly ${read.to} to ${read.until}`);
+  const entries = [...read.graded, ...read.after];
+  const leaves = new Map(); // graded hour -> { rows: Set, gone: Set }
+  const lines = []; // { at, hour, leaf, removed }
+  let rows = 0, removed = 0;
+  for (const [i, e] of entries.entries()) {
+    const kept = byHour.get(e.hour);
+    if (!kept) throw new Error(`hour ${e.hour} is not in the chain`);
+    let rowsPart = e.rows_part;
+    if (i < read.graded.length) {
+      for (const r of e.rows) {
+        const o = JSON.parse(r);
+        if (Object.keys(o).sort().join() !== "blind,pub" || Object.keys(o.pub).sort().join() !== PUBLIC) throw new Error(`hour ${e.hour}: a row has other fields than decision 119's: ${r}`);
+        if (o.pub.version !== read.version) throw new Error(`hour ${e.hour}: a row of version ${o.pub.version} in the read of version ${read.version}`);
+      }
+      const shown = e.rows.map(sha256);
+      leaves.set(e.hour, { rows: new Set(shown), gone: new Set(e.gone) });
+      rowsPart = part(e.salt, digest([...shown, ...e.gone]));
+      rows += e.rows.length;
+      removed += e.gone.length;
+    }
+    const c = sha256(`${e.hour}\n${rowsPart}\n${part(e.line_salt, digest(e.lines.map(sha256)))}`);
+    if (c !== kept.commitment) throw new Error(`hour ${e.hour}: the commitment does not match the chain`);
+    for (const l of e.lines) {
+      const o = JSON.parse(l);
+      const leaf = o.removed ?? o.restored;
+      if (Date.parse(o.hour) >= Date.parse(e.hour)) throw new Error(`hour ${e.hour}: a line about ${o.hour} was committed before that hour was hashed`);
+      lines.push({ at: Date.parse(e.hour), hour: o.hour, leaf, removed: o.removed !== undefined });
+    }
+  }
+  // The last line about each graded row decides: removed rows are gone, restored ones shown.
+  const last = new Map();
+  for (const l of lines) {
+    const h = leaves.get(l.hour);
+    if (!h) continue; // about an hour this read does not open
+    if (!h.rows.has(l.leaf) && !h.gone.has(l.leaf)) throw new Error(`hour ${l.hour}: a line names ${l.leaf}, which is not a row of that hour`);
+    const key = `${l.hour} ${l.leaf}`;
+    if (last.get(key)?.at === l.at) throw new Error(`hour ${l.hour}: two lines about one row in one hour`);
+    last.set(key, l);
+  }
+  for (const [hour, h] of leaves) {
+    for (const leaf of h.gone) {
+      const l = last.get(`${hour} ${leaf}`);
+      if (!l) throw new Error(`hour ${hour}: row ${leaf} is shown as removed, but no removal of it was committed`);
+      if (!l.removed) throw new Error(`hour ${hour}: row ${leaf} is shown as removed, but its removal was restored`);
+    }
+    for (const leaf of h.rows) {
+      const l = last.get(`${hour} ${leaf}`);
+      if (l?.removed) throw new Error(`hour ${hour}: row ${leaf} is shown, but it was removed`);
+    }
+  }
+  return { hours: read.graded.length, rows, removed };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [readFile, chainFile] = process.argv.slice(2);
+  if (!readFile || !chainFile) {
+    console.error("usage: node tools/verify-read.mjs <read.json> <fingerprints/v0.jsonl>");
+    process.exit(2);
+  }
+  try {
+    const read = JSON.parse(readFileSync(readFile, "utf8"));
+    const chain = readFileSync(chainFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const r = await verifyRead(read, chain);
+    console.log(`ok: ${r.hours} graded hour(s), ${r.rows} row(s) shown, ${r.removed} removed`);
+    console.log(`version ${read.version}: graded ${read.from} to before ${read.to}, lines to ${read.until}, read at ${read.at}`);
+  } catch (e) {
+    console.error(e.message);
+    process.exit(1);
+  }
+}

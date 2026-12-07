@@ -70,7 +70,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   if (["/v0/removal", "/v0/removals", "/v0/export"].includes(url.pathname)) return removal(request, env, url);
   const posts = ["/v0/outcome", "/v0/station", "/v0/score", "/v0/check"];
-  const gets = ["/v0/outcomes", "/v0/stations", "/v0/scores", "/v0/programs", "/v0/stats"];
+  const gets = ["/v0/outcomes", "/v0/stations", "/v0/scores", "/v0/programs", "/v0/stats", "/v0/fingerprints"];
   const method = posts.includes(url.pathname) ? "POST" : gets.includes(url.pathname) ? "GET" : null;
   if (!method) return new Response("Not found", { status: 404 });
   if (request.method !== method) return new Response("Method not allowed", { status: 405, headers: { allow: method } });
@@ -80,6 +80,10 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   // Totals by program only: open to all.
   if (url.pathname === "/v0/programs") return Response.json(await outcomes.programs(), { headers: { "cache-control": "public, max-age=300" } });
   if (url.pathname === "/v0/stats") return stats(env, url);
+  // Decision 118: the hourly hash chain, hashes only, for the public repository's copy.
+  if (url.pathname === "/v0/fingerprints") {
+    return Response.json(await outcomes.fingerprints(url.searchParams.get("after")), { headers: { "cache-control": "public, max-age=300" } });
+  }
   if (method === "GET") {
     // What was sent in is read back only by the owner, for the Gate 0 analysis.
     if (!(await authorised(request, env))) return new Response("Unauthorized", { status: 401 });

@@ -262,9 +262,7 @@ export function matchCalls(outcomes: StoredOutcome[], notes: StoredNote[], since
     else kept.push(g[0]!);
   }
 
-  const index = new Map<string, StoredNote[]>();
-  for (const n of notes) push(index, `${n.note.call} ${n.note.band} ${n.note.mode}`, n);
-  for (const list of index.values()) list.sort((a, b) => b.at - a.at);
+  const index = noteIndex(notes);
 
   let notCounted = 0, noNote = 0;
   const matched: { record: CallOutcome; score: NoteScore }[] = [];
@@ -278,8 +276,16 @@ export function matchCalls(outcomes: StoredOutcome[], notes: StoredNote[], since
   return { kept, matched, conflicting, notCounted, noNote };
 }
 
+/** The notes by callsign, band and mode, latest first, for `scoreFor`. */
+export function noteIndex(notes: StoredNote[]) {
+  const index = new Map<string, StoredNote[]>();
+  for (const n of notes) push(index, `${n.note.call} ${n.note.band} ${n.note.mode}`, n);
+  for (const list of index.values()) list.sort((a, b) => b.at - a.at);
+  return index;
+}
+
 /** Decisions 31 and 32: the latest note at or before the call, within the window, that scored this station. */
-function scoreFor(index: Map<string, StoredNote[]>, r: CallOutcome) {
+export function scoreFor(index: Map<string, StoredNote[]>, r: CallOutcome) {
   const dx = base(r.dx);
   for (const n of index.get(`${r.call} ${r.band} ${r.mode}`) ?? []) {
     if (n.at > r.t * 1000) continue;

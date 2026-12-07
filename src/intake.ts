@@ -9,6 +9,7 @@ import { base } from "./gate0";
 export const PUBLIC: Record<string, string> = {
   "/health": "GET", "/status": "GET", "/v0/outcome": "POST", "/v0/station": "POST",
   "/v0/score": "POST", "/v0/check": "POST", "/v0/programs": "GET", "/v0/stats": "GET",
+  "/v0/fingerprints": "GET",
 };
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_RECORDS = 50;
