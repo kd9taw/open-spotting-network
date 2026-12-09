@@ -515,11 +515,16 @@ fn a_group_wsjtx_will_not_send_to_is_not_followed_and_is_named() {
     core.listening(T0, Ok(()));
     let refused = "WSJT-X will not send to 239.0.0.1: it refuses multicast groups such as 239.0.0.x. Use 224.0.0.73 or 224.0.0.1 instead.";
     assert!(core.view(T0 + 1).listener.text.contains(refused), "{}", core.view(T0 + 1).listener.text);
-    // The same for the operator's own address.
-    let f = fixture(|s| s.udp_addr = "225.128.0.5".into());
-    let mut core = f.core.lock().unwrap();
-    core.listening(T0, Ok(()));
-    assert!(core.view(T0 + 1).listener.text.contains("WSJT-X will not send to 225.128.0.5"));
+    // The same for the operator's own address, whether or not joining takes every address
+    // (on Windows the group is also refused for want of a settings file; it is still named).
+    for every in [false, true] {
+        let f = fixture(|s| s.udp_addr = "225.128.0.5".into());
+        let mut core = f.core.lock().unwrap();
+        core.set_joins_every_address(every);
+        core.listening(T0, Ok(()));
+        let text = core.view(T0 + 1).listener.text;
+        assert!(text.contains("WSJT-X will not send to 225.128.0.5"), "{every}: {text}");
+    }
     // 224.0.0.x and 239.255.x.x are fine.
     for ok in ["224.0.0.1", "239.255.0.1"] {
         let f = fixture(|s| s.udp_addr = ok.into());

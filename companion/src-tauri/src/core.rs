@@ -768,8 +768,12 @@ impl Core {
         let refused = |a: &str| a.parse::<IpAddr>().is_ok_and(refused_group).then(|| format!(" WSJT-X will not send to {a}: it refuses multicast groups such as 239.0.0.x. Use 224.0.0.73 or 224.0.0.1 instead."));
         let wsjtx_refused = self.wsjtx().and_then(|w| refused(&w.addr)).unwrap_or_default();
         let Some((addr, port)) = self.listen_on() else {
+            // An address the operator entered and that is refused here (on Windows, for want of
+            // a settings file) is still named if WSJT-X will not send to it.
+            let own = &self.settings.udp_addr;
+            let own_refused = if own.is_empty() || self.wsjtx().is_some_and(|w| &w.addr == own) { String::new() } else { refused(own).unwrap_or_default() };
             let clash = self.clash_note();
-            let text = format!("{}Not listening to WSJT-X's UDP port, so it stays free for other programs.{wsjtx_refused}{clash} {LISTEN_TOO}", if heard { "Hearing WSJT-X. " } else { "" });
+            let text = format!("{}Not listening to WSJT-X's UDP port, so it stays free for other programs.{wsjtx_refused}{own_refused}{clash} {LISTEN_TOO}", if heard { "Hearing WSJT-X. " } else { "" });
             return ListenerStatus { ok: heard, text };
         };
         let group = addr.parse::<IpAddr>().is_ok_and(|ip| ip.is_multicast());
