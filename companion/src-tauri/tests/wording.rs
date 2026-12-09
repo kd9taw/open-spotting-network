@@ -10,26 +10,31 @@
 //! change to it. On that day the owner asked for shorter, calmer text, and the fixture was
 //! rewritten to hold the shortened wording whole (consent wording: the owner approves it
 //! before it ships). The sentences on what is published (`PUBLISHED_CALLS`, `REIDENTIFY`) were
-//! not shortened.
+//! not shortened. On 2026-12-08 the owner approved one change to the fixture's "Records
+//! waiting to be sent" sentence, for the outbox's masking of scores not shown (decision 123).
 
 /// On the first-run screen only: it has no side bar, and nothing has been sent yet
 /// (the owner, 2026-12-05 and 2026-12-06). The notice's pointer to "What is sent" becomes
 /// the screen's way to stop, which names that section and where it is (Task F point 5; cut
-/// approved by the owner 2026-12-07).
+/// approved by the owner 2026-12-07; "to OSN" added by the owner 2026-12-08, when the update
+/// check, which the switches do not stop, was added).
 const FIRST_RUN_REPLACEMENTS: [(&str, &str); 2] = [
-    (r#"The full list is under "What is sent" in the side bar."#, r#"To stop everything it sends, press "Stop sending" now, or later turn off both switches under "What is sent", in the side bar of the main window: "Send contact outcomes" and "Show scores"."#),
+    (r#"The full list is under "What is sent" in the side bar."#, r#"To stop everything it sends to OSN, press "Stop sending" now, or later turn off both switches under "What is sent", in the side bar of the main window: "Send contact outcomes" and "Show scores"."#),
     ("This program is sending your contact outcomes.", "This program sends your contact outcomes."),
 ];
 
 /// Sentences only the first-run screen has: that nothing is sent until "Carry on" is pressed
-/// (the owner, 2026-12-06).
-const FIRST_RUN_NEW_SENTENCES: [&str; 1] = [
+/// (the owner, 2026-12-06), and the update check (the owner, 2026-12-08).
+const FIRST_RUN_NEW_SENTENCES: [&str; 3] = [
     r#"It starts when you press "Carry on"."#,
+    // The update check, which runs whatever the switches say (approved by the owner 2026-12-08).
+    "About once a day it asks GitHub whether a newer version exists.",
+    "GitHub sees your internet address and nothing else is sent; nothing is installed until you press Install.",
 ];
 
 /// Words the rebuilt window adds that are not prose: the program's sub-title, section names,
 /// and labels for screen readers. Anything else new in the window's HTML fails.
-const NEW_UI: [&str; 9] = [
+const NEW_UI: [&str; 10] = [
     "for WSJT-X",
     // The first-run screen's other button (decision 87).
     "Carry on",
@@ -40,11 +45,13 @@ const NEW_UI: [&str; 9] = [
     "Sending notice",
     "Stations decoded in the last five minutes",
     "Records waiting to be sent",
+    // The update banner's button ("Ask, then install", the owner, 2026-12-08).
+    "Install",
 ];
 
 /// Words the window's script adds: switch states and the status strip. `{}` stands for a
 /// value filled in. Anything else new in app.js that reads as words fails.
-const NEW_JS: [&str; 11] = [
+const NEW_JS: [&str; 13] = [
     // Matched against the program's own message, never shown.
     "Hearing",
     "On",
@@ -59,6 +66,9 @@ const NEW_JS: [&str; 11] = [
     // Owner's request 2026-12-06: scores on by default / one Save. The strip while outcomes
     // are not being sent and scores are still asked for.
     "Asking for scores only",
+    // The update banner ("Ask, then install", the owner, 2026-12-08).
+    "OSN Companion {} is ready.",
+    "Installing…",
 ];
 
 /// The labels of the controls the decided text names. Each must read exactly so.
@@ -429,4 +439,17 @@ fn the_window_and_the_first_run_screen_say_each_test_publishes_its_calls_without
     assert!(texts(sent, &["p"]).contains(&format!("{PUBLISHED_CALLS} {REIDENTIFY}")), "not under \"What is sent\"");
     assert!(texts(first_run(), &["li"]).iter().any(|s| s == PUBLISHED_CALLS), "not on the first-run screen");
     assert!(texts(first_run(), &["li"]).iter().any(|s| s == REIDENTIFY), "the number may be matched: not on the first-run screen");
+}
+
+/// The update check runs whatever the switches say (the owner, 2026-12-08), so the first-run
+/// screen and "What is sent" both say so, and "everything it sends" is to OSN.
+#[test]
+fn the_window_and_the_first_run_screen_say_the_update_check_asks_github() {
+    let shown = first_run_shown();
+    for s in FIRST_RUN_NEW_SENTENCES[1..].iter().chain([&FIRST_RUN_REPLACEMENTS[0].1]) {
+        assert!(shown.iter().any(|x| x == s), "not on the first-run screen: {s}");
+    }
+    let at = WINDOW.find("id=\"view-sent\"").expect("a What is sent view");
+    let sent = texts(&WINDOW[at..], &["p"]);
+    assert!(sent.iter().any(|p| p.starts_with("About once a day this program also asks GitHub")), "{sent:?}");
 }

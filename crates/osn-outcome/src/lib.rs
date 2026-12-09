@@ -150,6 +150,18 @@ pub fn base_call(call: &str) -> String {
     best.to_string()
 }
 
+/// Whether the server takes `call` as the operator's own callsign (decision 121, its
+/// `ownCall`): 3 to 11 of `A-Z`, `0-9` and `/`, with a letter and a digit, and some part
+/// between slashes shaped as an amateur callsign. The string as sent: no trimming, no case
+/// change. It reads the shape only and proves nothing about a licence.
+pub fn is_amateur_call(call: &str) -> bool {
+    (3..=11).contains(&call.len())
+        && call.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'/')
+        && call.bytes().any(|b| b.is_ascii_uppercase())
+        && call.bytes().any(|b| b.is_ascii_digit())
+        && call.split('/').any(is_amateur)
+}
+
 /// Decision 121: shaped as an amateur callsign can be (ITU Radio Regulations, Article 19):
 /// capitals and digits, ends in a letter, does not start with two digits, has a digit second,
 /// third or fourth, and has no run of six digits. The server's AMATEUR.

@@ -1,6 +1,6 @@
 //! The score request and what is done with the reply.
 
-use osn_outcome::{base_call, Score};
+use osn_outcome::{base_call, is_amateur_call, Score};
 use osn_wsjtx::Session;
 use serde::{Deserialize, Serialize};
 
@@ -50,7 +50,8 @@ pub fn request_body(settings: &Settings, station: Option<(String, String, &'stat
     let grid: String = grid.chars().take(4).collect();
     // The server refuses the whole request if any target is not shaped like a callsign.
     targets.retain(|(t, _)| is_callsign(t));
-    if call.is_empty() || grid.chars().count() != 4 || targets.is_empty() {
+    // The server refuses an own callsign not shaped as an amateur one (decision 121).
+    if !is_amateur_call(&call) || grid.chars().count() != 4 || targets.is_empty() {
         return None;
     }
     targets.truncate(MAX_TARGETS);

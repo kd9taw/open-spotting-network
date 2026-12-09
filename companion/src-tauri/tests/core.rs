@@ -1,7 +1,7 @@
 mod support;
 use std::sync::Mutex;
 
-use osn_companion::core::{network_pass, save_station, Core, SCORE_EVERY_S, UPLOAD_EVERY_S};
+use osn_companion::core::{network_pass, save_station, Core, UpdateView, SCORE_EVERY_S, UPDATE_EVERY_S, UPLOAD_EVERY_S};
 use osn_companion::http::Reply;
 use osn_companion::settings::Settings;
 use support::wsjtx::*;
@@ -142,7 +142,7 @@ fn switching_scores_off_stops_the_requests_and_clears_the_scores() {
 }
 
 #[test]
-fn an_outcome_is_shown_exactly_as_it_will_be_sent_and_goes_at_most_every_five_minutes() {
+fn an_outcome_is_shown_as_it_will_be_sent_and_goes_at_most_every_five_minutes() {
     let f = fixture(|s| s.send_outcomes = true);
     // A scored call, so that it counts towards the 100.
     let reply = Reply { status: 200, body: score_reply(&[("K1ABC", 0.5, false)]), retry_after: None };
@@ -162,7 +162,8 @@ fn an_outcome_is_shown_exactly_as_it_will_be_sent_and_goes_at_most_every_five_mi
     let sent = fake.requests();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1].0, "https://osn.example/v0/outcome");
-    assert_eq!(sent[1].1, format!("{{\"records\":[{}]}}", shown.trim_end()));
+    // The score was not shown, so the screen masks it; the record goes as it is.
+    assert_eq!(sent[1].1, format!("{{\"records\":[{}]}}", shown.trim_end().replace("•••", "0.5")));
     let view = f.core.lock().unwrap().view(T0 + 500);
     assert_eq!(view.outbox, "");
 }
@@ -504,7 +505,38 @@ fn sending_outcomes_alone_asks_for_scores_and_displays_none() {
 
     contact(&f, T0 + 1);
     let outbox = f.core.lock().unwrap().view(T0 + 90).outbox;
-    assert!(outbox.contains(r#""p":0.62,"shown":false"#), "the record carries the score, marked not shown: {outbox}");
+    assert!(outbox.contains(r#""p":•••,"shown":false"#), "the record carries the score, marked not shown and masked on screen: {outbox}");
+}
+
+// Decision 123: a score the operator was not shown stays unseen in the outbox view too; the
+// record posted is the file, unchanged.
+#[test]
+fn a_score_the_operator_was_not_shown_is_masked_on_screen_and_sent_unchanged() {
+    let f = fixture(|s| s.send_outcomes = true);
+    ask_at(&f, T0, &Fake::default().body(200, &score_reply(&[("K1ABC", 0.62, true)])));
+    contact(&f, T0 + 1);
+    let shown = f.core.lock().unwrap().view(T0 + 90).outbox;
+    assert!(!shown.contains("0.62"), "{shown}");
+    assert!(shown.contains(r#""p":•••,"shown":false"#), "{shown}");
+
+    // The minute's score request, then the batch.
+    let post = Fake::default().status(200).status(200);
+    network_pass(&f.core, &post, T0 + 100);
+    let sent: Vec<_> = post.requests().into_iter().filter(|r| r.0.ends_with("/v0/outcome")).collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].1, format!("{{\"records\":[{}]}}", shown.trim_end().replace("•••", "0.62")));
+}
+
+#[test]
+fn a_score_the_operator_was_shown_is_shown_in_the_outbox_too() {
+    let f = fixture(|s| {
+        s.send_outcomes = true;
+        s.show_scores = true;
+    });
+    ask_at(&f, T0, &Fake::default().body(200, &score_reply(&[("K1ABC", 0.62, true)])));
+    contact(&f, T0 + 1);
+    let shown = f.core.lock().unwrap().view(T0 + 90).outbox;
+    assert!(shown.contains(r#""p":0.62,"shown":true"#), "{shown}");
 }
 
 #[test]
@@ -956,4 +988,125 @@ fn a_station_picked_with_nothing_decoded_asks_for_nothing() {
     let f = fixture(|s| s.show_scores = true);
     select(&f, T0, "K1ABC");
     assert!(f.core.lock().unwrap().score_request(T0).is_none());
+}
+
+// Decision 121's follow-up: the server refuses an operator's own callsign that is not shaped as
+// an amateur callsign, so the Companion asks nothing and sends nothing under one, and says why.
+#[test]
+fn nothing_is_asked_or_sent_under_a_callsign_not_shaped_as_an_amateur_one() {
+    let f = fixture(|s| {
+        s.send_outcomes = true;
+        s.show_scores = true;
+    });
+    {
+        let mut core = f.core.lock().unwrap();
+        core.datagram(T0, &status(StatusFields { de_call: "14PAT737", ..Default::default() }));
+        core.datagram(T0, &decode(0, -12, "CQ K1ABC FN42"));
+    }
+    let fake = Fake::default();
+    network_pass(&f.core, &fake, T0);
+    network_pass(&f.core, &fake, T0 + SCORE_EVERY_S);
+    assert!(fake.requests().is_empty(), "{:?}", fake.requests());
+    let note = f.core.lock().unwrap().view(T0 + 1).score_note;
+    assert!(note.contains("14PAT737") && note.contains("not shaped as an amateur callsign"), "{note}");
+    let why = f.core.lock().unwrap().station_request().unwrap_err();
+    assert!(why.contains("not shaped as an amateur callsign"), "{why}");
+
+    // Corrected in WSJT-X, the next request goes and the line is gone.
+    hear(&f, T0 + 2 * SCORE_EVERY_S, &["K1ABC"]);
+    let fake = Fake::default().body(200, &score_reply(&[]));
+    network_pass(&f.core, &fake, T0 + 2 * SCORE_EVERY_S);
+    assert_eq!(fake.requests().len(), 1);
+    assert!(fake.requests()[0].1.contains(r#""call":"W9XYZ""#));
+    assert_eq!(f.core.lock().unwrap().view(T0 + 2 * SCORE_EVERY_S).score_note, "");
+}
+
+#[test]
+fn a_portable_callsign_is_asked_under() {
+    let f = fixture(|s| s.show_scores = true);
+    {
+        let mut core = f.core.lock().unwrap();
+        core.datagram(T0, &status(StatusFields { de_call: "VE3/W9XYZ", ..Default::default() }));
+        core.datagram(T0, &decode(0, -12, "CQ K1ABC FN42"));
+    }
+    let fake = Fake::default().body(200, &score_reply(&[]));
+    network_pass(&f.core, &fake, T0);
+    assert_eq!(fake.requests().len(), 1);
+    assert_eq!(f.core.lock().unwrap().view(T0).score_note, "");
+}
+
+// The update check: "Ask, then install" (the owner, 2026-12-08). The program asks whether a
+// newer version exists; nothing is downloaded or installed until the operator presses Install.
+
+#[test]
+fn the_update_check_is_due_at_start_and_then_once_a_day() {
+    let f = fixture(|s| s.show_scores = true);
+    let mut core = f.core.lock().unwrap();
+    assert!(core.update_check_due(T0));
+    assert!(!core.update_check_due(T0));
+    assert!(!core.update_check_due(T0 + UPDATE_EVERY_S - 1));
+    assert!(core.update_check_due(T0 + UPDATE_EVERY_S));
+    assert!(!core.update_check_due(T0 + UPDATE_EVERY_S + 1));
+}
+
+#[test]
+fn no_update_check_before_the_first_screen_is_answered() {
+    // Decision 102: nothing leaves the computer, by any route, until it is answered.
+    let f = fixture(|s| {
+        s.send_outcomes = true;
+        s.first_run_seen = false;
+    });
+    assert!(!f.core.lock().unwrap().update_check_due(T0));
+    f.core.lock().unwrap().answer_first_run(false).unwrap();
+    assert!(f.core.lock().unwrap().update_check_due(T0 + 1));
+}
+
+#[test]
+fn the_update_check_runs_with_both_switches_off() {
+    // The owner, 2026-12-08: the switches govern what goes to the server, not the update check.
+    let f = fixture(|_| {});
+    assert!(f.core.lock().unwrap().update_check_due(T0));
+}
+
+#[test]
+fn a_newer_version_is_offered_and_nothing_else_is() {
+    let f = fixture(|s| s.show_scores = true);
+    let mut core = f.core.lock().unwrap();
+    assert_eq!(core.view(T0).update, None);
+    core.update_checked(Ok(Some("0.2.8".into())));
+    assert_eq!(core.view(T0).update, Some(UpdateView { version: "0.2.8".into(), installing: false, note: String::new() }));
+    // Up to date: nothing offered.
+    core.update_checked(Ok(None));
+    assert_eq!(core.view(T0).update, None);
+    // A failed check is silent: nothing offered, no words.
+    core.update_checked(Ok(Some("0.2.8".into())));
+    core.update_checked(Err("no network".into()));
+    assert_eq!(core.view(T0).update, None);
+}
+
+#[test]
+fn install_runs_only_for_an_offered_version_and_only_once() {
+    let f = fixture(|s| s.show_scores = true);
+    let mut core = f.core.lock().unwrap();
+    assert_eq!(core.install_started(), None, "nothing offered, nothing installed");
+    core.update_checked(Ok(Some("0.2.8".into())));
+    assert_eq!(core.install_started(), Some("0.2.8".into()));
+    assert_eq!(core.view(T0).update, Some(UpdateView { version: "0.2.8".into(), installing: true, note: String::new() }));
+    assert_eq!(core.install_started(), None, "a second press while installing does nothing");
+    // No check while installing, and a check's answer does not withdraw the offer under it.
+    assert!(!core.update_check_due(T0 + 10 * UPDATE_EVERY_S));
+}
+
+#[test]
+fn a_failed_install_says_so_in_one_short_line_and_can_be_tried_again() {
+    let f = fixture(|s| s.show_scores = true);
+    let mut core = f.core.lock().unwrap();
+    core.update_checked(Ok(Some("0.2.8".into())));
+    core.install_started();
+    core.install_failed("the signature did not match");
+    let view = core.view(T0).update.unwrap();
+    assert!(!view.installing);
+    assert_eq!(view.note, "The update could not be installed: the signature did not match.");
+    assert_eq!(core.install_started(), Some("0.2.8".into()));
+    assert_eq!(core.view(T0).update.unwrap().note, "", "the line goes when it is tried again");
 }

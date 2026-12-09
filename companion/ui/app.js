@@ -154,13 +154,22 @@ function show(view) {
   $("score-note").textContent = sending ? "" : view.score_note;
   $("attribution").textContent = view.attribution;
 
-  // The file's text, untouched.
+  // The file's text, with a score the operator was not shown masked (decision 123).
   if ($("outbox").textContent !== view.outbox) {
     $("outbox").textContent = view.outbox;
   }
   $("outbox-empty").hidden = view.outbox !== "";
   $("delete-unsent").disabled = view.outbox === "";
   $("upload-note").textContent = view.upload_note;
+
+  // A newer version, offered. Nothing is downloaded until Install is pressed.
+  const up = view.update;
+  $("update").hidden = up === null;
+  if (up) {
+    $("update-text").textContent = up.installing ? "Installing…" : `OSN Companion ${up.version} is ready.`;
+    $("update-install").hidden = up.installing;
+    $("update-note").textContent = up.note;
+  }
 }
 
 // A failed refresh is told on the section open, and cleared by the next one that works.
@@ -219,6 +228,15 @@ for (const r of document.querySelectorAll("input[name=antenna-mount]")) r.addEve
 $("height-unit").addEventListener("change", (e) => {
   unitTouched = true;
   setUnit(e.target.value);
+});
+
+// Downloads, checks and installs the offered version, then the program starts again.
+$("update-install").addEventListener("click", async () => {
+  try {
+    show(await invoke("install_update"));
+  } catch (e) {
+    $("update-note").textContent = String(e);
+  }
 });
 
 $("delete-unsent").addEventListener("click", async () => {

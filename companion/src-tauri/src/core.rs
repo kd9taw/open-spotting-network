@@ -28,6 +28,8 @@ pub const EARLY_GAP_S: u64 = 20;
 pub const UPLOAD_EVERY_S: u64 = 300;
 /// With nothing from WSJT-X for this long, the operator is told what to check.
 pub const QUIET_S: u64 = 60;
+/// Whether a newer version exists is asked at start and then no more often than this.
+pub const UPDATE_EVERY_S: u64 = 24 * 60 * 60;
 
 pub fn url(server: &str, path: &str) -> String {
     format!("{}{path}", server.trim_end_matches('/'))
@@ -55,6 +57,16 @@ pub struct Row {
     pub p: Option<f32>,
 }
 
+/// A newer version, offered with an Install button. Nothing is downloaded or installed until
+/// the operator presses it ("Ask, then install", the owner, 2026-12-08).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct UpdateView {
+    pub version: String,
+    pub installing: bool,
+    /// Why the last install failed, in one line. Empty otherwise.
+    pub note: String,
+}
+
 /// Everything the window shows.
 #[derive(Clone, Debug, Serialize)]
 pub struct View {
@@ -65,11 +77,13 @@ pub struct View {
     pub rows: Vec<Row>,
     pub attribution: String,
     pub score_note: String,
-    /// The outbox file's text, exactly.
+    /// The outbox file's text, with `p` masked where `shown` is false (`outbox::on_screen`).
     pub outbox: String,
     pub upload_note: String,
     /// When the server last took a batch, since the program was opened. Held in memory only.
     pub last_sent: Option<u64>,
+    /// Absent unless a newer version is offered.
+    pub update: Option<UpdateView>,
 }
 
 #[derive(Serialize)]
@@ -139,6 +153,8 @@ pub struct Core {
     last_heard: Option<u64>,
     /// The station details the server last took, as posted. Held in memory only.
     station_sent: Option<(String, String)>,
+    next_update_check_at: u64,
+    update: Option<UpdateView>,
 }
 
 impl Core {
@@ -180,6 +196,8 @@ impl Core {
             listening_since: 0,
             last_heard: None,
             station_sent: None,
+            next_update_check_at: 0,
+            update: None,
         })
     }
 
@@ -419,6 +437,9 @@ impl Core {
         let Some((call, grid, _, _)) = self.session.station().filter(|s| !s.0.is_empty() && !s.1.is_empty()) else {
             return Err("WSJT-X has not reported your callsign and locator yet. Start WSJT-X on FT8 or FT4 and try again.".into());
         };
+        if let Some(why) = callsign_note(&call) {
+            return Err(why);
+        }
         let s = &self.settings;
         let details = StationDetails {
             v: 1,
@@ -469,15 +490,61 @@ impl Core {
             station: self.session.station().map(|(call, grid, band, mode)| StationView { call, grid, band: band.to_string(), mode }),
             rows: self.session.recent_calls(now).into_iter().map(|call| Row { p: self.shown_score(&call, now), call }).collect(),
             attribution: self.attribution.clone(),
-            score_note: self.score_note.clone(),
-            outbox: self.outbox.text(),
+            score_note: self.session.station().and_then(|(call, ..)| callsign_note(&call)).filter(|_| self.settings.show_scores || self.settings.send_outcomes).unwrap_or_else(|| self.score_note.clone()),
+            outbox: crate::outbox::on_screen(&self.outbox.text()),
             upload_note: match self.dropped {
                 0 => self.upload_note.clone(),
                 n => format!("{n} waiting record(s) were dropped: the outbox keeps at most {}, none older than six days. {}", crate::outbox::MAX_RECORDS, self.upload_note).trim_end().to_string(),
             },
             last_sent: self.last_sent,
+            update: self.update.clone(),
         }
     }
+
+    /// Whether to ask now if a newer version exists: at start, then once every
+    /// `UPDATE_EVERY_S`, whatever the switches say (the owner, 2026-12-08). Not before the
+    /// first-run screen is answered (decision 102), and not while an install is running.
+    pub fn update_check_due(&mut self, now: u64) -> bool {
+        if !self.settings.first_run_seen || now < self.next_update_check_at || self.update.as_ref().is_some_and(|u| u.installing) {
+            return false;
+        }
+        self.next_update_check_at = now + UPDATE_EVERY_S;
+        true
+    }
+
+    /// The answer to the check: the newer version, if one exists. A failed check offers
+    /// nothing and says nothing.
+    pub fn update_checked(&mut self, found: Result<Option<String>, String>) {
+        if self.update.as_ref().is_some_and(|u| u.installing) {
+            return;
+        }
+        self.update = found.ok().flatten().map(|version| UpdateView { version, installing: false, note: String::new() });
+    }
+
+    /// The operator pressed Install. The version to install, unless none is offered or an
+    /// install is already running.
+    pub fn install_started(&mut self) -> Option<String> {
+        let u = self.update.as_mut().filter(|u| !u.installing)?;
+        u.installing = true;
+        u.note.clear();
+        Some(u.version.clone())
+    }
+
+    /// The install failed; the offer stays, so it can be tried again.
+    pub fn install_failed(&mut self, error: &str) {
+        if let Some(u) = &mut self.update {
+            u.installing = false;
+            u.note = format!("The update could not be installed: {}.", error.trim_end_matches('.'));
+        }
+    }
+}
+
+/// Why nothing is asked or sent under `call`, if the server would refuse it (decision 121).
+/// An empty callsign is WSJT-X not having said yet, which is told elsewhere.
+fn callsign_note(call: &str) -> Option<String> {
+    (!call.is_empty() && !osn_outcome::is_amateur_call(call)).then(|| {
+        format!("WSJT-X gives your callsign as {call}, which is not shaped as an amateur callsign, so nothing is asked of the server. Set My Call under Settings → General in WSJT-X.")
+    })
 }
 
 /// Makes whatever requests are due. The lock is not held while a request is on its way.

@@ -5,6 +5,13 @@
 # DRAFT release: someone checks the files and publishes it by hand. Started by hand with a
 # version, it is a rehearsal: everything is built and kept as artifacts, and no release is
 # made. Test builds stay with companion.yml.
+#
+# The updater: each installer the program can update itself from is signed with the key in
+# the TAURI_SIGNING_PRIVATE_KEY secret, and latest.json, which every installed copy asks for
+# once a day, is built from the signatures and published with the release. A tag build
+# without the key fails: a release without latest.json would leave every installed copy
+# finding nothing, forever, with nobody told. A rehearsal without the key builds unsigned
+# and makes no latest.json; with the key it makes both, so a rehearsal proves the signing.
 name: Companion release
 
 on:
@@ -60,14 +67,18 @@ jobs:
       matrix:
         include:
           # 22.04: an AppImage runs only where glibc is at least as new as where it was built.
+          # "sigs": the updater's signatures, named as the assets they sign. The .deb is not
+          # one: the updater is offered to AppImage installs only (tools/companion-latest-json.mjs).
           - name: linux-x86_64
             os: ubuntu-22.04
             bundles: deb,appimage
             assets: "deb/*.deb linux-x86_64.deb\nappimage/*.AppImage linux-x86_64.AppImage"
+            sigs: "appimage/*.AppImage.sig linux-x86_64.AppImage.sig"
           - name: windows-x64
             os: windows-latest
             bundles: nsis
             assets: "nsis/*-setup.exe windows-x64-setup.exe"
+            sigs: "nsis/*-setup.exe.sig windows-x64-setup.exe.sig"
           # No macOS build: the owner keeps the clients to Windows and Linux for now (decision 101).
     defaults:
       run:
@@ -97,15 +108,33 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      # tauri.conf.json asks for updater signatures, and the bundler stops without a key. Only
+      # a rehearsal may go without: it then builds with signing switched off.
       - name: Build bundles
-        run: cargo tauri build --ci --bundles ${{ matrix.bundles }}
+        env:
+          EVENT: ${{ github.event_name }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            cargo tauri build --ci --bundles ${{ matrix.bundles }}
+          elif [ "$EVENT" = push ]; then
+            echo "::error::no TAURI_SIGNING_PRIVATE_KEY secret: a release must carry signed updates and latest.json"
+            exit 1
+          else
+            echo "::warning::no TAURI_SIGNING_PRIVATE_KEY secret: this rehearsal builds without updater signatures"
+            cargo tauri build --ci --bundles ${{ matrix.bundles }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          fi
 
       - name: Name the assets
         env:
           VERSION: ${{ needs.version.outputs.version }}
           ASSETS: ${{ matrix.assets }}
+          SIGS: ${{ matrix.sigs }}
+          SIGNED: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
         run: |
           mkdir -p ../../dist
+          if [ "$SIGNED" = true ]; then ASSETS="$ASSETS"$'\n'"$SIGS"; fi
           while read -r pattern suffix; do
             files=(target/release/bundle/$pattern)
             if [ "${#files[@]}" -ne 1 ] || [ ! -f "${files[0]}" ]; then
@@ -134,10 +163,28 @@ jobs:
           pattern: osn-companion-*
           path: dist
           merge-multiple: true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: src
+      # From the signatures the bundle jobs made; it fails on a signature by any key but the
+      # one in tauri.conf.json, which every installed copy would reject, and on the throwaway
+      # test key. Required on a tag, made on a rehearsal when signed.
+      - name: Write latest.json
+        env:
+          EVENT: ${{ github.event_name }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          if [ "$EVENT" != push ] && ! ls dist/*.sig >/dev/null 2>&1; then
+            echo "::warning::unsigned rehearsal: no latest.json"
+            exit 0
+          fi
+          node src/tools/companion-latest-json.mjs "$VERSION" dist src/companion/src-tauri/tauri.conf.json
+          cat dist/latest.json
       - name: Write SHA256SUMS.txt
         working-directory: dist
         run: |
-          sha256sum OSN-Companion-* > SHA256SUMS.txt
+          sha256sum OSN-Companion-* $(ls latest.json 2>/dev/null) > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

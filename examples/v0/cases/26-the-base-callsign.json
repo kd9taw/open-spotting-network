@@ -1,0 +1,360 @@
+{
+  "proves": "The station is the longest part between slashes shaped as an amateur callsign (ends in a letter, a digit second, third or fourth, not two digits first, no six digits in a row), the later on a tie, as the server takes it: QQQ0QQ/Q1DX is QQQ0QQ, Q1A/QQQQ1Q is Q1A, Q2A/1QQQQ is Q2A, Q3A/Q123456Q is Q3A, Q4A/Q12345Q is Q12345Q, Q5A/12QQQ is Q5A and Q2DX/Q1DX is Q1DX.",
+  "station": {
+    "call": "Q0TEST",
+    "locator": "EN52",
+    "app": "cases/1"
+  },
+  "events": [
+    {
+      "t": 990,
+      "event": "scoreReply"
+    },
+    {
+      "t": 1000,
+      "event": "tx",
+      "to": "QQQ0QQ/Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 1030,
+      "event": "tx",
+      "to": "QQQ0QQ/Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 1100,
+      "event": "logged",
+      "call": "QQQ0QQ",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 1100,
+      "event": "tick",
+      "expect": [
+        {
+          "v": 1,
+          "kind": "call",
+          "call": "Q0TEST",
+          "app": "cases/1",
+          "t": 1000,
+          "band": "20m",
+          "mode": "FT8",
+          "me": "EN52",
+          "dx": "QQQ0QQ",
+          "snr": null,
+          "snrAge": null,
+          "ntx": 2,
+          "init": "me",
+          "p": null,
+          "shown": null,
+          "ok": true,
+          "logged": true
+        }
+      ]
+    },
+    {
+      "t": 1990,
+      "event": "scoreReply"
+    },
+    {
+      "t": 2000,
+      "event": "tx",
+      "to": "Q1A/QQQQ1Q",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 2030,
+      "event": "tx",
+      "to": "Q1A/QQQQ1Q",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 2100,
+      "event": "logged",
+      "call": "Q1A",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 2100,
+      "event": "tick",
+      "expect": [
+        {
+          "v": 1,
+          "kind": "call",
+          "call": "Q0TEST",
+          "app": "cases/1",
+          "t": 2000,
+          "band": "20m",
+          "mode": "FT8",
+          "me": "EN52",
+          "dx": "Q1A",
+          "snr": null,
+          "snrAge": null,
+          "ntx": 2,
+          "init": "me",
+          "p": null,
+          "shown": null,
+          "ok": true,
+          "logged": true
+        }
+      ]
+    },
+    {
+      "t": 2990,
+      "event": "scoreReply"
+    },
+    {
+      "t": 3000,
+      "event": "tx",
+      "to": "Q2A/1QQQQ",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 3030,
+      "event": "tx",
+      "to": "Q2A/1QQQQ",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 3100,
+      "event": "logged",
+      "call": "Q2A",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 3100,
+      "event": "tick",
+      "expect": [
+        {
+          "v": 1,
+          "kind": "call",
+          "call": "Q0TEST",
+          "app": "cases/1",
+          "t": 3000,
+          "band": "20m",
+          "mode": "FT8",
+          "me": "EN52",
+          "dx": "Q2A",
+          "snr": null,
+          "snrAge": null,
+          "ntx": 2,
+          "init": "me",
+          "p": null,
+          "shown": null,
+          "ok": true,
+          "logged": true
+        }
+      ]
+    },
+    {
+      "t": 3990,
+      "event": "scoreReply"
+    },
+    {
+      "t": 4000,
+      "event": "tx",
+      "to": "Q3A/Q123456Q",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 4030,
+      "event": "tx",
+      "to": "Q3A/Q123456Q",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 4100,
+      "event": "logged",
+      "call": "Q3A",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 4100,
+      "event": "tick",
+      "expect": [
+        {
+          "v": 1,
+          "kind": "call",
+          "call": "Q0TEST",
+          "app": "cases/1",
+          "t": 4000,
+          "band": "20m",
+          "mode": "FT8",
+          "me": "EN52",
+          "dx": "Q3A",
+          "snr": null,
+          "snrAge": null,
+          "ntx": 2,
+          "init": "me",
+          "p": null,
+          "shown": null,
+          "ok": true,
+          "logged": true
+        }
+      ]
+    },
+    {
+      "t": 4990,
+      "event": "scoreReply"
+    },
+    {
+      "t": 5000,
+      "event": "tx",
+      "to": "Q4A/Q12345Q",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 5030,
+      "event": "tx",
+      "to": "Q4A/Q12345Q",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 5100,
+      "event": "logged",
+      "call": "Q12345Q",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 5100,
+      "event": "tick",
+      "expect": [
+        {
+          "v": 1,
+          "kind": "call",
+          "call": "Q0TEST",
+          "app": "cases/1",
+          "t": 5000,
+          "band": "20m",
+          "mode": "FT8",
+          "me": "EN52",
+          "dx": "Q12345Q",
+          "snr": null,
+          "snrAge": null,
+          "ntx": 2,
+          "init": "me",
+          "p": null,
+          "shown": null,
+          "ok": true,
+          "logged": true
+        }
+      ]
+    },
+    {
+      "t": 5990,
+      "event": "scoreReply"
+    },
+    {
+      "t": 6000,
+      "event": "tx",
+      "to": "Q5A/12QQQ",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 6030,
+      "event": "tx",
+      "to": "Q5A/12QQQ",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 6100,
+      "event": "logged",
+      "call": "Q5A",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 6100,
+      "event": "tick",
+      "expect": [
+        {
+          "v": 1,
+          "kind": "call",
+          "call": "Q0TEST",
+          "app": "cases/1",
+          "t": 6000,
+          "band": "20m",
+          "mode": "FT8",
+          "me": "EN52",
+          "dx": "Q5A",
+          "snr": null,
+          "snrAge": null,
+          "ntx": 2,
+          "init": "me",
+          "p": null,
+          "shown": null,
+          "ok": true,
+          "logged": true
+        }
+      ]
+    },
+    {
+      "t": 6990,
+      "event": "scoreReply"
+    },
+    {
+      "t": 7000,
+      "event": "tx",
+      "to": "Q2DX/Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 7030,
+      "event": "tx",
+      "to": "Q2DX/Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 7100,
+      "event": "logged",
+      "call": "Q1DX",
+      "band": "20m",
+      "mode": "FT8"
+    },
+    {
+      "t": 7100,
+      "event": "tick",
+      "expect": [
+        {
+          "v": 1,
+          "kind": "call",
+          "call": "Q0TEST",
+          "app": "cases/1",
+          "t": 7000,
+          "band": "20m",
+          "mode": "FT8",
+          "me": "EN52",
+          "dx": "Q1DX",
+          "snr": null,
+          "snrAge": null,
+          "ntx": 2,
+          "init": "me",
+          "p": null,
+          "shown": null,
+          "ok": true,
+          "logged": true
+        }
+      ]
+    }
+  ]
+}

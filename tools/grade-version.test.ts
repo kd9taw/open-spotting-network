@@ -447,6 +447,68 @@ describe("grade-version: the verdict", { timeout: 120_000 }, () => {
     expect(r.reasons).toEqual([`it does not pass with operator ${r.leaveOneOut.worst.op} taken out`]);
   });
 
+  // Decision 29 asks every lower bound to stay above zero with one operator out: two
+  // baselines, each with two bootstraps. Each test below makes exactly one of the four fail,
+  // so a leave-one-out that skipped any one of them would pass the read.
+  const four = (r: ReturnType<typeof grade>) => ({
+    todayOperators: r.baselines.today.lower.operators, todayDays: r.baselines.today.lower.days,
+    pastOperators: r.baselines.pastOnly.lower.operators, pastDays: r.baselines.pastOnly.lower.days,
+  });
+  /** As `exact`, but every call a contact on even days and none on odd: p is `even` or `odd`. */
+  const byDay = (even: number, odd: number) => exact(0.08).map((x) => {
+    const ok = Math.floor((x.t - S0) / 86400) % 2 === 0;
+    return { ...x, ok, h: ok ? even : odd };
+  });
+  const off = (rate: number, snr = { a: 0, b: 0, none: rate }) => ({ ...DOC, baseline: { rate, snr } });
+
+  it("checks the operators-redrawn bound against today's baseline with one operator out", () => {
+    // The carried read above, with the past-only rate off (0.3 against a true 0.5): every
+    // operator's gain against it is 0.04 higher, so with the perfect operator out only
+    // today's bound with operators redrawn falls to zero or below.
+    const calls = bySkill([1, ...Array(29).fill(0.08), -1]);
+    const out = four(grade(world(calls.filter((x) => x.user !== "K1OP")), { doc: off(0.3) }));
+    expect(out.todayOperators).toBeLessThanOrEqual(0);
+    for (const b of [out.todayDays, out.pastOperators, out.pastDays]) expect(b).toBeGreaterThan(0);
+    const r = grade(world(calls), { doc: off(0.3) });
+    expect(Object.values(four(r)).every((b) => b > 0)).toBe(true);
+    expect(r.leaveOneOut.pass).toBe(false);
+    expect(r.reasons).toEqual([`it does not pass with operator ${r.leaveOneOut.worst.op} taken out`]);
+  });
+
+  it("checks the operators-redrawn bound against the past-only baseline with one operator out", () => {
+    // Every operator has a 7% edge over a coin. One operator's dB tells its outcome, and only
+    // the past-only rule reads dB that way (today's has no other operator's dB to fit), so
+    // against the past-only baseline that operator alone loses: the mean gain stays above
+    // zero, but not once operators are redrawn.
+    const calls = bySkill(Array(30).fill(0.07)).map((x) => (x.user === "K1OP" ? { ...x, db: x.ok ? 20 : -20 } : x));
+    const r = grade(world(calls), { doc: off(0.5, { a: 0, b: 10, none: 0.5 }) });
+    const b = four(r);
+    expect(b.pastOperators).toBeLessThanOrEqual(0);
+    for (const x of [b.todayOperators, b.todayDays, b.pastDays]) expect(x).toBeGreaterThan(0);
+    expect(r.leaveOneOut.pass).toBe(false);
+  });
+
+  it("checks the days-redrawn bound against today's baseline with one operator out", () => {
+    // Contacts on even days only, and p set so the Brier gain over the past-only rate of 0.3
+    // is 0.08 on every day; over today's rate (5/9, from the 9 graded days) the gain swings
+    // by day, the same for every operator.
+    const r = grade(world(byDay(0.36, 0.1)), { doc: off(0.3) });
+    const b = four(r);
+    expect(b.todayDays).toBeLessThanOrEqual(0);
+    for (const x of [b.todayOperators, b.pastOperators, b.pastDays]) expect(x).toBeGreaterThan(0);
+    expect(r.leaveOneOut.pass).toBe(false);
+  });
+
+  it("checks the days-redrawn bound against the past-only baseline with one operator out", () => {
+    // As above, with p set so the Brier gain over today's rate is about 0.02 on every day,
+    // and the gain over the past-only rate swings by day.
+    const r = grade(world(byDay(0.58, 0.54)), { doc: off(0.3) });
+    const b = four(r);
+    expect(b.pastDays).toBeLessThanOrEqual(0);
+    for (const x of [b.todayOperators, b.todayDays, b.pastOperators]) expect(x).toBeGreaterThan(0);
+    expect(r.leaveOneOut.pass).toBe(false);
+  });
+
   it("tests the size before the marker cap, as the server does, and grades the calls left after it (D2)", () => {
     // 1,080 counted calls from 30 operators at the read, all through one marker: 100 a day after the cap, 900 from 25 in all.
     const w = world(exact(0.1).map((c) => ({ ...c, marker: "club" })));

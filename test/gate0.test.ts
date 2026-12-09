@@ -77,6 +77,13 @@ describe("the base callsign", () => {
     const got = ["VE3/K1A", "KH6/K4X", "K1A/QRPP", "VK9X/W1AW", "K1ABC/P", "PJ4/K1ABC", "K1ABC/VE3", "DL/G4ABC/P", "K1ABC", "VE3/14QQ999", "14QQ999/P", "VE3/KH6"].map(base);
     expect(got).toEqual(["K1A", "K4X", "K1A", "W1AW", "K1ABC", "K1ABC", "K1ABC", "G4ABC", "K1ABC", "14QQ999", "14QQ999", "VE3"]);
   });
+
+  // Each pins one part of the shape: a digit only fourth, a digit only fifth, a digit only
+  // first, six digits, five digits, two digits first. crates/osn-outcome holds the same.
+  it("pins each part of the shape", () => {
+    const got = ["QQQ0QQ/Q1DX", "Q1A/QQQQ1Q", "Q1A/1QQQQ", "Q1A/Q123456Q", "Q1A/Q12345Q", "Q1A/12QQQ"].map(base);
+    expect(got).toEqual(["QQQ0QQ", "Q1A", "Q1A", "Q1A", "Q12345Q", "Q1A"]);
+  });
 });
 
 describe("the verdict", () => {

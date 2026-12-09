@@ -20,7 +20,8 @@
         <li>Someone who compares these calls with public reception reports, or the station you called, may be able to tell which number is you, and so see all your calls in that test. This is more likely while few operators take part.</li>
         <li>The server sees your internet address, as any server does. No audio and no logbook are sent.</li>
         <li>To have your records removed, write to hello@openspotting.org and name the callsign. The full detail is at https://openspotting.org/your-data.</li>
-        <li>To stop everything it sends, press "Stop sending" now, or later turn off both switches under "What is sent", in the side bar of the main window: "Send contact outcomes" and "Show scores".</li>
+        <li>To stop everything it sends to OSN, press "Stop sending" now, or later turn off both switches under "What is sent", in the side bar of the main window: "Send contact outcomes" and "Show scores".</li>
+        <li>About once a day it asks GitHub whether a newer version exists. GitHub sees your internet address and nothing else is sent; nothing is installed until you press Install.</li>
         <li>It starts when you press "Carry on".</li>
       </ul>
       <div class="choice">
@@ -40,6 +41,11 @@
         <button type="button" data-view="details">Station details</button>
         <button type="button" data-view="settings">Settings</button>
       </nav>
+      <div id="update" class="update" role="status" hidden>
+        <span id="update-text"></span>
+        <button type="button" id="update-install">Install</button>
+        <span id="update-note" class="note"></span>
+      </div>
       <p class="promise">Listens to WSJT-X on this computer. It never sends WSJT-X anything and never keys your radio.</p>
     </aside>
 
@@ -102,7 +108,9 @@
             whoever runs the server could match a marker to the address it came from. Cloudflare,
             which hosts the server, also keeps the address in its request logs for up to seven days.</p>
           <p>Records are sent at most every five minutes, for as long as "Send contact outcomes" is on.
-            The "Records waiting to be sent" box is the file that will be sent, exactly as it is. A
+            The "Records waiting to be sent" box is the file that will be sent, exactly as it is,
+            except that a score you were not shown appears there as •••; the file itself carries
+            the number. A
             contact counts when it is logged, or when the other station ends the exchange with RR73,
             RRR or 73 to you; the record says which. A call made when the server could not be
             reached makes no record.</p>
@@ -124,6 +132,9 @@
             that contacts made with and without a score can be compared and the score checked
             honestly. A withheld score shows as a dash, the same as a station with no score.</p>
         </div>
+        <p class="consent">About once a day this program also asks GitHub whether a newer version
+          exists, whatever these switches say. GitHub sees your internet address; nothing else is
+          sent, and nothing is downloaded until you press Install.</p>
       </div>
       <div class="outbox">
         <h2>Records waiting to be sent</h2>

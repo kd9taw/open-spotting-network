@@ -7,9 +7,10 @@
 // both bootstraps, operators redrawn and whole UTC days redrawn (the stricter deciding); a
 // score for 80% of calls; and, with any one operator's calls taken out, both lower bounds
 // still above zero against each baseline (decision 29 as the owner separated it on
-// 2026-12-07: the 6% bar is judged once, on every operator). Decision 13's size is tested on the count before the marker cap, as the server's
-// read is, and the calls left after the cap are graded, however many (D2, the owner's call
-// of 2026-12-07); both counts are printed. Seeded, so a rerun prints the same.
+// 2026-12-07: the 6% bar is judged once, on every operator). Decision 13's size is tested
+// on the count before the marker cap, as the server's read is, and the calls left after the
+// cap are graded, however many (D2, the owner's call of 2026-12-07); both counts are
+// printed. Seeded, so a rerun prints the same.
 //
 //   node tools/grade-version.mjs <read.json> <params.json> --outcomes outcomes.json
 //        --scores scores.json --versions versions.json [--chain fingerprints/v0.jsonl]

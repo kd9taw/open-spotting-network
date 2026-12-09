@@ -1,6 +1,6 @@
 [package]
 name = "osn-companion"
-version = "0.2.6"
+version = "0.2.7"
 license = "Apache-2.0"
 description = "Listens to WSJT-X, shows the Open Spotting Network score beside decoded stations, and, if the operator opts in, sends contact-outcome records. It never sends WSJT-X anything."
 edition = "2021"
@@ -26,3 +26,7 @@ serde_json = "1"
 socket2 = { version = "0.6", features = ["all"] }
 # Small blocking HTTP client with rustls, run on a background thread.
 ureq = "3"
+# The self-updater: checks for, downloads and verifies a signed newer version, and installs it
+# when the operator presses Install. As in Nexus: rustls rather than native TLS (no OpenSSL to
+# link on Linux), and without the zip feature, which only macOS's .app.tar.gz needs.
+tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls"] }

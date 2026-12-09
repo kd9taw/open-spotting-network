@@ -1,7 +1,7 @@
 {
   "api": "v0",
   "policy": "This file is the one record of the changes to the Open Spotting Network's public API, its schemas, its examples and the shared rules library that a program would notice. During the trial (API v0) no notice period is promised: a change, including one that breaks a program, may take effect on the day the server is deployed. Every such change gets an entry here, numbered by rev, which counts up from 1 and is never reused. Note the rev your program was built against and read the entries after it. kind is added, changed, deprecated, removed, fixed or notice. applies names the public calls concerned. do says what a program must change, or Nothing. effective is the day the live server does it, or null when the entry is not about the server or the server does not do it yet; the entry says which. sunset is the day an old form stops, given only on a deprecation. surface is the digest of the schemas, the examples, the public calls and the limits as they stood with that entry, or null on entries written before the digest existed.",
-  "crates": { "osn-outcome": "0.2.1", "osn-wsjtx": "0.2.0" },
+  "crates": { "osn-outcome": "0.2.2", "osn-wsjtx": "0.2.0" },
   "entries": [
     {
       "rev": 1, "date": "2026-12-06", "kind": "notice", "applies": [],
@@ -226,6 +226,13 @@
       "what": "The replies of GET /v0/stats and GET /status now carry attribution, the same credit text, word for word, that a score reply carries. Their feed figures are counts of the reports the server takes from PSK Reporter's live feed, and the feed's terms ask for one line of credit where those figures are seen. The stats reply's schema requires the field and its example shows it. The server does this from its next deploy; effective is null until then.",
       "do": "A program that shows the figures of GET /v0/stats or GET /status shows the attribution text with them, exactly as the reply gives it. A program that checks the stats reply against a fixed list of keys should take the new one.",
       "effective": "2026-12-07", "sunset": null, "surface": "sha256:88cd7bbf329906c914a05692d68786d2ad2d48b2df88d0cc3318b692e90f49fd"
+    },
+    {
+      "rev": 33, "date": "2026-12-07", "kind": "added", "applies": [],
+      "title": "A 26th rule case for the base callsign; osn-outcome 0.2.2 checks the operator's own callsign as the server does",
+      "what": "examples/v0/cases gains 26-the-base-callsign: calls to stations with slashed callsigns, each recorded under the part the server takes as the station (rev 31), with one pair of parts for each part of the shape, so a port of the rules holds to the shape and to the later-on-a-tie rule. The shared rules library osn-outcome 0.2.2 adds is_amateur_call, the server's check of the operator's own call on the routes rev 30 names: 3 to 11 of A-Z, 0-9 and /, with a letter and a digit, and some part between slashes shaped as an amateur callsign. It reads the string as sent, with no trimming or change of case. The Companion uses it to ask and send nothing under a callsign the server would refuse. Nothing changes on the server.",
+      "do": "A port of the rules should pass the new case. A program on osn-outcome may take up 0.2.2 and check the operator's callsign with is_amateur_call before asking, rather than by a stricter rule of its own.",
+      "effective": null, "sunset": null, "surface": "sha256:ae97e091b96855bb2a84d24cd293d916d2935ea4e5fa8e885f2c81f17721b3e2"
     }
   ]
 }

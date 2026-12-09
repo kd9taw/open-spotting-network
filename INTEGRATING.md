@@ -33,7 +33,7 @@ Records are made for FT8 and FT4 only. The program listens and reports. It never
 
 1. **Never transmit.** The code you add MUST NOT key a radio, start or queue a transmission, or
    change what the program transmits. A score is information for the operator. It MUST NOT trigger a
-   call.
+   call or choose which station is answered.
 2. **Nothing is sent before the operator has seen what is sent.** The program MUST NOT make any
    request to the server (no score request, no record, no station description) until one of these
    has happened: the operator turned OSN on in the program's settings, on a screen that says what is
@@ -43,7 +43,7 @@ Records are made for FT8 and FT4 only. The program listens and reports. It never
    the OSN Companion starts with its switches on, opens on a screen that states what is sent, with
    the buttons "Carry on" and "Stop sending", and sends nothing until one is pressed.
 3. **A switch stops it.** The operator MUST be able to turn sending off at any time. With OSN off,
-   the program sends nothing and stores no records for later.
+   the program sends nothing to OSN and stores no records for later.
 4. **`call` is the operator's own callsign.** It MUST be the callsign of the operator at the radio,
    as set in the program. The program MUST NOT send any other person's callsign as `call`, and MUST
    NOT make up records.
@@ -63,9 +63,12 @@ Records are made for FT8 and FT4 only. The program listens and reports. It never
     callsign `Q0TEST`. Use `Q1DX` and `Q2DX` for the stations called. A real callsign is used only
     for calls that happened.
 11. **Never display a withheld score.** A score whose `show` is false MUST NOT reach the screen, a
-    log, a tooltip or an export. Wherever scores are shown, the `attribution` text from the reply
-    MUST be shown too. The same holds for the figures of `GET /v0/stats` (and `GET /status`): show
-    their `attribution` where you show these figures.
+    log, a tooltip or an export. The queue view of Task D is a screen too: it masks `p` where
+    `shown` is false. Wherever scores are shown, the `attribution` text from the reply MUST be shown
+    too. The same holds for the figures of `GET /v0/stats` (and `GET /status`): show their
+    `attribution` where you show these figures. A second screen or device of the operator's, such
+    as a phone or a browser, MAY show scores on the same rules: only scores whose `shown` is true
+    are sent to it, it makes no OSN request of its own, and it shows the `attribution` text.
 12. **Do not get in the operator's way.** Requests run off the user-interface and radio threads,
     with a timeout (the Companion uses 20 seconds). A failed request shows no dialog. Nothing
     retries faster than the waits in Tasks B and D.
@@ -84,11 +87,11 @@ be: some part between slashes ends in a letter, does not start with two digits, 
 second, third or fourth character, and has no run of six digits. The server holds the callsign under
 its base, the longest part so shaped; on a tie, the later one, since a prefix goes before the
 callsign. So `Q1DX/P` and `VE3/Q1DX` are held as `Q1DX`, `Q1DX/QRPP` as `Q1DX` (`QRPP` has no
-digit), and `Q2DX/Q1DX` as `Q1DX`. The other parts are not judged, so `Q0TEST/P` and `VE3/Q0TEST` pass. Send the plain
-callsign all the same (section 4). An 11-metre (CB) group number or a shortwave
+digit), and `Q2DX/Q1DX` as `Q1DX`. The other parts are not judged, so `Q0TEST/P` and `VE3/Q0TEST`
+pass. Send the plain callsign all the same (section 4). An 11-metre (CB) group number or a shortwave
 listener's number is refused: a 400, or an entry in `refused`, whose `why` starts
-`call: must be an amateur callsign`. The stations called (`dx`) and the stations to score (`targets`)
-keep the first rule only. The schemas in `schema/v0` give the same rule as a pattern.
+`call: must be an amateur callsign`. The stations called (`dx`) and the stations to score
+(`targets`) keep the first rule only. The schemas in `schema/v0` give the same rule as a pattern.
 
 What the host program must provide:
 
@@ -143,6 +146,7 @@ station is on the list. Otherwise make no request.
 ```
 
 - `grid`: the first four characters of the locator. `band`: as in section 4. `mode`: `FT8` or `FT4`.
+  Ask only for the band and mode the radio is on. Scores for other bands are not asked for yet.
 - `targets`: the stations decoded on this band and mode in the last five minutes, and the station
   the operator has selected to call if it is not among them. At most 100. Each item is a plain
   callsign, or `{"call":"Q1DX","snr":-12}`. `snr` is the signal report, in whole dB, of your latest
@@ -180,22 +184,35 @@ running. The next request then follows 60 seconds after it. With nothing decoded
 
 - `scores` has one entry for each target, in the order asked. `me` is always null.
 - `p` is a number from 0 to 1, or null for "no score". Hold nothing for a null.
-- For a number, hold `{p, shown}` under the station's plain callsign and the band, where `shown` is
-  `show` and "the operator has score display on". Hold it for `ttl` seconds from the reply, then
-  forget it.
+- For a number, hold `{p, shown}` under the station's plain callsign, the band and the mode, where
+  `shown` is `show` and "the operator has score display on". Hold it for `ttl` seconds from the
+  reply, then forget it, and anything made from it. Do not store a score with a log entry, show it
+  later or export it (to ADIF or any other file). It goes only into the call's record (Task C).
 - Display a score only when its `shown` is true: `p` times 100, as a whole percentage. For every
   other station show a dash or nothing. A withheld score and a missing score MUST look the same.
 - Show the `attribution` text wherever scores can appear, exactly as the reply gives it.
+- Show the number only. Give it no colour, word or symbol that depends on its value, such as
+  "likely" above 50%. OSN names no such point. This holds until a published test shows how the
+  percentages matched what happened.
+- A score triggers nothing: no sound, pop-up or notification, for a shown score either.
+- While a version of the score is being graded, from its start to its test, make nothing from
+  several scores: no count, average or other summary of a band or a list. Do not sort or order a
+  list by score, by the operator's choice or on its own, and do not break ties by score. A summary
+  or a sort steers calls to the withheld stations too, and that would spoil the test. These limits
+  may loosen after the trial's test.
 - A score is for the band and mode it was asked for. FT8 and FT4 decode far weaker signals than CW
   or phone, so a station workable in FT8 may be unworkable in CW and is often unworkable on phone.
   Do not show an FT8 or FT4 score for a CW or phone contact. A low score does carry over: a path
-  that is not workable in FT8 is very unlikely to be workable in CW or phone.
+  that is not workable in FT8 is very unlikely to be workable in CW or phone. That sentence explains
+  the score. It is not something to display: on a CW or phone screen show nothing made from an FT8
+  or FT4 score, not even a caution.
 - Remember when each successful request was made, for Task C. Keep each time for 1,980 seconds.
 
 **Today** every `p` is null and every `show` is false, because the score is still being learned.
 Build the display anyway and test it against a mock. Only FT8 on 160, 80, 40, 30, 20, 17, 15, 12 and
-10 m is ever scored. When scores begin, the server will withhold about half from each operator:
-those have a number in `p` and `show: false`.
+10 m is scored today, so FT4 gets no number. A change to that would come as an announced new version
+of the score. When scores begin, the server will withhold about half from each operator: those have
+a number in `p` and `show: false`.
 
 **Errors.** Any failure (no reply, a status that is not 200, a body that does not parse) doubles the
 wait: 120, 240, 480, then 600 seconds, and stays at 600. A success returns it to 60. A 400 means the
@@ -212,7 +229,7 @@ the first station shows 62%, the other two look identical. No more than one requ
 same events.
 
 **Two ways.** Use the Rust library `osn-outcome` (`crates/osn-outcome`, Apache-2.0, no radio,
-network, file or clock access), or port the rules below to your language. A port MUST pass all 25
+network, file or clock access), or port the rules below to your language. A port MUST pass all 26
 cases in `examples/v0/cases/`.
 
 The library's calls, after the dependency line for `Cargo.toml`:
@@ -308,7 +325,9 @@ records, apply the 180-second rule, and compare them with `expect` as JSON, in o
 **Goal.** Every kept record reaches the server once, and the operator can see what is waiting.
 
 **Queue.** Keep kept records in a file, one JSON record to a line, oldest first. Show the operator
-that file as it is, and give a button that deletes the unsent records. Bound it: 500 records is a
+that file as it is, with one exception: where a record's `shown` is false, mask its `p` on screen,
+and say so in a short note beside the view. The file and the bytes posted stay as they are. Give a
+button that deletes the unsent records. Bound it: 500 records is a
 sound bound, dropping the oldest. Before each upload drop records whose `t` is more than six days
 old. The server refuses anything over seven. Remove a batch only if the queue still starts with
 those records: the operator may have deleted them meanwhile.
@@ -336,7 +355,8 @@ and `examples/v0/outcome-refused-reply.json`.
 | Any other status, or no reply | Keep the batch. Try again at the next upload, no sooner. |
 
 **Check.** Against a mock, one test for each row of the table. The bytes posted equal the lines in
-the queue file. A batch answered 200 is never posted again.
+the queue file. A batch answered 200 is never posted again. A record with `shown: false` and a
+number in `p` shows no number in the queue view.
 
 ### Task E. Describe the station (optional)
 
@@ -366,7 +386,7 @@ hour from one address. Each new description is added beside the earlier ones.
 **Settings.** At least: a switch for sending records; a switch for showing scores; the queue view
 and its delete button from Task D; one status line saying what happened last ("Sent 3 records",
 "Could not reach the server, trying again in 10 minutes"). While either switch is on, score requests
-go out. Say so beside the switches. With both off, nothing is sent at all.
+go out. Say so beside the switches. With both off, nothing is sent to OSN at all.
 
 **What the operator must be shown before anything is sent** (rule 2). Use your own words, in the
 operator's language. Leave none of these out:
@@ -398,7 +418,7 @@ After both switches are turned off: no request.
 
 ### Task G. Test end to end
 
-1. **The rules and the replies.** Run the 25 cases (Task C). Test Tasks B and D against a mock server
+1. **The rules and the replies.** Run the 26 cases (Task C). Test Tasks B and D against a mock server
    of your own. The live server withholds every score today, so only a mock can test the display.
 2. **The records your program makes.** In a test build, set the callsign to `Q0TEST`. Take records
    the program produced and send them to `POST /v0/check`. It takes the same body as `/v0/outcome`,
@@ -424,8 +444,8 @@ The developer, or the agent, ticks each item. Each can be shown to be true or fa
 2. Fresh install, network capture on: no request to `api.openspotting.org` before the operator has
    seen the text of Task F and accepted or switched OSN on.
 3. That text covers all seven points of Task F and links to `https://openspotting.org/your-data`.
-4. With both switches off: no request in ten minutes of decoding, and no record written.
-5. All 25 files in `examples/v0/cases/` pass. A program that uses `osn-outcome` instead shows that
+4. With both switches off: no request to OSN in ten minutes of decoding, and no record written.
+5. All 26 files in `examples/v0/cases/` pass. A program that uses `osn-outcome` instead shows that
    `cargo test -p osn-outcome` passes at the commit it depends on.
 6. A batch of records the program itself produced, under `Q0TEST`, sent to `POST /v0/check`, answers
    200 with `"refused": []`.
@@ -438,9 +458,10 @@ The developer, or the agent, ticks each item. Each can be shown to be true or fa
     operator starts calling, never within 20 seconds of the one before; none when there is nothing decoded, when the mode is
     not FT8 or FT4, or when the band is unknown. `keep` is true exactly while record sending is on.
     Every `snr` in one is a whole number from a decode of that station on that band and mode at
-    most 300 seconds old.
+    most 300 seconds old. Each names the band and mode the radio is on.
 11. With a mock answering `show: false` and a number in `p`: that number appears nowhere in the
-    interface, and the station looks the same as one with `p: null`.
+    interface, the queue view and any second device included, and the station looks the same as
+    one with `p: null`.
 12. The attribution text from the reply is visible wherever a score is.
 13. With the mock stopped: the score waits are 120, 240, 480, 600, 600 seconds; no dialog appears;
     calls made then write no record.
@@ -452,6 +473,15 @@ The developer, or the agent, ticks each item. Each can be shown to be true or fa
 19. A logged contact is in a record only if the operator transmitted to that station at least twice.
     The logbook itself is never read out or uploaded.
 20. Tell OSN the first version built on `osn-outcome` 0.2.0 (email or GitHub issue).
+21. With a mock answering several shown scores: no count, average or other figure made from them
+    appears, no list is sorted by score or has its ties broken by score, and a number's colour and
+    wording do not change with its value.
+22. A shown score triggers no sound, pop-up or notification.
+23. A score held for FT8 on one band does not appear on an FT4 row, on another band, or on a CW or
+    phone screen, and disappears with anything made from it once its `ttl` has passed. No log
+    entry or export holds a score.
+24. A second screen or device, if the program has one, receives only scores whose `shown` is true,
+    makes no OSN request of its own, and shows the attribution text.
 
 ## 4. Facts an agent tends to get wrong
 
@@ -510,7 +540,7 @@ Paths in this file are paths in the public repository,
 | The record of changes, and a short reference for AI tools | `api-changes.json`, `llms.txt` |
 | JSON Schemas (draft 2020-12) | `schema/v0/` |
 | Worked requests and replies | `examples/v0/`, explained in `examples/v0/README.md` |
-| The 25 rule cases | `examples/v0/cases/` |
+| The 26 rule cases | `examples/v0/cases/` |
 | The shared rules library | `crates/osn-outcome`, and `crates/osn-wsjtx` for WSJT-X's UDP messages |
 | A complete client to read | `companion/src-tauri/src/` (`core.rs`, `score.rs`, `outbox.rs`). |
 | The server's own checks | `src/intake.ts`, `src/index.ts` |

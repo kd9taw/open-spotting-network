@@ -1,5 +1,6 @@
 //! Outcome records waiting to be sent: one JSON line each in `outbox.jsonl`. The file is
-//! what the operator is shown and what is posted, byte for byte.
+//! what is posted, byte for byte, and what the operator is shown, but for a score the
+//! operator was not shown, which is masked on screen (decision 123).
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -31,6 +32,30 @@ pub enum Sent {
 /// is bounded by `MAX_RECORDS` and `MAX_AGE_S`.
 pub struct Outbox {
     file: PathBuf,
+}
+
+/// Stands in on screen for a score the operator was not shown.
+pub const MASK: &str = "•••";
+
+/// The outbox as the operator is shown it: every line as it is, except that `p` is masked
+/// wherever `shown` is false (decision 123), so a withheld score is not seen here either.
+/// Only the display changes; what is posted is the file.
+pub fn on_screen(text: &str) -> String {
+    text.split_inclusive('\n').map(mask_line).collect()
+}
+
+fn mask_line(line: &str) -> String {
+    let withheld = serde_json::from_str::<serde_json::Value>(line).is_ok_and(|v| v["shown"] == false && v["p"].is_number());
+    // `"p":` occurs once in a record: no other key is `p`, and a quote inside a string value
+    // is escaped.
+    match line.find("\"p\":").filter(|_| withheld) {
+        Some(at) => {
+            let start = at + "\"p\":".len();
+            let len = line[start..].find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))).unwrap_or(line.len() - start);
+            format!("{}{MASK}{}", &line[..start], &line[start + len..])
+        }
+        None => line.to_string(),
+    }
 }
 
 /// The request body for a batch: the lines themselves, not a re-encoding of them.

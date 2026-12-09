@@ -1,4 +1,4 @@
-use osn_outcome::{base_call, Init, Record, Score, Tracker};
+use osn_outcome::{base_call, is_amateur_call, Init, Record, Score, Tracker};
 
 const BAND: &str = "20m";
 const MODE: &str = "FT8";
@@ -289,6 +289,14 @@ fn the_base_is_the_servers() {
         ("VE3/14QQ999", "14QQ999"),
         ("14QQ999/P", "14QQ999"),
         ("VE3/KH6", "VE3"),
+        // Each pins one part of the shape (the review of 0.2.1): a digit only fourth, a digit
+        // only fifth, a digit only first, six digits, five digits, two digits first.
+        ("QQQ0QQ/Q1DX", "QQQ0QQ"),
+        ("Q1A/QQQQ1Q", "Q1A"),
+        ("Q1A/1QQQQ", "Q1A"),
+        ("Q1A/Q123456Q", "Q1A"),
+        ("Q1A/Q12345Q", "Q12345Q"),
+        ("Q1A/12QQQ", "Q1A"),
     ];
     for (sent, want) in cases {
         assert_eq!(base_call(sent), want, "{sent}");
@@ -302,4 +310,29 @@ fn the_servers_residual_cases_come_out_as_the_servers() {
     assert_eq!(base_call("VP2E/K4X"), "VP2E");
     assert_eq!(base_call("W1AW/VK9X"), "VK9X");
     assert_eq!(base_call("<ve3/k1a>"), "K1A");
+}
+
+// Decision 121: the operator's own callsign as the server checks it on every route that takes
+// one (src/intake.ts ownCall): today's rule (3 to 11 of A-Z, 0-9 and /, a letter and a digit),
+// and some part between slashes shaped as an amateur callsign. Real shapes from the callsign
+// review, with the ties the server takes since the later-on-a-tie change; each list was run
+// through the server's own isCall, base and AMATEUR on 2026-12-07 and agrees.
+#[test]
+fn the_own_call_is_checked_as_the_server_checks_it() {
+    let taken = [
+        "K4X", "W1AW", "K1A", "JY1A", "Q9QQQ", "M0ABC", "2E0ABC", "4X1AB", "3DA0AB", "1A0QQ", "4U1QQQ", "VP2E", "E71A", "T77C",
+        "A65BX", "YW18FIFA", "GB100ABC", "OL2018X", "I20000X", "K1ABC/P", "K1ABC/MM", "K1ABC/3", "VE3/K1ABC", "F/G4ABC",
+        "DL/G4ABC/P", "VE3/2E0ABC", "K4X/QRP", "VP2E/K4X", "VK9X/W1AW", "VE3/K1A", "KH6/K4X", "K1A/QRPP", "Q0TEST",
+        "Q0TEST/P", "K1ABC/",
+    ];
+    for call in taken {
+        assert!(is_amateur_call(call), "{call}");
+    }
+    let refused = [
+        "14PAT737", "JY1", "2E0", "3DA0", "G4", "k1abc", " K1ABC", "K1ABC ", "CT3/DL1ABC/P", "Q0TEST1", "",
+        "Q1A123456", "12ABC", "<K1ABC>",
+    ];
+    for call in refused {
+        assert!(!is_amateur_call(call), "{call}");
+    }
 }

@@ -1,5 +1,5 @@
 mod support;
-use osn_companion::outbox::{body, Outbox, BATCH};
+use osn_companion::outbox::{body, on_screen, Outbox, BATCH};
 use osn_outcome::Init;
 use support::{call_record, Dir, Fake};
 
@@ -195,4 +195,28 @@ fn an_outbox_within_both_bounds_is_left_exactly_as_it_is() {
     let empty = Outbox::new(&dir.path().join("none"));
     assert_eq!(empty.trim(support::T0).unwrap(), 0);
     assert!(!dir.path().join("none").exists(), "trimming makes no file");
+}
+
+#[test]
+fn on_screen_a_score_not_shown_is_masked_and_every_other_byte_is_as_on_disk() {
+    let dir = Dir::new("outbox");
+    let o = Outbox::new(dir.path());
+    let shown = call_record("K1ABC", Init::Me);
+    let mut withheld = call_record("JA1XYZ", Init::Me);
+    let mut none = call_record("DL1XYZ", Init::Me);
+    if let (osn_outcome::Record::Call(w), osn_outcome::Record::Call(n)) = (&mut withheld, &mut none) {
+        (w.p, w.shown) = (Some(0.125), Some(false));
+        (n.p, n.shown) = (None, None);
+    }
+    o.add(&[shown, withheld, none], true).unwrap();
+    let file = o.text();
+    let screen = on_screen(&file);
+    let (f, s): (Vec<&str>, Vec<&str>) = (file.split_inclusive('\n').collect(), screen.split_inclusive('\n').collect());
+    assert_eq!(s.len(), 3);
+    assert_eq!(s[0], f[0], "a shown score is shown");
+    assert_eq!(s[1], f[1].replace(r#""p":0.125,"#, r#""p":•••,"#), "a withheld score is masked");
+    assert_ne!(s[1], f[1]);
+    assert_eq!(s[2], f[2], "no score, nothing to mask");
+    // What is posted is the file, not the screen.
+    assert_eq!(o.batch(), file.lines().map(str::to_string).collect::<Vec<_>>());
 }

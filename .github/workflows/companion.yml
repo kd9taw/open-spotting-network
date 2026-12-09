@@ -80,8 +80,11 @@ jobs:
 
       # APPLE_SIGNING_IDENTITY "-" is an ad-hoc signature: no certificate, no secret, no
       # notarisation. Without it Apple silicon reports the downloaded app as damaged.
+      # Test builds hold no updater key, and the bundler stops when tauri.conf.json asks for
+      # updater signatures without one, so they are switched off here. Only
+      # companion-release.yml signs.
       - name: Build bundles
-        run: cargo tauri build --ci --bundles ${{ matrix.bundles }}
+        run: cargo tauri build --ci --bundles ${{ matrix.bundles }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
         env:
           APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
 
