@@ -94,3 +94,10 @@ pub fn call_record(dx: &str, init: osn_outcome::Init) -> osn_outcome::Record {
 pub fn tx(text: &str, on: bool) -> Vec<u8> {
     wsjtx::status(wsjtx::StatusFields { dx_call: "K1ABC", tx_enabled: true, transmitting: on, tx_message: Some(text), ..Default::default() })
 }
+
+/// A decode as WSJT-X sends it at `now`: timed by the start of the FT8 slot it was heard in,
+/// which ended just before. The Companion places it 13 seconds into that slot (one clock for
+/// every source, the owner, 2026-12-09).
+pub fn decode_at(now: u64, snr: i32, message: &str) -> Vec<u8> {
+    wsjtx::decode(((now - 13) / 15 * 15 % 86_400) as u32, snr, message)
+}

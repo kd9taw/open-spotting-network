@@ -1,6 +1,7 @@
 import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, type Refusal } from "./intake";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
+import { timingId, timingRecord } from "./timing";
 
 export { FeedBridge } from "./feed-bridge";
 export { Outcomes } from "./outcomes";
@@ -124,10 +125,15 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   // The version admitted scores the whole request, its curves included (decision 118).
   const { request: asked, version, curves } = admitted;
   const { call, grid, band, mode, targets } = asked;
-  const estimates = await env.BRIDGE.getByName("feed").hearsYou({ call, grid, band, mode, targets, ...(curves && { curves }) }).catch((e: unknown) => {
+  // Timed for Workers Logs (src/timing.ts): the whole trip here, the bridge's part there.
+  const timing = { id: timingId(), sentAt: Date.now() };
+  let ok = true;
+  const estimates = await env.BRIDGE.getByName("feed").hearsYou({ call, grid, band, mode, targets, ...(curves && { curves }), timing }).catch((e: unknown) => {
+    ok = false;
     console.error("score: hearsYou failed:", e instanceof Error ? e.message : String(e));
     return [];
   });
+  console.log(timingRecord({ msg: "hearsYou-timing", side: "worker", id: timing.id, ask: asked }, { totalMs: Date.now() - timing.sentAt, ok }));
   return Response.json(await outcomes.answerScore(asked, estimates, version));
 }
 

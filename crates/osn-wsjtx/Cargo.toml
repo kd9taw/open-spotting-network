@@ -9,3 +9,6 @@ publish.workspace = true
 
 [dependencies]
 osn-outcome = { path = "../osn-outcome" }
+
+[dev-dependencies]
+serde_json = "1"

@@ -10,7 +10,7 @@
 <body>
   <header>
     <h1>OSN Companion</h1>
-    <p>Listens to WSJT-X on this computer. It never sends WSJT-X anything and never keys your radio.</p>
+    <p>Reads the files WSJT-X or JTDX writes on this computer, and listens to it on the network if you set that up. It never sends it anything, never changes its files, never takes another program's port and never keys your radio.</p>
   </header>
 
   <p id="sending-notice" class="notice" role="status" hidden>
@@ -141,8 +141,7 @@
 
       <h3>Connection</h3>
       <label>WSJT-X UDP address <input id="udp-addr" type="text" required>
-        <small>Must match WSJT-X: Settings → Reporting → UDP Server. Use a multicast address such as
-          224.0.0.1 in both to let several programs listen.</small></label>
+        <small>Leave empty to follow WSJT-X: the Companion reads its files, and joins its multicast group if it uses one. Enter an address only when WSJT-X runs on another computer, or for a program that forwards WSJT-X, such as GridTracker's 127.0.0.1 port 2238.</small></label>
       <label>WSJT-X UDP port <input id="udp-port" type="number" min="1" max="65535" required></label>
       <label>Server <input id="server" type="url" required></label>
 

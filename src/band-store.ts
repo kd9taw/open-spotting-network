@@ -142,6 +142,8 @@ export class BandStore {
   private maxRowSpots: number;
   /** One picture per band and mode asked about, each dropped a minute after it was built. */
   private summaries = new Map<string, { at: number; summary: Omit<Summary, "pairs"> }>();
+  /** For the timing log: whether the last `hearsYou` built its band's picture, and how many reports that passed over. */
+  lastSummary = { rebuilt: false, scanned: 0 };
 
   constructor(private o: BandStoreOptions) {
     this.captureBytes = o.rows.totalBytes();
@@ -240,6 +242,7 @@ export class BandStore {
    * of a band is built in one pass and reused for a minute.
    */
   hearsYou(curves: Curves, me: { call: string; grid: string }, band: string, mode: string, targets: string[]) {
+    this.lastSummary = { rebuilt: false, scanned: 0 };
     if (!LOCATOR.test(me.grid)) return targets.map(() => null);
     const summary = this.summary(band, mode);
     // The picture is keyed by base callsign (K1ABC/P is K1ABC), so the asked calls are too.
@@ -283,6 +286,7 @@ export class BandStore {
     // The list of pairs is the bulk of a summary and is never read here, so it is not made.
     const { pairs: _, ...summary } = summarise(rows(), false);
     this.summaries.set(key, { at: now, summary });
+    this.lastSummary = { rebuilt: true, scanned: this.count };
     return summary;
   }
 

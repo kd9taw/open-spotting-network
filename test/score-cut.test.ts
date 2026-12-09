@@ -269,6 +269,10 @@ describe("the dB sent with a score request", () => {
     const asked: unknown[] = [];
     env = { ...env, BRIDGE: { getByName: () => ({ hearsYou: async (q: unknown) => (asked.push(q), []) }) } } as unknown as Env;
     await json(await call("POST", "/v0/score", ask(MIXED)));
-    expect(asked).toEqual([{ call: "W9XYZ", grid: "EN52", band: "20m", mode: "FT8", targets: ["JA1XYZ", "K1ABC", "DL1AA", "VK2BB"] }]);
+    // `timing` is the request's log id and send time (src/timing.ts): nothing of the operator's.
+    expect(asked).toEqual([{
+      call: "W9XYZ", grid: "EN52", band: "20m", mode: "FT8", targets: ["JA1XYZ", "K1ABC", "DL1AA", "VK2BB"],
+      timing: { id: expect.stringMatching(/^[0-9a-f]{8}$/), sentAt: expect.any(Number) },
+    }]);
   });
 });

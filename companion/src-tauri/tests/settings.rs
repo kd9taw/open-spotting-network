@@ -11,7 +11,7 @@ fn a_first_run_sends_outcomes_shows_scores_and_uses_only_the_coarse_locator() {
     assert!(s.show_scores);
     assert!(s.send_outcomes);
     assert_eq!(s.server, "https://api.openspotting.org");
-    assert_eq!((s.udp_addr.as_str(), s.udp_port), ("127.0.0.1", 2237));
+    assert_eq!((s.udp_addr.as_str(), s.udp_port), ("", 2237), "follow WSJT-X");
     assert_eq!((s.power_w, s.antenna_kind.as_str(), s.antenna_note.as_str(), s.grid_fine.clone()), (None, "", "", None));
     assert_eq!(s, Settings::default());
 }
@@ -24,7 +24,7 @@ fn settings_come_back_as_they_were_saved() {
         show_scores: true, send_outcomes: true, server: "http://127.0.0.1:8787".into(), udp_addr: "224.0.0.1".into(), udp_port: 2240,
         power_w: Some(25.0), antenna_kind: "endfed".into(), antenna_note: "sloping, 8 m up".into(),
         antenna_height_m: Some(8.0), antenna_direction: "fixed".into(), antenna_gain_dbi: Some(2.0), antenna_mount: "raised".into(), antenna_radials: Some(4), height_unit: "ft".into(), grid_fine: Some("EN52wa".into()),
-        first_run_seen: true,
+        first_run_seen: true, files_from: Some(1_796_400_000), upgrade_notice: Some(true),
     };
     s.save(&path).unwrap();
     assert_eq!(Settings::load(&path), s);
@@ -137,4 +137,22 @@ fn power_is_accepted_over_the_range_the_server_takes() {
     for w in [0.01, 5.0, 2000.0] {
         assert!(Settings { power_w: Some(w), ..Default::default() }.validate().is_ok(), "{w} W");
     }
+}
+
+#[test]
+fn the_old_default_of_wsjtxs_own_port_becomes_follow_wsjtx_and_a_choice_is_kept() {
+    let dir = Dir::new("settings");
+    let path = dir.path().join("settings.json");
+    std::fs::write(&path, r#"{"udp_addr": "127.0.0.1", "udp_port": 2237}"#).unwrap();
+    assert_eq!(Settings::load(&path).udp_addr, "");
+    for (addr, port) in [("127.0.0.1", 2238), ("224.0.0.1", 2237), ("192.168.1.5", 2237)] {
+        std::fs::write(&path, format!(r#"{{"udp_addr": "{addr}", "udp_port": {port}}}"#)).unwrap();
+        let s = Settings::load(&path);
+        assert_eq!((s.udp_addr.as_str(), s.udp_port), (addr, port));
+    }
+}
+
+#[test]
+fn an_empty_udp_address_is_valid() {
+    assert_eq!(Settings { udp_addr: String::new(), ..Default::default() }.validate(), Ok(()));
 }

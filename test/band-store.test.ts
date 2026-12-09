@@ -264,6 +264,20 @@ describe("how likely a station is to hear an operator", () => {
     expect(s.hearsYou(curves, me, "20m", "FT8", ["DL2ABC"])[0]?.basis).toBe("own");
   });
 
+  it("says, for the timing log, whether the last answer rebuilt the picture and how many reports it passed over", async () => {
+    const s = make();
+    await s.add([from("W9XYZ", "EN52", "DL1ABC", "JO31"), from("W9XYZ", "EN52", "JA1ZZZ", "PM95", { band: "40m" })]);
+    const me = { call: "W9XYZ", grid: "EN52" };
+    s.hearsYou(curves, me, "20m", "FT8", ["DL1ABC"]);
+    expect(s.lastSummary).toEqual({ rebuilt: true, scanned: 2 });
+    s.hearsYou(curves, me, "20m", "FT8", ["DL1ABC"]);
+    expect(s.lastSummary).toEqual({ rebuilt: false, scanned: 0 });
+    // A locator it cannot place builds nothing.
+    now += 61_000;
+    s.hearsYou(curves, { call: "W9XYZ", grid: "" }, "20m", "FT8", ["DL1ABC"]);
+    expect(s.lastSummary).toEqual({ rebuilt: false, scanned: 0 });
+  });
+
   it("has nothing to say without reports, or for a locator it cannot place", async () => {
     const s = make();
     expect(s.hearsYou(curves, { call: "W9XYZ", grid: "EN52" }, "20m", "FT8", ["DL1ABC"])).toEqual([null]);

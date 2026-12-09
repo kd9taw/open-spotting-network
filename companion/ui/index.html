@@ -11,7 +11,7 @@
   <div id="first-run" class="window bare" hidden>
     <main class="first">
       <div class="first-id"><img class="mark" src="brand/osn-app-icon-blue.svg" alt=""><div><div class="name">OSN Companion</div><div class="for">for WSJT-X</div></div></div>
-      <p class="promise">Listens to WSJT-X on this computer. It never sends WSJT-X anything and never keys your radio.</p>
+      <p class="promise">Reads the files WSJT-X or JTDX writes on this computer, and listens to it on the network if you set that up. It never sends it anything, never changes its files, never takes another program's port and never keys your radio.</p>
       <h1>This program sends your contact outcomes.</h1>
       <ul>
         <li>Each time you call a station at least twice, it sends the server one record, with your callsign on it. A record says when you first called, the band and mode, your four-character locator, the station you called, how strongly your radio last decoded it, how many times you transmitted, and whether a contact was made within ten minutes.</li>
@@ -46,7 +46,11 @@
         <button type="button" id="update-install">Install</button>
         <span id="update-note" class="note"></span>
       </div>
-      <p class="promise">Listens to WSJT-X on this computer. It never sends WSJT-X anything and never keys your radio.</p>
+      <div id="upgrade-notice" class="update" role="status" hidden>
+        <span>0.3.0 reads the files WSJT-X or JTDX writes on this computer instead of holding its network port. What is sent is unchanged.</span>
+        <button type="button" id="upgrade-ok">OK</button>
+      </div>
+      <p class="promise">Reads the files WSJT-X or JTDX writes on this computer, and listens to it on the network if you set that up. It never sends it anything, never changes its files, never takes another program's port and never keys your radio.</p>
     </aside>
 
     <main class="main view" id="view-stations" aria-labelledby="h-stations">
@@ -203,9 +207,8 @@
         <div class="fields">
           <h2>Connection</h2>
           <p id="listener-full" class="listener-full"></p>
-          <label>WSJT-X UDP address <input id="udp-addr" type="text" required>
-            <small>Must match WSJT-X: Settings → Reporting → UDP Server. Use a multicast address such as
-              224.0.0.1 in both to let several programs listen.</small></label>
+          <label>WSJT-X UDP address <input id="udp-addr" type="text">
+            <small>Leave empty to follow WSJT-X: the Companion reads its files, and joins its multicast group if it uses one. Enter an address only when WSJT-X runs on another computer, or for a program that forwards WSJT-X, such as GridTracker's 127.0.0.1 port 2238.</small></label>
           <label>WSJT-X UDP port <input id="udp-port" type="number" min="1" max="65535" required></label>
           <label>Server <input id="server" type="url" required></label>
         </div>

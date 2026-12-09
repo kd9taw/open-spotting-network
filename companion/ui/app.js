@@ -170,6 +170,8 @@ function show(view) {
     $("update-install").hidden = up.installing;
     $("update-note").textContent = up.note;
   }
+  // Once, for those who passed the first screen under 0.2.x, until OK is pressed.
+  $("upgrade-notice").hidden = !view.upgrade_notice;
 }
 
 // A failed refresh is told on the section open, and cleared by the next one that works.
@@ -236,6 +238,14 @@ $("update-install").addEventListener("click", async () => {
     show(await invoke("install_update"));
   } catch (e) {
     $("update-note").textContent = String(e);
+  }
+});
+
+$("upgrade-ok").addEventListener("click", async () => {
+  try {
+    show(await invoke("upgrade_notice_seen"));
+  } catch (e) {
+    note(here(), String(e));
   }
 });
 

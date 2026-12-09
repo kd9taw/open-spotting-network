@@ -77,8 +77,9 @@ Get the [OSN Companion](https://openspotting.org/download) and run it beside WSJ
 operate as you always do. A station you call twice or more makes one record, whether or
 not it answers.
 
-- It listens to WSJT-X on your computer. It never sends WSJT-X anything and never keys
-  your radio.
+- It reads the files WSJT-X or JTDX writes on your computer, and listens to it on the network
+  if you set that up. It never sends it anything, never changes its files, never takes another
+  program's port and never keys your radio.
 - It sends nothing until you answer its first screen. After that, each record goes to the
   server with your callsign on it.
 - No audio and no logbook are sent, and you can stop at any time.
@@ -94,8 +95,8 @@ and show scores, on the same terms as every other.
 | Path | What it is |
 | --- | --- |
 | `crates/osn-outcome` | What counts as a contact attempt, and the record a client sends. Every client uses this one library so that all of them measure the same thing. No radio, network, file or clock access. |
-| `crates/osn-wsjtx` | Reads WSJT-X's UDP messages and feeds the library above. |
-| `companion/` | OSN Companion: a desktop program (Rust and Tauri) that sits beside WSJT-X and reports how calls end. It never sends WSJT-X anything and never keys a radio. |
+| `crates/osn-wsjtx` | Reads WSJT-X's and JTDX's files and UDP messages and feeds the library above. |
+| `companion/` | OSN Companion: a desktop program (Rust and Tauri) that sits beside WSJT-X or JTDX and reports how calls end. It never sends them anything, never takes another program's port and never keys a radio. |
 | `src/` | The trial server, a Cloudflare Worker: one connection to the public spot feed, a store of recent spots, the score, and the intake for outcome records. |
 | `tools/` | Offline analysis and test helpers. |
 | `test/` | The server's tests. |

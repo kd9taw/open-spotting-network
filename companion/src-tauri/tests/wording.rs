@@ -12,6 +12,12 @@
 //! before it ships). The sentences on what is published (`PUBLISHED_CALLS`, `REIDENTIFY`) were
 //! not shortened. On 2026-12-08 the owner approved one change to the fixture's "Records
 //! waiting to be sent" sentence, for the outbox's masking of scores not shown (decision 123).
+//! On 2026-12-09 the owner approved new wording for the Settings help line under "WSJT-X UDP
+//! address", for decision 132 (follow WSJT-X by default). The same day the owner approved
+//! the first-screen sentence on what the program reads (proposal Q3, "Full promise", for
+//! Companion 0.3.0, which reads WSJT-X's files), replacing "Listens to WSJT-X on this
+//! computer." in the fixture. Later that day the owner approved its JTDX form (review M1),
+//! which replaced it in the fixture, and the one-time notice for those upgrading from 0.2.x.
 
 /// On the first-run screen only: it has no side bar, and nothing has been sent yet
 /// (the owner, 2026-12-05 and 2026-12-06). The notice's pointer to "What is sent" becomes
@@ -34,7 +40,7 @@ const FIRST_RUN_NEW_SENTENCES: [&str; 3] = [
 
 /// Words the rebuilt window adds that are not prose: the program's sub-title, section names,
 /// and labels for screen readers. Anything else new in the window's HTML fails.
-const NEW_UI: [&str; 10] = [
+const NEW_UI: [&str; 12] = [
     "for WSJT-X",
     // The first-run screen's other button (decision 87).
     "Carry on",
@@ -47,6 +53,10 @@ const NEW_UI: [&str; 10] = [
     "Records waiting to be sent",
     // The update banner's button ("Ask, then install", the owner, 2026-12-08).
     "Install",
+    // The one-time notice for those upgrading from 0.2.x, and its button (the owner,
+    // 2026-12-09, review M1).
+    "0.3.0 reads the files WSJT-X or JTDX writes on this computer instead of holding its network port. What is sent is unchanged.",
+    "OK",
 ];
 
 /// Words the window's script adds: switch states and the status strip. `{}` stands for a
@@ -162,7 +172,7 @@ fn the_fixture_holds_the_decided_notice_and_consent_text() {
         "On unless you turn it off. While it is off",
         "When you save while \"Send contact outcomes\" is on, they are also sent",
         "These are what you declare about your own station.",
-        "Listens to WSJT-X on this computer.",
+        "Reads the files WSJT-X or JTDX writes on this computer, and listens to it on the network if you set that up. It never sends it anything, never changes its files, never takes another program's port and never keys your radio.",
     ] {
         assert!(d.contains(must), "{must}");
     }
@@ -452,4 +462,16 @@ fn the_window_and_the_first_run_screen_say_the_update_check_asks_github() {
     let at = WINDOW.find("id=\"view-sent\"").expect("a What is sent view");
     let sent = texts(&WINDOW[at..], &["p"]);
     assert!(sent.iter().any(|p| p.starts_with("About once a day this program also asks GitHub")), "{sent:?}");
+}
+
+/// The one-time notice for those who passed the first screen under 0.2.x (the owner,
+/// 2026-12-09, review M1): exactly once in the window, in its banner, with its OK button.
+#[test]
+fn the_upgrade_notice_is_the_owners_sentence_in_a_banner_with_an_ok_button() {
+    let notice = "0.3.0 reads the files WSJT-X or JTDX writes on this computer instead of holding its network port. What is sent is unchanged.";
+    assert_eq!(WINDOW.matches(notice).count(), 1);
+    let banner = &WINDOW[WINDOW.find(r#"<div id="upgrade-notice""#).expect("the banner")..];
+    let banner = &banner[..banner.find("</div>").unwrap()];
+    assert!(banner.contains(notice) && banner.contains(r#"<button type="button" id="upgrade-ok">OK</button>"#), "{banner}");
+    assert!(banner.contains(r#"class="update""#) && banner.contains("hidden"), "the update banner's style, hidden until due");
 }

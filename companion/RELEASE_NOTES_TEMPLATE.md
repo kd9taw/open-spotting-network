@@ -1,10 +1,9 @@
-The OSN Companion listens to WSJT-X on your computer and reports how your calls end. Once the score is ready, it will show for each station it decodes how likely a call is to end in a contact; while the score is being learned, every station shows a dash. It never sends WSJT-X anything and never keys your radio.
+The OSN Companion reads the files WSJT-X or JTDX writes on your computer, and listens to it on the network if you set that up, and reports how your calls end. Once the score is ready, it will show for each station it decodes how likely a call is to end in a contact; while the score is being learned, every station shows a dash. It never sends it anything, never changes its files, never takes another program's port and never keys your radio.
 
-## What is new in 0.2.7
+## What is new in 0.3.0
 
-- **A score you were not shown is hidden in the "Records waiting to be sent" box too.** Where a record says the score was not shown to you, the box shows ••• in its place. The file that is sent still carries the number; nothing about what is sent has changed.
-- **If WSJT-X gives a callsign the server would refuse, the program says so and asks the server nothing.** The note asks you to set My Call under Settings → General in WSJT-X.
-- **From this version on, the program can update itself when you ask.** When a newer version is out, the side bar says so with an **Install** button; nothing is downloaded until you press it. This version itself still has to be downloaded by hand.
+- **It reads the files WSJT-X or JTDX writes on this computer**, ALL.TXT and wsjtx_log.adi, as they grow, so there is usually nothing to set up. It reads only what is written after you press Carry on, and never changes those files.
+- **It no longer takes WSJT-X's UDP port from GridTracker, JTAlert or a logger.** It leaves that port alone, joins WSJT-X's multicast group when WSJT-X sends to one, and listens on a port you enter under "Settings" only if no other program holds it (it names the program on Windows).
 
 ## It sends contact outcomes once you press Carry on
 

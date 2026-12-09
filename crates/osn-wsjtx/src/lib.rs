@@ -1,11 +1,16 @@
 //! Reads the UDP messages WSJT-X broadcasts. The layout is the one documented in WSJT-X's
 //! `NetworkMessage.hpp` (read 2026-12-04): big-endian, a magic number, a schema number,
-//! a message type, then fields as Qt's QDataStream writes them.
+//! a message type, then fields as Qt's QDataStream writes them. It also reads the files
+//! WSJT-X writes, ALL.TXT and wsjtx_log.adi, and those of JTDX, from bytes it is given.
 //!
 //! This crate only listens. It has no code that builds a message for WSJT-X, so it cannot
 //! key a transmitter, halt one, or change what WSJT-X sends.
 
+mod files;
+mod jtdx;
 mod session;
+pub use files::{parse_adif_record, parse_all_txt_line, parse_settings_ini, AllTxtLine, FileError, LoggedQso, ProgramSettings};
+pub use jtdx::JtdxAllTxt;
 pub use session::Session;
 
 const MAGIC: u32 = 0xadbc_cbda;

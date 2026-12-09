@@ -8,6 +8,7 @@ import { CURVES, SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR, bandName, bandOrder } from "./stats";
 import { Bridge, LAG_BUCKETS_S, TICK_MS, type BackoffState, type Dial, type MinuteRow } from "./bridge";
 import type { Spot } from "./spot";
+import { timingRecord } from "./timing";
 
 const KEEP_MS = 8 * 24 * 3600_000;
 const MINUTE = 60_000;
@@ -31,6 +32,12 @@ export class FeedBridge extends DurableObject<Env> {
   private hourly: { hour: number; counts: Map<string, number> };
   /** Nothing is counted before this: on a first start, the next whole hour, so no part-hour is stored. */
   private countFrom = 0;
+  // For the timing log only (src/timing.ts). `writes` counts storage write statements since
+  // the last tick began; `lastStore` is the last batch the store finished.
+  private writes = 0;
+  private tickAt = 0;
+  private batchSpots = 0;
+  private lastStore?: { spots: number; waitMs: number; addMs: number; gateMs: number | null };
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -48,7 +55,12 @@ export class FeedBridge extends DurableObject<Env> {
     this.hourly = { hour, counts: new Map(Object.entries(saved ? (JSON.parse(saved.reports) as Record<string, number>) : {})) };
     if (sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM band_hours").one().n === 0) this.countFrom = hour + HOUR;
 
-    const rows = captureRows(sql);
+    const capture = captureRows(sql);
+    const rows = {
+      ...capture,
+      insert: (at: number, spots: number, data: Uint8Array) => (this.writes++, capture.insert(at, spots, data)),
+      delete: (at: number) => (this.writes++, capture.delete(at)),
+    };
     // The capture here holds seven days. Each row also goes to the bucket, one folder a
     // day, where it stays (decision 52).
     const archive = (at: number, data: Uint8Array) => env.ARCHIVE.put(`capture/${new Date(at).toISOString().slice(0, 10)}/${at}.gz`, data);
@@ -78,7 +90,10 @@ export class FeedBridge extends DurableObject<Env> {
           // A drop between alarms should not wait for the next regular one.
           if (kind === "disconnected" && this.bridge) void ctx.storage.setAlarm(this.bridge.nextTickAt());
         },
-        onBackoff: (state) => kv.put("backoff", state),
+        onBackoff: (state) => {
+          this.writes++;
+          kv.put("backoff", state);
+        },
       });
     }
     // The reload can take a while at full volume, so the bridge connects without waiting
@@ -96,6 +111,10 @@ export class FeedBridge extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    const start = Date.now(), writes = this.writes;
+    this.tickAt = start;
+    this.writes = 0;
+    this.batchSpots = 0;
     // Set the next alarm before anything that could fail, so the cycle cannot stop.
     await this.ctx.storage.setAlarm(Date.now() + TICK_MS);
     if (!this.bridge) return;
@@ -105,6 +124,17 @@ export class FeedBridge extends DurableObject<Env> {
       this.event("error", `tick: ${e instanceof Error ? e.message : String(e)}`);
     }
     await this.ctx.storage.setAlarm(this.bridge.nextTickAt());
+    const s = this.lastStore;
+    const figures = {
+      tickMs: Date.now() - start, batchSpots: this.batchSpots, writes, tickWrites: this.writes, storeWaiting: this.waiting,
+      lastStoreSpots: s?.spots ?? null, lastStoreWaitMs: s?.waitMs ?? null, lastStoreAddMs: s?.addMs ?? null, lastStoreGateMs: s?.gateMs ?? null,
+    };
+    // Not waited for: resolves once every write so far is confirmed, the point at which
+    // the output gate would let a reply from this object go.
+    this.ctx.storage.sync().then(
+      () => console.log(timingRecord({ msg: "tick-timing" }, { ...figures, gateMs: Date.now() - start })),
+      () => console.log(timingRecord({ msg: "tick-timing" }, { ...figures, gateMs: null })),
+    );
   }
 
   /** Called once per tick, outside the read loop. */
@@ -116,8 +146,17 @@ export class FeedBridge extends DurableObject<Env> {
       return;
     }
     this.waiting++;
+    this.batchSpots = spots.length;
+    const handedAt = Date.now();
     this.storing = this.storing
-      .then(() => this.store.add(spots))
+      .then(async () => {
+        const startAt = Date.now();
+        await this.store.add(spots);
+        const doneAt = Date.now();
+        const done = (gateMs: number | null) => void (this.lastStore = { spots: spots.length, waitMs: startAt - handedAt, addMs: doneAt - startAt, gateMs });
+        // Not waited for, so the next batch is not held up by the measure.
+        this.ctx.storage.sync().then(() => done(Date.now() - doneAt), () => done(null));
+      })
       .catch((e) => this.event("error", `store: ${e instanceof Error ? e.message : String(e)}`))
       .finally(() => void this.waiting--);
   }
@@ -136,6 +175,7 @@ export class FeedBridge extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     sql.exec("INSERT OR REPLACE INTO band_hours (hour, reports) VALUES (?, ?)", hour, JSON.stringify(Object.fromEntries(counts)));
     sql.exec("DELETE FROM band_hours WHERE hour < ?", hour - KEEP_MS);
+    this.writes += 2;
   }
 
   /**
@@ -143,9 +183,31 @@ export class FeedBridge extends DurableObject<Env> {
    * BandStore.hearsYou. `curves` are the score version's (decision 118); version 0 sends
    * none and these are used.
    */
-  hearsYou(q: { call: string; grid: string; band: string; mode: string; targets: string[]; curves?: Curves }) {
-    if (!SCORED_BANDS.has(q.band) || !SCORED_MODES.has(q.mode)) return q.targets.map(() => null);
-    return this.store.hearsYou(q.curves ?? CURVES, q, q.band, q.mode, q.targets);
+  hearsYou(q: { call: string; grid: string; band: string; mode: string; targets: string[]; curves?: Curves; timing?: { id: string; sentAt: number } }) {
+    const at = Date.now();
+    const scored = SCORED_BANDS.has(q.band) && SCORED_MODES.has(q.mode);
+    const got = scored ? this.store.hearsYou(q.curves ?? CURVES, q, q.band, q.mode, q.targets) : q.targets.map(() => null);
+    this.logHearsYou(q, at, scored ? this.store.lastSummary : { rebuilt: false, scanned: 0 });
+    return got;
+  }
+
+  /**
+   * One "hearsYou-timing" line per request. `at` is when the method began (the clock stands
+   * still while code runs, so the method's own CPU is not in it). queueMs is the wait from
+   * the Worker's send to that start; gateMs runs from that start until every write made so
+   * far is confirmed, which is when the output gate lets the reply go.
+   */
+  private logHearsYou(q: { band: string; mode: string; targets: string[]; timing?: { id: string; sentAt: number } }, at: number, summary: { rebuilt: boolean; scanned: number }) {
+    const figures = {
+      queueMs: typeof q.timing?.sentAt === "number" ? at - q.timing.sentAt : null,
+      ...summary,
+      writesSinceTick: this.writes, msSinceTick: this.tickAt ? at - this.tickAt : null, storeWaiting: this.waiting,
+    };
+    const head = { msg: "hearsYou-timing", side: "bridge", id: q.timing?.id, ask: q } as const;
+    this.ctx.storage.sync().then(
+      () => console.log(timingRecord(head, { ...figures, gateMs: Date.now() - at })),
+      () => console.log(timingRecord(head, { ...figures, gateMs: null })),
+    );
   }
 
   heard(call: string, minutes: number, band?: string) {
@@ -213,6 +275,7 @@ export class FeedBridge extends DurableObject<Env> {
   }
 
   private event(kind: string, detail: string): void {
+    this.writes++;
     this.ctx.storage.sql.exec("INSERT INTO events (at, kind, detail) VALUES (?, ?, ?)", Date.now(), kind, detail);
   }
 
@@ -224,6 +287,7 @@ export class FeedBridge extends DurableObject<Env> {
     );
     sql.exec("DELETE FROM minutes WHERE minute < ?", row.minute - KEEP_MS);
     sql.exec("DELETE FROM events WHERE at < ?", row.minute - KEEP_MS);
+    this.writes += 3;
     // An hour with the feed down still gets its row, so it reads as 0 connected minutes, not unrecorded.
     this.countHour([]);
   }

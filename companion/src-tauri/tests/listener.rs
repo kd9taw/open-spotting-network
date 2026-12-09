@@ -1,13 +1,13 @@
 mod support;
-use std::net::UdpSocket;
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use osn_companion::core::Core;
-use osn_companion::listener::{bind, listen};
+use osn_companion::listener::{bind, listen, BindError};
 use support::wsjtx::*;
-use support::{empty_score_reply, tx, Dir};
+use support::{decode_at, empty_score_reply, tx, Dir};
 
 #[test]
 fn datagrams_sent_to_the_listener_over_loopback_become_an_outcome_record() {
@@ -30,7 +30,7 @@ fn datagrams_sent_to_the_listener_over_loopback_become_an_outcome_record() {
     // A call makes a record only after a score reply.
     core.lock().unwrap().score_done(now, empty_score_reply());
     let wsjtx = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let mut packets = vec![status(StatusFields::default()), decode(0, -12, "CQ K1ABC FN42")];
+    let mut packets = vec![status(StatusFields::default()), decode_at(now, -12, "CQ K1ABC FN42")];
     for on in [true, false, true, false] {
         packets.push(tx("K1ABC W9XYZ EN52", on));
     }
@@ -60,13 +60,63 @@ fn datagrams_sent_to_the_listener_over_loopback_become_an_outcome_record() {
 }
 
 #[test]
-fn two_listeners_can_share_a_multicast_group_and_port() {
+fn two_listeners_on_a_multicast_group_both_hear_what_is_sent_to_it() {
     let Ok(a) = bind("224.0.0.1", 0) else {
         eprintln!("no multicast on this machine; not checked");
         return;
     };
     let port = a.local_addr().unwrap().port();
-    bind("224.0.0.1", port).expect("a second program on the same group and port");
+    let b = bind("224.0.0.1", port).expect("a second program on the same group and port");
+    // As WSJT-X sends to a group: from its own port, on the loopback interface.
+    let wsjtx = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, Some(socket2::Protocol::UDP)).unwrap();
+    wsjtx.set_multicast_if_v4(&Ipv4Addr::LOCALHOST).unwrap();
+    wsjtx.set_multicast_loop_v4(true).unwrap();
+    let wsjtx: UdpSocket = wsjtx.into();
+    wsjtx.send_to(b"heartbeat", (Ipv4Addr::new(224, 0, 0, 1), port)).unwrap();
+    for listener in [&a, &b] {
+        listener.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut buf = [0u8; 64];
+        let (n, _) = listener.recv_from(&mut buf).expect("each program on the group gets the datagram");
+        assert_eq!(&buf[..n], b"heartbeat");
+    }
+}
+
+#[test]
+fn a_unicast_port_already_held_is_reported_taken_rather_than_shared() {
+    let a = bind("127.0.0.1", 0).unwrap();
+    let port = a.local_addr().unwrap().port();
+    assert!(matches!(bind("127.0.0.1", port), Err(BindError::Taken(_))));
+}
+
+/// GridTracker holds WSJT-X's port on every address with SO_REUSEADDR. Binding beside it
+/// would leave one of the two hearing nothing, with no error.
+fn hold_for_sharing(ip: Ipv4Addr, port: u16) -> std::io::Result<socket2::Socket> {
+    let s = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+    s.set_reuse_address(true)?;
+    s.bind(&SocketAddr::new(ip.into(), port).into())?;
+    Ok(s)
+}
+
+#[test]
+fn a_unicast_port_another_program_holds_for_sharing_is_reported_and_not_taken() {
+    let other: UdpSocket = hold_for_sharing(Ipv4Addr::UNSPECIFIED, 0).unwrap().into();
+    let port = other.local_addr().unwrap().port();
+    assert!(matches!(bind("127.0.0.1", port), Err(BindError::Taken(_))));
+    // The other program still gets what is sent to the port.
+    UdpSocket::bind("127.0.0.1:0").unwrap().send_to(b"heartbeat", ("127.0.0.1", port)).unwrap();
+    other.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut buf = [0u8; 64];
+    let (n, _) = other.recv_from(&mut buf).expect("the holder still hears WSJT-X");
+    assert_eq!(&buf[..n], b"heartbeat");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_that_starts_later_cannot_take_the_companions_unicast_port() {
+    let mine = bind("127.0.0.1", 0).unwrap();
+    let port = mine.local_addr().unwrap().port();
+    assert!(hold_for_sharing(Ipv4Addr::UNSPECIFIED, port).is_err(), "on every address");
+    assert!(hold_for_sharing(Ipv4Addr::LOCALHOST, port).is_err(), "on the same address");
 }
 
 #[test]

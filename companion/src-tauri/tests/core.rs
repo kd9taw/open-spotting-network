@@ -3,9 +3,11 @@ use std::sync::Mutex;
 
 use osn_companion::core::{network_pass, save_station, Core, UpdateView, SCORE_EVERY_S, UPDATE_EVERY_S, UPLOAD_EVERY_S};
 use osn_companion::http::Reply;
+use osn_companion::listener::BindError;
 use osn_companion::settings::Settings;
+use osn_companion::wsjtx_ini::Sender;
 use support::wsjtx::*;
-use support::{tx, Dir, Fake, T0};
+use support::{decode_at, tx, Dir, Fake, T0};
 
 struct Fixture {
     _dir: Dir,
@@ -33,7 +35,7 @@ fn hear(f: &Fixture, now: u64, calls: &[&str]) {
     let mut core = f.core.lock().unwrap();
     core.datagram(now, &status(StatusFields::default()));
     for call in calls {
-        core.datagram(now, &decode(0, -12, &format!("CQ {call} FN42")));
+        core.datagram(now, &decode_at(now, -12, &format!("CQ {call} FN42")));
     }
 }
 
@@ -319,7 +321,7 @@ fn nothing_leaves(core: &Mutex<Core>) {
     {
         let mut c = core.lock().unwrap();
         c.datagram(T0, &status(StatusFields::default()));
-        c.datagram(T0, &decode(0, -12, "CQ K1ABC FN42"));
+        c.datagram(T0, &decode_at(T0, -12, "CQ K1ABC FN42"));
     }
     for dt in [0, 61, 301, 3600] {
         network_pass(core, &fake, T0 + dt);
@@ -365,7 +367,7 @@ fn carry_on_starts_sending() {
 fn hear_on(core: &Mutex<Core>, now: u64) {
     let mut c = core.lock().unwrap();
     c.datagram(now, &status(StatusFields::default()));
-    c.datagram(now, &decode(0, -12, "CQ K1ABC FN42"));
+    c.datagram(now, &decode_at(now, -12, "CQ K1ABC FN42"));
 }
 
 #[test]
@@ -383,7 +385,7 @@ fn stop_sending_on_the_first_run_screen_leaves_nothing_being_sent() {
     {
         let mut c = core.lock().unwrap();
         c.datagram(T0, &status(StatusFields::default()));
-        c.datagram(T0, &decode(0, -12, "CQ K1ABC FN42"));
+        c.datagram(T0, &decode_at(T0, -12, "CQ K1ABC FN42"));
     }
     let fake = Fake::default();
     for dt in [0, 61, 301, 3600] {
@@ -400,7 +402,8 @@ fn carry_on_on_the_first_run_screen_changes_nothing_but_marks_it_seen() {
     let mut core = Core::open(&dir.path().join("config"), &dir.path().join("data")).unwrap();
     let before = core.settings().clone();
     core.answer_first_run(false).unwrap();
-    assert_eq!(*core.settings(), Settings { first_run_seen: true, ..before });
+    // Passed on 0.3.0's first screen: never shown the notice for upgraders.
+    assert_eq!(*core.settings(), Settings { first_run_seen: true, upgrade_notice: Some(false), ..before });
 }
 
 #[test]
@@ -414,14 +417,15 @@ fn settings_that_fail_the_checks_are_not_saved() {
 }
 
 #[test]
-fn the_ui_is_told_what_to_change_in_wsjtx_when_nothing_arrives() {
-    let f = fixture(|_| {});
+fn the_ui_is_told_what_to_check_when_nothing_arrives_on_a_port_the_operator_chose() {
+    let f = fixture(|s| (s.udp_addr, s.udp_port) = ("127.0.0.1".into(), 2238));
     let mut core = f.core.lock().unwrap();
     core.listening(T0, Ok(()));
     assert!(core.view(T0 + 59).listener.ok);
+    assert_eq!(core.view(T0 + 1).listener.text, "Listening on 127.0.0.1 port 2238, as set under \"Settings\". Nothing from WSJT-X yet.");
     let quiet = core.view(T0 + 60).listener;
     assert!(!quiet.ok);
-    assert!(quiet.text.contains("Settings → Reporting") && quiet.text.contains("127.0.0.1") && quiet.text.contains("2237"), "{}", quiet.text);
+    assert_eq!(quiet.text, "Nothing has arrived on 127.0.0.1 port 2238 for a minute. Is WSJT-X, or the program that forwards to this port, running?");
 
     core.datagram(T0 + 70, b"not wsjt-x");
     assert!(!core.view(T0 + 71).listener.ok, "only WSJT-X's own messages count as hearing it");
@@ -429,12 +433,215 @@ fn the_ui_is_told_what_to_change_in_wsjtx_when_nothing_arrives() {
     assert!(core.view(T0 + 71).listener.ok);
     assert!(!core.view(T0 + 131).listener.ok);
 
-    core.listening(T0 + 200, Err("Address already in use".into()));
+    core.listening(T0 + 200, Err(BindError::Failed("Cannot assign requested address".into())));
     let failed = core.view(T0 + 201).listener;
     assert!(!failed.ok);
-    assert!(failed.text.contains("Address already in use") && failed.text.contains("Settings → Reporting"), "{}", failed.text);
-    // The address and port are set in the window's "Settings" section (owner, 2026-12-05).
-    assert!(failed.text.contains("choose a different address or port under \"Settings\"."), "{}", failed.text);
+    assert_eq!(failed.text, "Could not listen on 127.0.0.1 port 2238: Cannot assign requested address. Check the address and port under \"Settings\".");
+}
+
+const LISTEN_TOO: &str = "If WSJT-X runs on another computer, set it and the programs that listen to it to a multicast address such as 224.0.0.73, or enter the address and port it is forwarded to, such as GridTracker's \"Forward UDP Messages\", under \"Settings\".";
+
+#[test]
+fn by_default_wsjtxs_unicast_port_is_never_listened_on() {
+    let f = fixture(|_| {});
+    let mut core = f.core.lock().unwrap();
+    assert_eq!(core.settings().udp_addr, "");
+    assert_eq!(core.listen_on(), None, "no settings file from WSJT-X");
+    core.wsjtx_udp(Some(("127.0.0.1".into(), 2237)));
+    assert_eq!(core.listen_on(), None, "WSJT-X's own unicast port");
+    core.wsjtx_udp(Some(("192.168.1.50".into(), 2237)));
+    assert_eq!(core.listen_on(), None);
+    core.listening(T0, Ok(()));
+    let off = core.view(T0 + 1).listener;
+    assert_eq!(off.text, format!("Not listening to WSJT-X's UDP port, so it stays free for other programs. {LISTEN_TOO}"));
+}
+
+#[test]
+fn by_default_wsjtxs_multicast_group_is_joined() {
+    let f = fixture(|_| {});
+    let mut core = f.core.lock().unwrap();
+    core.wsjtx_udp(Some(("224.0.0.73".into(), 2240)));
+    assert_eq!(core.listen_on(), Some(("224.0.0.73".to_string(), 2240)));
+    core.listening(T0, Ok(()));
+    assert_eq!(core.view(T0 + 1).listener.text, "Also listening to WSJT-X's multicast group 224.0.0.73 port 2240. Nothing from WSJT-X yet.");
+    core.datagram(T0 + 2, &status(StatusFields::default()));
+    assert_eq!(core.view(T0 + 3).listener.text, "Hearing WSJT-X on multicast group 224.0.0.73 port 2240.");
+    assert!(core.view(T0 + 70).listener.text.starts_with("Nothing has arrived from WSJT-X on multicast group 224.0.0.73 port 2240 for a minute."));
+}
+
+#[test]
+fn a_port_in_use_is_named_and_not_listened_to() {
+    let f = fixture(|s| (s.udp_addr, s.udp_port) = ("127.0.0.1".into(), 2238));
+    let mut core = f.core.lock().unwrap();
+    core.listening(T0, Err(BindError::Taken(Some("GridTracker".into()))));
+    let taken = core.view(T0 + 1).listener;
+    assert!(!taken.ok);
+    assert_eq!(taken.text, "Port 2238 is in use by GridTracker, so it is not listened to. Choose another port under \"Settings\", or clear the address there to leave WSJT-X's port to other programs.");
+    core.listening(T0, Err(BindError::Taken(None)));
+    assert!(core.view(T0 + 1).listener.text.starts_with("Port 2238 is in use by another program, so it is not listened to."));
+}
+
+#[test]
+fn the_operators_own_port_wins_and_wsjtxs_setting_is_told_while_nothing_is_heard() {
+    let f = fixture(|s| (s.udp_addr, s.udp_port) = ("127.0.0.1".into(), 2238));
+    let mut core = f.core.lock().unwrap();
+    core.wsjtx_udp(Some(("224.0.0.73".into(), 2237)));
+    assert_eq!(core.listen_on(), Some(("127.0.0.1".to_string(), 2238)));
+    core.listening(T0, Ok(()));
+    assert!(core.view(T0 + 1).listener.text.ends_with(" WSJT-X itself is set to send to 224.0.0.73 port 2237."), "{}", core.view(T0 + 1).listener.text);
+    // Heard, as through GridTracker's forward: nothing is wrong.
+    core.datagram(T0 + 70, &status(StatusFields::default()));
+    assert_eq!(core.view(T0 + 71).listener.text, "Hearing WSJT-X on 127.0.0.1 port 2238.");
+}
+
+#[test]
+fn a_group_chosen_on_the_port_wsjtx_sends_unicast_to_is_not_joined() {
+    let f = fixture(|s| (s.udp_addr, s.udp_port) = ("224.0.0.1".into(), 2237));
+    let mut core = f.core.lock().unwrap();
+    core.wsjtx_udp(Some(("127.0.0.1".into(), 2237)));
+    assert_eq!(core.listen_on(), None);
+    core.listening(T0, Ok(()));
+    assert!(core.view(T0 + 1).listener.text.contains("WSJT-X sends to 127.0.0.1 port 2237, not to the group 224.0.0.1, so the group is not joined"), "{}", core.view(T0 + 1).listener.text);
+    core.wsjtx_udp(Some(("224.0.0.1".into(), 2237)));
+    assert_eq!(core.listen_on(), Some(("224.0.0.1".to_string(), 2237)));
+}
+
+#[test]
+fn a_group_wsjtx_will_not_send_to_is_not_followed_and_is_named() {
+    let f = fixture(|_| {});
+    let mut core = f.core.lock().unwrap();
+    core.wsjtx_udp(Some(("239.0.0.1".into(), 2237)));
+    assert_eq!(core.listen_on(), None);
+    core.listening(T0, Ok(()));
+    let refused = "WSJT-X will not send to 239.0.0.1: it refuses multicast groups such as 239.0.0.x. Use 224.0.0.73 or 224.0.0.1 instead.";
+    assert!(core.view(T0 + 1).listener.text.contains(refused), "{}", core.view(T0 + 1).listener.text);
+    // The same for the operator's own address.
+    let f = fixture(|s| s.udp_addr = "225.128.0.5".into());
+    let mut core = f.core.lock().unwrap();
+    core.listening(T0, Ok(()));
+    assert!(core.view(T0 + 1).listener.text.contains("WSJT-X will not send to 225.128.0.5"));
+    // 224.0.0.x and 239.255.x.x are fine.
+    for ok in ["224.0.0.1", "239.255.0.1"] {
+        let f = fixture(|s| s.udp_addr = ok.into());
+        let mut core = f.core.lock().unwrap();
+        core.listening(T0, Ok(()));
+        assert!(!core.view(T0 + 1).listener.text.contains("will not send"), "{ok}");
+    }
+}
+
+// A group is joined only where no program sends unicast to its port (review H3): on Windows
+// joining binds the port on every address, beside whoever listens there for unicast.
+
+fn sender(name: &str, addr: &str, port: u16) -> Sender {
+    Sender { name: name.into(), addr: addr.into(), port }
+}
+
+#[test]
+fn a_group_is_not_joined_on_a_port_any_program_that_can_be_read_sends_unicast_to() {
+    let f = fixture(|s| (s.udp_addr, s.udp_port) = ("224.0.0.1".into(), 2237));
+    let mut core = f.core.lock().unwrap();
+    core.listening(T0, Ok(()));
+    for unicast in [sender("JTDX", "127.0.0.1", 2237), sender("WSJT-X - IC-7300", "192.168.1.20", 2237)] {
+        let name = unicast.name.clone();
+        core.senders(vec![sender("WSJT-X", "224.0.0.1", 2237), unicast]);
+        assert_eq!(core.listen_on(), None, "{name}");
+        let text = core.view(T0 + 1).listener.text;
+        assert!(text.contains(&format!(" {name} sends to ")) && text.contains(&format!("so the group is not joined: on {name}'s own port")), "{text}");
+    }
+    // Unicast to another port takes nothing from this one.
+    core.senders(vec![sender("WSJT-X", "224.0.0.1", 2237), sender("JTDX", "127.0.0.1", 2238)]);
+    assert_eq!(core.listen_on(), Some(("224.0.0.1".to_string(), 2237)));
+    // A program switched back to unicast: the group is left.
+    core.senders(vec![sender("WSJT-X", "127.0.0.1", 2237), sender("JTDX", "127.0.0.1", 2238)]);
+    assert_eq!(core.listen_on(), None);
+}
+
+#[test]
+fn wsjtxs_own_group_is_not_followed_onto_a_port_another_program_sends_unicast_to() {
+    let f = fixture(|_| {});
+    let mut core = f.core.lock().unwrap();
+    core.senders(vec![sender("WSJT-X", "224.0.0.73", 2237), sender("JTDX", "127.0.0.1", 2237)]);
+    assert_eq!(core.listen_on(), None);
+    core.listening(T0, Ok(()));
+    assert!(core.view(T0 + 1).listener.text.contains("JTDX sends to 127.0.0.1 port 2237, not to the group 224.0.0.73, so the group is not joined"), "{}", core.view(T0 + 1).listener.text);
+    core.senders(vec![sender("WSJT-X", "224.0.0.73", 2237), sender("JTDX", "224.0.0.73", 2237)]);
+    assert_eq!(core.listen_on(), Some(("224.0.0.73".to_string(), 2237)));
+}
+
+// With no settings file to read, a group entered on a program's default port is refused where
+// joining takes every address (second review M2; owner, 2026-12-09: "Refuse the risky one,
+// warn others").
+
+#[test]
+fn with_no_settings_file_to_read_a_group_entered_on_the_default_port_is_refused_where_joining_takes_every_address() {
+    let refusal = " The Companion cannot read WSJT-X's or JTDX's settings here, so it does not join group 224.0.0.1 on port 2237: on this system that could take another program's messages. Use another port, or let it read WSJT-X's settings.";
+    let f = fixture(|s| (s.udp_addr, s.udp_port) = ("224.0.0.1".into(), 2237));
+    let mut core = f.core.lock().unwrap();
+    core.set_joins_every_address(true);
+    assert_eq!(core.listen_on(), None);
+    core.listening(T0, Ok(()));
+    let text = core.view(T0 + 1).listener.text;
+    assert!(text.starts_with("Not listening to WSJT-X's UDP port") && text.contains(refusal), "{text}");
+    // Bound to the group itself, as on Linux and macOS, it is joined.
+    core.set_joins_every_address(false);
+    assert_eq!(core.listen_on(), Some(("224.0.0.1".to_string(), 2237)));
+    assert!(!core.view(T0 + 1).listener.text.contains("does not join"));
+    // With a settings file that says multicast, it is joined.
+    core.set_joins_every_address(true);
+    core.senders(vec![sender("WSJT-X", "224.0.0.1", 2237)]);
+    assert_eq!(core.listen_on(), Some(("224.0.0.1".to_string(), 2237)));
+}
+
+#[test]
+fn with_no_settings_file_to_read_a_group_entered_on_another_port_is_joined_with_a_note_where_joining_takes_every_address() {
+    let f = fixture(|s| (s.udp_addr, s.udp_port) = ("224.0.0.1".into(), 2240));
+    let mut core = f.core.lock().unwrap();
+    core.listening(T0, Ok(()));
+    core.set_joins_every_address(true);
+    assert_eq!(core.listen_on(), Some(("224.0.0.1".to_string(), 2240)));
+    let note = " The Companion cannot read WSJT-X's or JTDX's settings here, so it cannot confirm that nothing sends unicast to port 2240. On Windows, joining the group listens on that port at every address.";
+    assert!(core.view(T0 + 1).listener.text.ends_with(note), "{}", core.view(T0 + 1).listener.text);
+    core.datagram(T0 + 2, &status(StatusFields::default()));
+    assert_eq!(core.view(T0 + 3).listener.text, format!("Hearing WSJT-X on multicast group 224.0.0.1 port 2240.{note}"));
+    // Bound to the group itself, as on Linux and macOS, nothing needs saying.
+    core.set_joins_every_address(false);
+    assert_eq!(core.view(T0 + 3).listener.text, "Hearing WSJT-X on multicast group 224.0.0.1 port 2240.");
+    // With a settings file that says multicast, nothing needs saying either.
+    core.set_joins_every_address(true);
+    core.senders(vec![sender("WSJT-X", "224.0.0.1", 2240)]);
+    assert_eq!(core.view(T0 + 3).listener.text, "Hearing WSJT-X on multicast group 224.0.0.1 port 2240.");
+}
+
+// An address entered on WSJT-X's or JTDX's own unicast port (review M2) is listened to as
+// chosen, and the operator is told what that costs other programs.
+
+#[test]
+fn a_unicast_address_entered_on_a_programs_own_port_is_bound_and_its_cost_said() {
+    let cost = " Other programs cannot listen on port 2237 while the Companion does. Leave the address empty to keep it free.";
+    let f = fixture(|s| (s.udp_addr, s.udp_port) = ("127.0.0.1".into(), 2237));
+    let mut core = f.core.lock().unwrap();
+    core.senders(vec![sender("WSJT-X", "224.0.0.73", 2240), sender("JTDX", "127.0.0.1", 2237)]);
+    assert_eq!(core.listen_on(), Some(("127.0.0.1".to_string(), 2237)));
+    core.listening(T0, Ok(()));
+    core.datagram(T0 + 2, &status(StatusFields::default()));
+    assert_eq!(core.view(T0 + 3).listener.text, format!("Hearing WSJT-X on 127.0.0.1 port 2237.{cost}"));
+    // With no settings file to read, 2237 is both programs' own default. Unicast is bound
+    // with the warning even where joining a group would take every address (owner,
+    // 2026-12-09: "warn others").
+    core.senders(vec![]);
+    assert!(core.view(T0 + 3).listener.text.ends_with(cost));
+    core.set_joins_every_address(true);
+    assert_eq!(core.listen_on(), Some(("127.0.0.1".to_string(), 2237)));
+    assert!(core.view(T0 + 3).listener.text.ends_with(cost));
+    // Not bound: nothing is taken, so nothing is said.
+    core.listening(T0 + 5, Err(BindError::Taken(Some("GridTracker".into()))));
+    assert!(!core.view(T0 + 6).listener.text.contains("Other programs cannot listen"));
+    // A forward port, such as GridTracker's 2238, costs nothing.
+    let f = fixture(|s| (s.udp_addr, s.udp_port) = ("127.0.0.1".into(), 2238));
+    let mut core = f.core.lock().unwrap();
+    core.senders(vec![sender("WSJT-X", "127.0.0.1", 2237)]);
+    core.listening(T0, Ok(()));
+    assert!(!core.view(T0 + 1).listener.text.contains("Other programs cannot listen"), "{}", core.view(T0 + 1).listener.text);
 }
 
 #[test]
@@ -821,7 +1028,7 @@ fn select(f: &Fixture, now: u64, call: &str) {
 }
 
 fn decoded(f: &Fixture, now: u64, call: &str, snr: i32) {
-    f.core.lock().unwrap().datagram(now, &decode(0, snr, &format!("CQ {call} FN42")));
+    f.core.lock().unwrap().datagram(now, &decode_at(now, snr, &format!("CQ {call} FN42")));
 }
 
 /// Runs a network pass each second from `T0` to `T0 + until`, `script` first, and gives the
@@ -945,14 +1152,16 @@ fn a_station_cut_by_the_limit_still_gets_its_early_request() {
 #[test]
 fn the_station_being_called_is_sent_only_while_decoded_here_in_the_last_300_seconds() {
     let f = fixture(|s| s.show_scores = true);
-    hear(&f, T0, &["K1ABC"]);
-    decoded(&f, T0, "JA1XYZ", -3);
-    assert!(f.core.lock().unwrap().score_request(T0).is_some());
-    decoded(&f, T0 + 300, "K1ABC", -12);
-    select(&f, T0 + 300, "JA1XYZ");
-    let (_, body) = f.core.lock().unwrap().score_request(T0 + 300).unwrap();
+    // 13 s into a slot, where a decode arriving then is placed (one clock for every source).
+    let t0 = T0 + 13;
+    hear(&f, t0, &["K1ABC"]);
+    decoded(&f, t0, "JA1XYZ", -3);
+    assert!(f.core.lock().unwrap().score_request(t0).is_some());
+    decoded(&f, t0 + 300, "K1ABC", -12);
+    select(&f, t0 + 300, "JA1XYZ");
+    let (_, body) = f.core.lock().unwrap().score_request(t0 + 300).unwrap();
     assert_eq!(targets(&body), serde_json::json!([{"call": "JA1XYZ", "snr": -3}, {"call": "K1ABC", "snr": -12}]), "300 s old is still in");
-    let (_, body) = f.core.lock().unwrap().score_request(T0 + 360).unwrap();
+    let (_, body) = f.core.lock().unwrap().score_request(t0 + 360).unwrap();
     assert_eq!(targets(&body), serde_json::json!([{"call": "K1ABC", "snr": -12}]), "360 s old: a stale DX call is not sent");
 }
 
@@ -1001,7 +1210,7 @@ fn nothing_is_asked_or_sent_under_a_callsign_not_shaped_as_an_amateur_one() {
     {
         let mut core = f.core.lock().unwrap();
         core.datagram(T0, &status(StatusFields { de_call: "14PAT737", ..Default::default() }));
-        core.datagram(T0, &decode(0, -12, "CQ K1ABC FN42"));
+        core.datagram(T0, &decode_at(T0, -12, "CQ K1ABC FN42"));
     }
     let fake = Fake::default();
     network_pass(&f.core, &fake, T0);
@@ -1027,7 +1236,7 @@ fn a_portable_callsign_is_asked_under() {
     {
         let mut core = f.core.lock().unwrap();
         core.datagram(T0, &status(StatusFields { de_call: "VE3/W9XYZ", ..Default::default() }));
-        core.datagram(T0, &decode(0, -12, "CQ K1ABC FN42"));
+        core.datagram(T0, &decode_at(T0, -12, "CQ K1ABC FN42"));
     }
     let fake = Fake::default().body(200, &score_reply(&[]));
     network_pass(&f.core, &fake, T0);
@@ -1109,4 +1318,61 @@ fn a_failed_install_says_so_in_one_short_line_and_can_be_tried_again() {
     assert_eq!(view.note, "The update could not be installed: the signature did not match.");
     assert_eq!(core.install_started(), Some("0.2.8".into()));
     assert_eq!(core.view(T0).update.unwrap().note, "", "the line goes when it is tried again");
+}
+
+// The one-time notice for upgraders from 0.2.x (the owner, 2026-12-09, review M1).
+
+fn opened_with(saved: &str) -> (Dir, Core) {
+    let dir = Dir::new("core");
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("settings.json"), saved).unwrap();
+    let core = Core::open(&config, &dir.path().join("data")).unwrap();
+    (dir, core)
+}
+
+fn reopen(dir: &Dir) -> Core {
+    Core::open(&dir.path().join("config"), &dir.path().join("data")).unwrap()
+}
+
+#[test]
+fn one_who_passed_the_first_screen_under_0_2_sees_the_notice_until_ok_is_pressed() {
+    // Settings as 0.2.x left them: the first screen answered, no file read yet.
+    let (dir, mut core) = opened_with(r#"{"first_run_seen": true, "send_outcomes": true}"#);
+    assert!(core.view(T0).upgrade_notice);
+    // Reading the files does not wait for OK.
+    assert_eq!(core.files_floor(T0), Some(T0));
+    // Not pressed yet: it is still due after a restart, files read or not.
+    let mut core = reopen(&dir);
+    assert!(core.view(T0).upgrade_notice);
+    // The window's own saves never clear or set it.
+    let mut from_window = core.settings().clone();
+    from_window.upgrade_notice = None;
+    core.save_settings(from_window).unwrap();
+    assert!(core.view(T0).upgrade_notice);
+    core.upgrade_notice_seen().unwrap();
+    assert!(!core.view(T0).upgrade_notice);
+    assert!(!reopen(&dir).view(T0).upgrade_notice, "never again");
+}
+
+#[test]
+fn one_upgrading_with_sending_off_sees_the_notice_too() {
+    let (_dir, core) = opened_with(r#"{"send_outcomes": false}"#);
+    assert!(core.view(T0).upgrade_notice);
+}
+
+#[test]
+fn a_fresh_install_never_sees_the_upgrade_notice() {
+    let dir = Dir::new("core");
+    let mut core = Core::open(&dir.path().join("config"), &dir.path().join("data")).unwrap();
+    assert!(!core.view(T0).upgrade_notice);
+    core.answer_first_run(false).unwrap();
+    core.files_floor(T0);
+    assert!(!core.view(T0).upgrade_notice);
+    assert!(!reopen(&dir).view(T0).upgrade_notice);
+    // One who pressed "Stop sending" on 0.3.0's first screen is not an upgrader either.
+    let dir = Dir::new("core");
+    let mut core = Core::open(&dir.path().join("config"), &dir.path().join("data")).unwrap();
+    core.answer_first_run(true).unwrap();
+    assert!(!reopen(&dir).view(T0).upgrade_notice);
 }

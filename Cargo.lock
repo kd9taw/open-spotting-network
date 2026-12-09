@@ -27,6 +27,7 @@ name = "osn-wsjtx"
 version = "0.2.0"
 dependencies = [
  "osn-outcome",
+ "serde_json",
 ]
 
 [[package]]

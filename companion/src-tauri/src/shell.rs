@@ -1,4 +1,4 @@
-//! The Tauri shell: a window, six commands, and the three background threads.
+//! The Tauri shell: a window, six commands, and the five background threads.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -9,8 +9,9 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::core::{self, Core, StationSaved, View};
+use crate::files::{self, Reader};
 use crate::http::Ureq;
-use crate::listener::{bind, listen, now};
+use crate::listener::{bind, idle, listen, now};
 use crate::settings::Settings;
 
 const TICK_EVERY: Duration = Duration::from_secs(5);
@@ -34,17 +35,71 @@ impl Shared {
         let stop = Arc::new(AtomicBool::new(false));
         let (core, flag) = (self.core.clone(), stop.clone());
         let thread = std::thread::spawn(move || {
-            let (addr, port) = {
-                let core = core.lock().unwrap();
-                (core.settings().udp_addr.clone(), core.settings().udp_port)
+            // Read each time the listener starts; `watch_wsjtx` starts it again when a
+            // settings file changes.
+            let consented = core.lock().unwrap().settings().first_run_seen;
+            let senders = crate::wsjtx_ini::senders(consented);
+            let target = {
+                let mut core = core.lock().unwrap();
+                core.senders(senders);
+                core.listen_on()
             };
-            let socket = bind(&addr, port);
-            core.lock().unwrap().listening(now(), socket.as_ref().map(|_| ()).map_err(|e| e.to_string()));
-            if let Ok(socket) = socket {
-                listen(&core, &socket, TICK_EVERY, &flag);
+            let socket = target.map(|(addr, port)| bind(&addr, port));
+            core.lock().unwrap().listening(now(), socket.as_ref().map_or(Ok(()), |s| s.as_ref().map(|_| ()).map_err(Clone::clone)));
+            match socket {
+                Some(Ok(socket)) => listen(&core, &socket, TICK_EVERY, &flag),
+                // Records still settle with no socket.
+                _ => idle(&core, TICK_EVERY, &flag),
             }
         });
         *slot = Some((stop, thread));
+    }
+}
+
+/// Starts the listener again when a WSJT-X or JTDX UDP Server setting changes, so that,
+/// for example, WSJT-X switched to a multicast group is joined, and a group is left as soon
+/// as a program is set to send unicast to its port. The files' modified times are checked
+/// every second.
+fn watch_wsjtx(app: &AppHandle) {
+    let mut stamps = None;
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let shared = app.state::<Shared>();
+        // Passing the first screen changes which files are looked at, and so the stamps.
+        let consented = shared.core.lock().unwrap().settings().first_run_seen;
+        let now_stamps = Some(crate::wsjtx_ini::stamps(consented));
+        if now_stamps == stamps {
+            continue;
+        }
+        stamps = now_stamps;
+        let senders = crate::wsjtx_ini::senders(consented);
+        if shared.core.lock().unwrap().sending() != senders.as_slice() {
+            shared.start_listener();
+        }
+    }
+}
+
+/// Reads WSJT-X's and JTDX's files about once a second, and their settings files every 15
+/// seconds, once the first screen is passed: before that nothing of theirs is read. The
+/// files are read on this thread, and the core is held only to hand it what was read.
+fn follow_files(core: &Mutex<Core>) {
+    let mut reader = Reader::new(core.lock().unwrap().data_dir());
+    let mut settings_read_at: Option<u64> = None;
+    loop {
+        let t = now();
+        let consented = core.lock().unwrap().settings().first_run_seen;
+        // Before the first screen is passed, not even their folders are listed.
+        let found = if consented { files::found() } else { Vec::new() };
+        if consented && settings_read_at.is_none_or(|at| t >= at + 15) {
+            settings_read_at = Some(t);
+            for (_, dir) in &found {
+                let name = files::instance(dir);
+                let s = files::settings_for(&name);
+                core.lock().unwrap().program_settings(&name, s);
+            }
+        }
+        core::follow_files(core, &mut reader, t, &found);
+        std::thread::sleep(Duration::from_secs(1));
     }
 }
 
@@ -76,6 +131,13 @@ fn answer_first_run(shared: State<Shared>, stop: bool) -> Result<View, String> {
         shared.start_listener();
     }
     Ok(shared.core.lock().unwrap().view(now()))
+}
+
+#[tauri::command]
+fn upgrade_notice_seen(shared: State<Shared>) -> Result<View, String> {
+    let mut core = shared.core.lock().unwrap();
+    core.upgrade_notice_seen()?;
+    Ok(core.view(now()))
 }
 
 /// Downloads the offered version, checks its signature against the key built into this
@@ -132,15 +194,19 @@ pub fn run() {
                 core::network_pass(&core, &*http, now());
                 std::thread::sleep(Duration::from_secs(1));
             });
+            let core = shared.core.clone();
+            std::thread::spawn(move || follow_files(&core));
             let (core, handle) = (shared.core.clone(), app.handle().clone());
             std::thread::spawn(move || loop {
                 check_for_update(&handle, &core, &update);
                 std::thread::sleep(Duration::from_secs(60));
             });
             app.manage(shared);
+            let handle = app.handle().clone();
+            std::thread::spawn(move || watch_wsjtx(&handle));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![state, save_settings, delete_unsent, answer_first_run, save_station, install_update])
+        .invoke_handler(tauri::generate_handler![state, save_settings, delete_unsent, answer_first_run, save_station, install_update, upgrade_notice_seen])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");
 }

@@ -3,15 +3,19 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub use osn_outcome::{has_fresh_reply, REPLY_FRESH_S};
 use osn_outcome::{Score, RECOUNT_S};
-use osn_wsjtx::Session;
+use osn_wsjtx::{Message, ProgramSettings, Session};
 use serde::Serialize;
 
+use crate::files::{Event, FileState, Program, Reader};
 use crate::http::{Http, Reply};
+use crate::listener::BindError;
+use crate::wsjtx_ini::Sender;
 use crate::outbox::{Outbox, Sent};
 use crate::score::{apply_reply, request_body, Backoff};
 use crate::settings::{Settings, ANTENNA_KINDS};
@@ -26,8 +30,15 @@ pub const SCORE_EVERY_S: u64 = 60;
 pub const EARLY_GAP_S: u64 = 20;
 /// Outcome records are sent no more often than this.
 pub const UPLOAD_EVERY_S: u64 = 300;
-/// With nothing from WSJT-X for this long, the operator is told what to check.
+/// With nothing from WSJT-X for this long, the operator is told what to check. Also how long
+/// ALL.TXT may go without a line that can be read before UDP feeds the rules instead.
 pub const QUIET_S: u64 = 60;
+/// With nothing that can be read from any source for this long since reading began, the
+/// operator is asked whether the program is running.
+pub const NOTHING_S: u64 = 120;
+/// How to have the Companion hear WSJT-X over UDP, without taking its port from anyone,
+/// when WSJT-X's files are not on this computer.
+pub const LISTEN_TOO: &str = "If WSJT-X runs on another computer, set it and the programs that listen to it to a multicast address such as 224.0.0.73, or enter the address and port it is forwarded to, such as GridTracker's \"Forward UDP Messages\", under \"Settings\".";
 /// Whether a newer version exists is asked at start and then no more often than this.
 pub const UPDATE_EVERY_S: u64 = 24 * 60 * 60;
 
@@ -84,6 +95,8 @@ pub struct View {
     pub last_sent: Option<u64>,
     /// Absent unless a newer version is offered.
     pub update: Option<UpdateView>,
+    /// Whether the one-time notice for those upgrading from 0.2.x is shown.
+    pub upgrade_notice: bool,
 }
 
 #[derive(Serialize)]
@@ -148,13 +161,27 @@ pub struct Core {
     dropped: usize,
     /// No station details are sent before this, after a 429 that said how long to wait.
     station_held_until: u64,
-    bound: Result<(), String>,
+    bound: Result<(), BindError>,
+    /// Where each WSJT-X and JTDX settings file that can be read says the program sends.
+    senders: Vec<Sender>,
+    /// Joining a multicast group takes its port on every address, as on Windows, where a
+    /// socket cannot be bound to the group itself.
+    joins_every_address: bool,
     listening_since: u64,
     last_heard: Option<u64>,
     /// The station details the server last took, as posted. Held in memory only.
     station_sent: Option<(String, String)>,
     next_update_check_at: u64,
     update: Option<UpdateView>,
+    data_dir: PathBuf,
+    /// How each folder of WSJT-X and JTDX is being read, once the first screen is passed.
+    files: Vec<FileState>,
+    /// The instance whose files are used: one at a time, kept until it goes quiet.
+    chosen: Option<String>,
+    /// What each instance's settings file says, by the instance's name.
+    programs: HashMap<String, ProgramSettings>,
+    /// When a decode last came over UDP.
+    last_udp_decode: Option<u64>,
 }
 
 impl Core {
@@ -170,10 +197,22 @@ impl Core {
             // shows it while sending is on.
             let _ = settings.save(&settings_path);
         }
+        // Passed the first screen, and no file read yet: settings left by 0.2.x. The notice
+        // is due until OK is pressed, whatever is read meanwhile; reading does not wait for
+        // it, as what is sent is unchanged and the first screen was passed. Kept with the
+        // next save, the moment reading begins; until then each start decides the same.
+        if settings.upgrade_notice.is_none() && settings.first_run_seen && settings.files_from.is_none() {
+            settings.upgrade_notice = Some(true);
+        }
         Ok(Core {
             settings,
             settings_path,
-            session: Session::new(APP),
+            session: {
+                // One clock for every source (owner, 2026-12-09).
+                let mut session = Session::new(APP);
+                session.set_slot_clock(true);
+                session
+            },
             outbox: Outbox::new(data_dir),
             scores: HashMap::new(),
             visible: HashMap::new(),
@@ -193,11 +232,18 @@ impl Core {
             dropped: 0,
             station_held_until: 0,
             bound: Ok(()),
+            senders: Vec::new(),
+            joins_every_address: cfg!(windows),
             listening_since: 0,
             last_heard: None,
             station_sent: None,
             next_update_check_at: 0,
             update: None,
+            data_dir: data_dir.to_path_buf(),
+            files: Vec::new(),
+            chosen: None,
+            programs: HashMap::new(),
+            last_udp_decode: None,
         })
     }
 
@@ -212,6 +258,9 @@ impl Core {
         new.udp_addr = new.udp_addr.trim().to_string();
         new.antenna_note = new.antenna_note.trim().to_string();
         new.grid_fine = new.grid_fine.map(|g| crate::settings::usual_locator(g.trim())).filter(|g| !g.is_empty());
+        // The program sets these, never the window.
+        new.files_from = self.settings.files_from;
+        new.upgrade_notice = self.settings.upgrade_notice;
         new.validate()?;
         new.save(&self.settings_path).map_err(|e| format!("The settings could not be saved: {e}"))?;
         if !new.show_scores {
@@ -237,6 +286,8 @@ impl Core {
     /// nothing being sent, so it turns off both switches: with either on, score requests
     /// still go out. "Carry on" changes nothing. Says what `save_settings` says.
     pub fn answer_first_run(&mut self, stop: bool) -> Result<bool, String> {
+        // Passed on 0.3.0 or later: not an upgrader.
+        self.settings.upgrade_notice.get_or_insert(false);
         let mut s = Settings { first_run_seen: true, ..self.settings.clone() };
         if stop {
             s.send_outcomes = false;
@@ -245,20 +296,194 @@ impl Core {
         self.save_settings(s)
     }
 
-    /// The listener was started at `now`, or could not be.
-    pub fn listening(&mut self, now: u64, bound: Result<(), String>) {
+    /// Where each WSJT-X and JTDX settings file that can be read says the program sends
+    /// (`wsjtx_ini::senders`).
+    pub fn senders(&mut self, senders: Vec<Sender>) {
+        self.senders = senders;
+    }
+
+    /// What `senders` was last told.
+    pub fn sending(&self) -> &[Sender] {
+        &self.senders
+    }
+
+    /// The operator pressed OK on the notice for those upgrading from 0.2.x: it is never
+    /// shown again.
+    pub fn upgrade_notice_seen(&mut self) -> Result<(), String> {
+        let s = Settings { upgrade_notice: Some(false), ..self.settings.clone() };
+        s.save(&self.settings_path).map_err(|e| format!("The settings could not be saved: {e}"))?;
+        self.settings = s;
+        Ok(())
+    }
+
+    /// Where WSJT-X's own settings file says it sends: told alone, as `senders` with WSJT-X's
+    /// entry only.
+    pub fn wsjtx_udp(&mut self, wsjtx: Option<(String, u16)>) {
+        self.senders.retain(|s| s.name != "WSJT-X");
+        if let Some((addr, port)) = wsjtx {
+            self.senders.insert(0, Sender { name: "WSJT-X".into(), addr, port });
+        }
+    }
+
+    fn wsjtx(&self) -> Option<&Sender> {
+        self.senders.iter().find(|s| s.name == "WSJT-X")
+    }
+
+    /// Whether joining a group takes its port on every address. True on Windows; settable so
+    /// that the rule can be tested anywhere.
+    pub fn set_joins_every_address(&mut self, on: bool) {
+        self.joins_every_address = on;
+    }
+
+    /// The address and port to listen on, if any. WSJT-X's own unicast port belongs to
+    /// the programs that already use it and is never taken (decision 132). With no address
+    /// chosen under "Settings", that is WSJT-X's multicast group when it sends to one,
+    /// which is shared and takes nothing from anyone, and otherwise nothing. An address the
+    /// operator chose is used. Either way a group is joined only if no settings file that can
+    /// be read sends unicast to its port: on Windows joining takes that port on every
+    /// address, beside whoever holds it. With no settings file to read, a group is not joined
+    /// there on the programs' default port.
+    pub fn listen_on(&self) -> Option<(String, u16)> {
+        let (addr, port) = self.wanted()?;
+        (self.group_clash().is_none() && self.unread_clash().is_none()).then_some((addr, port))
+    }
+
+    /// The address and port the settings ask for, before the group rule.
+    fn wanted(&self) -> Option<(String, u16)> {
+        let s = &self.settings;
+        if s.udp_addr.is_empty() {
+            return self.wsjtx().filter(|w| w.addr.parse::<IpAddr>().is_ok_and(|ip| ip.is_multicast() && !refused_group(ip))).map(|w| (w.addr.clone(), w.port));
+        }
+        Some((s.udp_addr.clone(), s.udp_port))
+    }
+
+    /// The group wanted, and the program whose settings send unicast to its port, if any.
+    fn group_clash(&self) -> Option<(String, &Sender)> {
+        let (addr, port) = self.wanted().filter(|(a, _)| multicast(a))?;
+        self.senders.iter().find(|s| s.port == port && !multicast(&s.addr)).map(|s| (addr, s))
+    }
+
+    /// The group wanted, when no settings file can be read, joining takes every address, and
+    /// its port is the programs' default, 2237: there it could take another program's messages
+    /// (owner, 2026-12-09: "Refuse the risky one, warn others").
+    fn unread_clash(&self) -> Option<(String, u16)> {
+        let (addr, port) = self.wanted().filter(|(a, p)| multicast(a) && *p == 2237)?;
+        (self.senders.is_empty() && self.joins_every_address).then_some((addr, port))
+    }
+
+    /// The listener was started at `now`, or could not be. `Ok` with nothing to listen on
+    /// (`listen_on` is `None`) is no UDP at all.
+    pub fn listening(&mut self, now: u64, bound: Result<(), BindError>) {
         self.bound = bound;
         self.listening_since = now;
         self.last_heard = None;
     }
 
-    /// One datagram from the UDP socket.
+    /// One datagram from the UDP socket. While lines of ALL.TXT are being read here, the
+    /// files are the authority for every fact the rules use, and a
+    /// datagram gives only that WSJT-X is alive, the station picked, and my station while
+    /// the settings file has not given it (owner, 2026-12-09).
     pub fn datagram(&mut self, now: u64, bytes: &[u8]) {
         self.forget_expired(now);
-        if osn_wsjtx::parse(bytes).is_ok() {
-            self.last_heard = Some(now);
+        match osn_wsjtx::parse(bytes) {
+            Ok(Message::Decode(_)) => {
+                self.last_heard = Some(now);
+                self.last_udp_decode = Some(now);
+            }
+            Ok(_) => self.last_heard = Some(now),
+            Err(_) => {}
         }
-        self.session.feed(now, bytes);
+        if self.files_live(now) {
+            self.session.note_picked(bytes);
+        } else {
+            self.session.feed(now, bytes);
+        }
+    }
+
+    /// What the settings file of the instance named `name` ("WSJT-X", "JTDX", "WSJT-X -
+    /// xxx") says, or that it cannot be read.
+    pub fn program_settings(&mut self, name: &str, settings: Option<ProgramSettings>) {
+        match settings {
+            Some(s) => self.programs.insert(name.to_string(), s),
+            None => self.programs.remove(name),
+        };
+    }
+
+    /// The floor for reading WSJT-X's and JTDX's files: the moment the first screen was
+    /// passed, stored the first time it is asked for. `None` before that: nothing is read.
+    pub fn files_floor(&mut self, now: u64) -> Option<u64> {
+        if !self.settings.first_run_seen {
+            return None;
+        }
+        if self.settings.files_from.is_none() {
+            self.settings.files_from = Some(now);
+            // If it cannot be kept, the next start stores its own moment.
+            let _ = self.settings.save(&self.settings_path);
+        }
+        self.settings.files_from
+    }
+
+    /// Where the program keeps its own files: the outbox, and where each file was read up to.
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// What `Reader::poll` read. Only one instance's files are used at a time: the one read
+    /// last, kept while lines keep coming from it.
+    pub fn files_read(&mut self, now: u64, polled: Vec<(FileState, Vec<Event>)>) {
+        self.files = polled.iter().map(|(state, _)| state.clone()).collect();
+        let quiet = |f: &FileState| f.last_read.is_none_or(|t| now >= t + QUIET_S);
+        if self.chosen.as_ref().is_none_or(|name| self.files.iter().find(|f| f.name == *name).is_none_or(quiet)) {
+            let latest = self.files.iter().filter(|f| f.last_read.is_some()).max_by_key(|f| f.last_read);
+            self.chosen = latest.map(|f| f.name.clone()).or(self.chosen.take());
+        }
+        // The files do not say whose station wrote them: the instance's settings do. Only while
+        // its files grow here: an old folder's settings must not name a station heard over UDP.
+        if let Some((call, grid)) = self.read_from().filter(|_| self.files_live(now)).and_then(|f| self.identity(f)) {
+            self.session.set_my_station(&call, &grid);
+        }
+        self.forget_expired(now);
+        let Some(name) = self.read_from().map(|f| f.name.clone()) else { return };
+        for (_, events) in polled.into_iter().filter(|(state, _)| state.name == name) {
+            for event in events {
+                match event {
+                    Event::Line(line) => self.session.feed_line(&line),
+                    Event::Logged(qso) => self.session.feed_logged(&qso),
+                }
+            }
+        }
+    }
+
+    /// Reads WSJT-X's and JTDX's files in `found` with `reader` and takes what was read.
+    /// The shell does the same without holding the core: `follow_files`.
+    pub fn poll_files(&mut self, reader: &mut Reader, now: u64, found: &[(Program, PathBuf)]) {
+        if let Some(floor) = self.files_floor(now) {
+            let polled = reader.poll(now, found, floor);
+            self.files_read(now, polled);
+        }
+    }
+
+    /// The instance whose files are used, or, while none has given a line, the one that
+    /// last showed any sign of life; among equals, one whose settings give a station, then
+    /// WSJT-X.
+    fn read_from(&self) -> Option<&FileState> {
+        let chosen = self.chosen.as_ref().and_then(|name| self.files.iter().find(|f| f.name == *name));
+        chosen.or_else(|| self.files.iter().rev().max_by_key(|f| (f.last_unreadable.max(f.last_held), self.identity(f).is_some(), f.program == Program::Wsjtx)))
+    }
+
+    /// My callsign and locator, as the instance's settings file gives them.
+    fn identity(&self, f: &FileState) -> Option<(String, String)> {
+        match self.programs.get(&f.name) {
+            Some(ProgramSettings { my_call: Some(call), my_grid: Some(grid), .. }) => Some((call.clone(), grid.clone())),
+            _ => None,
+        }
+    }
+
+    /// Whether the files are the authority: a line of ALL.TXT was read in the last
+    /// `QUIET_S`. Otherwise UDP feeds the rules, as when the files are absent. While the
+    /// settings file gives no station, UDP's Status still gives it (`Session::note_picked`).
+    fn files_live(&self, now: u64) -> bool {
+        self.read_from().is_some_and(|f| f.last_read.is_some_and(|t| now < t + QUIET_S))
     }
 
     /// Drops every score whose reply is older than its `ttl`, so it is neither shown nor
@@ -459,21 +684,121 @@ impl Core {
         Ok((url(&s.server, "/v0/station"), serde_json::to_string(&details).expect("station details are plain data")))
     }
 
+    /// What the operator is told about where WSJT-X is heard: its files, when they are read
+    /// here, and UDP beside or instead of them, with what the port rules need said. Never
+    /// empty.
     fn listener_status(&self, now: u64) -> ListenerStatus {
-        let (addr, port) = (&self.settings.udp_addr, self.settings.udp_port);
-        let fix = format!("In WSJT-X, open Settings → Reporting → UDP Server and set the UDP Server address to {addr} and the UDP Server port number to {port}.");
-        if let Err(e) = &self.bound {
-            let text = format!(
-                "Could not listen on {addr} port {port}: {e}. Another program may already be using that port. \
-                 Close it, or choose a different address or port under \"Settings\". {fix} \
-                 To let several programs listen at once, use a multicast address such as 224.0.0.1 in both places."
-            );
-            return ListenerStatus { ok: false, text };
+        let mut status = self.source_status(now);
+        if let (Some((addr, port)), Ok(())) = (self.listen_on(), &self.bound) {
+            let own_port = |p: u16| if self.senders.is_empty() { p == 2237 } else { self.senders.iter().any(|s| s.port == p && !multicast(&s.addr)) };
+            if !multicast(&addr) && own_port(port) {
+                status.text.push_str(&format!(" Other programs cannot listen on port {port} while the Companion does. Leave the address empty to keep it free."));
+            }
+            if multicast(&addr) && self.senders.is_empty() && self.joins_every_address {
+                status.text.push_str(&format!(" The Companion cannot read WSJT-X's or JTDX's settings here, so it cannot confirm that nothing sends unicast to port {port}. On Windows, joining the group listens on that port at every address."));
+            }
         }
-        match self.last_heard {
-            Some(t) if now < t + QUIET_S => ListenerStatus { ok: true, text: format!("Hearing WSJT-X on {addr} port {port}.") },
-            None if now < self.listening_since + QUIET_S => ListenerStatus { ok: true, text: format!("Listening on {addr} port {port}. Nothing from WSJT-X yet.") },
-            _ => ListenerStatus { ok: false, text: format!("Nothing has arrived from WSJT-X on {addr} port {port} for a minute. Is WSJT-X running? {fix}") },
+        status
+    }
+
+    /// Why a group is not joined, if one is wanted on a port a program sends unicast to, or on
+    /// the default port with no settings file to read.
+    fn clash_note(&self) -> String {
+        match (self.group_clash(), self.unread_clash()) {
+            (Some((group, s)), _) => format!(" {n} sends to {a} port {p}, not to the group {group}, so the group is not joined: on {n}'s own port that could take its messages from another program.", n = s.name, a = s.addr, p = s.port),
+            (None, Some((g, p))) => format!(" The Companion cannot read WSJT-X's or JTDX's settings here, so it does not join group {g} on port {p}: on this system that could take another program's messages. Use another port, or let it read WSJT-X's settings."),
+            (None, None) => String::new(),
+        }
+    }
+
+    /// The status before the port notes.
+    fn source_status(&self, now: u64) -> ListenerStatus {
+        let udp = self.udp_status(now);
+        let Some(f) = self.read_from() else { return udp };
+        let p = f.name.as_str();
+        let heard = self.last_heard.is_some_and(|t| now < t + QUIET_S);
+        let recent = |t: Option<u64>| t.is_some_and(|t| now < t + QUIET_S);
+        let growing = recent(f.last_read);
+        let expected = f.last_read.is_some() || recent(self.last_udp_decode);
+        // UDP's own words, when UDP is heard: it feeds the rules while the files cannot.
+        let with_udp = |text: String| if udp.ok && udp.text.starts_with("Hearing") { format!("{} {text}", udp.text) } else { text };
+        let unreadable = recent(f.last_unreadable) && now >= f.last_read.unwrap_or(f.since) + QUIET_S;
+        let held = f.program == Program::Jtdx && recent(f.last_held) && f.last_read.is_none_or(|t| f.last_held.is_some_and(|h| h > t));
+        let (ok, mut text) = if self.identity(f).is_none() && self.session.station().is_none() {
+            (false, format!("{p}'s settings file gives no callsign and grid, so no records can be made. Set My Call and My Grid in {p}."))
+        } else if let (Some(other), Some((call, ..))) = (self.session.other_call(), self.session.station()) {
+            (false, format!("{p} is transmitting as {other}, but gives your callsign as {call}, so no records are made. Set My Call in {p}."))
+        } else if unreadable {
+            (false, with_udp(format!("{p}'s ALL.TXT is growing, but the Companion cannot read its lines. Is this a new version of {p}?")))
+        } else if held {
+            (false, with_udp(format!("{p}'s band is not known yet; it will be after your next transmission or band change.")))
+        } else if !growing && !expected && !heard && now >= f.since + NOTHING_S {
+            (false, format!("Nothing from {p} yet. Is it running?"))
+        } else if !growing && expected {
+            if udp.ok && udp.text.starts_with("Hearing") {
+                (true, format!("{} {p}'s ALL.TXT is not growing. Is writing ALL.TXT on in {p}?", udp.text))
+            } else {
+                (false, format!("{p}'s ALL.TXT has not grown for a minute. Is {p} running, and is writing ALL.TXT on?"))
+            }
+        } else {
+            let mut text = if growing { format!("Hearing {p}. Reading {p}'s files.") } else { format!("Reading {p}'s files. Nothing new from {p} yet.") };
+            match (self.listen_on(), &self.bound) {
+                (Some((addr, port)), Ok(())) if heard => text.push_str(&format!(" Also hearing WSJT-X on {}.", place(&addr, port))),
+                (Some(_), Err(_)) => text.push_str(&format!(" {}", udp.text)),
+                _ => text.push_str(&self.clash_note()),
+            }
+            (true, text)
+        };
+        if f.program == Program::Jtdx && self.programs.get(&f.name).and_then(|s| s.write_decoded) == Some(false) {
+            text.push_str(" JTDX writes only decodes with your call. Turn on Settings → Reporting → decoded messages for complete records.");
+        }
+        let others: Vec<&str> = self.files.iter().filter(|o| o.name != f.name && recent(o.last_read)).map(|o| o.name.as_str()).collect();
+        if !others.is_empty() {
+            text.push_str(&format!(" {} writing too; only {p}'s files are used.", match others.as_slice() {
+                [one] => format!("{one} is"),
+                many => format!("{} are", many.join(" and ")),
+            }));
+        }
+        ListenerStatus { ok, text }
+    }
+
+    /// What the operator is told about UDP alone.
+    fn udp_status(&self, now: u64) -> ListenerStatus {
+        let heard = self.last_heard.is_some_and(|t| now < t + QUIET_S);
+        let refused = |a: &str| a.parse::<IpAddr>().is_ok_and(refused_group).then(|| format!(" WSJT-X will not send to {a}: it refuses multicast groups such as 239.0.0.x. Use 224.0.0.73 or 224.0.0.1 instead."));
+        let wsjtx_refused = self.wsjtx().and_then(|w| refused(&w.addr)).unwrap_or_default();
+        let Some((addr, port)) = self.listen_on() else {
+            let clash = self.clash_note();
+            let text = format!("{}Not listening to WSJT-X's UDP port, so it stays free for other programs.{wsjtx_refused}{clash} {LISTEN_TOO}", if heard { "Hearing WSJT-X. " } else { "" });
+            return ListenerStatus { ok: heard, text };
+        };
+        let group = addr.parse::<IpAddr>().is_ok_and(|ip| ip.is_multicast());
+        let place = place(&addr, port);
+        match &self.bound {
+            Err(BindError::Taken(holder)) => {
+                let who = holder.as_deref().unwrap_or("another program");
+                let text = format!("Port {port} is in use by {who}, so it is not listened to. Choose another port under \"Settings\", or clear the address there to leave WSJT-X's port to other programs.");
+                return ListenerStatus { ok: false, text };
+            }
+            Err(BindError::Failed(e)) => {
+                return ListenerStatus { ok: false, text: format!("Could not listen on {place}: {e}. Check the address and port under \"Settings\".") };
+            }
+            Ok(()) => {}
+        }
+        if heard {
+            return ListenerStatus { ok: true, text: format!("Hearing WSJT-X on {place}.") };
+        }
+        let mut notes = refused(&addr).unwrap_or_default();
+        match self.wsjtx() {
+            Some(w) if refused(&w.addr).is_some() => notes.push_str(&wsjtx_refused),
+            Some(w) if (w.addr.as_str(), w.port) != (addr.as_str(), port) => notes.push_str(&format!(" WSJT-X itself is set to send to {} port {}.", w.addr, w.port)),
+            _ => {}
+        }
+        match (self.last_heard, group) {
+            (None, true) if now < self.listening_since + QUIET_S => ListenerStatus { ok: true, text: format!("Also listening to WSJT-X's {place}. Nothing from WSJT-X yet.{notes}") },
+            (None, false) if now < self.listening_since + QUIET_S => ListenerStatus { ok: true, text: format!("Listening on {place}, as set under \"Settings\". Nothing from WSJT-X yet.{notes}") },
+            (_, true) => ListenerStatus { ok: false, text: format!("Nothing has arrived from WSJT-X on {place} for a minute. Is WSJT-X running, and set to send to that group under Settings → Reporting → UDP Server?{notes}") },
+            (_, false) => ListenerStatus { ok: false, text: format!("Nothing has arrived on {place} for a minute. Is WSJT-X, or the program that forwards to this port, running?{notes}") },
         }
     }
 
@@ -498,6 +823,7 @@ impl Core {
             },
             last_sent: self.last_sent,
             update: self.update.clone(),
+            upgrade_notice: self.settings.upgrade_notice == Some(true),
         }
     }
 
@@ -539,12 +865,45 @@ impl Core {
     }
 }
 
+fn multicast(addr: &str) -> bool {
+    addr.parse::<IpAddr>().is_ok_and(|ip| ip.is_multicast())
+}
+
+/// Where UDP is listened to, in words.
+fn place(addr: &str, port: u16) -> String {
+    if addr.parse::<IpAddr>().is_ok_and(|ip| ip.is_multicast()) {
+        format!("multicast group {addr} port {port}")
+    } else {
+        format!("{addr} port {port}")
+    }
+}
+
+/// A group WSJT-X refuses to send to, as one a network card cannot tell apart from
+/// another: 224.128.0.x, and 225-239.0.0.x and 225-239.128.0.x. 224.0.0.x is allowed.
+fn refused_group(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(a) => {
+            let [a, b, c, _] = a.octets();
+            (224..=239).contains(&a) && (b == 0 || b == 128) && c == 0 && !(a == 224 && b == 0)
+        }
+        IpAddr::V6(_) => false,
+    }
+}
+
 /// Why nothing is asked or sent under `call`, if the server would refuse it (decision 121).
 /// An empty callsign is WSJT-X not having said yet, which is told elsewhere.
 fn callsign_note(call: &str) -> Option<String> {
     (!call.is_empty() && !osn_outcome::is_amateur_call(call)).then(|| {
         format!("WSJT-X gives your callsign as {call}, which is not shaped as an amateur callsign, so nothing is asked of the server. Set My Call under Settings → General in WSJT-X.")
     })
+}
+
+/// Reads WSJT-X's and JTDX's files in `found` with `reader`, holding the core only to ask
+/// for the floor and to hand it what was read: never while a file is read (review M7).
+pub fn follow_files(core: &Mutex<Core>, reader: &mut Reader, now: u64, found: &[(Program, PathBuf)]) {
+    let Some(floor) = core.lock().unwrap().files_floor(now) else { return };
+    let polled = reader.poll(now, found, floor);
+    core.lock().unwrap().files_read(now, polled);
 }
 
 /// Makes whatever requests are due. The lock is not held while a request is on its way.

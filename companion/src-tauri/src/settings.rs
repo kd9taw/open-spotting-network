@@ -21,6 +21,10 @@ pub struct Settings {
     /// (decision 47); the window says so at the top.
     pub send_outcomes: bool,
     pub server: String,
+    /// An address to listen to WSJT-X on, chosen by the operator: a multicast group, a
+    /// forward port such as GridTracker's, or WSJT-X on another computer. Empty, the
+    /// default, follows WSJT-X: its multicast group if it sends to one, and never its
+    /// unicast port, which stays free for other programs (decision 132).
     pub udp_addr: String,
     pub udp_port: u16,
     /// Self-declared station details. Empty until the operator fills them in.
@@ -45,6 +49,14 @@ pub struct Settings {
     /// The operator has answered the first-run screen (decision 87). It shows the sending
     /// notice and changes nothing about what is sent.
     pub first_run_seen: bool,
+    /// When the first screen was passed, as far as reading files goes: nothing WSJT-X or
+    /// JTDX wrote is read before it, and no line stamped earlier is used. Set by the program
+    /// when it first reads, never by the window.
+    pub files_from: Option<u64>,
+    /// The one-time notice for those who passed the first screen under 0.2.x (the owner,
+    /// 2026-12-09): `Some(true)` while it is due, `Some(false)` once OK is pressed or for an
+    /// install that passed 0.3.0's first screen. Set by the program, never by the window.
+    pub upgrade_notice: Option<bool>,
 }
 
 impl Default for Settings {
@@ -53,7 +65,7 @@ impl Default for Settings {
             show_scores: true,
             send_outcomes: true,
             server: "https://api.openspotting.org".to_string(),
-            udp_addr: "127.0.0.1".to_string(),
+            udp_addr: String::new(),
             udp_port: 2237,
             power_w: None,
             antenna_kind: String::new(),
@@ -66,6 +78,8 @@ impl Default for Settings {
             height_unit: String::new(),
             grid_fine: None,
             first_run_seen: false,
+            files_from: None,
+            upgrade_notice: None,
         }
     }
 }
@@ -93,6 +107,11 @@ impl Settings {
         let mut s: Settings = std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
         // A locator saved by an earlier version may be in any case.
         s.grid_fine = s.grid_fine.map(|g| usual_locator(&g));
+        // Up to 0.2.7 the default was WSJT-X's own port, saved like any choice. Saved
+        // exactly so, it is that old default, not a choice (decision 132).
+        if (s.udp_addr.as_str(), s.udp_port) == ("127.0.0.1", 2237) {
+            s.udp_addr.clear();
+        }
         s
     }
 
@@ -108,8 +127,8 @@ impl Settings {
         if !(self.server.starts_with("https://") || self.server.starts_with("http://")) {
             return Err("The server address must start with https:// or http://.".into());
         }
-        if self.udp_addr.parse::<IpAddr>().is_err() {
-            return Err("The UDP address must be an IP address, such as 127.0.0.1 or 224.0.0.1.".into());
+        if !self.udp_addr.is_empty() && self.udp_addr.parse::<IpAddr>().is_err() {
+            return Err("The UDP address must be empty or an IP address, such as 224.0.0.73 or 127.0.0.1.".into());
         }
         if self.udp_port == 0 {
             return Err("The UDP port must be between 1 and 65535.".into());

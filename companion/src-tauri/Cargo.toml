@@ -1,8 +1,8 @@
 [package]
 name = "osn-companion"
-version = "0.2.7"
+version = "0.3.0"
 license = "Apache-2.0"
-description = "Listens to WSJT-X, shows the Open Spotting Network score beside decoded stations, and, if the operator opts in, sends contact-outcome records. It never sends WSJT-X anything."
+description = "Reads the files WSJT-X or JTDX writes and listens to it on the network if set up, shows the Open Spotting Network score beside decoded stations, and, if the operator opts in, sends contact-outcome records. It never sends it anything, never changes its files, never takes another program's port and never keys the radio."
 edition = "2021"
 rust-version = "1.92"
 publish = false
@@ -30,3 +30,8 @@ ureq = "3"
 # when the operator presses Install. As in Nexus: rustls rather than native TLS (no OpenSSL to
 # link on Linux), and without the zip feature, which only macOS's .app.tar.gz needs.
 tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls"] }
+
+# Windows only: the name of a program holding a UDP port, for the status text. Already in the
+# build through socket2; this adds only the API features.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_Threading"] }
