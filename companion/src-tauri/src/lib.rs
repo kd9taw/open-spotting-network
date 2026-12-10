@@ -15,4 +15,5 @@ pub mod outbox;
 pub mod score;
 pub mod settings;
 pub mod shell;
+pub mod update;
 pub mod wsjtx_ini;

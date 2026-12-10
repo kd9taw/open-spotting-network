@@ -239,7 +239,7 @@
       "title": "The Gate 0 test needs 3,000 counted calls from 150 operators, over at least 14 full UTC days",
       "what": "The size a score version's Gate 0 read needs is now 3,000 counted calls from 150 operators, no longer 1,000 from 25; the cap of 100 counted calls from one operator is unchanged. A version is also read no sooner than 14 full UTC days after its start, so the read is at the first 00:00 UTC at which all three hold, and still at the latest eight weeks after the start. In GET /v0/stats, gate.callsNeeded is 3000 and gate.operatorsNeeded 150; no field is added or renamed, and the 14 days are not in the reply. The example stats reply shows the new numbers. The server does this from its next deploy; effective is null until then.",
       "do": "Nothing, for a program that shows callsNeeded and operatorsNeeded as the reply gives them. A program that wrote 1,000 or 25 into its own text should take the numbers from the reply, and may say that the test also runs at least 14 days.",
-      "effective": null, "sunset": null, "surface": "sha256:80b50405093423f4e211ebc43f208383a32f514b82541049a3ff0fad1ce73607"
+      "effective": "2026-12-10", "sunset": null, "surface": "sha256:80b50405093423f4e211ebc43f208383a32f514b82541049a3ff0fad1ce73607"
     }
   ]
 }

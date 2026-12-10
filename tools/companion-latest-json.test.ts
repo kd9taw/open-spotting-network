@@ -50,6 +50,15 @@ describe("the Companion's latest.json", () => {
     expect(() => latestJson({ version: "0.2.8", pubkey: throwaway, sigs: { windows: FIXTURE_SIG, linux: FIXTURE_SIG }, pubDate: new Date() })).toThrow(/throwaway/);
   });
 
+  it("is never written for a pre-release, so no installed copy is offered one", () => {
+    for (const version of ["0.4.0-beta1", "0.4.0-rc.1", "1.0.0-0"]) {
+      expect(() => latestJson({ version, pubkey: FIXTURE_PUBKEY, sigs: { windows: FIXTURE_SIG, linux: FIXTURE_SIG }, pubDate: new Date() })).toThrow(/pre-release/);
+    }
+    for (const version of ["0.4", "v0.4.0", "0.4.0+build"]) {
+      expect(() => latestJson({ version, pubkey: FIXTURE_PUBKEY, sigs: { windows: FIXTURE_SIG, linux: FIXTURE_SIG }, pubDate: new Date() })).toThrow(/version/);
+    }
+  });
+
   it("is checked against the release key the program carries", () => {
     expect(keyId(conf.plugins.updater.pubkey)).toBe("594B153DAFC133F0");
   });

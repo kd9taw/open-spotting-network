@@ -85,35 +85,86 @@ function mulberry32(seed) {
   };
 }
 
-/** src/gate0.ts's snrRule: Newton with ridge 1 on dB / 10; no dB gets the rate of such calls. */
-function snrRule(rows) {
-  const y = rows.map((r) => r.y);
-  const all = mean(y);
-  const nulls = rows.filter((r) => r.db === null).map((r) => r.y);
-  const none = nulls.length ? mean(nulls) : all;
-  const x = rows.flatMap((r) => (r.db === null ? [] : [r.db / 10]));
-  const yx = rows.filter((r) => r.db !== null).map((r) => r.y);
-  if (x.length === 0) return () => all;
-  const RIDGE = 1;
-  let a = 0, b = 0;
-  for (let it = 0; it < 100; it++) {
-    let ga = -RIDGE * a, gb = -RIDGE * b, haa = RIDGE, hab = 0, hbb = RIDGE;
-    x.forEach((xi, i) => {
-      const p = sigmoid(a + b * xi);
-      const w = p * (1 - p);
-      ga += yx[i] - p;
-      gb += (yx[i] - p) * xi;
-      haa += w;
-      hab += w * xi;
-      hbb += w * xi * xi;
-    });
-    const det = haa * hbb - hab * hab;
-    const da = (hbb * ga - hab * gb) / det, db = (haa * gb - hab * ga) / det;
-    a += da;
-    b += db;
-    if (Math.abs(da) + Math.abs(db) < 1e-10) break;
+/**
+ * Today's baselines on `rows` without one operator's calls, or two: the contact rate, and
+ * src/gate0.ts's snrRule (Newton with ridge 1 on dB / 10; no dB gets the rate of such
+ * calls). Each comes out to the last bit as fitting the calls left from cold would give it:
+ * the rates are whole counts (y is 0 or 1) less the operators', exact; Newton's sums run
+ * over the same calls in the same order, each term worked out once a step for each dB and
+ * outcome rather than once for each call; and a pair's fit is kept, since leaving out X
+ * then Y leaves the same calls as Y then X. fits(x) leaves out x, fits(x, y) both.
+ */
+function todayFits(rows) {
+  const ix = new Map();
+  for (const r of rows) if (!ix.has(r.op)) ix.set(r.op, ix.size);
+  const N = ix.size;
+  const count = new Float64Array(N), ones = new Float64Array(N), nulls = new Float64Array(N), nullOnes = new Float64Array(N);
+  let total = 0, totalOnes = 0, totalNulls = 0, totalNullOnes = 0;
+  // The calls with a dB, in order: whose they are and their kind (the dB and the outcome).
+  const kinds = new Map(), X = [], Y = [], heardOp = [], heardKind = [];
+  for (const r of rows) {
+    const o = ix.get(r.op);
+    count[o]++; ones[o] += r.y; total++; totalOnes += r.y;
+    if (r.db === null) { nulls[o]++; nullOnes[o] += r.y; totalNulls++; totalNullOnes += r.y; continue; }
+    // Object.is tells 0 from -0, which a Map key does not.
+    const key = `${Object.is(r.db, -0) ? "-0" : r.db} ${r.y}`;
+    if (!kinds.has(key)) { kinds.set(key, X.length); X.push(r.db / 10); Y.push(r.y); }
+    heardOp.push(o); heardKind.push(kinds.get(key));
   }
-  return (db) => (db === null ? none : sigmoid(a + (b * db) / 10));
+  const K = X.length, H = heardOp.length;
+  const ops = Int32Array.from(heardOp), kind = Int32Array.from(heardKind);
+  const tGa = new Float64Array(K), tGb = new Float64Array(K), tW = new Float64Array(K), tWx = new Float64Array(K), tWxx = new Float64Array(K);
+  const RIDGE = 1;
+  /** snrRule's Newton on the calls with a dB, `o1` and `o2` left out (-1: none). */
+  const newton = (o1, o2) => {
+    let a = 0, b = 0;
+    for (let it = 0; it < 100; it++) {
+      for (let k = 0; k < K; k++) {
+        const xi = X[k], p = sigmoid(a + b * xi), w = p * (1 - p);
+        tGa[k] = Y[k] - p;
+        tGb[k] = (Y[k] - p) * xi;
+        tW[k] = w;
+        tWx[k] = w * xi;
+        tWxx[k] = w * xi * xi;
+      }
+      let ga = -RIDGE * a, gb = -RIDGE * b, haa = RIDGE, hab = 0, hbb = RIDGE;
+      for (let j = 0; j < H; j++) {
+        const o = ops[j];
+        if (o === o1 || o === o2) continue;
+        const k = kind[j];
+        ga += tGa[k];
+        gb += tGb[k];
+        haa += tW[k];
+        hab += tWx[k];
+        hbb += tWxx[k];
+      }
+      const det = haa * hbb - hab * hab;
+      const da = (hbb * ga - hab * gb) / det, db = (haa * gb - hab * ga) / det;
+      a += da;
+      b += db;
+      if (Math.abs(da) + Math.abs(db) < 1e-10) break;
+    }
+    return [a, b];
+  };
+  // A pair's fit, by the pair (lo, hi) at hi * (hi - 1) / 2 + lo.
+  let pairA, pairB, pairDone;
+  const fit = (o1, o2) => {
+    const at = (arr, t) => t - (o1 < 0 ? 0 : arr[o1]) - (o2 < 0 ? 0 : arr[o2]);
+    const n = at(count, total), all = at(ones, totalOnes) / n;
+    const nn = at(nulls, totalNulls), none = nn ? at(nullOnes, totalNullOnes) / nn : all;
+    if (n - nn === 0) return { r0: all, rule: () => all };
+    let ab;
+    if (o2 < 0) ab = newton(o1, o2);
+    else {
+      if (!pairDone) [pairA, pairB, pairDone] = [new Float64Array((N * (N - 1)) / 2), new Float64Array((N * (N - 1)) / 2), new Uint8Array((N * (N - 1)) / 2)];
+      const [lo, hi] = o1 < o2 ? [o1, o2] : [o2, o1], key = (hi * (hi - 1)) / 2 + lo;
+      if (!pairDone[key]) [pairA[key], pairB[key], pairDone[key]] = [...newton(o1, o2), 1];
+      ab = [pairA[key], pairB[key]];
+    }
+    const [a, b] = ab;
+    return { r0: all, rule: (db) => (db === null ? none : sigmoid(a + (b * db) / 10)) };
+  };
+  return (x, y) => fit(ix.get(x), y === undefined ? -1 : ix.get(y));
 }
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
@@ -279,18 +330,22 @@ function judgeAgainst(rows, base, { seed, resamples }) {
     for (let k = 0; k < ops.length; k++) t += gain[Math.floor(rnd() * ops.length)];
     return t / ops.length;
   });
+  // Operator by operator, its sums over the days drawn in the order drawn, as before.
+  const drawn = new Int32Array(days.length);
   const byDay = Array.from({ length: resamples }, () => {
-    const nn = new Float64Array(ops.length), ss = new Float64Array(ops.length), bb = new Float64Array(ops.length);
-    for (let k = 0; k < days.length; k++) {
-      const d = Math.floor(rnd() * days.length);
-      for (let o = 0; o < ops.length; o++) {
-        nn[o] += n[o][d];
-        ss[o] += s[o][d];
-        bb[o] += b[o][d];
-      }
-    }
+    for (let k = 0; k < days.length; k++) drawn[k] = Math.floor(rnd() * days.length);
     let t = 0, m = 0;
-    for (let o = 0; o < ops.length; o++) if (nn[o] > 0) { t += (bb[o] - ss[o]) / nn[o]; m++; }
+    for (let o = 0; o < ops.length; o++) {
+      const no = n[o], so = s[o], bo = b[o];
+      let nn = 0, ss = 0, bb = 0;
+      for (let k = 0; k < drawn.length; k++) {
+        const d = drawn[k];
+        nn += no[d];
+        ss += so[d];
+        bb += bo[d];
+      }
+      if (nn > 0) { t += (bb - ss) / nn; m++; }
+    }
     return m ? t / m : 0;
   });
   const lower = { operators: fifth(byOperator), days: fifth(byDay) };
@@ -308,16 +363,18 @@ function pick(rows, rate, snr, opts) {
   return { rule: useSnr ? "decode strength" : "contact rate", ...judgeAgainst(rows, useSnr ? snr : rate, opts) };
 }
 
-/** Today's way: each operator's predictions from every other operator's graded calls. */
-function today(rows, opts) {
+/**
+ * Today's way: each operator's predictions from every other operator's graded calls.
+ * `fitted(op)` is the contact rate and snrRule of the rows without `op`'s calls.
+ */
+function today(rows, opts, fitted) {
   const rate = Array(rows.length), snr = Array(rows.length);
-  for (const op of new Set(rows.map((r) => r.op))) {
-    const train = rows.filter((r) => r.op !== op);
-    const r0 = mean(train.map((r) => r.y)), rule = snrRule(train);
-    rows.forEach((r, i) => {
-      if (r.op === op) { rate[i] = r0; snr[i] = rule(r.db); }
-    });
-  }
+  const of = new Map();
+  rows.forEach((r, i) => {
+    const f = of.get(r.op) ?? of.set(r.op, fitted(r.op)).get(r.op);
+    rate[i] = f.r0;
+    snr[i] = f.rule(r.db);
+  });
   return pick(rows, rate, snr, opts);
 }
 
@@ -327,8 +384,8 @@ function pastOnly(rows, baseline, opts) {
   return pick(rows, rows.map(() => baseline.rate), rows.map((r) => (r.db === null ? none : sigmoid(a + (b * r.db) / 10))), opts);
 }
 
-function judgeAll(rows, doc, opts) {
-  const baselines = { today: today(rows, opts), pastOnly: pastOnly(rows, doc.baseline, opts) };
+function judgeAll(rows, doc, opts, fitted) {
+  const baselines = { today: today(rows, opts, fitted), pastOnly: pastOnly(rows, doc.baseline, opts) };
   const stricter = baselines.today.skill <= baselines.pastOnly.skill ? "today" : "pastOnly";
   const fails = Object.entries(baselines).flatMap(([way, b]) => {
     const name = way === "today" ? "today's baseline" : "the past-only baseline";
@@ -370,14 +427,15 @@ export function gradeVersion(read, { doc, versions, outcomes, notes, seed = SEED
     counted: g.counted, capped: g.attempts - g.counted, markerCapped: g.counted - rows.length, manyMarkers, disagree, graded: rows.map((r) => r.row),
   };
   const opts = { seed, resamples };
-  const whole = judgeAll(rows, doc, opts);
+  const fits = todayFits(rows);
+  const whole = judgeAll(rows, doc, opts, (y) => fits(y));
   const reasons = [...whole.fails];
   if (!(coverage >= MIN_COVERAGE)) reasons.push(`a score for ${pct(coverage)} of calls; at least ${pct(MIN_COVERAGE)} is needed`);
   // Decision 29 (the owner, 2026-12-07): with any one operator's calls taken out, the gain
   // stays real, every lower bound above zero. The 6% bar is not judged again.
   let worst = null, looPass = true;
   for (const op of ops) {
-    const j = judgeAll(rows.filter((r) => r.op !== op), doc, opts);
+    const j = judgeAll(rows.filter((r) => r.op !== op), doc, opts, (y) => fits(op, y));
     const pass = j.lower > 0;
     looPass &&= pass;
     if (!worst || !(j.lower >= worst.lower)) worst = { op, lower: j.lower, margin: j.margin, pass };

@@ -12,7 +12,7 @@ export interface StoredNote {
 
 /** How far back a score note may be from the call it scores. A client asks once a minute and a reply lives 120 s. */
 export const WINDOW_S = 180;
-const CAP = 100;
+export const CAP = 100;
 /** Decision 13's size, as decision 151 changed it (2026-12-09): 3,000 counted calls from 150 operators. */
 export const MIN_ATTEMPTS = 3000;
 export const MIN_USERS = 150;

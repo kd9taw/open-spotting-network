@@ -980,7 +980,8 @@ describe("GET /v0/stats: serving", () => {
     expect([reaches(), builds(), feedBuilds()]).toEqual([2, 1, 1]);
     later(1_000);
     await stats();
-    expect([reaches(), builds(), feedBuilds()]).toEqual([4, 2, 2]);
+    // The records and gate are stored for the day (test/stats-daily.test.ts): taken again, not built.
+    expect([reaches(), builds(), feedBuilds()]).toEqual([4, 1, 2]);
   });
 
   it("does not keep a reply with a failed section", async () => {

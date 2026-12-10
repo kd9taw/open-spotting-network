@@ -12,6 +12,8 @@
 # without the key fails: a release without latest.json would leave every installed copy
 # finding nothing, forever, with nobody told. A rehearsal without the key builds unsigned
 # and makes no latest.json; with the key it makes both, so a rehearsal proves the signing.
+# A pre-release (companion-v0.4.0-beta1) gets no latest.json and is marked a pre-release,
+# which GitHub never makes its "latest": the updater is never offered one.
 name: Companion release
 
 on:
@@ -167,14 +169,28 @@ jobs:
         with:
           persist-credentials: false
           path: src
+      # Every installed copy checks an update's signature against the public key it carries
+      # and refuses one that does not verify, so it would never update. Checked here first,
+      # with that public key only, over the very files published.
+      - name: Verify the updater signatures
+        run: |
+          if ! ls dist/*.sig >/dev/null 2>&1; then
+            echo "::warning::no updater signatures to verify"
+            exit 0
+          fi
+          node src/tools/verify-updater-sig.mjs src/companion/src-tauri/tauri.conf.json dist/*.sig
       # From the signatures the bundle jobs made; it fails on a signature by any key but the
       # one in tauri.conf.json, which every installed copy would reject, and on the throwaway
-      # test key. Required on a tag, made on a rehearsal when signed.
+      # test key. Required on a tag, made on a rehearsal when signed, never for a pre-release.
       - name: Write latest.json
         env:
           EVENT: ${{ github.event_name }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
+          if [[ "$VERSION" == *-* ]]; then
+            echo "::notice::$VERSION is a pre-release: no latest.json, so no installed copy is offered it"
+            exit 0
+          fi
           if [ "$EVENT" != push ] && ! ls dist/*.sig >/dev/null 2>&1; then
             echo "::warning::unsigned rehearsal: no latest.json"
             exit 0
@@ -215,9 +231,13 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           sed "s/{{VERSION}}/$VERSION/g" companion/RELEASE_NOTES_TEMPLATE.md > notes.md
+          # GitHub never makes a pre-release its "latest", where the updater looks.
+          pre=()
+          if [[ "$VERSION" == *-* ]]; then pre=(--prerelease); fi
           gh release create "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --draft \
+            "${pre[@]}" \
             --verify-tag \
             --title "OSN Companion $VERSION" \
             --notes-file notes.md

@@ -31,6 +31,10 @@ ureq = "3"
 # link on Linux), and without the zip feature, which only macOS's .app.tar.gz needs.
 tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls"] }
 
+# The updater's tests run a program on Tauri's mock runtime (no window, no new crates).
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }
+
 # Windows only: the name of a program holding a UDP port, for the status text. Already in the
 # build through socket2; this adds only the API features.
 [target.'cfg(windows)'.dependencies]

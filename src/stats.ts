@@ -20,41 +20,48 @@ export interface Cell {
 }
 
 /**
- * Network-wide figures on call records, Q0TEST left out. `described` is the callsigns with
- * a station description; `paired` the callsign of each call the Gate 0 matching paired with
- * a score copy. `midnight` is the start of the current UTC day: byDay is the 30 days before it.
+ * Network-wide figures on call records, Q0TEST left out, taken one record at a time so the
+ * records need not be held together. `described` is the callsigns with a station
+ * description; `paired` the number of calls the Gate 0 matching paired with a score copy,
+ * and the base callsigns that made them. `midnight` is the start of the current UTC day:
+ * byDay is the 30 days before it.
  */
-export function recordStats(records: CallOutcome[], described: string[], paired: string[], midnight: number) {
-  const mine = records.filter((r) => base(r.call) !== "Q0TEST");
+export function recordStats() {
   const operators = new Set<string>();
   const byDay = new Map<string, Cell>(), byBand = new Map<string, Cell>(), byMode = new Map<string, Cell>();
-  let contacts = 0;
+  let calls = 0, contacts = 0;
   let firstDay: string | null = null;
-  for (const r of mine) {
-    const who = base(r.call), day = utcDay(r.t * 1000);
-    operators.add(who);
-    contacts += +r.ok;
-    if (firstDay === null || day < firstDay) firstDay = day;
-    for (const [cells, key] of [[byDay, day], [byBand, bandName(r.band)], [byMode, r.mode]] as const) {
-      const c = cells.get(key) ?? cells.set(key, { calls: 0, contacts: 0, who: new Set() }).get(key)!;
-      c.calls++;
-      c.contacts += +r.ok;
-      c.who.add(who);
-    }
-  }
-  // With fewer than FLOOR operators the totals are close to one person's own record.
-  const enough = operators.size >= FLOOR;
   return {
-    operators: operators.size,
-    calls: enough ? mine.length : null,
-    contacts: enough ? contacts : null,
-    // Floored on its own operators too, since a few could make every paired call. None is zero, as an empty cell is.
-    withScore: enough && (paired.length === 0 || new Set(paired.map(base)).size >= FLOOR) ? paired.length : null,
-    stations: atLeastFloor(new Set(described.map(base).filter((c) => c !== "Q0TEST")).size),
-    firstDay: enough ? firstDay : null,
-    byDay: breakdown(Array.from({ length: DAYS }, (_, i) => utcDay(midnight - (DAYS - i) * DAY_MS)), byDay, "day"),
-    byBand: breakdown([...byBand.keys()].sort((a, b) => bandOrder(a) - bandOrder(b)), byBand, "band"),
-    byMode: breakdown(MODES, byMode, "mode"),
+    add(r: CallOutcome) {
+      const who = base(r.call), day = utcDay(r.t * 1000);
+      if (who === "Q0TEST") return;
+      operators.add(who);
+      calls++;
+      contacts += +r.ok;
+      if (firstDay === null || day < firstDay) firstDay = day;
+      for (const [cells, key] of [[byDay, day], [byBand, bandName(r.band)], [byMode, r.mode]] as const) {
+        const c = cells.get(key) ?? cells.set(key, { calls: 0, contacts: 0, who: new Set() }).get(key)!;
+        c.calls++;
+        c.contacts += +r.ok;
+        c.who.add(who);
+      }
+    },
+    figures(described: string[], paired: { calls: number; operators: Set<string> }, midnight: number) {
+      // With fewer than FLOOR operators the totals are close to one person's own record.
+      const enough = operators.size >= FLOOR;
+      return {
+        operators: operators.size,
+        calls: enough ? calls : null,
+        contacts: enough ? contacts : null,
+        // Floored on its own operators too, since a few could make every paired call. None is zero, as an empty cell is.
+        withScore: enough && (paired.calls === 0 || paired.operators.size >= FLOOR) ? paired.calls : null,
+        stations: atLeastFloor(new Set(described.map(base).filter((c) => c !== "Q0TEST")).size),
+        firstDay: enough ? firstDay : null,
+        byDay: breakdown(Array.from({ length: DAYS }, (_, i) => utcDay(midnight - (DAYS - i) * DAY_MS)), byDay, "day"),
+        byBand: breakdown([...byBand.keys()].sort((a, b) => bandOrder(a) - bandOrder(b)), byBand, "band"),
+        byMode: breakdown(MODES, byMode, "mode"),
+      };
+    },
   };
 }
 

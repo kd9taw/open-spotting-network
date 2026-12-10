@@ -6,13 +6,14 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use tauri::{AppHandle, Manager, State};
-use tauri_plugin_updater::{Update, UpdaterExt};
+use tauri_plugin_updater::Update;
 
 use crate::core::{self, Core, StationSaved, View};
 use crate::files::{self, Reader};
 use crate::http::Ureq;
 use crate::listener::{bind, idle, listen, now};
 use crate::settings::Settings;
+use crate::update;
 
 const TICK_EVERY: Duration = Duration::from_secs(5);
 
@@ -165,9 +166,9 @@ fn check_for_update(app: &AppHandle, core: &Mutex<Core>, slot: &Mutex<Option<Upd
     if !core.lock().unwrap().update_check_due(now()) {
         return;
     }
-    let found = app.updater().map_err(|e| e.to_string()).and_then(|u| tauri::async_runtime::block_on(u.check()).map_err(|e| e.to_string()));
+    let found = update::updater(app, update::RELEASES, update::LIMITS).map_err(|e| e.to_string()).and_then(|u| tauri::async_runtime::block_on(u.check()).map_err(|e| e.to_string()));
     let version = found.as_ref().map(|u| u.as_ref().map(|u| u.version.clone())).map_err(Clone::clone);
-    *slot.lock().unwrap() = found.ok().flatten();
+    *slot.lock().unwrap() = found.ok().flatten().map(|u| update::bounded(u, update::LIMITS));
     core.lock().unwrap().update_checked(version);
 }
 

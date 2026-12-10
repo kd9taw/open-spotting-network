@@ -2,7 +2,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { GENESIS, blind, canonicalJson, commitment, digest, gradingRow, hourName, link, part, publicPart, removalLine, rowLeaf, sha256 } from "./fingerprints";
-import { MIN_ATTEMPTS, MIN_USERS, WINDOW_S, base, countCalls, matchCalls, noteIndex, scoreFor, type StoredNote } from "./gate0";
+import { CAP, MIN_ATTEMPTS, MIN_USERS, WINDOW_S, base, countCalls, matchCalls, noteIndex, scoreFor, type StoredNote } from "./gate0";
 import { Intake, SCORES_KEPT_MS, SCORE_USED_MS, canonical, markerFor, parseContact, type AddResult, type CallOutcome, type Estimate, type IntakeRows, type Refusal, type ScoreRequest, type Outcome, type ScoreNote, type Station } from "./intake";
 import { FLOOR as STATS_FLOOR, atLeastFloor, monday, recordStats, todayStats, weekOperators } from "./stats";
 import { timingRecord } from "./timing";
@@ -30,6 +30,13 @@ const HOUR_MS = 3_600_000;
  * the next alarms go on from there.
  */
 const CHAIN_HOURS_PER_ALARM = 24;
+/**
+ * Call rows read at once where every row counts (GET /v0/stats, a version's read size), so
+ * what the object holds stays this size however many rows are stored.
+ */
+const CALLS_PER_PAGE = 2000;
+/** Score copies looked at at once by notesFor: a page of calls can span days of copies. */
+const COPIES_PER_PAGE = 5000;
 const FINGERPRINTS_PER_REPLY = 500;
 /** An operator's number is drawn from the unused ones up to twice the count so far, and at least this. */
 const OPERATOR_NUMBERS_MIN = 100;
@@ -102,6 +109,9 @@ const SET_ASIDE = Object.fromEntries(
 
 export class Outcomes extends DurableObject<Env> {
   private intake: Intake;
+  /** CALLS_PER_PAGE and COPIES_PER_PAGE; tests set them smaller. */
+  private callsPerPage = CALLS_PER_PAGE;
+  private copiesPerPage = COPIES_PER_PAGE;
   /** Version 0's contact step: the CONTACT_CURVE setting, as before versions. */
   private contact: ReturnType<typeof parseContact>;
 
@@ -133,6 +143,9 @@ export class Outcomes extends DurableObject<Env> {
     sql.exec("CREATE TABLE IF NOT EXISTS stats_today (hour INTEGER PRIMARY KEY, reply TEXT)");
     // The operators figure as of each Monday 00:00 UTC (in ms), stored once and never changed.
     sql.exec("CREATE TABLE IF NOT EXISTS stats_weeks (week INTEGER PRIMARY KEY, operators INTEGER)");
+    // The records and gate sections of GET /v0/stats as of a UTC midnight (in ms), the latest
+    // only: they count nothing after it, so they are built once a day and again at a removal.
+    sql.exec("CREATE TABLE IF NOT EXISTS stats_midnight (midnight INTEGER PRIMARY KEY, reply TEXT)");
     // Decision 118: the hash chain, one line per UTC hour (`hour` in ms), as src/fingerprints.ts
     // says. No route gives `salt` or `line_salt` before the version's read. `blind` is given
     // only to the owner, by the owner-only read of a version and for its graded hours alone
@@ -153,6 +166,10 @@ export class Outcomes extends DurableObject<Env> {
     // midnight it did not.
     sql.exec(`CREATE TABLE IF NOT EXISTS score_versions (id INTEGER PRIMARY KEY, hash TEXT NOT NULL, params TEXT NOT NULL, start INTEGER NOT NULL,
       announced INTEGER NOT NULL, withdrawn INTEGER, read INTEGER, undecided INTEGER, checked INTEGER)`);
+    // The paged reads of every call (callPages) go by the call's time, and the copies a page
+    // of calls can be matched to by theirs (notesFor), each a range of an index, not a scan.
+    sql.exec("CREATE INDEX IF NOT EXISTS outcome_rows_t ON outcome_rows (record ->> 't')");
+    sql.exec("CREATE INDEX IF NOT EXISTS score_rows_at ON score_rows (at)");
 
     const rows: IntakeRows = {
       insertOutcome: (at, r, from) => {
@@ -215,6 +232,9 @@ export class Outcomes extends DurableObject<Env> {
     // Last, so that a fault in the chain cannot cost anything above.
     await this.chainHours();
     this.checkReads();
+    // The day's figures, built here at the first alarm after midnight so no request waits for
+    // them. A failed build is not retried with the whole alarm: the next request builds.
+    this.tryStoreStats("alarm", () => this.midnightStats());
   }
 
   /** The announced versions, oldest first. */
@@ -253,15 +273,47 @@ export class Outcomes extends DurableObject<Env> {
 
   /** Whether version `v`'s counted calls before midnight `m` reach decision 13's size (decision 151's numbers). */
   private sizeMet(v: Version, m: number) {
-    const calls = this.ctx.storage.sql
-      .exec<{ id: number; at: number; sender: string; record: string }>(
-        `SELECT id, at, sender, record FROM outcome_rows
-         WHERE record ->> 'kind' = 'call' AND at < ? AND (record ->> 't') < ? AND (record ->> 't') >= ? AND NOT ${SET_ASIDE.outcome_rows}`,
-        m, m / 1000, v.start / 1000)
-      .toArray()
-      .map((r) => ({ id: r.id, at: r.at, from: r.sender, record: JSON.parse(r.record) as CallOutcome }));
-    const { counted } = this.countVersion(v, calls);
-    return counted.length >= MIN_ATTEMPTS && new Set(counted.map((a) => a.user)).size >= MIN_USERS;
+    const met = (s: Size) => s.calls >= MIN_ATTEMPTS && s.operators >= MIN_USERS;
+    return met(this.versionSize(v, m, met));
+  }
+
+  /**
+   * The size of version `v`'s counted calls before midnight `m`: as many as countVersion's
+   * `counted` holds, and its operators. Read a page at a time; it stops early once
+   * `enough` holds, since reading on can only add to both.
+   */
+  private versionSize(v: Version, m: number, enough: (s: Size) => boolean = () => false): Size {
+    const size = { calls: 0, operators: 0 }, perUser = new Map<string, number>();
+    for (const page of this.callPages("at < ? AND (record ->> 't') < ? AND (record ->> 't') >= ?", m, m / 1000, v.start / 1000)) {
+      addCounted(size, perUser, this.countVersion(v, page).attempts);
+      if (enough(size)) break;
+    }
+    return size;
+  }
+
+  /**
+   * The call rows not set aside that match `where`, by the time of the call, a page at a
+   * time. The calls made in one second are never split between pages: decision 43 compares
+   * records of the same call, which share its time, so each page is matched as the whole
+   * list would be (and notesFor finds a call's copies whatever page it is in).
+   */
+  private *callPages(where: string, ...bindings: number[]): Generator<StoredCall[]> {
+    const sql = this.ctx.storage.sql;
+    const select = `SELECT id, at, sender, record, record ->> 't' AS t FROM outcome_rows
+      WHERE record ->> 'kind' = 'call' AND ${where} AND NOT ${SET_ASIDE.outcome_rows}`;
+    type Row = { id: number; at: number; sender: string; record: string; t: number };
+    // A record's `t` is a whole number from 0 (src/intake.ts).
+    for (let after = -1; ;) {
+      let page = sql.exec<Row>(`${select} AND (record ->> 't') > ? ORDER BY record ->> 't', id LIMIT ?`, ...bindings, after, this.callsPerPage).toArray();
+      const full = page.length === this.callsPerPage;
+      if (full) {
+        after = page.at(-1)!.t;
+        const second = sql.exec<Row>(`${select} AND (record ->> 't') = ? ORDER BY id`, ...bindings, after).toArray();
+        page = page.filter((r) => r.t !== after).concat(second);
+      }
+      if (page.length) yield page.map((r) => ({ id: r.id, at: r.at, from: r.sender, record: JSON.parse(r.record) as CallOutcome }));
+      if (!full) return;
+    }
   }
 
   /**
@@ -270,7 +322,7 @@ export class Outcomes extends DurableObject<Env> {
    * it, and its row lies in an hour the read does not open), graded by copies naming it. Its
    * `counted` is the size the read is tested on, before decision 118's marker cap.
    */
-  private countVersion(v: Version, calls: { id: number; at: number; from: string; record: CallOutcome }[]) {
+  private countVersion(v: Version, calls: StoredCall[]) {
     const since = calls.filter((c) => c.record.t * 1000 >= v.start && c.at >= v.start);
     return countCalls(since, this.notesFor(since), v.start / 1000, undefined, v.id);
   }
@@ -576,6 +628,7 @@ export class Outcomes extends DurableObject<Env> {
   setAside(call: string) {
     this.ctx.storage.sql.exec("INSERT OR IGNORE INTO set_aside (call, at) VALUES (?, ?)", call, Date.now());
     this.markChainRows(call, false);
+    this.tryStoreStats("removal", () => this.storeStats());
     return this.setAsideCounts(call);
   }
 
@@ -584,6 +637,7 @@ export class Outcomes extends DurableObject<Env> {
     const back = this.setAsideCounts(call);
     this.markChainRows(call, true);
     this.ctx.storage.sql.exec("DELETE FROM set_aside WHERE call = ?", call);
+    this.tryStoreStats("undo", () => this.storeStats());
     return back;
   }
 
@@ -730,11 +784,12 @@ export class Outcomes extends DurableObject<Env> {
   private figures?: { at: number; reply: ReturnType<Outcomes["buildStats"]> };
 
   /**
-   * The records and gate sections of GET /v0/stats, built at most once in five minutes,
-   * with today's figures as of the start of the current UTC hour.
+   * The records and gate sections of GET /v0/stats, taken from storage at most once in five
+   * minutes, with today's figures as of the start of the current UTC hour.
    */
   stats() {
-    if (!this.figures || Date.now() - this.figures.at >= PROGRAMS_HELD_MS) this.figures = { at: Date.now(), reply: this.buildStats() };
+    const at = Date.now();
+    if (!this.figures || at - this.figures.at >= PROGRAMS_HELD_MS) this.figures = { at, reply: { asOf: Math.floor(at / 1000), ...this.midnightStats(at) } };
     const { asOf, records, gate } = this.figures.reply;
     const weeks = this.weeks();
     // "testing" once the version in force has a contact step; version 0's is the setting's.
@@ -805,39 +860,73 @@ export class Outcomes extends DurableObject<Env> {
   }
 
   /**
-   * One read of the call records not set aside, one of the station callsigns, and the
-   * score copies those calls can be matched to. The gate's figures come from the Gate 0
-   * analysis's own counting. Only calls made, and records stored, before the current UTC
-   * midnight count, so the figures move once a day and cannot be watched for when someone
-   * was on the air.
+   * The stored records and gate sections for the midnight before `now`. They change only at
+   * a midnight or a removal, so they are built only when none is stored for that midnight
+   * (the first alarm or request after it, or a fresh deploy); a removal or undo builds again.
    */
-  private buildStats() {
+  private midnightStats(now = Date.now()): Omit<ReturnType<Outcomes["buildStats"]>, "asOf"> {
+    const stored = this.ctx.storage.sql
+      .exec<{ reply: string }>("SELECT reply FROM stats_midnight WHERE midnight = ?", Math.floor(now / DAY_MS) * DAY_MS)
+      .toArray()[0];
+    return stored ? JSON.parse(stored.reply) : this.storeStats(now);
+  }
+
+  /**
+   * Builds the records and gate sections as of the midnight before `now` and stores them in
+   * place of any before. Those are deleted first, so a build that fails leaves nothing
+   * stale: the next request or alarm builds.
+   */
+  private storeStats(now = Date.now()) {
     const sql = this.ctx.storage.sql;
-    const now = Date.now();
+    sql.exec("DELETE FROM stats_midnight");
+    const { asOf, ...figures } = this.buildStats(now);
+    sql.exec("INSERT INTO stats_midnight (midnight, reply) VALUES (?, ?)", Math.floor(now / DAY_MS) * DAY_MS, JSON.stringify(figures));
+    return figures;
+  }
+
+  /** Runs a build of the stored figures for `by`, a removal, an undo or the alarm, which stands if the build fails. */
+  private tryStoreStats(by: string, build: () => unknown) {
+    try {
+      build();
+    } catch (e) {
+      console.error(`stats: the build at the ${by} failed, the next request builds:`, e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  /**
+   * The call records not set aside, a page at a time, one read of the station callsigns,
+   * and the score copies each page's calls can be matched to. The gate's figures come from
+   * the Gate 0 analysis's own counting. Only calls made, and records stored, before the
+   * current UTC midnight count, so the figures move once a day and cannot be watched for
+   * when someone was on the air.
+   */
+  private buildStats(now = Date.now()) {
+    const sql = this.ctx.storage.sql;
     const midnight = Math.floor(now / DAY_MS) * DAY_MS;
-    const outcomes = sql
-      .exec<{ id: number; at: number; sender: string; record: string }>(
-        `SELECT id, at, sender, record FROM outcome_rows
-         WHERE record ->> 'kind' = 'call' AND at < ? AND (record ->> 't') < ? AND NOT ${SET_ASIDE.outcome_rows}`,
-        midnight, midnight / 1000)
-      .toArray()
-      .map((r) => ({ id: r.id, at: r.at, from: r.sender, record: JSON.parse(r.record) as CallOutcome }));
     const described = sql
       .exec<{ call: string }>(`SELECT DISTINCT record ->> 'call' AS call FROM station_rows WHERE at < ? AND NOT ${SET_ASIDE.station_rows}`, midnight)
       .toArray()
       .map((r) => r.call);
-    const notes = this.notesFor(outcomes);
     // Decision 118: once a version is in force, the count is of its calls alone, as its read counts them.
     const running = this.versions().find((v) => v.id === inForce(this.versions(), midnight).id);
-    const gate = running ? this.countVersion(running, outcomes) : countCalls(outcomes, notes, undefined, undefined, 0);
-    const counted = new Set(gate.counted.map((a) => a.user)).size;
-    // Paired with a score copy counts every rule's calls; only the gate keeps to the certain ones.
-    const paired = matchCalls(outcomes, notes).matched.map((m) => m.record.call);
+    const records = recordStats();
+    const gate = { calls: 0, operators: 0 }, perUser = new Map<string, number>();
+    const paired = { calls: 0, operators: new Set<string>() };
+    for (const page of this.callPages("at < ? AND (record ->> 't') < ?", midnight, midnight / 1000)) {
+      const notes = this.notesFor(page);
+      for (const o of page) records.add(o.record);
+      addCounted(gate, perUser, (running ? this.countVersion(running, page) : countCalls(page, notes, undefined, undefined, 0)).attempts);
+      // Paired with a score copy counts every rule's calls; only the gate keeps to the certain ones.
+      for (const m of matchCalls(page, notes).matched) {
+        paired.calls++;
+        paired.operators.add(base(m.record.call));
+      }
+    }
     return {
       asOf: Math.floor(now / 1000),
-      records: recordStats(outcomes.map((o) => o.record), described, paired, midnight),
+      records: records.figures(described, paired, midnight),
       // Under the floor the count of calls is close to one person's own.
-      gate: { callsNeeded: MIN_ATTEMPTS, operatorsNeeded: MIN_USERS, calls: counted >= STATS_FLOOR ? gate.counted.length : null, operators: atLeastFloor(counted) },
+      gate: { callsNeeded: MIN_ATTEMPTS, operatorsNeeded: MIN_USERS, calls: gate.operators >= STATS_FLOOR ? gate.calls : null, operators: atLeastFloor(gate.operators) },
     };
   }
 
@@ -863,23 +952,27 @@ export class Outcomes extends DurableObject<Env> {
       first = Math.min(first, list[0]!.ms);
       last = Math.max(last, list.at(-1)!.ms);
     }
-    const heads = sql
-      .exec<{ id: number; at: number; key: string }>(
-        `SELECT id, at, (note ->> 'call') || ' ' || (note ->> 'band') || ' ' || (note ->> 'mode') AS key FROM score_rows
-         WHERE at >= ? AND at <= ? AND NOT ${SET_ASIDE.score_rows}`,
-        first - WINDOW_S * 1000, last)
-      .toArray();
+    // Read by time in slices of COPIES_PER_PAGE, since the calls' span may hold many copies.
     const notes: StoredNote[] = [];
-    for (const h of heads) {
-      const list = byKey.get(h.key);
-      if (!list) continue;
-      const dx = new Set<string>();
-      for (let i = firstAtOrAfter(list, h.at); i < list.length && list[i]!.ms <= h.at + WINDOW_S * 1000; i++) dx.add(list[i]!.dx);
-      if (dx.size === 0) continue;
-      const note = JSON.parse(sql.exec<{ note: string }>("SELECT note FROM score_rows WHERE id = ?", h.id).one().note) as ScoreNote;
-      notes.push({ id: h.id, at: h.at, note: { ...note, scores: note.scores.filter((x) => dx.has(base(x.call))) } });
+    for (let at = first - WINDOW_S * 1000, id = -1; ;) {
+      const heads = sql
+        .exec<{ id: number; at: number; key: string }>(
+          `SELECT id, at, (note ->> 'call') || ' ' || (note ->> 'band') || ' ' || (note ->> 'mode') AS key FROM score_rows
+           WHERE at >= ? AND (at > ? OR id > ?) AND at <= ? AND NOT ${SET_ASIDE.score_rows} ORDER BY at, id LIMIT ?`,
+          at, at, id, last, this.copiesPerPage)
+        .toArray();
+      for (const h of heads) {
+        const list = byKey.get(h.key);
+        if (!list) continue;
+        const dx = new Set<string>();
+        for (let i = firstAtOrAfter(list, h.at); i < list.length && list[i]!.ms <= h.at + WINDOW_S * 1000; i++) dx.add(list[i]!.dx);
+        if (dx.size === 0) continue;
+        const note = JSON.parse(sql.exec<{ note: string }>("SELECT note FROM score_rows WHERE id = ?", h.id).one().note) as ScoreNote;
+        notes.push({ id: h.id, at: h.at, note: { ...note, scores: note.scores.filter((x) => dx.has(base(x.call))) } });
+      }
+      if (heads.length < this.copiesPerPage) return notes;
+      ({ at, id } = heads.at(-1)!);
     }
-    return notes;
   }
 
   private todaysSalt(): string {
@@ -949,6 +1042,25 @@ export class Outcomes extends DurableObject<Env> {
 
   listScores(after: number, limit: number) {
     return this.intake.listScores(after, limit);
+  }
+}
+
+/** A call row as countCalls takes it. */
+type StoredCall = { id: number; at: number; from: string; record: CallOutcome };
+/** A count of calls as `cap` keeps them (each operator's earliest CAP), and its operators. */
+type Size = { calls: number; operators: number };
+
+/**
+ * Adds `attempts` to `size`, the count `cap` would keep of every attempt added so far: each
+ * operator's first CAP, whichever they are, since only the number is wanted. `perUser`
+ * holds the attempts seen by operator.
+ */
+function addCounted(size: Size, perUser: Map<string, number>, attempts: { user: string }[]) {
+  for (const { user } of attempts) {
+    const n = perUser.get(user) ?? 0;
+    perUser.set(user, n + 1);
+    if (n === 0) size.operators++;
+    if (n < CAP) size.calls++;
   }
 }
 

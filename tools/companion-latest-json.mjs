@@ -33,6 +33,11 @@ export function keyId(b64) {
  * it cannot install. A .deb install finds nothing and is offered nothing.
  */
 export function latestJson({ version, pubkey, sigs, pubDate }) {
+  // A pre-release (0.4.0-beta1) is for those who fetch it by hand: written here, it would be
+  // offered to every installed copy. The program refuses one too (companion/src-tauri/src/update.rs).
+  const m = /^\d+\.\d+\.\d+(-.+)?$/.exec(version);
+  if (!m) throw new Error(`'${version}' is not a version like 0.2.0`);
+  if (m[1]) throw new Error(`${version} is a pre-release: no latest.json, so no installed copy is offered it`);
   const want = keyId(pubkey);
   if (want === TEST_KEY_ID) {
     throw new Error("tauri.conf.json carries the throwaway test key: put the release key's public half there first");

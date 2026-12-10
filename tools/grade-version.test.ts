@@ -6,7 +6,7 @@
 // its rows (src/outcomes.ts chainHours and readOut).
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -645,4 +645,57 @@ describe("decision 151's read: 14 full UTC days, 3,000 counted calls, 150 operat
     const versions = versionsOf(w, DOC, { read: null, undecided: hourName(START + 56 * DAY_MS) });
     expect(() => gradeVersion(w.read, { doc: DOC, versions, outcomes: w.outcomes, notes: w.notes, resamples: 50 })).toThrow(/has no read \(undecided at/);
   });
+});
+
+describe("grade-version: the same output, to the last bit, as before the speed-up of 2026-12-09", { timeout: 900_000 }, () => {
+  // tools/grade-version.golden.json was written by the grader as it stood at deea212 (each
+  // operator's baselines refitted from cold), with GOLDEN_WRITE=1. Every number of the
+  // result must come out the same: JSON.stringify gives a different string for any two
+  // different doubles. The graded rows' hashes are kept as one SHA-256 of them all.
+  const GOLDEN = new URL("./grade-version.golden.json", import.meta.url);
+  /** `ops` operators over 14 days, 10 to 60 calls apiece, a tenth without a dB and a few with none at all. */
+  function crowdOf(ops: number, seed: number): Call[] {
+    const rnd = rng(seed);
+    const calls: Call[] = [];
+    for (let op = 1; op <= ops; op++) {
+      const each = 10 + Math.floor(rnd() * 51), deaf = op % 37 === 0;
+      for (let i = 0; i < each; i++) {
+        const q = 0.1 + 0.8 * rnd();
+        const h = rnd() < 0.03 ? null : Math.min(0.99, Math.max(0.01, q + (rnd() - 0.5) * 0.6));
+        const db = deaf || rnd() < 0.1 ? null : Math.round(-24 + 30 * q + 12 * (rnd() - 0.5));
+        calls.push({ user: `K${op}OP`, t: S0 + Math.floor(rnd() * 14) * 86400 + Math.floor(rnd() * 86000), h, ok: rnd() < q, db });
+      }
+    }
+    return calls;
+  }
+  const off = { ...DOC, baseline: { rate: 0.35, snr: { a: -0.4, b: 0.6, none: 0.42 } } };
+  const crowd = (ops: number, seed: number, o: Record<string, unknown>) => {
+    const size = { calls: 1000, operators: ops, days: 14 };
+    const w = world(crowdOf(ops, seed), { size });
+    expect(w.readAt).toBe(START + 14 * DAY_MS);
+    return grade(w, { size, ...o });
+  };
+  const cases: Record<string, () => ReturnType<typeof grade>> = {
+    exact: () => grade(world(exact(0.1))),
+    noisy: () => grade(world(noisy(3))),
+    oneCarries: () => grade(world(bySkill([1, ...Array(29).fill(0.08), -1]))),
+    noisyFullBootstrap: () => grade(world(noisy(5)), { resamples: 2000, doc: off }),
+    crowd60: () => crowd(60, 11, { resamples: 2000, doc: off }),
+    crowd150: () => crowd(150, 12, { resamples: 400 }),
+    crowd300: () => crowd(300, 13, { resamples: 200, doc: off }),
+  };
+  const printable = (r: ReturnType<typeof grade>) => {
+    const { graded, ...rest } = r;
+    return JSON.stringify({ ...rest, graded: createHash("sha256").update(graded.join("\n")).digest("hex") });
+  };
+
+  if (process.env.GOLDEN_WRITE === "1") {
+    it("writes the goldens", () => {
+      writeFileSync(GOLDEN, `${JSON.stringify(Object.fromEntries(Object.entries(cases).map(([k, f]) => [k, printable(f())])), null, 1)}\n`);
+    });
+  } else {
+    const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as Record<string, string>;
+    it("has a golden for every case", () => expect(Object.keys(golden)).toEqual(Object.keys(cases)));
+    for (const [name, f] of Object.entries(cases)) it(`grades ${name} as before`, () => expect(printable(f())).toBe(golden[name]));
+  }
 });
