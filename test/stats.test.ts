@@ -585,7 +585,7 @@ describe("GET /v0/stats: the gate and the score", () => {
   it("while learning: no call counts for the gate, and the phase says so", async () => {
     await calls(["K1ABC"]);
     const s = await tomorrow();
-    expect(s.gate).toEqual({ callsNeeded: 1000, operatorsNeeded: 25, calls: null, operators: null, phase: "learning" });
+    expect(s.gate).toEqual({ callsNeeded: 3000, operatorsNeeded: 150, calls: null, operators: null, phase: "learning" });
     expect(s.score).toEqual({ state: "learning", bandsScored: ["160m", "80m", "40m", "30m", "20m", "17m", "15m", "12m", "10m"], modesScored: ["FT8"] });
   });
 
@@ -616,7 +616,7 @@ describe("GET /v0/stats: the gate and the score", () => {
     const { want, asSent, s } = await testing(["K1ABC", "K2ABC", "K3ABC", "K4ABC", "K5ABC", "K6ABC", "K7ABC"], ["K6ABC", "K7ABC"]);
     expect(asSent.attempts).toBe(7);
     expect(want.attempts).toBe(5);
-    expect(s.gate).toEqual({ callsNeeded: 1000, operatorsNeeded: 25, calls: want.attempts, operators: want.users, phase: "testing" });
+    expect(s.gate).toEqual({ callsNeeded: 3000, operatorsNeeded: 150, calls: want.attempts, operators: want.users, phase: "testing" });
     // Paired with a score copy is about records, not the gate: old-rule calls stay in it.
     expect(s.records).toMatchObject({ operators: null, withScore: 8 });
   });
@@ -624,7 +624,7 @@ describe("GET /v0/stats: the gate and the score", () => {
   it("while testing: counts calls and operators exactly as the Gate 0 analysis does", async () => {
     const { want, s } = await testing(["K1ABC", "K2ABC", "K3ABC", "K4ABC", "K5ABC", "Q0TEST"]);
     expect(want.attempts).toBe(5);
-    expect(s.gate).toEqual({ callsNeeded: 1000, operatorsNeeded: 25, calls: want.attempts, operators: want.users, phase: "testing" });
+    expect(s.gate).toEqual({ callsNeeded: 3000, operatorsNeeded: 150, calls: want.attempts, operators: want.users, phase: "testing" });
     expect(s.score.state).toBe("testing");
     expect(s.records).toMatchObject({ operators: null, withScore: 6 });
   });

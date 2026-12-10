@@ -184,7 +184,7 @@
       { "mode": "FT4", "calls": null, "contacts": null }
     ]
   },
-  "gate": { "callsNeeded": 1000, "operatorsNeeded": 25, "calls": null, "operators": null, "phase": "learning" },
+  "gate": { "callsNeeded": 3000, "operatorsNeeded": 150, "calls": null, "operators": null, "phase": "learning" },
   "score": {
     "state": "learning",
     "bandsScored": ["160m", "80m", "40m", "30m", "20m", "17m", "15m", "12m", "10m"],

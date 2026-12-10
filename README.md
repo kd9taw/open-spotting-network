@@ -56,13 +56,13 @@ The full account, pass mark included: [How it works](https://openspotting.org/ho
 
 ## Where the trial stands
 
-As of 7 December 2026:
+As of 9 December 2026:
 
 - **The trial** is running, and open to everyone.
 - **The score** is still being learned, so it is hidden from everyone. Every station shows
   a dash.
-- **The test** needs at least 1,000 calls from at least 25 operators. The score gets at
-  most three tries, and must beat the baseline by at least 6%.
+- **The test** needs at least 3,000 calls from at least 150 operators, over at least 14
+  days. The score gets at most three tries, and must beat the baseline by at least 6%.
 - **Programs.** The OSN Companion, beside WSJT-X, on Windows and Linux (no macOS version
   for now), and Nexus from version 1.26.
 - **Limits.** The score is worked out for FT8 only, on nine bands from 160 to 10 metres.

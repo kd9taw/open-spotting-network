@@ -1,6 +1,7 @@
 // Timing lines for Workers Logs, to find where a score request's time goes on its way
-// through the feed bridge. One JSON object per line with a fixed `msg`. Counts, durations
-// and the scored band and mode only: never a callsign or locator, whatever the request held.
+// through the Outcomes object and the feed bridge. One JSON object per line with a fixed
+// `msg`. Counts, durations and the scored band and mode only: never a callsign or locator,
+// whatever the request held.
 
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 
@@ -12,7 +13,7 @@ export function timingId(): string {
 }
 
 export function timingRecord(
-  head: { msg: "hearsYou-timing" | "tick-timing"; side?: "worker" | "bridge"; id?: unknown; ask?: { band: unknown; mode: unknown; targets: unknown } },
+  head: { msg: "hearsYou-timing" | "tick-timing" | "admitScore-timing" | "answerScore-timing"; side?: "worker" | "bridge" | "outcomes"; id?: unknown; ask?: { band: unknown; mode: unknown; targets: unknown } },
   figures: Record<string, Figure>,
 ): Record<string, string | Figure> {
   const out: Record<string, string | Figure> = { msg: head.msg };

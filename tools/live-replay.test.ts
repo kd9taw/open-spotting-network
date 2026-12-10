@@ -28,10 +28,10 @@ describe.skipIf(!existsSync(DIR))("the live score on the real capture", () => {
     const targets = [...new Set(on20.map((s) => s.receiverCall))].slice(0, 30).concat([...new Set(on20.map((s) => s.senderCall))].slice(0, 30));
 
     const heap = process.memoryUsage().heapUsed, t0 = performance.now();
-    const got = store.hearsYou(CURVES, { call: me.senderCall, grid: me.senderGrid }, "20m", "FT8", targets);
+    const got = await store.hearsYou(CURVES, { call: me.senderCall, grid: me.senderGrid }, "20m", "FT8", targets);
     const first = performance.now() - t0;
     const t1 = performance.now();
-    store.hearsYou(CURVES, { call: me.senderCall, grid: me.senderGrid }, "20m", "FT8", targets);
+    await store.hearsYou(CURVES, { call: me.senderCall, grid: me.senderGrid }, "20m", "FT8", targets);
     const again = performance.now() - t1;
     console.log(`${recent.length} reports held, ${on20.length} on 20 m FT8; first answer ${first.toFixed(0)} ms, next ${again.toFixed(2)} ms; heap grew ${((process.memoryUsage().heapUsed - heap) / 1e6).toFixed(1)} MB; scored ${got.filter(Boolean).length} of ${targets.length}`);
 

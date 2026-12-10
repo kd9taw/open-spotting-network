@@ -5,10 +5,10 @@ describe("timing lines for Workers Logs", () => {
   const ask = { call: "W9XYZ", grid: "EN52wa", band: "20m", mode: "FT8", targets: ["DL1ABC", "JA1ZZZ/P", "VK2ZZZ"] };
 
   it("holds the fixed msg, the side, the id, the scored band and mode, the number of targets and the figures", () => {
-    const got = timingRecord({ msg: "hearsYou-timing", side: "bridge", id: "0a1b2c3d", ask }, { queueMs: 12, gateMs: 2400, rebuilt: true, scanned: 812_000, storeBusy: 0, msSinceTick: null });
+    const got = timingRecord({ msg: "hearsYou-timing", side: "bridge", id: "0a1b2c3d", ask }, { queueMs: 12, gateMs: 2400, waitMs: 0, writesSinceTick: 3, storeWaiting: 0, msSinceTick: null });
     expect(got).toEqual({
       msg: "hearsYou-timing", side: "bridge", id: "0a1b2c3d", band: "20m", mode: "FT8", targets: 3,
-      queueMs: 12, gateMs: 2400, rebuilt: true, scanned: 812_000, storeBusy: 0, msSinceTick: null,
+      queueMs: 12, gateMs: 2400, waitMs: 0, writesSinceTick: 3, storeWaiting: 0, msSinceTick: null,
     });
   });
 
@@ -27,6 +27,17 @@ describe("timing lines for Workers Logs", () => {
 
   it("makes a tick line from figures alone", () => {
     expect(timingRecord({ msg: "tick-timing" }, { tickMs: 40, writes: 7, gateMs: 900 })).toEqual({ msg: "tick-timing", tickMs: 40, writes: 7, gateMs: 900 });
+  });
+
+  it("makes the tick line carry the pictures built after the last batch and the reports they hold", () => {
+    expect(timingRecord({ msg: "tick-timing" }, { tickMs: 40, pictures: 9, pictureReports: 412_000 })).toEqual({ msg: "tick-timing", tickMs: 40, pictures: 9, pictureReports: 412_000 });
+  });
+
+  it("makes the Outcomes object's lines with its side, and the scored band and mode only", () => {
+    const sly = { call: "W9XYZ", grid: "EN52wa", band: "20m", mode: "FT8", targets: ["DL1ABC"] };
+    const got = timingRecord({ msg: "admitScore-timing", side: "outcomes", id: "0a1b2c3d", ask: sly }, { queueMs: 3, gateMs: 11, admitted: true });
+    expect(got).toEqual({ msg: "admitScore-timing", side: "outcomes", id: "0a1b2c3d", band: "20m", mode: "FT8", targets: 1, queueMs: 3, gateMs: 11, admitted: true });
+    expect(timingRecord({ msg: "answerScore-timing", side: "outcomes" }, { queueMs: 1 })).toEqual({ msg: "answerScore-timing", side: "outcomes", queueMs: 1 });
   });
 
   it("drops figures that are not finite numbers, true/false or null", () => {

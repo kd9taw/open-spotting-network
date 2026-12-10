@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BandStore, gunzipSpots, type CaptureRows } from "../src/band-store";
+import { base } from "../src/gate0";
+import { cell, hearsYou, summarise } from "../src/live-score";
 import type { Spot } from "../src/spot";
 
 class FakeRows implements CaptureRows {
@@ -247,44 +249,51 @@ describe("how likely a station is to hear an operator", () => {
       // Another band and another mode: not part of the 20 m FT8 picture.
       from("W9XYZ", "EN52", "JA1ZZZ", "PM95", { band: "40m" }), from("W9XYZ", "EN52", "VK2ZZZ", "QF56", { mode: "FT4" }),
     ]);
-    const got = s.hearsYou(curves, { call: "w9xyz", grid: "EN52wa" }, "20m", "FT8", ["DL1ABC", "DL9TX", "JA1ZZZ", "ZZ9ZZ"]);
+    const got = await s.hearsYou(curves, { call: "w9xyz", grid: "EN52wa" }, "20m", "FT8", ["DL1ABC", "DL9TX", "JA1ZZZ", "ZZ9ZZ"]);
     expect(got.map((g) => g?.basis ?? null)).toEqual(["own", "area", null, null]);
     expect(got[0]!.h).toBeGreaterThan(got[1]!.h * 0); // a chance, not a count
     expect(got[0]!.h).toBeLessThan(1);
   });
 
-  it("builds a band's picture at most once a minute", async () => {
+  // Decision 145: this replaces "builds a band's picture at most once a minute", which
+  // asserted the opposite (the second answer stayed null for a minute).
+  it("answers from the picture of the latest batch, without waiting for the clock", async () => {
     const s = make();
     await s.add([from("W9XYZ", "EN52", "DL1ABC", "JO31")]);
     const me = { call: "W9XYZ", grid: "EN52" };
-    expect(s.hearsYou(curves, me, "20m", "FT8", ["DL2ABC"])).toEqual([null]);
+    expect(await s.hearsYou(curves, me, "20m", "FT8", ["DL2ABC"])).toEqual([null]);
     await s.add([from("W9XYZ", "EN52", "DL2ABC", "JO31")]);
-    expect(s.hearsYou(curves, me, "20m", "FT8", ["DL2ABC"])).toEqual([null]);
-    now += 61_000;
-    expect(s.hearsYou(curves, me, "20m", "FT8", ["DL2ABC"])[0]?.basis).toBe("own");
+    expect((await s.hearsYou(curves, me, "20m", "FT8", ["DL2ABC"]))[0]?.basis).toBe("own");
   });
 
-  it("says, for the timing log, whether the last answer rebuilt the picture and how many reports it passed over", async () => {
+  it("builds the pictures after each batch, never on a request, and says how many it built from how many reports", async () => {
     const s = make();
-    await s.add([from("W9XYZ", "EN52", "DL1ABC", "JO31"), from("W9XYZ", "EN52", "JA1ZZZ", "PM95", { band: "40m" })]);
+    await s.add([
+      from("W9XYZ", "EN52", "DL1ABC", "JO31"), from("K9AAA", "EN52", "DL1ABC", "JO31"),
+      from("W9XYZ", "EN52", "JA1ZZZ", "PM95", { band: "40m" }),
+      // Not placed, and not scored: in no picture.
+      from("K9BAD", "", "DL1ABC", "JO31"), from("W9XYZ", "EN52", "VK2ZZZ", "QF56", { band: "6m" }), from("W9XYZ", "EN52", "VK2ZZZ", "QF56", { mode: "FT4" }),
+    ]);
+    const built = s.lastBuild;
+    expect(built).toEqual({ pictures: 2, reports: 3 });
     const me = { call: "W9XYZ", grid: "EN52" };
-    s.hearsYou(curves, me, "20m", "FT8", ["DL1ABC"]);
-    expect(s.lastSummary).toEqual({ rebuilt: true, scanned: 2 });
-    s.hearsYou(curves, me, "20m", "FT8", ["DL1ABC"]);
-    expect(s.lastSummary).toEqual({ rebuilt: false, scanned: 0 });
-    // A locator it cannot place builds nothing.
-    now += 61_000;
-    s.hearsYou(curves, { call: "W9XYZ", grid: "" }, "20m", "FT8", ["DL1ABC"]);
-    expect(s.lastSummary).toEqual({ rebuilt: false, scanned: 0 });
+    for (let i = 0; i < 3; i++) {
+      await s.hearsYou(curves, me, "20m", "FT8", ["DL1ABC"]);
+      await s.hearsYou(curves, me, "40m", "FT8", ["JA1ZZZ"]);
+      now += 30_000;
+    }
+    expect(s.lastBuild).toBe(built);
   });
 
   it("has nothing to say without reports, or for a locator it cannot place", async () => {
     const s = make();
-    expect(s.hearsYou(curves, { call: "W9XYZ", grid: "EN52" }, "20m", "FT8", ["DL1ABC"])).toEqual([null]);
+    expect(await s.hearsYou(curves, { call: "W9XYZ", grid: "EN52" }, "20m", "FT8", ["DL1ABC"])).toEqual([null]);
     await s.add([from("W9XYZ", "EN52", "DL1ABC", "JO31"), from("K9BAD", "", "DL1ABC", "JO31")]);
     now += 61_000;
-    expect(s.hearsYou(curves, { call: "W9XYZ", grid: "" }, "20m", "FT8", ["DL1ABC"])).toEqual([null]);
-    expect(s.hearsYou(curves, { call: "W9XYZ", grid: "EN52" }, "20m", "FT8", ["K9BAD"])).toEqual([null]);
+    expect(await s.hearsYou(curves, { call: "W9XYZ", grid: "" }, "20m", "FT8", ["DL1ABC"])).toEqual([null]);
+    expect(await s.hearsYou(curves, { call: "W9XYZ", grid: "EN52" }, "20m", "FT8", ["K9BAD"])).toEqual([null]);
+    // A scored band with no reports.
+    expect(await s.hearsYou(curves, { call: "W9XYZ", grid: "EN52" }, "15m", "FT8", ["DL1ABC"])).toEqual([null]);
   });
 
   // tasks/portable-check.md: the feed spells K1ABC/P, clients send K1ABC.
@@ -294,23 +303,187 @@ describe("how likely a station is to hear an operator", () => {
       from("K1ABC/P", "FN42", "DL1ABC", "JO31"), from("K1ABC/P", "FN42", "DL2ABC", "JO31"),
       from("K1ABC/P", "FN42", "3D2AB/P", "RH91"), from("W9XYZ", "EN52", "DL1ABC", "JO31"),
     ]);
-    const ask = (call: string) => s.hearsYou(curves, { call, grid: "FN42" }, "20m", "FT8", ["3D2AB"])[0];
-    const got = ask("K1ABC");
+    const ask = async (call: string) => (await s.hearsYou(curves, { call, grid: "FN42" }, "20m", "FT8", ["3D2AB"]))[0];
+    const got = await ask("K1ABC");
     expect(got?.basis).toBe("own");
     // Above the prior, which is what a station nobody heard gets.
-    expect(got!.x[1]).toBeGreaterThan(ask("Q9NONE")!.x[1]!);
-    expect(ask("K1ABC/P")?.x).toEqual(got!.x);
-    expect(ask("VE3/K1ABC")?.x).toEqual(got!.x);
+    expect(got!.x[1]).toBeGreaterThan((await ask("Q9NONE"))!.x[1]!);
+    expect((await ask("K1ABC/P"))?.x).toEqual(got!.x);
+    expect((await ask("VE3/K1ABC"))?.x).toEqual(got!.x);
   });
 
   it("merges a station's home and portable reports into one sender", async () => {
     const merged = make(), plain = make();
     await merged.add([from("K1ABC", "FN42", "DL1ABC", "JO31"), from("K1ABC/P", "FN42", "DL2ABC", "JO31"), from("W9XYZ", "EN52", "DL1ABC", "JO31")]);
     await plain.add([from("K1ABC", "FN42", "DL1ABC", "JO31"), from("K1ABC", "FN42", "DL2ABC", "JO31"), from("W9XYZ", "EN52", "DL1ABC", "JO31")]);
-    const ask = (s: BandStore) => s.hearsYou(curves, { call: "K1ABC", grid: "FN42" }, "20m", "FT8", ["DL1ABC"])[0]?.x;
-    expect(ask(merged)).toEqual(ask(plain));
+    const ask = async (s: BandStore) => (await s.hearsYou(curves, { call: "K1ABC", grid: "FN42" }, "20m", "FT8", ["DL1ABC"]))[0]?.x;
+    expect(await ask(merged)).toEqual(await ask(plain));
     // The reports themselves keep the feed's spelling.
     expect(merged.heard("K1ABC/P", 15).heardBy.map((x) => x.receiverCall)).toEqual(["DL2ABC"]);
+  });
+});
+
+describe("score pictures (decisions 145 to 147)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+  const flat = Array.from({ length: 21 }, (_, i) => i / 20);
+  const curves = { own: { weights: [0, 1, 1, 1], table: flat }, area: { weights: [0, 1, 1], table: flat } };
+  const me = { call: "W9XYZ", grid: "EN52" };
+  const from = (senderCall: string, senderGrid: string, receiverCall: string, receiverGrid: string, extra: Partial<Spot> = {}) =>
+    spot(senderCall, receiverCall, 0, { senderGrid, receiverGrid, ...extra });
+  /** A batch on 20 m and 40 m whose stations depend on `k`, so each batch changes the answers. */
+  const batch = (k: number) => [
+    from("W9XYZ", "EN52", `DL${k}AA`, "JO31"), from("W9XYZ", "EN52", `DL${k}AB`, "JO31", { band: "40m" }),
+    from(`K${k}AA`, "FN42", "DL1AA", "JO31"), from(`K${k}AB`, "FN42", "DL1AB", "JO31", { band: "40m" }),
+    from(`JA${k}AA`, "PM95", "DL1AA", "JO31"), from("W9XYZ", "EN52", "DL1AA", "JO31"), from("W9XYZ", "EN52", "DL1AB", "JO31", { band: "40m" }),
+  ];
+  const targets = ["DL1AA", "DL1AB", "DL2AA", "DL3AB", "K1AA", "JA2AA"];
+
+  it("gives, for each scored band, the digits summarise gives over the same reports", async () => {
+    const s = make();
+    const spots = [...batch(1), ...batch(2), from("K9BAD", "", "DL1AA", "JO31"), from("Q1AA/P", "EN52", "DL2AA", "JO31"), from("W9XYZ", "EN52", "DL5AA", "JO31", { band: "6m" })];
+    await s.add(spots);
+    for (const band of ["20m", "40m"]) {
+      const rows = spots
+        .filter((x) => x.band === band && x.mode === "FT8" && /^[A-R]{2}\d{2}/i.test(x.senderGrid) && /^[A-R]{2}\d{2}/i.test(x.receiverGrid))
+        .map((x) => ({ sender: base(x.senderCall), receiver: base(x.receiverCall), senderCell: cell(x.senderGrid), receiverCell: cell(x.receiverGrid) }));
+      const want = summarise(rows, false);
+      const got = await s.hearsYou(curves, me, band, "FT8", targets);
+      expect(got).toEqual(targets.map((dx) => hearsYou(want, curves, { call: "W9XYZ", cell: cell(me.grid) }, dx)));
+      expect(got.some((g) => g !== null)).toBe(true);
+    }
+  });
+
+  it("builds no picture of a band or mode that is not scored", async () => {
+    const s = make();
+    await s.add([from("W9XYZ", "EN52", "DL1AA", "JO31", { band: "6m" }), from("W9XYZ", "EN52", "DL1AA", "JO31", { band: "6m", mode: "FT4" })]);
+    expect(await s.hearsYou(curves, me, "6m", "FT8", ["DL1AA"])).toEqual([null]);
+    expect(await s.hearsYou(curves, me, "20m", "FT4", ["DL1AA"])).toEqual([null]);
+    expect(s.lastBuild).toEqual({ pictures: 0, reports: 0 });
+  });
+
+  // H1 of the design: a call during a reload was answered, and its picture kept for a
+  // minute, from a part-loaded store.
+  it("answers a call made during a reload only after it, from the whole store", async () => {
+    const s = make();
+    for (let k = 1; k <= 8; k++) {
+      await s.add(batch(k));
+      now += 30_000;
+    }
+    const want = await s.hearsYou(curves, me, "20m", "FT8", targets);
+    // The call is made from inside the reload, as the fourth row is read.
+    let reads = 0, asked: Promise<unknown> | undefined;
+    const watched: CaptureRows = {
+      insert: (at, n, data) => rows.insert(at, n, data), oldest: () => rows.oldest(), delete: (at) => rows.delete(at), totalBytes: () => rows.totalBytes(),
+      after: (at) => {
+        if (++reads === 4) asked = fresh.hearsYou(curves, me, "20m", "FT8", targets);
+        return rows.after(at);
+      },
+    };
+    const fresh = new BandStore({ now: () => now, rows: watched, maxBytes: 1e9, onEvent: () => {} });
+    let loaded = false;
+    const load = fresh.load().then(() => void (loaded = true));
+    while (!asked && !loaded) await new Promise((r) => setTimeout(r, 0));
+    expect(asked).toBeDefined();
+    const got = await Promise.resolve(asked).then((v) => ({ v, held: fresh.stats().hotSpots }));
+    await load;
+    expect(got).toEqual({ v: want, held: s.stats().hotSpots });
+    expect(await fresh.hearsYou(curves, me, "20m", "FT8", targets)).toEqual(want);
+  });
+
+  // H2 of the design: with the feed down, the store never forgot and its old reports were
+  // scored as if current.
+  it("gives no scores once the newest batch is more than 90 seconds old, and scores again after the next", async () => {
+    const s = make();
+    await s.add(batch(1));
+    now += 90_000;
+    expect((await s.hearsYou(curves, me, "20m", "FT8", ["DL1AA"]))[0]?.basis).toBe("own");
+    now += 1;
+    expect(await s.hearsYou(curves, me, "20m", "FT8", targets)).toEqual(targets.map(() => null));
+    expect(await s.hearsYou(curves, me, "40m", "FT8", targets)).toEqual(targets.map(() => null));
+    await s.add(batch(2));
+    expect((await s.hearsYou(curves, me, "20m", "FT8", ["DL1AA"]))[0]?.basis).toBe("own");
+  });
+
+  it("dates a picture by when its batch was handed on, not by when the store got to it", async () => {
+    const s = make();
+    // A batch that waited 60 s in the queue behind others.
+    await s.add(batch(1), now - 60_000);
+    now += 30_000;
+    expect((await s.hearsYou(curves, me, "20m", "FT8", ["DL1AA"]))[0]?.basis).toBe("own");
+    now += 1;
+    expect(await s.hearsYou(curves, me, "20m", "FT8", ["DL1AA"])).toEqual([null]);
+  });
+
+  it("still answers after a build that failed following a reload, and scores again after the next batch", async () => {
+    const s = make();
+    await s.add(batch(1));
+    const fresh = make();
+    const broken = vi.spyOn(BandStore.prototype as unknown as { summary: () => never }, "summary").mockImplementationOnce(() => {
+      throw new Error("build failed");
+    });
+    await expect(fresh.load()).rejects.toThrow("build failed");
+    broken.mockRestore();
+    expect(await fresh.hearsYou(curves, me, "20m", "FT8", ["DL1AA"])).toEqual([null]);
+    await fresh.add(batch(2));
+    expect((await fresh.hearsYou(curves, me, "20m", "FT8", ["DL1AA"]))[0]?.basis).toBe("own");
+  });
+
+  it("gives no scores, rather than waiting on, a reload that has not settled after 10 seconds", async () => {
+    const s = make();
+    await s.add(batch(1));
+    // After the batch: its build pauses on the timers between bands.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const fresh = make();
+    vi.spyOn(BandStore.prototype as unknown as { build: () => Promise<void> }, "build").mockImplementationOnce(() => new Promise(() => {}));
+    void fresh.load();
+    let got: unknown;
+    void fresh.hearsYou(curves, me, "20m", "FT8", ["DL1AA", "K1AA"]).then((v) => void (got = v));
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(got).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(got).toEqual([null, null]);
+  });
+
+  it("dates a reloaded picture by the newest batch reloaded, not by the restart", async () => {
+    const s = make();
+    await s.add(batch(1));
+    now += 60_000;
+    const fresh = make();
+    await fresh.load();
+    expect((await fresh.hearsYou(curves, me, "20m", "FT8", ["DL1AA"]))[0]?.basis).toBe("own");
+    now += 31_000;
+    expect(await fresh.hearsYou(curves, me, "20m", "FT8", ["DL1AA"])).toEqual([null]);
+  });
+
+  it("answers a call made between two bands' builds from one whole picture of its band, old or new", async () => {
+    const before = make(), after = make();
+    await before.add(batch(1));
+    await after.add(batch(1));
+    await after.add(batch(2));
+    const answers = async (st: BandStore) => [await st.hearsYou(curves, me, "40m", "FT8", targets), await st.hearsYou(curves, me, "20m", "FT8", targets)];
+    const [old40, old20] = await answers(before), [new40, new20] = await answers(after);
+    expect(new40).not.toEqual(old40);
+    expect(new20).not.toEqual(old20);
+
+    const s = make();
+    await s.add(batch(1));
+    let done = false;
+    const adding = s.add(batch(2)).then(() => void (done = true));
+    const seen: string[] = [];
+    while (!done) {
+      const [a40, a20] = await answers(s);
+      expect([old40, new40]).toContainEqual(a40);
+      expect([old20, new20]).toContainEqual(a20);
+      seen.push(`${JSON.stringify(a40) === JSON.stringify(new40) ? "new" : "old"} ${JSON.stringify(a20) === JSON.stringify(new20) ? "new" : "old"}`);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    await adding;
+    expect(await answers(s)).toEqual([new40, new20]);
+    // 40 m is built before 20 m, and a call ran between the two.
+    expect(seen).toContain("new old");
   });
 });
 

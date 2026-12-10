@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyse, attemptKey, base, countCalls, markerCap, type StoredNote } from "../src/gate0";
+import { MIN_ATTEMPTS, MIN_USERS, analyse, attemptKey, base, countCalls, markerCap, type StoredNote } from "../src/gate0";
 import type { CallOutcome, QsyOutcome, StoredOutcome } from "../src/intake";
 
 const T0 = 1_780_000_000;
@@ -49,6 +49,12 @@ function trial(o: { users: number; per: number; seed: number; score: (z: number,
   return { outcomes, notes };
 }
 const sigmoid = (z: number) => 1 / (1 + Math.exp(-z));
+/**
+ * The size before decision 151 (1,000 counted attempts from 25 operators), so that the
+ * verdict's own rules are tested on worlds of 25 to 30 operators. Decision 151's size, the
+ * analysis's default, is tested on its own ("says too few below 3,000 attempts or 150 users").
+ */
+const SMALL = { attempts: 1000, users: 25 };
 
 /**
  * 40 calls per operator, half contacts, no dB, so both baselines say 0.5 (Brier 0.25); each
@@ -69,7 +75,7 @@ function byGain(gains: number[], who = (u: number) => `K${u}ABC`) {
       notes.push(note(t, [{ call: `JA${i}XYZ`, p, show: false }], { call: who(u) }, id));
     }
   });
-  return analyse(outcomes, notes);
+  return analyse(outcomes, notes, { size: SMALL });
 }
 
 describe("the base callsign", () => {
@@ -89,7 +95,7 @@ describe("the base callsign", () => {
 describe("the verdict", () => {
   it("passes a score that knows more than the operator's ears", () => {
     const { outcomes, notes } = trial({ users: 30, per: 40, seed: 3, score: (z, g) => sigmoid(z + g() * 0.3) });
-    const r = analyse(outcomes, notes);
+    const r = analyse(outcomes, notes, { size: SMALL });
     expect(r.gate.attempts).toBe(1200);
     expect(r.gate.users).toBe(30);
     expect(r.gate.baseline).toBe("decode strength");
@@ -101,7 +107,7 @@ describe("the verdict", () => {
 
   it("fails a score that is noise", () => {
     const { outcomes, notes } = trial({ users: 30, per: 40, seed: 5, score: (_z, g) => sigmoid(g()) });
-    const r = analyse(outcomes, notes);
+    const r = analyse(outcomes, notes, { size: SMALL });
     expect(r.gate.skill).toBeLessThan(0);
     expect(r.gate.pass).toBe(false);
     expect(r.verdict).toBe("fail");
@@ -140,12 +146,21 @@ describe("the verdict", () => {
     expect(r.reasons).toContain("it does not pass with K0ABC removed");
   });
 
-  it("says too few below 1,000 attempts or 25 users", () => {
+  it("says too few below the size: decision 151's 3,000 attempts from 150 users unless given another", () => {
+    expect([MIN_ATTEMPTS, MIN_USERS]).toEqual([3000, 150]);
     const score = (z: number, g: () => number) => sigmoid(z + g() * 0.3);
+    // The old size, 1,000 from 25, is too few now.
+    const old = trial({ users: 25, per: 40, seed: 3, score });
+    expect(analyse(old.outcomes, old.notes).reasons).toContain("1000 counted attempts from 25 users; at least 3000 from 150 are needed");
+    expect(analyse(old.outcomes, old.notes).verdict).toBe("too few");
+    expect(analyse(old.outcomes, old.notes, { size: SMALL }).verdict).toBe("pass");
+    // Each edge, on a size of 1,000 from 25 (an analysis of 150 users takes minutes; the
+    // server's read and tools/grade-version.mjs test decision 151's edges).
     const fewUsers = trial({ users: 24, per: 50, seed: 3, score });
-    const fewCalls = trial({ users: 30, per: 33, seed: 3, score });
-    expect(analyse(fewUsers.outcomes, fewUsers.notes).verdict).toBe("too few");
-    expect(analyse(fewCalls.outcomes, fewCalls.notes).verdict).toBe("too few");
+    const fewCalls = trial({ users: 30, per: 40, seed: 3, score });
+    fewCalls.outcomes.splice(0, 201); // 999
+    expect(analyse(fewUsers.outcomes, fewUsers.notes, { size: SMALL }).verdict).toBe("too few");
+    expect(analyse(fewCalls.outcomes, fewCalls.notes, { size: SMALL }).verdict).toBe("too few");
   });
 
   it("reports success as logged only beside success as recorded", () => {
@@ -229,7 +244,7 @@ describe("which records count", () => {
     const { outcomes, notes } = trial({ users: 25, per: 50, seed: 3, score: (z, g) => sigmoid(z + g() * 0.3) });
     for (const s of outcomes) if (s.record.call === "K1ABC") s.record = { ...s.record, call: "K0ABC/P" };
     for (const n of notes) if (n.note.call === "K1ABC") n.note = { ...n.note, call: "K0ABC/P" };
-    const r = analyse(outcomes, notes);
+    const r = analyse(outcomes, notes, { size: SMALL });
     expect(r.gate.users).toBe(24);
     expect(r.verdict).toBe("too few");
   });
@@ -298,7 +313,7 @@ describe("the marker cap (decision 118, built 2026-12-07)", () => {
   it("tests the size on the count before the marker cap, and judges the calls left after it", () => {
     // 25 operators, 1,000 calls; three share a marker: 120 calls through it, 100 graded.
     const a = day(25, 40, (u) => (u < 3 ? "club" : `m${u}`));
-    const r = analyse(a.outcomes, a.notes);
+    const r = analyse(a.outcomes, a.notes, { size: SMALL });
     expect(r.verdict).not.toBe("too few");
     expect(r.gate.attempts).toBe(980);
     expect(r.markerCapped).toBe(20);
@@ -354,7 +369,7 @@ describe("the server's copy of the score", () => {
     const { outcomes, notes } = trial({ users: 30, per: 50, seed: 3, score: (z, g) => sigmoid(z + g() * 0.3) });
     // A null score for one call in four of each user's.
     notes.forEach((n, i) => { if (i % 4 === 0) n.note.scores[0]!.p = null; });
-    const r = analyse(outcomes, notes);
+    const r = analyse(outcomes, notes, { size: SMALL });
     expect(r.gate.pass).toBe(true);
     expect(r.coverage).toBeCloseTo(0.75, 5);
     expect(r.verdict).toBe("fail");
@@ -485,7 +500,7 @@ describe("the init rule each record was made under", () => {
 
   it("gives identical readings when every record is made under the new rule", () => {
     const { outcomes, notes } = trial({ users: 30, per: 40, seed: 3, score: good });
-    const r = analyse(outcomes, notes);
+    const r = analyse(outcomes, notes, { size: SMALL });
     expect(r.rules).toEqual({ first: 0, latest5: 1200, unknown: 0 });
     expect(r.readings.asSent.gate).toEqual(r.gate);
     expect(r.readings.uncertainCounted.gate).toEqual(r.gate);
@@ -496,7 +511,7 @@ describe("the init rule each record was made under", () => {
   it("is too few when only old-rule records would make it pass", () => {
     const { outcomes, notes } = trial({ users: 30, per: 40, seed: 3, score: good });
     // Six of thirty operators run Nexus 1.26.0; without their records 24 remain.
-    const r = analyse(withApp(outcomes, (s) => (/^K[0-5]ABC$/.test(s.record.call) ? "nexus/1.26.0" : "osn-companion/0.2.3")), notes);
+    const r = analyse(withApp(outcomes, (s) => (/^K[0-5]ABC$/.test(s.record.call) ? "nexus/1.26.0" : "osn-companion/0.2.3")), notes, { size: SMALL });
     expect(r.rules).toEqual({ first: 240, latest5: 960, unknown: 0 });
     expect(r.readings.asSent.verdict).toBe("pass");
     expect(r.gate.users).toBe(24);
@@ -532,11 +547,11 @@ describe("the init rule each record was made under", () => {
         }), id));
         notes.push(note(t - 30, [{ call: `JA${i}XYZ`, p, show: false }], { call: `K${u}ABC` }, id));
       }
-    const r = analyse(outcomes, notes);
+    const r = analyse(outcomes, notes, { size: SMALL });
     const isNew = (s: StoredOutcome) => s.record.app === "osn-companion/0.2.3";
-    const alone = analyse(outcomes.filter(isNew), notes);
+    const alone = analyse(outcomes.filter(isNew), notes, { size: SMALL });
     // The mix the old rule allows that fails: every old `me` now `cq`, every old `cq` now `tail`.
-    const mix = analyse(outcomes.map((s) => (isNew(s) ? s : { ...s, record: { ...s.record, init: s.record.kind === "call" && s.record.init === "cq" ? "tail" : "cq" } }) as StoredOutcome), notes);
+    const mix = analyse(outcomes.map((s) => (isNew(s) ? s : { ...s, record: { ...s.record, init: s.record.kind === "call" && s.record.init === "cq" ? "tail" : "cq" } }) as StoredOutcome), notes, { size: SMALL });
     expect(r.readings.asSent.verdict).toBe("pass");
     expect(r.readings.uncertainCounted.verdict).toBe("pass");
     expect(mix.readings.asSent.verdict).toBe("fail");
@@ -565,12 +580,12 @@ describe("the init rule each record was made under", () => {
   it("never counts unknown-rule records toward the verdict", () => {
     const { outcomes, notes } = trial({ users: 30, per: 40, seed: 3, score: good });
     const apps = ["wsjt-x/2.7.0", "junk", "osn-companion/0.2.3"];
-    const r = analyse(withApp(outcomes, (s) => (/^K[0-5]ABC$/.test(s.record.call) ? apps[+s.record.call[1]! % 2]! : apps[2]!)), notes);
+    const r = analyse(withApp(outcomes, (s) => (/^K[0-5]ABC$/.test(s.record.call) ? apps[+s.record.call[1]! % 2]! : apps[2]!)), notes, { size: SMALL });
     expect(r.rules).toEqual({ first: 0, latest5: 960, unknown: 240 });
     expect(r.readings.asSent.gate.users).toBe(30);
     expect(r.gate.users).toBe(24);
     expect(r.verdict).toBe("too few");
-    const unknown = analyse(withApp(outcomes, () => "wsjt-x/2.7.0"), notes);
+    const unknown = analyse(withApp(outcomes, () => "wsjt-x/2.7.0"), notes, { size: SMALL });
     expect(unknown.readings.asSent.verdict).toBe("pass");
     expect(unknown.gate.attempts).toBe(0);
     expect(unknown.verdict).toBe("too few");

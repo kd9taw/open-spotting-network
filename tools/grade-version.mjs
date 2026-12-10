@@ -19,7 +19,8 @@
 // THE READ'S WINDOW AND HASH come from versions.json, GET /v0/versions as saved: the read is
 // refused unless it runs from the version's start to its read, the version is not
 // withdrawn, and the params' SHA-256 is the announced hash. The export must then meet
-// decision 13's size (1,000 counted calls from 25 operators, counted as the server's
+// the read's conditions (decision 151: at least 14 full UTC days since the start, and
+// decision 13's size, 3,000 counted calls from 150 operators, counted as the server's
 // checkReads counts) at the read's midnight and not at the midnight before it, so that no
 // one chooses when counting stops. Pull the export right after POST /v0/versions/read,
 // before any removal: a row removed in between makes the read refused.
@@ -64,8 +65,8 @@ import { predictP } from "./fit-version.mjs";
 
 export const BAR = 0.06;
 const MIN_COVERAGE = 0.8;
-const MIN_CALLS = 1000;
-const MIN_OPERATORS = 25;
+/** The read's conditions (decision 151): src/gate0.ts MIN_ATTEMPTS and MIN_USERS, src/versions.ts READ_FROM_MS. */
+export const SIZE = { calls: 3000, operators: 150, days: 14 };
 const SEED = 20261204;
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
@@ -124,10 +125,11 @@ const blindOf = (salt, record, copy, marker) => sha256(`${salt}\n${canonicalJson
 
 /**
  * The read against the version as GET /v0/versions lists it (`versions`): its hours run
- * from the start to the read, the params are the announced ones, and by the export the size
- * is met at the read's midnight and not at the one before (src/outcomes.ts checkReads).
+ * from the start to the read, the params are the announced ones, and by the export the
+ * read's conditions hold at the read's midnight and not at the one before (src/outcomes.ts
+ * checkReads). `size` is decision 151's unless given: the tests give a smaller one.
  */
-export function checkRead(read, versions, doc, { outcomes, notes }) {
+export function checkRead(read, versions, doc, { outcomes, notes }, size = SIZE) {
   if (!Number.isInteger(read.version) || read.version < 1) throw new Error(`the read's version ${JSON.stringify(read.version)} is not a whole number from 1`);
   const v = versions?.versions?.find((x) => x.version === read.version);
   if (!v) throw new Error(`version ${JSON.stringify(read.version)} is not in the versions list (GET /v0/versions, --versions)`);
@@ -141,12 +143,14 @@ export function checkRead(read, versions, doc, { outcomes, notes }) {
   if (hash !== v.hash) throw new Error(`the params' sha256 ${hash} is not version ${v.version}'s announced hash ${v.hash}`);
   const sorted = [...outcomes].sort((p, q) => p.id - q.id);
   const met = (m) => {
+    if (m < start + size.days * DAY_MS) return false;
     const since = sorted.filter((o) => o.record.kind === "call" && o.at >= start && o.at < m && o.record.t * 1000 < m && o.record.t * 1000 >= start);
     const { counted } = countCalls(since, notes, start / 1000, undefined, v.version);
-    return counted.length >= MIN_CALLS && new Set(counted.map((a) => a.user)).size >= MIN_OPERATORS;
+    return counted.length >= size.calls && new Set(counted.map((a) => a.user)).size >= size.operators;
   };
-  if (!met(at)) throw new Error(`by the export, version ${v.version}'s size (${MIN_CALLS} counted calls from ${MIN_OPERATORS} operators) is not met at its read ${v.read}`);
-  if (at - DAY_MS > start && met(at - DAY_MS)) throw new Error(`by the export, version ${v.version}'s size was already met at the midnight before its read, ${hourName(at - DAY_MS)}`);
+  const conditions = `${size.days} full UTC days, ${size.calls} counted calls from ${size.operators} operators`;
+  if (!met(at)) throw new Error(`by the export, version ${v.version}'s size (${conditions}) is not met at its read ${v.read}`);
+  if (met(at - DAY_MS)) throw new Error(`by the export, version ${v.version}'s size (${conditions}) was already met at the midnight before its read, ${hourName(at - DAY_MS)}`);
 }
 
 /**
@@ -345,9 +349,9 @@ function judgeAll(rows, doc, opts) {
  * is never called undecided here (which by 118 would use no attempt). The size is the count
  * before the marker cap, and the calls left after it are graded however many (D2).
  */
-export function gradeVersion(read, { doc, versions, outcomes, notes, seed = SEED, resamples = 2000 }) {
+export function gradeVersion(read, { doc, versions, outcomes, notes, seed = SEED, resamples = 2000, size = SIZE }) {
   if (!doc?.baseline || !doc?.contact) throw new Error("the version's params, with its contact step and past-only baseline, are needed");
-  checkRead(read, versions, doc, { outcomes, notes });
+  checkRead(read, versions, doc, { outcomes, notes }, size);
   const g = gradedCalls(read, { doc, outcomes, notes });
   const rows = g.calls;
   const ops = new Set(rows.map((r) => r.op));
@@ -408,7 +412,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(`version ${read.version}: the read's hours from ${read.from} to ${read.to} (the chain until ${read.until}, read at ${read.at}); params sha256 ${sha256(canonicalJson(doc))}, the announced hash`);
     if (gradedFile) writeFileSync(gradedFile, r.graded.map((h) => `${h}\n`).join(""));
     console.log(`version ${r.version}: ${r.counted} counted calls (the size is tested on these), ${r.calls} graded after the marker cap, from ${r.operators} operators over ${r.days} days; ${r.unscored} without a score (coverage ${pct(r.coverage)}); ${r.capped} past an operator's first 100; ${r.markerCapped} past a marker's 100 in a day`);
-    if (r.calls < MIN_CALLS || r.operators < MIN_OPERATORS) console.log(`  after the marker cap the graded calls are under ${MIN_CALLS} from ${MIN_OPERATORS}: graded all the same, the size being tested before the cap (D2)`);
+    if (r.calls < SIZE.calls || r.operators < SIZE.operators) console.log(`  after the marker cap the graded calls are under ${SIZE.calls} from ${SIZE.operators}: graded all the same, the size being tested before the cap (D2)`);
     for (const m of r.manyMarkers) console.log(`  operator ${m.op} graded from ${m.markers} markers on ${m.day}`);
     const differ = Object.entries(r.disagree);
     if (differ.length) console.log(`  records whose p or shown differs from the copy, graded by the copy: ${differ.map(([op, n]) => `operator ${op} ${n}`).join(", ")}`);

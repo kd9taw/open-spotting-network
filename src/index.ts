@@ -119,22 +119,30 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   // station is to hear the operator; if it cannot answer, the reply carries no scores.
   // The failure is logged (its message only, nothing from the request) so it shows in
   // Workers Logs.
-  const admitted = await outcomes.admitScore(body.json, ip, userAgent);
+  // Timed for Workers Logs (src/timing.ts): each call's trip here, each object's part there,
+  // joined by the id.
+  const id = timingId();
+  const admitAt = Date.now();
+  const admitted = await outcomes.admitScore(body.json, ip, userAgent, { id, sentAt: admitAt });
+  const admitMs = Date.now() - admitAt;
   if (!admitted.request) return refuse(admitted.error!);
   // The bridge is given what it needs and no more: never the operator's dB (decision 117).
   // The version admitted scores the whole request, its curves included (decision 118).
   const { request: asked, version, curves } = admitted;
   const { call, grid, band, mode, targets } = asked;
-  // Timed for Workers Logs (src/timing.ts): the whole trip here, the bridge's part there.
-  const timing = { id: timingId(), sentAt: Date.now() };
+  const timing = { id, sentAt: Date.now() };
   let ok = true;
   const estimates = await env.BRIDGE.getByName("feed").hearsYou({ call, grid, band, mode, targets, ...(curves && { curves }), timing }).catch((e: unknown) => {
     ok = false;
     console.error("score: hearsYou failed:", e instanceof Error ? e.message : String(e));
     return [];
   });
-  console.log(timingRecord({ msg: "hearsYou-timing", side: "worker", id: timing.id, ask: asked }, { totalMs: Date.now() - timing.sentAt, ok }));
-  return Response.json(await outcomes.answerScore(asked, estimates, version));
+  const totalMs = Date.now() - timing.sentAt;
+  const answerAt = Date.now();
+  const reply = await outcomes.answerScore(asked, estimates, version, { id, sentAt: answerAt });
+  // totalMs is the bridge's trip alone, as before; admitMs and answerMs are the Outcomes object's.
+  console.log(timingRecord({ msg: "hearsYou-timing", side: "worker", id, ask: asked }, { totalMs, ok, admitMs, answerMs: Date.now() - answerAt }));
+  return Response.json(reply);
 }
 
 /**

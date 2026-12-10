@@ -127,6 +127,8 @@ export class FeedBridge extends DurableObject<Env> {
     const s = this.lastStore;
     const figures = {
       tickMs: Date.now() - start, batchSpots: this.batchSpots, writes, tickWrites: this.writes, storeWaiting: this.waiting,
+      // The score pictures built after the last batch the store finished (decision 145).
+      pictures: this.store.lastBuild.pictures, pictureReports: this.store.lastBuild.reports,
       lastStoreSpots: s?.spots ?? null, lastStoreWaitMs: s?.waitMs ?? null, lastStoreAddMs: s?.addMs ?? null, lastStoreGateMs: s?.gateMs ?? null,
     };
     // Not waited for: resolves once every write so far is confirmed, the point at which
@@ -151,7 +153,7 @@ export class FeedBridge extends DurableObject<Env> {
     this.storing = this.storing
       .then(async () => {
         const startAt = Date.now();
-        await this.store.add(spots);
+        await this.store.add(spots, handedAt);
         const doneAt = Date.now();
         const done = (gateMs: number | null) => void (this.lastStore = { spots: spots.length, waitMs: startAt - handedAt, addMs: doneAt - startAt, gateMs });
         // Not waited for, so the next batch is not held up by the measure.
@@ -180,27 +182,28 @@ export class FeedBridge extends DurableObject<Env> {
 
   /**
    * For a score request: how likely each target is to decode the operator. See
-   * BandStore.hearsYou. `curves` are the score version's (decision 118); version 0 sends
-   * none and these are used.
+   * BandStore.hearsYou: during a reload it waits for the reload. `curves` are the score
+   * version's (decision 118); version 0 sends none and these are used.
    */
-  hearsYou(q: { call: string; grid: string; band: string; mode: string; targets: string[]; curves?: Curves; timing?: { id: string; sentAt: number } }) {
+  async hearsYou(q: { call: string; grid: string; band: string; mode: string; targets: string[]; curves?: Curves; timing?: { id: string; sentAt: number } }) {
     const at = Date.now();
     const scored = SCORED_BANDS.has(q.band) && SCORED_MODES.has(q.mode);
-    const got = scored ? this.store.hearsYou(q.curves ?? CURVES, q, q.band, q.mode, q.targets) : q.targets.map(() => null);
-    this.logHearsYou(q, at, scored ? this.store.lastSummary : { rebuilt: false, scanned: 0 });
+    const got = scored ? await this.store.hearsYou(q.curves ?? CURVES, q, q.band, q.mode, q.targets) : q.targets.map(() => null);
+    this.logHearsYou(q, at, Date.now() - at);
     return got;
   }
 
   /**
    * One "hearsYou-timing" line per request. `at` is when the method began (the clock stands
    * still while code runs, so the method's own CPU is not in it). queueMs is the wait from
-   * the Worker's send to that start; gateMs runs from that start until every write made so
-   * far is confirmed, which is when the output gate lets the reply go.
+   * the Worker's send to that start; waitMs the wait for a reload under way (and for
+   * nothing else: pictures are never built on a request); gateMs runs from that start until
+   * every write made so far is confirmed, which is when the output gate lets the reply go.
    */
-  private logHearsYou(q: { band: string; mode: string; targets: string[]; timing?: { id: string; sentAt: number } }, at: number, summary: { rebuilt: boolean; scanned: number }) {
+  private logHearsYou(q: { band: string; mode: string; targets: string[]; timing?: { id: string; sentAt: number } }, at: number, waitMs: number) {
     const figures = {
       queueMs: typeof q.timing?.sentAt === "number" ? at - q.timing.sentAt : null,
-      ...summary,
+      waitMs,
       writesSinceTick: this.writes, msSinceTick: this.tickAt ? at - this.tickAt : null, storeWaiting: this.waiting,
     };
     const head = { msg: "hearsYou-timing", side: "bridge", id: q.timing?.id, ask: q } as const;

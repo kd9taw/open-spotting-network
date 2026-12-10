@@ -5,8 +5,9 @@ import { GENESIS, blind, canonicalJson, commitment, digest, gradingRow, hourName
 import { MIN_ATTEMPTS, MIN_USERS, WINDOW_S, base, countCalls, matchCalls, noteIndex, scoreFor, type StoredNote } from "./gate0";
 import { Intake, SCORES_KEPT_MS, SCORE_USED_MS, canonical, markerFor, parseContact, type AddResult, type CallOutcome, type Estimate, type IntakeRows, type Refusal, type ScoreRequest, type Outcome, type ScoreNote, type Station } from "./intake";
 import { FLOOR as STATS_FLOOR, atLeastFloor, monday, recordStats, todayStats, weekOperators } from "./stats";
+import { timingRecord } from "./timing";
 import type { Curves } from "./live-score";
-import { READ_BY_MS, attempts, badAnnouncement, checkParams, inForce, paramsHash, refuseAnnouncement, strictIso, type Version } from "./versions";
+import { READ_BY_MS, READ_FROM_MS, attempts, badAnnouncement, checkParams, inForce, paramsHash, refuseAnnouncement, strictIso, type Version } from "./versions";
 
 const SET_ASIDE_KEPT_MS = 30 * 86_400_000;
 
@@ -226,12 +227,13 @@ export class Outcomes extends DurableObject<Env> {
   }
 
   /**
-   * Decision 118's read: at the first 00:00 UTC after a version's start at which its
-   * counted calls (calls made, and records stored, from its start and before that midnight,
-   * each graded by a copy naming the version) reach 1,000 from 25 operators, at most 100
-   * from one, the version is read there; if the midnight eight weeks after its start passes
-   * short of that, it is undecided. Every midnight is looked at once, in order, even after
-   * missed alarms, and what is found is stored and never changed.
+   * Decision 118's read, with decision 151's size: at the first 00:00 UTC at least 14 full
+   * UTC days after a version's start at which its counted calls (calls made, and records
+   * stored, from its start and before that midnight, each graded by a copy naming the
+   * version) reach 3,000 from 150 operators, at most 100 from one, the version is read
+   * there; if the midnight eight weeks after its start passes short of that, it is
+   * undecided. Every midnight is looked at once, in order, even after missed alarms, and
+   * what is found is stored and never changed.
    */
   private checkReads() {
     const sql = this.ctx.storage.sql;
@@ -240,21 +242,26 @@ export class Outcomes extends DurableObject<Env> {
       if (v.withdrawn !== null || v.read !== null || v.undecided !== null) continue;
       const checked = sql.exec<{ checked: number | null }>("SELECT checked FROM score_versions WHERE id = ?", v.id).one().checked;
       for (let m = (checked ?? v.start) + DAY_MS; m <= now && m <= v.start + READ_BY_MS; m += DAY_MS) {
-        const calls = sql
-          .exec<{ id: number; at: number; sender: string; record: string }>(
-            `SELECT id, at, sender, record FROM outcome_rows
-             WHERE record ->> 'kind' = 'call' AND at < ? AND (record ->> 't') < ? AND (record ->> 't') >= ? AND NOT ${SET_ASIDE.outcome_rows}`,
-            m, m / 1000, v.start / 1000)
-          .toArray()
-          .map((r) => ({ id: r.id, at: r.at, from: r.sender, record: JSON.parse(r.record) as CallOutcome }));
-        const { counted } = this.countVersion(v, calls);
-        const met = counted.length >= MIN_ATTEMPTS && new Set(counted.map((a) => a.user)).size >= MIN_USERS;
+        const met = m >= v.start + READ_FROM_MS && this.sizeMet(v, m);
         if (met) sql.exec("UPDATE score_versions SET read = ? WHERE id = ?", m, v.id);
         else if (m === v.start + READ_BY_MS) sql.exec("UPDATE score_versions SET undecided = ? WHERE id = ?", m, v.id);
         sql.exec("UPDATE score_versions SET checked = ? WHERE id = ?", m, v.id);
         if (met) break;
       }
     }
+  }
+
+  /** Whether version `v`'s counted calls before midnight `m` reach decision 13's size (decision 151's numbers). */
+  private sizeMet(v: Version, m: number) {
+    const calls = this.ctx.storage.sql
+      .exec<{ id: number; at: number; sender: string; record: string }>(
+        `SELECT id, at, sender, record FROM outcome_rows
+         WHERE record ->> 'kind' = 'call' AND at < ? AND (record ->> 't') < ? AND (record ->> 't') >= ? AND NOT ${SET_ASIDE.outcome_rows}`,
+        m, m / 1000, v.start / 1000)
+      .toArray()
+      .map((r) => ({ id: r.id, at: r.at, from: r.sender, record: JSON.parse(r.record) as CallOutcome }));
+    const { counted } = this.countVersion(v, calls);
+    return counted.length >= MIN_ATTEMPTS && new Set(counted.map((a) => a.user)).size >= MIN_USERS;
   }
 
   /**
@@ -901,26 +908,52 @@ export class Outcomes extends DurableObject<Env> {
   /**
    * Admits a score request, and names the version in force that will score it (decision
    * 118), with that version's "hears you" curves for the bridge (none for version 0).
+   * `timing`, from the Worker, asks for a timing line (decision 149).
    */
-  async admitScore(json: unknown, ip: string, userAgent: string | null = null): Promise<{ request?: ScoreRequest; error?: Refusal; version?: number; curves?: Curves }> {
+  async admitScore(json: unknown, ip: string, userAgent: string | null = null, timing?: Timing): Promise<{ request?: ScoreRequest; error?: Refusal; version?: number; curves?: Curves }> {
+    const at = Date.now();
     const got = this.intake.admitScore(json, await markerFor(this.todaysSalt(), ip));
     this.count("score", programOf(fieldOf(json, "app"), userAgent), got.error ? resultOf(got.error) : "accepted", isTest(fieldOf(json, "call")));
+    if (timing) this.logTiming("admitScore-timing", timing, got.request, at, { admitted: !!got.request });
     if (!got.request) return got;
     const version = inForce(this.versions(), Date.now());
     return { ...got, version: version.id, curves: version.params?.hearsYou };
   }
 
   /** The reply, scored by `version` (as admitted; by default the one in force now), its copy naming it. */
-  answerScore(request: ScoreRequest, estimates: Estimate[], version?: number) {
+  answerScore(request: ScoreRequest, estimates: Estimate[], version?: number, timing?: Timing) {
+    const at = Date.now();
     const id = version ?? inForce(this.versions(), Date.now()).id;
     const params = this.versions().find((v) => v.id === id)?.params;
-    return this.intake.answerScore(request, estimates, params ? { id, contact: params.contact } : undefined);
+    const reply = this.intake.answerScore(request, estimates, params ? { id, contact: params.contact } : undefined);
+    if (timing) this.logTiming("answerScore-timing", timing, request, at, {});
+    return reply;
+  }
+
+  /**
+   * One timing line per call, as the bridge's (src/timing.ts). `at` is when the method
+   * began; queueMs is the wait from the Worker's send to it; gateMs runs from it until every
+   * write made so far is confirmed, when the output gate lets the reply go. A line that
+   * cannot be made never fails the request.
+   */
+  private logTiming(msg: "admitScore-timing" | "answerScore-timing", timing: Timing, ask: ScoreRequest | undefined, at: number, figures: Record<string, boolean>) {
+    const head = { msg, side: "outcomes", id: timing.id, ask } as const;
+    const all = { queueMs: typeof timing.sentAt === "number" ? at - timing.sentAt : null, ...figures };
+    Promise.resolve()
+      .then(() => this.ctx.storage.sync())
+      .then(
+        () => console.log(timingRecord(head, { ...all, gateMs: Date.now() - at })),
+        () => console.log(timingRecord(head, { ...all, gateMs: null })),
+      );
   }
 
   listScores(after: number, limit: number) {
     return this.intake.listScores(after, limit);
   }
 }
+
+/** What the Worker sends with a score request's calls, to join their timing lines to its own. */
+type Timing = { id: string; sentAt: number };
 
 /** The index of the first entry at or after `ms` in a list sorted by time. */
 function firstAtOrAfter(list: { ms: number }[], ms: number): number {

@@ -20,6 +20,8 @@ const DAY_MS = 86_400_000;
 export const NOTICE_MS = 7 * DAY_MS;
 /** The read is at the latest this long after the start (decisions 13 and 118). */
 export const READ_BY_MS = 56 * DAY_MS;
+/** The read is at the earliest this long after the start: 14 full UTC days (decision 151). */
+export const READ_FROM_MS = 14 * DAY_MS;
 
 export interface VersionParams {
   contact: ContactCurve;

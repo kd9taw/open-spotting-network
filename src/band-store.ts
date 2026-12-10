@@ -6,6 +6,7 @@
 
 import { base } from "./gate0";
 import { cell, hearsYou, summarise, type Curves, type Heard, type Summary } from "./live-score";
+import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import type { Spot } from "./spot";
 
 export interface CaptureRows {
@@ -62,8 +63,13 @@ export interface BandStoreOptions {
   onEvent(kind: string, detail: string): void;
 }
 
-/** How long one band's picture of who decoded whom is reused before it is built again. */
-const SUMMARY_MS = 60_000;
+/**
+ * How old the batch a band's picture was built after may be before the picture gives no
+ * scores (decision 147): with the feed down nothing is added, so nothing is forgotten either.
+ */
+const STALE_MS = 90_000;
+/** The longest a score call waits for a reload; past it the call gets no scores, never a part-loaded answer. */
+const RELOAD_WAIT_MS = 10_000;
 const LOCATOR = /^[A-R]{2}\d{2}/i;
 
 export const HOT_MS = 25 * 60_000;
@@ -140,10 +146,15 @@ export class BandStore {
   private archiveFailing = false;
   private saidTrimmed = false;
   private maxRowSpots: number;
-  /** One picture per band and mode asked about, each dropped a minute after it was built. */
-  private summaries = new Map<string, { at: number; summary: Omit<Summary, "pairs"> }>();
-  /** For the timing log: whether the last `hearsYou` built its band's picture, and how many reports that passed over. */
-  lastSummary = { rebuilt: false, scanned: 0 };
+  /**
+   * One picture per scored band and mode, built after each batch and never on a request
+   * (decision 145), with the time of the batch it was built after. Each is replaced whole.
+   */
+  private pictures = new Map<string, { asOf: number; summary: Omit<Summary, "pairs"> }>();
+  /** Settles once a reload and the pictures built from it are done: calls wait for it (decision 146). */
+  private ready: Promise<void> = Promise.resolve();
+  /** For the timing log: how many pictures the last build made, and from how many reports. */
+  lastBuild = { pictures: 0, reports: 0 };
 
   constructor(private o: BandStoreOptions) {
     this.captureBytes = o.rows.totalBytes();
@@ -166,15 +177,29 @@ export class BandStore {
 
   /**
    * Refills the hot store from the capture after a restart, one row at a time: 25 minutes
-   * of rows read and parsed at once can be more than the object may use.
+   * of rows read and parsed at once can be more than the object may use. Then builds the
+   * pictures, dated by the newest row. Calls made meanwhile wait for both, so none is
+   * answered from a part-loaded store; a failed reload still builds from what it got. The
+   * promise rejects with the reload's or the build's error, for the log; calls still go on.
    */
-  async load(): Promise<void> {
-    for (let row = this.o.rows.after(this.o.now() - HOT_MS - 1); row; row = this.o.rows.after(row.at)) {
-      for (const spot of await gunzipSpots(row.data)) this.hold(spot, row.at);
-    }
+  load(): Promise<void> {
+    let newest = 0;
+    const reload = Promise.resolve().then(async () => {
+      for (let row = this.o.rows.after(this.o.now() - HOT_MS - 1); row; row = this.o.rows.after(row.at)) {
+        for (const spot of await gunzipSpots(row.data)) this.hold(spot, row.at);
+        newest = row.at;
+      }
+    });
+    const built = reload.catch(() => {}).then(() => this.build(newest));
+    this.ready = built.catch(() => {});
+    return built.then(() => reload);
   }
 
-  async add(spots: Spot[]): Promise<void> {
+  /**
+   * `handedAt` is when the bridge handed the batch on: the pictures are dated by it, so a
+   * batch that waited in the queue does not look fresher than it is.
+   */
+  async add(spots: Spot[], handedAt = this.o.now()): Promise<void> {
     const now = this.o.now();
     for (const spot of spots) this.hold(spot, now);
     this.forget(now);
@@ -194,6 +219,7 @@ export class BandStore {
       );
     }
     if (spots.length > 0) this.trim(now);
+    await this.build(handedAt);
   }
 
   /**
@@ -238,26 +264,44 @@ export class BandStore {
 
   /**
    * For each of `targets`, how likely it is to decode `me` on that band and mode, and on
-   * what basis, from the reports held; null where there is nothing to go on. The picture
-   * of a band is built in one pass and reused for a minute.
+   * what basis, from the band's picture of the latest batch; null where there is nothing to
+   * go on, and for every target when that batch is more than 90 seconds old, or when a
+   * reload under way has not settled within 10 seconds.
    */
-  hearsYou(curves: Curves, me: { call: string; grid: string }, band: string, mode: string, targets: string[]) {
-    this.lastSummary = { rebuilt: false, scanned: 0 };
+  async hearsYou(curves: Curves, me: { call: string; grid: string }, band: string, mode: string, targets: string[]) {
+    if (!(await settlesWithin(this.ready, RELOAD_WAIT_MS))) return targets.map(() => null);
     if (!LOCATOR.test(me.grid)) return targets.map(() => null);
-    const summary = this.summary(band, mode);
+    const held = this.pictures.get(`${band} ${mode}`);
+    const summary = held && this.o.now() - held.asOf <= STALE_MS ? held.summary : undefined;
     // The picture is keyed by base callsign (K1ABC/P is K1ABC), so the asked calls are too.
     const call = base(me.call.toUpperCase());
     return targets.map((dx) => (summary ? hearsYou(summary, curves, { call, cell: cell(me.grid) }, base(dx.toUpperCase())) : null));
   }
 
-  private summary(band: string, mode: string): Omit<Summary, "pairs"> | undefined {
-    const now = this.o.now(), key = `${band} ${mode}`;
-    for (const [k, v] of this.summaries) if (now - v.at >= SUMMARY_MS) this.summaries.delete(k);
-    const held = this.summaries.get(key);
-    if (held) return held.summary;
-    const bandId = this.kinds.find(band), modeId = this.kinds.find(mode);
-    if (bandId === undefined || modeId === undefined) return undefined;
+  /**
+   * Builds the picture of each scored band and mode the store has seen, dated `asOf`. It
+   * yields after each band, so calls waiting meanwhile run; a call reads one band, whose
+   * picture is replaced whole, so it never sees half a build.
+   */
+  private async build(asOf: number): Promise<void> {
+    let pictures = 0, reports = 0;
+    for (const band of SCORED_BANDS) {
+      for (const mode of SCORED_MODES) {
+        const bandId = this.kinds.find(band), modeId = this.kinds.find(mode);
+        if (bandId === undefined || modeId === undefined) continue;
+        const built = this.summary(bandId, modeId);
+        this.pictures.set(`${band} ${mode}`, { asOf, summary: built.summary });
+        pictures++;
+        reports += built.reports;
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    }
+    this.lastBuild = { pictures, reports };
+  }
+
+  private summary(bandId: number, modeId: number): { summary: Omit<Summary, "pairs">; reports: number } {
     const self = this;
+    let reports = 0;
     // A locator's area is worked out once, not for each of the reports that carry it.
     const cells = new Map<number, string | null>();
     const cellOf = (gridId: number) => {
@@ -280,14 +324,13 @@ export class BandStore {
         if (self.band[i] !== bandId || self.mode[i] !== modeId) continue;
         const senderCell = cellOf(self.senderGrid[i]!), receiverCell = cellOf(self.receiverGrid[i]!);
         if (senderCell === null || receiverCell === null) continue;
+        reports++;
         yield { sender: baseOf(self.sender[i]!), receiver: baseOf(self.receiver[i]!), senderCell, receiverCell };
       }
     }
     // The list of pairs is the bulk of a summary and is never read here, so it is not made.
     const { pairs: _, ...summary } = summarise(rows(), false);
-    this.summaries.set(key, { at: now, summary });
-    this.lastSummary = { rebuilt: true, scanned: this.count };
-    return summary;
+    return { summary, reports };
   }
 
   /**
@@ -401,6 +444,18 @@ export class BandStore {
       this.o.rows.delete(r.at);
       this.captureBytes -= r.bytes;
     }
+  }
+}
+
+/** Whether `p` settles within `ms`. */
+async function settlesWithin(p: Promise<void>, ms: number): Promise<boolean> {
+  let late!: (settled: boolean) => void;
+  const lateness = new Promise<boolean>((r) => (late = r));
+  const timer = setTimeout(() => late(false), ms);
+  try {
+    return await Promise.race([p.then(() => true), lateness]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 

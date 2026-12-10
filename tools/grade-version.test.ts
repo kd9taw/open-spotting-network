@@ -13,7 +13,9 @@ import { describe, expect, it } from "vitest";
 import { blind, canonicalJson, gradingRow, hourName, publicPart } from "../src/fingerprints";
 import { countCalls, noteIndex, scoreFor } from "../src/gate0";
 import { scoreReply, type ContactCurve, type ScoreRequest } from "../src/intake";
-import { gradeVersion, BAR } from "./grade-version.mjs";
+import { gradeVersion, checkRead, BAR, SIZE } from "./grade-version.mjs";
+import { MIN_ATTEMPTS, MIN_USERS } from "../src/gate0";
+import { READ_BY_MS, READ_FROM_MS } from "../src/versions";
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
@@ -22,6 +24,14 @@ const S0 = START / 1000;
 /** p = h, to the last bit or so: the step changes nothing, so a call's p is chosen by its h. */
 const CONTACT: ContactCurve = { own: [0, 1], area: [0, 1] };
 const DOC = { contact: CONTACT, hearsYou: {}, baseline: { rate: 0.5, snr: { a: 0, b: 0, none: 0.5 } } };
+/**
+ * The size before decision 151 (1,000 counted calls from 25 operators, no shortest length),
+ * so that the grading itself is tested on worlds of 25 to 45 operators: leave-one-out
+ * regrades once per operator. Decision 151's size, the grader's default, is tested on its
+ * own below ("decision 151's read").
+ */
+const SMALL = { calls: 1000, operators: 25, days: 1 };
+type Size = typeof SMALL;
 
 /** A made-up call: by `user`, at `t` seconds, scored `h` (null: no score; undefined: no copy). */
 interface Call {
@@ -33,7 +43,7 @@ interface Call {
  * The owner's export (what GET /v0/outcomes and GET /v0/scores give) and the read the
  * server would publish for `version`, its graded hours from START to `to`.
  */
-function world(calls: Call[], o: { version?: number; contact?: ContactCurve; to?: number } = {}) {
+function world(calls: Call[], o: { version?: number; contact?: ContactCurve; to?: number; size?: Size } = {}) {
   const version = o.version ?? 1;
   const contact = o.contact ?? CONTACT;
   const outcomes = [], notes = [];
@@ -51,30 +61,33 @@ function world(calls: Call[], o: { version?: number; contact?: ContactCurve; to?
     };
     outcomes.push({ id: i + 1, at: (c.t + (c.delay ?? 30)) * 1000, from: c.marker ?? `m-${c.user}`, record });
   }
-  const readAt = serverRead(outcomes, notes, version);
+  const readAt = serverRead(outcomes, notes, version, o.size ?? SMALL);
   const to = o.to ?? readAt ?? Math.ceil((Math.max(...calls.map((c) => c.t + (c.delay ?? 30))) * 1000 + 1) / DAY_MS) * DAY_MS;
   return { outcomes, notes, readAt, read: readOf(outcomes, notes, version, to) };
 }
 
-/** As src/outcomes.ts checkReads and countVersion find it: the first midnight after START at which the size is met, or null. */
-function serverRead(outcomes: { at: number; record: { kind: string; t: number } }[], notes: unknown[], version: number) {
+/**
+ * As src/outcomes.ts checkReads and countVersion find it: the first midnight after START at
+ * which `size` holds (at least `days` full UTC days, and the count), or null.
+ */
+function serverRead(outcomes: { at: number; record: { kind: string; t: number } }[], notes: unknown[], version: number, size: Size) {
   const met = (m: number) => {
     const since = outcomes.filter((o) => o.record.kind === "call" && o.at >= START && o.at < m && o.record.t * 1000 < m && o.record.t * 1000 >= START);
     const { counted } = countCalls(since as never, notes as never, S0, undefined, version);
-    return counted.length >= 1000 && new Set(counted.map((a) => a.user)).size >= 25;
+    return m >= START + size.days * DAY_MS && counted.length >= size.calls && new Set(counted.map((a) => a.user)).size >= size.operators;
   };
   for (let m = START + DAY_MS; m <= START + 56 * DAY_MS; m += DAY_MS) if (met(m)) return m;
   return null;
 }
 
 /** GET /v0/versions as the server would give it for this world. */
-function versionsOf(w: { readAt: number | null; read: { version: number } }, doc: object = DOC, o: { read?: number | null; withdrawn?: string | null } = {}) {
+function versionsOf(w: { readAt: number | null; read: { version: number } }, doc: object = DOC, o: { read?: number | null; withdrawn?: string | null; undecided?: string | null } = {}) {
   const read = o.read === undefined ? w.readAt : o.read;
   return {
     attempts: 1,
     versions: [{
       version: w.read.version, hash: createHash("sha256").update(canonicalJson(doc)).digest("hex"), start: hourName(START), announced: new Date(START - 8 * DAY_MS).toISOString(),
-      withdrawn: o.withdrawn ?? null, read: read === null ? null : hourName(read), undecided: null, params: doc,
+      withdrawn: o.withdrawn ?? null, read: read === null ? null : hourName(read), undecided: o.undecided ?? null, params: doc,
     }],
   };
 }
@@ -152,7 +165,7 @@ function noisy(seed = 3): Call[] {
 }
 
 const grade = (w: ReturnType<typeof world>, o: Record<string, unknown> = {}) =>
-  gradeVersion(w.read, { doc: DOC, versions: versionsOf(w, (o.doc as object) ?? DOC), outcomes: w.outcomes, notes: w.notes, resamples: 200, ...o });
+  gradeVersion(w.read, { doc: DOC, versions: versionsOf(w, (o.doc as object) ?? DOC), outcomes: w.outcomes, notes: w.notes, resamples: 200, size: SMALL, ...o });
 
 describe("grade-version: what is graded", { timeout: 120_000 }, () => {
   /**
@@ -555,7 +568,9 @@ describe("grade-version: the verdict", { timeout: 120_000 }, () => {
   });
 
   it("prints no verdict without --chain", () => {
-    const w = world(exact(0.1));
+    // The command line grades at decision 151's size: 150 operators, read 14 days on.
+    const w = world(exact(0.1, 150), { size: SIZE });
+    expect(w.readAt).toBe(START + 14 * DAY_MS);
     const dir = mkdtempSync(join(tmpdir(), "grade-"));
     for (const [name, v] of Object.entries({ read: w.read, doc: DOC, outcomes: w.outcomes, scores: w.notes, versions: versionsOf(w) })) writeFileSync(join(dir, `${name}.json`), JSON.stringify(v));
     const files = [join(dir, "read.json"), join(dir, "doc.json"), "--outcomes", join(dir, "outcomes.json"), "--scores", join(dir, "scores.json"), "--resamples", "50"];
@@ -566,5 +581,68 @@ describe("grade-version: the verdict", { timeout: 120_000 }, () => {
     expect(out.stdout).toContain(`from ${w.read.from} to ${w.read.to}`);
     expect(out.stdout).toMatch(/practice only: not a verdict/);
     expect(out.stdout).not.toMatch(/VERDICT/);
+  });
+});
+
+describe("decision 151's read: 14 full UTC days, 3,000 counted calls, 150 operators", { timeout: 120_000 }, () => {
+  /** `ops` operators from K{from+1}OP, `each` calls apiece, all on the UTC day `day` after START. */
+  function crowd(ops: number, each: number, day = 0, from = 0): Call[] {
+    const calls: Call[] = [];
+    for (let k = from; k < from + ops; k++)
+      for (let i = 0; i < each; i++) calls.push({ user: `K${k + 1}OP`, t: S0 + day * 86400 + k * 300 + i, h: 0.6, ok: i % 2 === 0 });
+    return calls;
+  }
+  /** checkRead on the export of `calls`, with the version listed as read at `at`. */
+  function check(calls: Call[], at: number) {
+    const w = world(calls, { size: SIZE, to: at });
+    const read = { version: 1, from: hourName(START), to: hourName(at) };
+    return () => checkRead(read, versionsOf(w, DOC, { read: at }), DOC, { outcomes: w.outcomes, notes: w.notes });
+  }
+
+  it("is the server's size, and the grader's default", () => {
+    expect(SIZE).toEqual({ calls: 3000, operators: 150, days: 14 });
+    expect([MIN_ATTEMPTS, MIN_USERS, READ_FROM_MS]).toEqual([SIZE.calls, SIZE.operators, SIZE.days * DAY_MS]);
+    expect(READ_BY_MS).toBe(56 * DAY_MS);
+    // A world the old size reads at its first midnight: graded with no size given, it is refused.
+    const w = world(exact(0.1));
+    expect(w.readAt).toBe(START + 9 * DAY_MS);
+    expect(() => gradeVersion(w.read, { doc: DOC, versions: versionsOf(w), outcomes: w.outcomes, notes: w.notes, resamples: 50 })).toThrow(/not met at its read/);
+  });
+
+  it("reads 150 operators' 3,000 calls of the first day at the 14th midnight, not before", () => {
+    const calls = crowd(150, 20);
+    expect(world(calls, { size: SIZE }).readAt).toBe(START + 14 * DAY_MS);
+    // The size is met at every midnight from the first; the midnight before the read is 13 days on, so not "already met".
+    expect(check(calls, START + 14 * DAY_MS)).not.toThrow();
+    expect(check(calls, START + 13 * DAY_MS)).toThrow(/not met at its read/);
+    expect(check(calls, START + 15 * DAY_MS)).toThrow(/already met at the midnight before/);
+  });
+
+  it("does not read 2,999 calls at 14 days", () => {
+    const calls = crowd(150, 20);
+    calls.pop();
+    expect(world(calls, { size: SIZE }).readAt).toBeNull();
+    expect(check(calls, START + 14 * DAY_MS)).toThrow(/not met at its read/);
+  });
+
+  it("does not read 149 operators, however many calls", () => {
+    const calls = crowd(149, 30);
+    expect(world(calls, { size: SIZE }).readAt).toBeNull();
+    expect(check(calls, START + 14 * DAY_MS)).toThrow(/not met at its read/);
+  });
+
+  it("reads at the first midnight at which all hold, after the 14th", () => {
+    // 140 operators on day 0; the 10 more come on day 20.
+    const calls = [...crowd(140, 20), ...crowd(10, 20, 20, 140)];
+    expect(world(calls, { size: SIZE }).readAt).toBe(START + 21 * DAY_MS);
+    expect(check(calls, START + 21 * DAY_MS)).not.toThrow();
+    expect(check(calls, START + 20 * DAY_MS)).toThrow(/not met at its read/);
+  });
+
+  it("grades no version undecided at eight weeks", () => {
+    const calls = crowd(149, 30);
+    const w = world(calls, { size: SIZE, to: START + 56 * DAY_MS });
+    const versions = versionsOf(w, DOC, { read: null, undecided: hourName(START + 56 * DAY_MS) });
+    expect(() => gradeVersion(w.read, { doc: DOC, versions, outcomes: w.outcomes, notes: w.notes, resamples: 50 })).toThrow(/has no read \(undecided at/);
   });
 });

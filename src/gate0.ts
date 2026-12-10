@@ -13,8 +13,10 @@ export interface StoredNote {
 /** How far back a score note may be from the call it scores. A client asks once a minute and a reply lives 120 s. */
 export const WINDOW_S = 180;
 const CAP = 100;
-export const MIN_ATTEMPTS = 1000;
-export const MIN_USERS = 25;
+/** Decision 13's size, as decision 151 changed it (2026-12-09): 3,000 counted calls from 150 operators. */
+export const MIN_ATTEMPTS = 3000;
+export const MIN_USERS = 150;
+type Size = { attempts: number; users: number };
 /** Decision 11 as decision 118 changed it: 6% better than the baseline, judged once, on every operator. */
 const MIN_SKILL = 0.06;
 /** The proposal: no pass if the model gave no score for more than 20% of attempts. */
@@ -178,7 +180,8 @@ export const asSent = (r: CallOutcome) => r.init !== "cq";
 /** Decision 112: the calls that decide Gate 0, those whose `init` label is certain. */
 export const certain = (r: CallOutcome) => asSent(r) && initRule(r.app) === "latest5";
 
-export function analyse(outcomes: StoredOutcome[], notes: StoredNote[], o: { confirmed?: Set<string>; since?: number } = {}): Result {
+/** `size` is decision 13's unless given: the tests give a smaller one, to test the verdict's other rules on fewer operators. */
+export function analyse(outcomes: StoredOutcome[], notes: StoredNote[], o: { confirmed?: Set<string>; since?: number; size?: Size } = {}): Result {
   const reading = (counts: (r: CallOutcome) => boolean): Reading => {
     const x = judgeReading(outcomes, notes, o, counts);
     return { verdict: x.verdict, reasons: x.reasons, gate: x.gate, leaveOneOut: x.leaveOneOut, coverage: x.coverage, notCounted: x.notCounted, capped: x.capped };
@@ -191,7 +194,7 @@ export function analyse(outcomes: StoredOutcome[], notes: StoredNote[], o: { con
 
 /** The whole analysis with `counts` deciding which calls with two or more transmissions count. */
 function judgeReading(
-  outcomes: StoredOutcome[], notes: StoredNote[], o: { confirmed?: Set<string>; since?: number }, counts: (r: CallOutcome) => boolean,
+  outcomes: StoredOutcome[], notes: StoredNote[], o: { confirmed?: Set<string>; since?: number; size?: Size }, counts: (r: CallOutcome) => boolean,
 ): Omit<Result, "rules" | "readings"> {
   // Decision 118 (the owner, 2026-12-07): the size is tested on `counted`, the count before
   // the marker cap, and the verdict judged on `graded`, the calls left after it.
@@ -226,8 +229,9 @@ function judgeReading(
 
   const reasons: string[] = [];
   const countedUsers = new Set(counted.map((a) => a.user)).size;
-  const enough = counted.length >= MIN_ATTEMPTS && countedUsers >= MIN_USERS;
-  if (!enough) reasons.push(`${counted.length} counted attempts from ${countedUsers} users; at least ${MIN_ATTEMPTS} from ${MIN_USERS} are needed`);
+  const { attempts: minAttempts, users: minUsers } = o.size ?? { attempts: MIN_ATTEMPTS, users: MIN_USERS };
+  const enough = counted.length >= minAttempts && countedUsers >= minUsers;
+  if (!enough) reasons.push(`${counted.length} counted attempts from ${countedUsers} users; at least ${minAttempts} from ${minUsers} are needed`);
   if (!(coverage >= MIN_COVERAGE)) reasons.push(`the model gave a score for ${pct(coverage)} of attempts; at least ${pct(MIN_COVERAGE)} is needed`);
   if (!(gate.arm.skill >= MIN_SKILL)) reasons.push(`the score is ${pct(gate.arm.skill)} better than the baseline; at least ${pct(MIN_SKILL)} is needed`);
   if (!(gate.arm.lower > 0)) reasons.push("the score is not better than the baseline with 95% confidence");

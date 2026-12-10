@@ -279,11 +279,11 @@ describe("promise 3: the switch at the start instant", () => {
   it("keeps a read version scoring past the start of a later one withdrawn before it", async () => {
     await announce(1, S1);
     at(S1 + 5 * HOUR);
-    await busyDay(25, 40);
-    at(S1 + DAY + 2 * HOUR);
+    await busyDay(150, 20);
+    at(S1 + 14 * DAY + 2 * HOUR);
     await outcomes.alarm();
-    expect((await listed()).versions[0]!.read).toBe(hourName(S1 + DAY));
-    const S2 = S1 + 10 * DAY;
+    expect((await listed()).versions[0]!.read).toBe(hourName(S1 + 14 * DAY));
+    const S2 = S1 + 24 * DAY;
     expect((await announce(2, S2)).status).toBe(201);
     expect((await withdraw(2)).status).toBe(200);
     at(S2 + HOUR);
@@ -347,19 +347,23 @@ describe("promises 5 and 6: the read", () => {
     const early = record("K0ABC", "ZL3CC", nowS() + 30);
     at(S1 + 40 * 60_000);
     await send([early], "192.0.2.9");
-    // 25 operators, 40 calls each, all graded by version-1 copies.
+    // 150 operators, 20 calls each, all graded by version-1 copies (decision 151's size).
     at(S1 + 5 * HOUR);
-    await busyDay(25, 40);
+    await busyDay(150, 20);
     expect((await readRoute(1)).status).toBe(409); // the day is not over
-    await alarmsUntil(S1 + DAY + 30 * 60_000);
-    // The size was met at the first midnight, but the chain does not yet reach its last hour.
-    expect((await listed()).versions[0]!.read).toBe(hourName(S1 + DAY));
+    await alarmsUntil(S1 + 13 * DAY + 30 * 60_000);
+    // The size was met at the first midnight, but the read waits for 14 full UTC days.
+    expect((await listed()).versions[0]!.read).toBeNull();
+    expect((await readRoute(1)).status).toBe(409);
+    await alarmsUntil(S1 + 14 * DAY + 30 * 60_000);
+    // Read at the first midnight 14 days on, but the chain does not yet reach its last hour.
+    expect((await listed()).versions[0]!.read).toBe(hourName(S1 + 14 * DAY));
     const tooSoon = await readRoute(1);
     expect(tooSoon.status).toBe(409);
     // A version-1 call after the read is not graded.
     await score("K1A1B", ["K1ABC"], "198.51.100.2");
     await send([record("K1A1B", "K1ABC", nowS() + 5)], "198.51.100.2");
-    await alarmsUntil(S1 + DAY + HOUR + 5 * 60_000);
+    await alarmsUntil(S1 + 14 * DAY + HOUR + 5 * 60_000);
     expect((await readRoute(1, false)).status).toBe(401);
     expect((await readRoute(0)).status).toBe(409); // version 0 is never read
     const r = await readRoute(1);
@@ -368,10 +372,10 @@ describe("promises 5 and 6: the read", () => {
       version: number; from: string; to: string;
       graded: { hour: string; salt: string; rows: string[]; others: { version: number; row: string }[] }[];
     };
-    expect([read.version, read.from, read.to]).toEqual([1, hourName(S1), hourName(S1 + DAY)]);
-    expect(read.graded.map((h) => h.hour)).toEqual(Array.from({ length: 24 }, (_, i) => hourName(S1 + i * HOUR)));
+    expect([read.version, read.from, read.to]).toEqual([1, hourName(S1), hourName(S1 + 14 * DAY)]);
+    expect(read.graded.map((h) => h.hour)).toEqual(Array.from({ length: 14 * 24 }, (_, i) => hourName(S1 + i * HOUR)));
     const rows = read.graded.flatMap((h) => h.rows.map((s) => JSON.parse(s).pub as { version: number; called: string }));
-    expect(rows).toHaveLength(1000);
+    expect(rows).toHaveLength(3000);
     expect(rows.every((p) => p.version === 1)).toBe(true);
     expect(rows.some((p) => p.called === "ZL3CC")).toBe(false); // the version-0 call is not shown...
     expect(read.graded[0]!.others).toEqual([{ version: 0, row: expect.stringMatching(/^[0-9a-f]{64}$/) }]); // ...only its hash
@@ -381,25 +385,25 @@ describe("promises 5 and 6: the read", () => {
       expect(h.salt).toBe(stored.salt);
       expect(JSON.stringify(publishable(read))).not.toContain(stored.blind);
     }
-    expect(await verifyRead(read, await publicChain())).toMatchObject({ hours: 24, rows: 1000 });
+    expect(await verifyRead(read, await publicChain())).toMatchObject({ hours: 14 * 24, rows: 3000 });
     // The public count agrees with the read: the version's calls only.
     const stats = (await (await call("/v0/stats", { auth: false })).json()) as { gate: { calls: number; operators: number } };
-    expect([stats.gate.calls, stats.gate.operators]).toEqual([1000, 25]);
-  });
+    expect([stats.gate.calls, stats.gate.operators]).toEqual([3000, 150]);
+  }, 60_000); // 14 days of hourly alarms and a 336-hour read
 
   it("gives the owner the blind salts of the graded hours apart from what is published, and no public route gives them (D3)", async () => {
     await announce(1, S1);
     await alarmsUntil(S1 - 20 * 60_000, 20 * HOUR);
     at(S1 + 5 * HOUR);
-    await busyDay(25, 40);
+    await busyDay(150, 20);
     // A day past the read's midnight, so hours after the graded ones have blind salts too:
     // only [start, read) may be handed out.
-    await alarmsUntil(S1 + 2 * DAY + HOUR + 5 * 60_000);
-    expect((await listed()).versions[0]!.read).toBe(hourName(S1 + DAY));
-    expect((db.prepare("SELECT count(*) AS n FROM fingerprints WHERE hour >= ?").get(S1 + DAY) as { n: number }).n).toBeGreaterThanOrEqual(24);
+    await alarmsUntil(S1 + 15 * DAY + HOUR + 5 * 60_000);
+    expect((await listed()).versions[0]!.read).toBe(hourName(S1 + 14 * DAY));
+    expect((db.prepare("SELECT count(*) AS n FROM fingerprints WHERE hour >= ?").get(S1 + 14 * DAY) as { n: number }).n).toBeGreaterThanOrEqual(24);
     const read = (await (await readRoute(1)).json()) as { graded: { hour: string; rows: string[] }[]; owner_only: { blind_salts: Record<string, string> } };
-    const stored = db.prepare("SELECT hour, blind FROM fingerprints WHERE hour >= ? AND hour < ? ORDER BY hour").all(S1, S1 + DAY) as { hour: number; blind: string }[];
-    expect(stored).toHaveLength(24);
+    const stored = db.prepare("SELECT hour, blind FROM fingerprints WHERE hour >= ? AND hour < ? ORDER BY hour").all(S1, S1 + 14 * DAY) as { hour: number; blind: string }[];
+    expect(stored).toHaveLength(14 * 24);
     expect(read.owner_only.blind_salts).toEqual(Object.fromEntries(stored.map((r) => [hourName(r.hour), r.blind])));
     // With them each row's blind comes out again from the owner's export: record, copy and marker.
     const busy = read.graded.find((h) => h.rows.length > 0)!;
@@ -415,7 +419,7 @@ describe("promises 5 and 6: the read", () => {
     const published = publishable(read);
     expect(Object.keys(published)).not.toContain("owner_only");
     expect(Object.keys(read).filter((k) => k !== "owner_only").sort()).toEqual(Object.keys(published).sort());
-    expect(await verifyRead(published, await publicChain())).toMatchObject({ hours: 24, rows: 1000 });
+    expect(await verifyRead(published, await publicChain())).toMatchObject({ hours: 14 * 24, rows: 3000 });
     const secret = stored.map((r) => r.blind);
     expect(JSON.stringify(published)).not.toMatch(new RegExp(secret.join("|")));
     for (const path of ["/v0/fingerprints", "/v0/stats", "/v0/programs"]) {
@@ -426,7 +430,7 @@ describe("promises 5 and 6: the read", () => {
       const text = await (await call(path)).text();
       for (const b of secret) expect(text, path).not.toContain(b);
     }
-  });
+  }, 60_000); // 14 days of hourly alarms and a 336-hour read
 
   it("counts toward the read and /v0/stats only records stored from the start (D1)", async () => {
     await announce(1, S1);
@@ -436,23 +440,23 @@ describe("promises 5 and 6: the read", () => {
     await send([record("K0ABC", "ZL3CC", S1 / 1000 + 120)], "192.0.2.9");
     at(S1 + 10_000);
     await score("K0ABC", ["ZL3CC"], "192.0.2.9");
-    // 24 operators with 40 calls, and K0ABC's 39 more: 1,000 from 25 only with that record.
+    // 149 operators with 20 calls, and K0ABC's 19 more: 3,000 from 150 only with that record.
     at(S1 + 5 * HOUR);
-    await busyDay(24, 40);
+    await busyDay(149, 20);
     await score("K0ABC", ["K1ABC"], "192.0.2.9");
-    await send(Array.from({ length: 39 }, (_, k) => record("K0ABC", "K1ABC", nowS() + 5 + k)), "192.0.2.9");
-    at(S1 + DAY + 2 * HOUR);
+    await send(Array.from({ length: 19 }, (_, k) => record("K0ABC", "K1ABC", nowS() + 5 + k)), "192.0.2.9");
+    at(S1 + 14 * DAY + 2 * HOUR);
     await outcomes.alarm();
     expect((await listed()).versions[0]!.read).toBeNull();
     const stats = (await (await call("/v0/stats", { auth: false })).json()) as { gate: { calls: number; operators: number } };
-    expect([stats.gate.calls, stats.gate.operators]).toEqual([999, 25]);
+    expect([stats.gate.calls, stats.gate.operators]).toEqual([2999, 150]);
   });
 
   it("refuses a read short of the size, and records it undecided at eight weeks", async () => {
     await announce(1, S1);
     at(S1 + 5 * HOUR);
-    await busyDay(24, 50); // 1,200 calls but 24 operators
-    at(S1 + DAY + 2 * HOUR);
+    await busyDay(149, 25); // 3,725 calls but 149 operators
+    at(S1 + 14 * DAY + 2 * HOUR);
     await outcomes.alarm();
     expect((await listed()).versions[0]!.read).toBeNull();
     expect((await readRoute(1)).status).toBe(409);
@@ -464,13 +468,57 @@ describe("promises 5 and 6: the read", () => {
     expect(((await r.json()) as { why: string }).why).toMatch(/undecided/);
   });
 
-  it("does not let a read wait for a later midnight: it is at the first one the size is met", async () => {
+  it("does not let a read wait for a later midnight: it is at the first one the size is met, 14 days on", async () => {
     await announce(1, S1);
     at(S1 + 5 * HOUR);
-    await busyDay(25, 40);
-    at(S1 + 3 * DAY + 2 * HOUR); // the alarm missed two midnights
+    await busyDay(150, 20);
+    at(S1 + 16 * DAY + 2 * HOUR); // the alarm missed two midnights
     await outcomes.alarm();
-    expect((await listed()).versions[0]!.read).toBe(hourName(S1 + DAY));
+    expect((await listed()).versions[0]!.read).toBe(hourName(S1 + 14 * DAY));
+  });
+
+  // Decision 151 (the owner, 2026-12-09): read at the first 00:00 UTC at which there are 14
+  // full UTC days since the start, 3,000 counted calls and 150 operators.
+  it("does not read at 13 full days though the size is met, and reads at the 14th midnight (decision 151)", async () => {
+    await announce(1, S1);
+    at(S1 + 5 * HOUR);
+    await busyDay(150, 20);
+    at(S1 + 13 * DAY + 2 * HOUR);
+    await outcomes.alarm();
+    expect((await listed()).versions[0]!.read).toBeNull();
+    at(S1 + 14 * DAY + 2 * HOUR);
+    await outcomes.alarm();
+    expect((await listed()).versions[0]!.read).toBe(hourName(S1 + 14 * DAY));
+  });
+
+  it("does not read at 14 days on 2,999 calls; reads at the first midnight after the 3,000th (decision 151)", async () => {
+    await announce(1, S1);
+    at(S1 + 5 * HOUR);
+    await busyDay(149, 20);
+    await busyDay(1, 19, 149); // 2,999 calls from 150 operators
+    at(S1 + 14 * DAY + 2 * HOUR);
+    await outcomes.alarm();
+    expect((await listed()).versions[0]!.read).toBeNull();
+    // One more call on day 15, from an operator already counted.
+    at(S1 + 15 * DAY + 5 * HOUR);
+    await busyDay(1, 1);
+    at(S1 + 16 * DAY + 2 * HOUR);
+    await outcomes.alarm();
+    expect((await listed()).versions[0]!.read).toBe(hourName(S1 + 16 * DAY));
+  });
+
+  it("does not read on 149 operators at 14 days; reads at the first midnight after the 150th calls (decision 151)", async () => {
+    await announce(1, S1);
+    at(S1 + 5 * HOUR);
+    await busyDay(149, 25); // 3,725 calls
+    at(S1 + 20 * DAY + 2 * HOUR);
+    await outcomes.alarm();
+    expect((await listed()).versions[0]!.read).toBeNull();
+    at(S1 + 20 * DAY + 5 * HOUR);
+    await busyDay(1, 1, 149);
+    at(S1 + 21 * DAY + 2 * HOUR);
+    await outcomes.alarm();
+    expect((await listed()).versions[0]!.read).toBe(hourName(S1 + 21 * DAY));
   });
 
   it("counts toward the read only calls whose copy names the version, not those a version-0 copy grades after the start", async () => {
@@ -482,10 +530,10 @@ describe("promises 5 and 6: the read", () => {
     at(S1 + 60_000);
     await send(Array.from({ length: 40 }, (_, k) => record("K9EDG", "K1ABC", S1 / 1000 + k)), "192.0.2.50");
     at(S1 + 5 * HOUR);
-    await busyDay(24, 40); // 960 version-1 calls from 24 operators
-    at(S1 + DAY + 2 * HOUR);
+    await busyDay(149, 20); // 2,980 version-1 calls from 149 operators
+    at(S1 + 14 * DAY + 2 * HOUR);
     await outcomes.alarm();
-    expect((await listed()).versions[0]!.read).toBeNull(); // 1,000 from 25 only if the version-0 calls counted
+    expect((await listed()).versions[0]!.read).toBeNull(); // 3,020 from 150 only if the version-0 calls counted
   });
 
   it("counts in /v0/stats only version 0's own calls once a running version is withdrawn", async () => {
@@ -504,8 +552,8 @@ describe("promises 5 and 6: the read", () => {
   it("refuses to withdraw a version after its read", async () => {
     await announce(1, S1);
     at(S1 + 5 * HOUR);
-    await busyDay(25, 40);
-    at(S1 + DAY + 2 * HOUR);
+    await busyDay(150, 20);
+    at(S1 + 14 * DAY + 2 * HOUR);
     await outcomes.alarm();
     expect((await withdraw(1)).status).toBe(409);
   });
