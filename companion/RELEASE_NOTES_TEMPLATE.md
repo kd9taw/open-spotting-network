@@ -1,9 +1,10 @@
 The OSN Companion reads the files WSJT-X or JTDX writes on your computer, and listens to it on the network if you set that up, and reports how your calls end. Once the score is ready, it will show for each station it decodes how likely a call is to end in a contact; while the score is being learned, every station shows a dash. It never sends it anything, never changes its files, never takes another program's port and never keys your radio.
 
-## What is new in 0.3.0
+## What is new in 0.3.1
 
-- **It reads the files WSJT-X or JTDX writes on this computer**, ALL.TXT and wsjtx_log.adi, as they grow, so there is usually nothing to set up. It reads only what is written after you press Carry on, and never changes those files.
-- **It no longer takes WSJT-X's UDP port from GridTracker, JTAlert or a logger.** It leaves that port alone, joins WSJT-X's multicast group when WSJT-X sends to one, and listens on a port you enter under "Settings" only if no other program holds it (it names the program on Windows).
+- **Only one copy runs at a time.** Starting the Companion again brings its open window forward. Two copies running at once could lose or double the record of a call.
+- **JTDX:** while JTDX's band is not known yet, the Companion says to check that JTDX is connected to your radio (CAT).
+- **Updates:** a check or download that stalls now gives up instead of waiting forever, and test versions are never offered.
 
 ## It sends contact outcomes once you press Carry on
 

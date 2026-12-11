@@ -1,6 +1,6 @@
 [package]
 name = "osn-companion"
-version = "0.3.0"
+version = "0.3.1"
 license = "Apache-2.0"
 description = "Reads the files WSJT-X or JTDX writes and listens to it on the network if set up, shows the Open Spotting Network score beside decoded stations, and, if the operator opts in, sends contact-outcome records. It never sends it anything, never changes its files, never takes another program's port and never keys the radio."
 edition = "2021"

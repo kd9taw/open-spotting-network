@@ -337,7 +337,9 @@ describe("promise 4: the hashed row names the copy's version", () => {
   });
 });
 
-describe("promises 5 and 6: the read", () => {
+// Reads replay days of alarms and thousands of calls, and CI's runner can be several times slower
+// than usual. A test cut off here goes on writing into the next ones, and they fail as well.
+describe("promises 5 and 6: the read", { timeout: 240_000 }, () => {
   it("refuses before the size is met at a midnight; then gives the version's hours only, checked by the verifier", async () => {
     expect((await announce(1, S1)).status).toBe(201);
     await alarmsUntil(S1 - 20 * 60_000, 20 * HOUR);
@@ -389,7 +391,7 @@ describe("promises 5 and 6: the read", () => {
     // The public count agrees with the read: the version's calls only.
     const stats = (await (await call("/v0/stats", { auth: false })).json()) as { gate: { calls: number; operators: number } };
     expect([stats.gate.calls, stats.gate.operators]).toEqual([3000, 150]);
-  }, 60_000); // 14 days of hourly alarms and a 336-hour read
+  }); // 14 days of hourly alarms and a 336-hour read
 
   it("gives the owner the blind salts of the graded hours apart from what is published, and no public route gives them (D3)", async () => {
     await announce(1, S1);
@@ -430,7 +432,7 @@ describe("promises 5 and 6: the read", () => {
       const text = await (await call(path)).text();
       for (const b of secret) expect(text, path).not.toContain(b);
     }
-  }, 60_000); // 14 days of hourly alarms and a 336-hour read
+  }); // 14 days of hourly alarms and a 336-hour read
 
   it("counts toward the read and /v0/stats only records stored from the start (D1)", async () => {
     await announce(1, S1);
