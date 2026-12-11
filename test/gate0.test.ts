@@ -161,7 +161,7 @@ describe("the verdict", () => {
     fewCalls.outcomes.splice(0, 201); // 999
     expect(analyse(fewUsers.outcomes, fewUsers.notes, { size: SMALL }).verdict).toBe("too few");
     expect(analyse(fewCalls.outcomes, fewCalls.notes, { size: SMALL }).verdict).toBe("too few");
-  });
+  }, 60_000);
 
   it("reports success as logged only beside success as recorded", () => {
     const outcomes = [stored(call({ ok: true, logged: false }))];

@@ -7,8 +7,9 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { blind, canonicalJson, gradingRow, hourName, publicPart } from "../src/fingerprints";
 import { countCalls, noteIndex, scoreFor } from "../src/gate0";
@@ -164,7 +165,7 @@ function noisy(seed = 3): Call[] {
   return calls;
 }
 
-const grade = (w: ReturnType<typeof world>, o: Record<string, unknown> = {}) =>
+const grade = async (w: ReturnType<typeof world>, o: Record<string, unknown> = {}) =>
   gradeVersion(w.read, { doc: DOC, versions: versionsOf(w, (o.doc as object) ?? DOC), outcomes: w.outcomes, notes: w.notes, resamples: 200, size: SMALL, ...o });
 
 describe("grade-version: what is graded", { timeout: 120_000 }, () => {
@@ -192,9 +193,9 @@ describe("grade-version: what is graded", { timeout: 120_000 }, () => {
     return calls;
   }
 
-  it("grades exactly the calls src/gate0.ts counts on the same export, cap after the unscored are dropped, coverage uncapped", () => {
+  it("grades exactly the calls src/gate0.ts counts on the same export, cap after the unscored are dropped, coverage uncapped", async () => {
     const w = world(probe());
-    const r = grade(w);
+    const r = await grade(w);
     const gate = countCalls(w.outcomes as never, w.notes as never, S0, undefined, 1);
     expect(gate.counted.length).toBe(3000);
     expect(r.calls).toBe(3000);
@@ -205,67 +206,67 @@ describe("grade-version: what is graded", { timeout: 120_000 }, () => {
     expect(r.capped).toBe(600);
   });
 
-  it("refuses a read missing a counted call", () => {
+  it("refuses a read missing a counted call", async () => {
     const w = world(probe());
     // A row with a score, by an operator with fewer than 100 calls before it: a graded call.
     const e = w.read.graded.find((x) => x.rows.some((r) => JSON.parse(r).pub.p !== null))!;
     e.rows = e.rows.filter((r) => r !== e.rows.find((x) => JSON.parse(x).pub.p !== null));
-    expect(() => grade(w)).toThrow(/not in the read \(1 of them graded\)/);
+    await expect(grade(w)).rejects.toThrow(/not in the read \(1 of them graded\)/);
   });
 
-  it("refuses a read holding a row of the version that no record of the export makes", () => {
+  it("refuses a read holding a row of the version that no record of the export makes", async () => {
     const w = world(probe());
     const e = w.read.graded.find((x) => x.rows.length > 0)!;
     const o = JSON.parse(e.rows[0]!);
     e.rows.push(canonicalJson({ blind: "f".repeat(64), pub: { ...o.pub, called: "ZZ9ZZZ" } }));
-    expect(() => grade(w)).toThrow(/rows of version 1 that no record of the export makes/);
+    await expect(grade(w)).rejects.toThrow(/rows of version 1 that no record of the export makes/);
   });
 
-  it("refuses a read that numbers one operator twice", () => {
+  it("refuses a read that numbers one operator twice", async () => {
     const w = world(probe());
     const e = w.read.graded.find((x) => x.rows.length > 1)!;
     const o = JSON.parse(e.rows[0]!);
     e.rows[0] = canonicalJson({ ...o, pub: { ...o.pub, op: 9999 } });
-    expect(() => grade(w)).toThrow(/does not number operators one to one/);
+    await expect(grade(w)).rejects.toThrow(/does not number operators one to one/);
   });
 
-  it("does not grade calls made before the start, even when stored after it under the version", () => {
+  it("does not grade calls made before the start, even when stored after it under the version", async () => {
     const calls = probe();
-    const r0 = grade(world(calls));
+    const r0 = await grade(world(calls));
     // 40 calls by five new operators, made an hour before the start, stored after it, their copies naming version 1.
     const early: Call[] = Array.from({ length: 40 }, (_, i) => ({ user: `N${i % 5}EW`, t: S0 - 3600 + i, h: 0.6, ok: i % 2 === 0, delay: 7200 }));
     const w = world([...calls, ...early]);
     expect(w.read.graded.flatMap((e) => e.rows).filter((x) => x.includes('"hour":"' + hourName(START - HOUR_MS))).length).toBe(40);
-    const r = grade(w);
+    const r = await grade(w);
     expect(r.calls).toBe(r0.calls);
     expect(r.operators).toBe(r0.operators);
   });
 
-  it("neither grades nor expects a call made after the start but stored before it (the second review's Q1)", () => {
+  it("neither grades nor expects a call made after the start but stored before it (the second review's Q1)", async () => {
     const calls = exact(0.1);
-    const r0 = grade(world(calls));
+    const r0 = await grade(world(calls));
     // Made 2 minutes after the start, stored 1 minute before it (t 3 minutes ahead, within intake's 600 s).
-    const r = grade(world([...calls, { user: "K1OP", t: S0 + 120, h: 0.6, ok: true, delay: -180 }]));
+    const r = await grade(world([...calls, { user: "K1OP", t: S0 + 120, h: 0.6, ok: true, delay: -180 }]));
     expect(r.calls).toBe(r0.calls);
     expect(r.graded).toEqual(r0.graded);
   });
 
-  it("refuses when a copy's p does not come out again from its h, basis, dB and the version's numbers", () => {
+  it("refuses when a copy's p does not come out again from its h, basis, dB and the version's numbers", async () => {
     const w = world(exact(0.1));
     (w.notes[5]!.note.scores[0] as { p: number }).p += 1e-9;
     // The read is rebuilt from the copies, as the server's chain would have it.
     const tampered = { ...w, read: readOf(w.outcomes, w.notes, 1, Date.parse(w.read.to)) };
-    expect(() => grade(tampered)).toThrow(/worked out again/);
+    await expect(grade(tampered)).rejects.toThrow(/worked out again/);
   });
 
-  it("grades at most 100 calls a day from one marker, by src/gate0.ts's own rule, and lists operators graded from more than one marker in a day", () => {
+  it("grades at most 100 calls a day from one marker, by src/gate0.ts's own rule, and lists operators graded from more than one marker in a day", async () => {
     const calls = exact(0.1);
     // Operators 1 to 3 send through one marker; they make 12 calls on day 0 between them.
     const shared = calls.map((c) => (["K1OP", "K2OP", "K3OP"].includes(c.user) ? { ...c, marker: "shared" } : c));
     // 95 more calls on day 0 through that marker, by operator 4 (so operator 4 has two markers that day).
     const more: Call[] = Array.from({ length: 95 }, (_, i) => ({ user: "K4OP", t: S0 + 80000 + i, h: 0.6, ok: true, marker: "shared" }));
     const w = world([...shared, ...more]);
-    const r = grade(w);
+    const r = await grade(w);
     const to = Date.parse(w.read.to);
     const gate = countCalls(w.outcomes.filter((o) => o.at < to && o.record.t * 1000 < to) as never, w.notes as never, S0, undefined, 1);
     expect(r.calls).toBe(gate.graded.length);
@@ -275,20 +276,20 @@ describe("grade-version: what is graded", { timeout: 120_000 }, () => {
     expect(typeof r.manyMarkers[0].op).toBe("number");
   });
 
-  it("counts records whose p or shown differs from their copy, per operator, and grades them by the copy", () => {
+  it("counts records whose p or shown differs from their copy, per operator, and grades them by the copy", async () => {
     const w = world(exact(0.1));
-    const r0 = grade(w);
+    const r0 = await grade(w);
     for (const o of w.outcomes.slice(0, 3)) o.record.p = 0.123;
     // As stored, and so as hashed: the read is built from these records.
     w.read = readOf(w.outcomes, w.notes, 1, Date.parse(w.read.to));
-    const r = grade(w);
+    const r = await grade(w);
     expect(r.margin).toBe(r0.margin);
     expect(Object.values(r.disagree as Record<string, number>)).toEqual([3]);
   });
 
-  it("gives the SHA-256 of each graded row", () => {
+  it("gives the SHA-256 of each graded row", async () => {
     const w = world(exact(0.1));
-    const r = grade(w);
+    const r = await grade(w);
     expect(r.graded.length).toBe(r.calls);
     expect(new Set(r.graded).size).toBe(r.calls);
     expect(r.graded.every((h: string) => /^[0-9a-f]{64}$/.test(h))).toBe(true);
@@ -299,7 +300,7 @@ describe("grade-version: what is graded", { timeout: 120_000 }, () => {
     // The test's blind is the server's.
     const o = w.outcomes[0]!, copy = scoreFor(noteIndex(w.notes as never), o.record as never);
     expect(blindOf("ab".repeat(32), o.record, copy, o.from)).toBe(await blind("ab".repeat(32), o.record as never, copy, o.from));
-    expect(grade(w).verdict).toBe("pass");
+    expect((await grade(w)).verdict).toBe("pass");
     // Each of these changes nothing published, so only the blind can show it.
     const changes: [string, (r: Record<string, unknown>, o: { from: string }) => void][] = [
       ["init", (r) => (r.init = "cq")], ["app", (r) => (r.app = "nexus/1.25.0")], ["ntx", (r) => (r.ntx = 1)],
@@ -308,22 +309,22 @@ describe("grade-version: what is graded", { timeout: 120_000 }, () => {
     for (const [what, change] of changes) {
       const v = world(exact(0.1));
       for (const x of v.outcomes.slice(0, 3)) change(x.record as never, x);
-      expect(() => grade(v), what).toThrow(/the read and the export disagree/);
+      await expect(grade(v), what).rejects.toThrow(/the read and the export disagree/);
     }
   });
 
-  it("refuses a read without the owner's blind salts, or missing one of its hours", () => {
+  it("refuses a read without the owner's blind salts, or missing one of its hours", async () => {
     const w = world(exact(0.1));
     const { owner_only: _o, ...published } = w.read;
-    expect(() => grade({ ...w, read: published as never })).toThrow(/blind salts/);
+    await expect(grade({ ...w, read: published as never })).rejects.toThrow(/blind salts/);
     const salts = { ...w.read.owner_only.blind_salts };
     delete salts[w.read.graded.find((e) => e.rows.length)!.hour];
-    expect(() => grade({ ...w, read: { ...w.read, owner_only: { blind_salts: salts } } })).toThrow(/blind salt/);
+    await expect(grade({ ...w, read: { ...w.read, owner_only: { blind_salts: salts } } })).rejects.toThrow(/blind salt/);
   });
 
-  it("refuses a read whose version is not a whole number", () => {
+  it("refuses a read whose version is not a whole number", async () => {
     const w = world(exact(0.1));
-    expect(() => grade({ ...w, read: { ...w.read, version: "1" as never } })).toThrow(/whole number/);
+    await expect(grade({ ...w, read: { ...w.read, version: "1" as never } })).rejects.toThrow(/whole number/);
   });
 });
 
@@ -331,60 +332,60 @@ describe("grade-version: the read's window and hash, against GET /v0/versions", 
   // The second review's probe: 45 operators, so that a read cut short still has the size.
   const big = () => world(exact(0.1, 45));
 
-  it("grades a read that starts at the version's start and ends at its read", () => {
+  it("grades a read that starts at the version's start and ends at its read", async () => {
     const w = big();
     expect(w.readAt).not.toBeNull();
     expect(Date.parse(w.read.to)).toBe(w.readAt);
-    expect(grade(w).verdict).toBe("pass");
+    expect((await grade(w)).verdict).toBe("pass");
   });
 
-  it("refuses a read re-cut to start two days late", () => {
+  it("refuses a read re-cut to start two days late", async () => {
     const w = big();
     const versions = versionsOf(w);
     w.read = readOf(w.outcomes, w.notes, 1, w.readAt!, START + 2 * DAY_MS);
-    expect(() => grade(w, { versions })).toThrow(/version 1 starts/);
+    await expect(grade(w, { versions })).rejects.toThrow(/version 1 starts/);
   });
 
-  it("refuses a read cut to end before the version's read", () => {
+  it("refuses a read cut to end before the version's read", async () => {
     const w = big();
     const versions = versionsOf(w);
     w.read = readOf(w.outcomes, w.notes, 1, w.readAt! - 3 * DAY_MS);
-    expect(() => grade(w, { versions })).toThrow(/was read at/);
+    await expect(grade(w, { versions })).rejects.toThrow(/was read at/);
   });
 
-  it("refuses when the export does not meet the size at the listed read", () => {
+  it("refuses when the export does not meet the size at the listed read", async () => {
     const w = big();
     const early = w.readAt! - 3 * DAY_MS;
     w.read = readOf(w.outcomes, w.notes, 1, early);
-    expect(() => grade(w, { versions: versionsOf(w, DOC, { read: early }) })).toThrow(/not met at its read/);
+    await expect(grade(w, { versions: versionsOf(w, DOC, { read: early }) })).rejects.toThrow(/not met at its read/);
   });
 
-  it("refuses when the export already met the size at the midnight before the listed read", () => {
+  it("refuses when the export already met the size at the midnight before the listed read", async () => {
     const w = big();
     const late = w.readAt! + DAY_MS;
     w.read = readOf(w.outcomes, w.notes, 1, late);
-    expect(() => grade(w, { versions: versionsOf(w, DOC, { read: late }) })).toThrow(/already met at the midnight before/);
+    await expect(grade(w, { versions: versionsOf(w, DOC, { read: late }) })).rejects.toThrow(/already met at the midnight before/);
   });
 
-  it("refuses params whose hash is not the announced one", () => {
+  it("refuses params whose hash is not the announced one", async () => {
     const w = big();
     const other = { ...DOC, baseline: { ...DOC.baseline, rate: 0.4 } };
-    expect(() => grade(w, { doc: other, versions: versionsOf(w, DOC) })).toThrow(/not version 1's announced hash/);
+    await expect(grade(w, { doc: other, versions: versionsOf(w, DOC) })).rejects.toThrow(/not version 1's announced hash/);
   });
 
-  it("refuses a withdrawn version, one with no read, one not listed, and no list at all", () => {
+  it("refuses a withdrawn version, one with no read, one not listed, and no list at all", async () => {
     const w = big();
-    expect(() => grade(w, { versions: versionsOf(w, DOC, { withdrawn: hourName(START) }) })).toThrow(/withdrawn/);
-    expect(() => grade(w, { versions: versionsOf(w, DOC, { read: null }) })).toThrow(/has no read/);
-    expect(() => grade({ ...w, read: { ...w.read, version: 2 } }, { versions: versionsOf(w) })).toThrow(/not in the versions list/);
-    expect(() => grade(w, { versions: undefined })).toThrow(/not in the versions list/);
+    await expect(grade(w, { versions: versionsOf(w, DOC, { withdrawn: hourName(START) }) })).rejects.toThrow(/withdrawn/);
+    await expect(grade(w, { versions: versionsOf(w, DOC, { read: null }) })).rejects.toThrow(/has no read/);
+    await expect(grade({ ...w, read: { ...w.read, version: 2 } }, { versions: versionsOf(w) })).rejects.toThrow(/not in the versions list/);
+    await expect(grade(w, { versions: undefined })).rejects.toThrow(/not in the versions list/);
   });
 });
 
 describe("grade-version: the verdict", { timeout: 120_000 }, () => {
-  it(`passes at a margin just over ${BAR * 100}% and fails just under it`, () => {
-    const over = grade(world(exact(BAR + 0.001)));
-    const under = grade(world(exact(BAR - 0.001)));
+  it(`passes at a margin just over ${BAR * 100}% and fails just under it`, async () => {
+    const over = await grade(world(exact(BAR + 0.001)));
+    const under = await grade(world(exact(BAR - 0.001)));
     for (const r of [over, under]) {
       // Read at the midnight before the last day: 36 of each operator's 40 calls.
       expect(r.calls).toBe(1080);
@@ -401,27 +402,27 @@ describe("grade-version: the verdict", { timeout: 120_000 }, () => {
     expect(under.reasons.join(" ")).toMatch(/6\.0% is needed/);
   });
 
-  it("judges the margin over the stricter baseline, and fails when one baseline is not beaten", () => {
+  it("judges the margin over the stricter baseline, and fails when one baseline is not beaten", async () => {
     // The past-only rate is off (0.3 against a true 0.5), so today's way is the stricter.
     const off = { ...DOC, baseline: { rate: 0.3, snr: { a: 0, b: 0, none: 0.3 } } };
-    const r = grade(world(exact(0.08)), { doc: off });
+    const r = await grade(world(exact(0.08)), { doc: off });
     expect(r.stricter).toBe("today");
     expect(r.baselines.pastOnly.skill).toBeGreaterThan(r.baselines.today.skill);
     expect(r.margin).toBe(r.baselines.today.skill);
     expect(r.verdict).toBe("pass");
     // A flat 0.45 beats the off past-only rate by about 13% but loses to today's 0.5.
-    const one = grade(world(exact(0.08).map((x) => ({ ...x, h: 0.45 }))), { doc: off });
+    const one = await grade(world(exact(0.08).map((x) => ({ ...x, h: 0.45 }))), { doc: off });
     expect(one.baselines.pastOnly.skill).toBeGreaterThan(0.1);
     expect(one.baselines.today.skill).toBeLessThan(0);
     expect(one.verdict).toBe("fail");
   });
 
-  it("fails a read that passes with operators redrawn but not with days redrawn", () => {
+  it("fails a read that passes with operators redrawn but not with days redrawn", async () => {
     // Every contact on even days, none on odd ones: against a past-only rate of 0.3 the gain
     // swings by day, the same for every operator.
     const days = exact(0.08).map((x) => ({ ...x, ok: Math.floor((x.t - S0) / 86400) % 2 === 0 }));
     const fixed = days.map((x) => ({ ...x, h: x.ok ? 0.9 : 0.6 }));
-    const r = grade(world(fixed), { doc: { ...DOC, baseline: { rate: 0.3, snr: { a: 0, b: 0, none: 0.3 } } } });
+    const r = await grade(world(fixed), { doc: { ...DOC, baseline: { rate: 0.3, snr: { a: 0, b: 0, none: 0.3 } } } });
     expect(r.baselines.pastOnly.skill).toBeGreaterThan(BAR);
     expect(r.baselines.pastOnly.lower.operators).toBeGreaterThan(0);
     expect(r.baselines.pastOnly.lower.days).toBeLessThan(0);
@@ -429,26 +430,26 @@ describe("grade-version: the verdict", { timeout: 120_000 }, () => {
     expect(r.reasons.join(" ")).toMatch(/past-only baseline the 95% lower bound/);
   });
 
-  it("judges the 6% bar once, on every operator: with one taken out only the lower bounds must stay above zero (decision 29, 2026-12-07)", () => {
+  it("judges the 6% bar once, on every operator: with one taken out only the lower bounds must stay above zero (decision 29, 2026-12-07)", async () => {
     // One operator's score is perfect, 29 have a faint 4% edge: 7.2% on every operator, 4.0%
     // with the perfect one out, under the bar but a gain still sure under both bootstraps.
-    const r = grade(world(bySkill([1, ...Array(29).fill(0.04)])));
+    const r = await grade(world(bySkill([1, ...Array(29).fill(0.04)])));
     expect(r.margin).toBeGreaterThan(BAR);
     expect(r.leaveOneOut.worst.lower).toBeGreaterThan(0);
     expect(r.leaveOneOut.pass).toBe(true);
     // The 29 alone: under the bar, so the old rule, the bar again with each one out, failed it.
-    const rest = grade(world(bySkill(Array(29).fill(0.04))));
+    const rest = await grade(world(bySkill(Array(29).fill(0.04))));
     expect(rest.margin).toBeCloseTo(0.04, 9);
     expect(rest.reasons).toEqual(["the score is 4.0% better than today's baseline (contact rate); 6.0% is needed", "the score is 4.0% better than the past-only baseline (contact rate); 6.0% is needed"]);
     expect(r.reasons).toEqual([]);
     expect(r.verdict).toBe("pass");
   });
 
-  it("fails when one operator carries the gain: with it taken out a lower bound is not above zero (decision 29)", () => {
+  it("fails when one operator carries the gain: with it taken out a lower bound is not above zero (decision 29)", async () => {
     // One operator's score is perfect, 29 have an 8% edge, and one is far worse than a coin
     // (-100%): 7.5% on every operator with a sure gain; with the perfect one out, the gain is
     // no longer sure (operators redrawn).
-    const r = grade(world(bySkill([1, ...Array(29).fill(0.08), -1])));
+    const r = await grade(world(bySkill([1, ...Array(29).fill(0.08), -1])));
     for (const b of [r.baselines.today, r.baselines.pastOnly]) {
       expect(b.skill).toBeGreaterThan(BAR);
       expect(Math.min(b.lower.operators, b.lower.days)).toBeGreaterThan(0);
@@ -463,7 +464,7 @@ describe("grade-version: the verdict", { timeout: 120_000 }, () => {
   // Decision 29 asks every lower bound to stay above zero with one operator out: two
   // baselines, each with two bootstraps. Each test below makes exactly one of the four fail,
   // so a leave-one-out that skipped any one of them would pass the read.
-  const four = (r: ReturnType<typeof grade>) => ({
+  const four = (r: Awaited<ReturnType<typeof grade>>) => ({
     todayOperators: r.baselines.today.lower.operators, todayDays: r.baselines.today.lower.days,
     pastOperators: r.baselines.pastOnly.lower.operators, pastDays: r.baselines.pastOnly.lower.days,
   });
@@ -474,63 +475,63 @@ describe("grade-version: the verdict", { timeout: 120_000 }, () => {
   });
   const off = (rate: number, snr = { a: 0, b: 0, none: rate }) => ({ ...DOC, baseline: { rate, snr } });
 
-  it("checks the operators-redrawn bound against today's baseline with one operator out", () => {
+  it("checks the operators-redrawn bound against today's baseline with one operator out", async () => {
     // The carried read above, with the past-only rate off (0.3 against a true 0.5): every
     // operator's gain against it is 0.04 higher, so with the perfect operator out only
     // today's bound with operators redrawn falls to zero or below.
     const calls = bySkill([1, ...Array(29).fill(0.08), -1]);
-    const out = four(grade(world(calls.filter((x) => x.user !== "K1OP")), { doc: off(0.3) }));
+    const out = four(await grade(world(calls.filter((x) => x.user !== "K1OP")), { doc: off(0.3) }));
     expect(out.todayOperators).toBeLessThanOrEqual(0);
     for (const b of [out.todayDays, out.pastOperators, out.pastDays]) expect(b).toBeGreaterThan(0);
-    const r = grade(world(calls), { doc: off(0.3) });
+    const r = await grade(world(calls), { doc: off(0.3) });
     expect(Object.values(four(r)).every((b) => b > 0)).toBe(true);
     expect(r.leaveOneOut.pass).toBe(false);
     expect(r.reasons).toEqual([`it does not pass with operator ${r.leaveOneOut.worst.op} taken out`]);
   });
 
-  it("checks the operators-redrawn bound against the past-only baseline with one operator out", () => {
+  it("checks the operators-redrawn bound against the past-only baseline with one operator out", async () => {
     // Every operator has a 7% edge over a coin. One operator's dB tells its outcome, and only
     // the past-only rule reads dB that way (today's has no other operator's dB to fit), so
     // against the past-only baseline that operator alone loses: the mean gain stays above
     // zero, but not once operators are redrawn.
     const calls = bySkill(Array(30).fill(0.07)).map((x) => (x.user === "K1OP" ? { ...x, db: x.ok ? 20 : -20 } : x));
-    const r = grade(world(calls), { doc: off(0.5, { a: 0, b: 10, none: 0.5 }) });
+    const r = await grade(world(calls), { doc: off(0.5, { a: 0, b: 10, none: 0.5 }) });
     const b = four(r);
     expect(b.pastOperators).toBeLessThanOrEqual(0);
     for (const x of [b.todayOperators, b.todayDays, b.pastDays]) expect(x).toBeGreaterThan(0);
     expect(r.leaveOneOut.pass).toBe(false);
   });
 
-  it("checks the days-redrawn bound against today's baseline with one operator out", () => {
+  it("checks the days-redrawn bound against today's baseline with one operator out", async () => {
     // Contacts on even days only, and p set so the Brier gain over the past-only rate of 0.3
     // is 0.08 on every day; over today's rate (5/9, from the 9 graded days) the gain swings
     // by day, the same for every operator.
-    const r = grade(world(byDay(0.36, 0.1)), { doc: off(0.3) });
+    const r = await grade(world(byDay(0.36, 0.1)), { doc: off(0.3) });
     const b = four(r);
     expect(b.todayDays).toBeLessThanOrEqual(0);
     for (const x of [b.todayOperators, b.pastOperators, b.pastDays]) expect(x).toBeGreaterThan(0);
     expect(r.leaveOneOut.pass).toBe(false);
   });
 
-  it("checks the days-redrawn bound against the past-only baseline with one operator out", () => {
+  it("checks the days-redrawn bound against the past-only baseline with one operator out", async () => {
     // As above, with p set so the Brier gain over today's rate is about 0.02 on every day,
     // and the gain over the past-only rate swings by day.
-    const r = grade(world(byDay(0.58, 0.54)), { doc: off(0.3) });
+    const r = await grade(world(byDay(0.58, 0.54)), { doc: off(0.3) });
     const b = four(r);
     expect(b.pastDays).toBeLessThanOrEqual(0);
     for (const x of [b.todayOperators, b.todayDays, b.pastOperators]) expect(x).toBeGreaterThan(0);
     expect(r.leaveOneOut.pass).toBe(false);
   });
 
-  it("tests the size before the marker cap, as the server does, and grades the calls left after it (D2)", () => {
+  it("tests the size before the marker cap, as the server does, and grades the calls left after it (D2)", async () => {
     // 1,080 counted calls from 30 operators at the read, all through one marker: 100 a day after the cap, 900 from 25 in all.
     const w = world(exact(0.1).map((c) => ({ ...c, marker: "club" })));
-    const r = grade(w);
+    const r = await grade(w);
     expect([r.counted, r.calls, r.operators, r.markerCapped]).toEqual([1080, 900, 25, 180]);
     expect(["pass", "fail"]).toContain(r.verdict);
   });
 
-  it("counts the size as the server does since D1: a record stored before the start makes no size", () => {
+  it("counts the size as the server does since D1: a record stored before the start makes no size", async () => {
     // 25 operators, 1,000 calls, one of them made after the start but stored before it: neither the server nor the grader counts it.
     const calls = exact(0.1, 25);
     calls.pop();
@@ -538,29 +539,29 @@ describe("grade-version: the verdict", { timeout: 120_000 }, () => {
     expect(w.readAt).toBeNull();
     const at = START + 10 * DAY_MS;
     w.read = readOf(w.outcomes, w.notes, 1, at);
-    expect(() => grade(w, { versions: versionsOf(w, DOC, { read: at }) })).toThrow(/not met at its read/);
+    await expect(grade(w, { versions: versionsOf(w, DOC, { read: at }) })).rejects.toThrow(/not met at its read/);
   });
 
-  it("grades nothing short of decision 13's size: such a version has no read", () => {
+  it("grades nothing short of decision 13's size: such a version has no read", async () => {
     const w = world(exact(0.1).filter((x) => Number(x.user.slice(1, -2)) <= 24));
     expect(w.readAt).toBeNull();
-    expect(() => grade(w)).toThrow(/has no read/);
+    await expect(grade(w)).rejects.toThrow(/has no read/);
   });
 
-  it("gives the same bootstrap for the same seed, and another for another seed", () => {
+  it("gives the same bootstrap for the same seed, and another for another seed", async () => {
     const w = world(noisy());
-    const a = grade(w, { resamples: 300, seed: 7 });
-    const b = grade(w, { resamples: 300, seed: 7 });
-    const c = grade(w, { resamples: 300, seed: 8 });
+    const a = await grade(w, { resamples: 300, seed: 7 });
+    const b = await grade(w, { resamples: 300, seed: 7 });
+    const c = await grade(w, { resamples: 300, seed: 8 });
     expect(JSON.stringify(b)).toBe(JSON.stringify(a));
     expect(c.baselines.today.skill).toBe(a.baselines.today.skill);
     expect(c.baselines.today.lower.days).not.toBe(a.baselines.today.lower.days);
     expect(c.baselines.today.lower.operators).not.toBe(a.baselines.today.lower.operators);
   });
 
-  it("counts a call without a score against coverage, and fails under 80%", () => {
+  it("counts a call without a score against coverage, and fails under 80%", async () => {
     const calls = exact(0.1, 40).map((x, i) => (i % 4 === 0 ? { ...x, h: null } : x));
-    const r = grade(world(calls));
+    const r = await grade(world(calls));
     // Read at the midnight before the last day, with 26 scored of each operator's 36 calls.
     expect(r.coverage).toBeCloseTo(26 / 36, 9);
     expect(r.verdict).toBe("fail");
@@ -599,14 +600,14 @@ describe("decision 151's read: 14 full UTC days, 3,000 counted calls, 150 operat
     return () => checkRead(read, versionsOf(w, DOC, { read: at }), DOC, { outcomes: w.outcomes, notes: w.notes });
   }
 
-  it("is the server's size, and the grader's default", () => {
+  it("is the server's size, and the grader's default", async () => {
     expect(SIZE).toEqual({ calls: 3000, operators: 150, days: 14 });
     expect([MIN_ATTEMPTS, MIN_USERS, READ_FROM_MS]).toEqual([SIZE.calls, SIZE.operators, SIZE.days * DAY_MS]);
     expect(READ_BY_MS).toBe(56 * DAY_MS);
     // A world the old size reads at its first midnight: graded with no size given, it is refused.
     const w = world(exact(0.1));
     expect(w.readAt).toBe(START + 9 * DAY_MS);
-    expect(() => gradeVersion(w.read, { doc: DOC, versions: versionsOf(w), outcomes: w.outcomes, notes: w.notes, resamples: 50 })).toThrow(/not met at its read/);
+    await expect(gradeVersion(w.read, { doc: DOC, versions: versionsOf(w), outcomes: w.outcomes, notes: w.notes, resamples: 50 })).rejects.toThrow(/not met at its read/);
   });
 
   it("reads 150 operators' 3,000 calls of the first day at the 14th midnight, not before", () => {
@@ -639,11 +640,11 @@ describe("decision 151's read: 14 full UTC days, 3,000 counted calls, 150 operat
     expect(check(calls, START + 20 * DAY_MS)).toThrow(/not met at its read/);
   });
 
-  it("grades no version undecided at eight weeks", () => {
+  it("grades no version undecided at eight weeks", async () => {
     const calls = crowd(149, 30);
     const w = world(calls, { size: SIZE, to: START + 56 * DAY_MS });
     const versions = versionsOf(w, DOC, { read: null, undecided: hourName(START + 56 * DAY_MS) });
-    expect(() => gradeVersion(w.read, { doc: DOC, versions, outcomes: w.outcomes, notes: w.notes, resamples: 50 })).toThrow(/has no read \(undecided at/);
+    await expect(gradeVersion(w.read, { doc: DOC, versions, outcomes: w.outcomes, notes: w.notes, resamples: 50 })).rejects.toThrow(/has no read \(undecided at/);
   });
 });
 
@@ -684,18 +685,142 @@ describe("grade-version: the same output, to the last bit, as before the speed-u
     crowd150: () => crowd(150, 12, { resamples: 400 }),
     crowd300: () => crowd(300, 13, { resamples: 200, doc: off }),
   };
-  const printable = (r: ReturnType<typeof grade>) => {
+  const printable = (r: Awaited<ReturnType<typeof grade>>) => {
     const { graded, ...rest } = r;
     return JSON.stringify({ ...rest, graded: createHash("sha256").update(graded.join("\n")).digest("hex") });
   };
 
   if (process.env.GOLDEN_WRITE === "1") {
-    it("writes the goldens", () => {
-      writeFileSync(GOLDEN, `${JSON.stringify(Object.fromEntries(Object.entries(cases).map(([k, f]) => [k, printable(f())])), null, 1)}\n`);
+    it("writes the goldens", async () => {
+      const out: Record<string, string> = {};
+      for (const [k, f] of Object.entries(cases)) out[k] = printable(await f());
+      writeFileSync(GOLDEN, `${JSON.stringify(out, null, 1)}\n`);
     });
   } else {
     const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as Record<string, string>;
     it("has a golden for every case", () => expect(Object.keys(golden)).toEqual(Object.keys(cases)));
-    for (const [name, f] of Object.entries(cases)) it(`grades ${name} as before`, () => expect(printable(f())).toBe(golden[name]));
+    for (const [name, f] of Object.entries(cases)) it(`grades ${name} as before`, async () => expect(printable(await f())).toBe(golden[name]));
   }
+});
+
+describe("grade-version: the readings with one operator out, over worker threads", { timeout: 120_000 }, () => {
+  const REAL = new URL("./grade-worker.mjs", import.meta.url).href;
+  /** A worker of the test's own. */
+  const workerOf = (code: string) => {
+    const file = join(mkdtempSync(join(tmpdir(), "grade-worker-")), "worker.mjs");
+    writeFileSync(file, `import { parentPort, workerData } from "node:worker_threads";\n${code}\n`);
+    return pathToFileURL(file);
+  };
+  /** What `f` gave or threw, and the worker threads started meanwhile. */
+  async function watched(f: () => Promise<any>) {
+    const workers: { threadId: number }[] = [];
+    const see = (w: { threadId: number }) => workers.push(w);
+    process.on("worker" as never, see as never);
+    try {
+      return { r: await f(), workers };
+    } catch (error) {
+      return { error: error as Error, workers };
+    } finally {
+      process.off("worker" as never, see as never);
+    }
+  }
+  /** An ended thread's id is -1. */
+  const ended = (workers: { threadId: number }[]) => workers.every((w) => w.threadId === -1);
+
+  const worlds: Record<string, () => Call[]> = {
+    noisy: () => noisy(9),
+    "all operators alike": () => exact(0.1),
+    "a fail with every kind of reason": () => bySkill([1, ...Array(48).fill(0.02), -1]).map((c, i) => (i % 4 === 0 ? { ...c, h: null } : c)),
+  };
+  for (const [name, calls] of Object.entries(worlds)) it(`gives the same result, to the last bit, on any number of workers: ${name}`, async () => {
+    const w = world(calls());
+    const alone = await watched(() => grade(w, { workers: 0 }));
+    expect(alone.workers.length).toBe(0);
+    for (const n of [1, 2, 7, 64]) {
+      const { r, workers } = await watched(() => grade(w, { workers: n }));
+      expect(workers.length).toBe(Math.min(n, alone.r.operators));
+      expect(ended(workers)).toBe(true);
+      // Numbers by Object.is, then the keys' order too.
+      expect(r).toStrictEqual(alone.r);
+      expect(JSON.stringify(r)).toBe(JSON.stringify(alone.r));
+    }
+  });
+
+  it("names the first reading of those that tie for the worst, though it comes in last", async () => {
+    // Every operator alike, so every reading ties: the first one is the worst.
+    const w = world(exact(0.1));
+    const { worst } = (await grade(w, { workers: 0 })).leaveOneOut;
+    const slow = workerOf(`const send = parentPort.postMessage.bind(parentPort);
+parentPort.postMessage = (r) => setTimeout(() => send(r), r.op === ${worst.op} ? 1500 : 0);
+await import(${JSON.stringify(REAL)});`);
+    const { r, workers } = await watched(() => grade(w, { workers: 4, worker: slow }));
+    expect(workers.length).toBe(4);
+    expect(r.leaveOneOut.worst).toStrictEqual(worst);
+  });
+
+  it("starts workers of itself from 100 operators up, and none under it", async () => {
+    const few = await watched(() => grade(world(exact(0.1, 99)), { resamples: 20 }));
+    expect([few.r.operators, few.workers.length]).toEqual([99, 0]);
+    const many = await watched(() => grade(world(exact(0.1, 100)), { resamples: 20 }));
+    expect([many.r.operators, many.workers.length]).toEqual([100, Math.min(100, availableParallelism())]);
+  });
+
+  const failing: Record<string, [string, RegExp]> = {
+    "throws as it loads": [`throw new Error("broken on purpose");`, /broken on purpose/],
+    "throws at a reading": [`parentPort.on("message", () => { throw new Error("broken on purpose"); });`, /broken on purpose/],
+    "exits at a reading as if all were well": [`parentPort.on("message", () => process.exit(0));`, /exit code 0/],
+    "exits at a reading": [`parentPort.on("message", () => process.exit(3));`, /exit code 3/],
+    "ends without a word": ["", /exit code 0/],
+    "exits after some readings": [`await import(${JSON.stringify(REAL)});\nlet n = 0;\nparentPort.on("message", () => { if (++n === 3) process.exit(0); });`, /exit code 0/],
+    "answers for another operator": [`parentPort.on("message", (op) => parentPort.postMessage({ op: op + 1, lower: 1, margin: 1, pass: true }));`, /another reading/],
+    "answers twice": [`parentPort.on("message", (op) => { for (let i = 0; i < 2; i++) parentPort.postMessage({ op, lower: 1, margin: 1, pass: true }); });`, /another reading/],
+  };
+  for (const [name, [code, error]] of Object.entries(failing)) it(`gives no verdict when a worker ${name}`, async () => {
+    const got = await watched(() => grade(world(exact(0.1)), { workers: 3, worker: workerOf(code) }));
+    expect(got.r?.verdict).toBeUndefined();
+    expect(got.error?.message).toMatch(error);
+    expect(got.workers.length).toBe(3);
+    expect(ended(got.workers)).toBe(true);
+  });
+
+  it("gives no verdict when there is no such worker file", async () => {
+    await expect(grade(world(exact(0.1)), { workers: 3, worker: new URL("./no-such-worker.mjs", import.meta.url) })).rejects.toThrow(/no-such-worker/);
+  });
+
+  describe("the command line", () => {
+    const w = world(bySkill(Array.from({ length: 150 }, (_, k) => 0.02 + 0.03 * (k % 7))), { size: SIZE });
+    const dir = mkdtempSync(join(tmpdir(), "grade-cli-"));
+    for (const [name, v] of Object.entries({ read: w.read, doc: DOC, other: { ...DOC, hearsYou: { x: 1 } }, outcomes: w.outcomes, scores: w.notes, versions: versionsOf(w) })) writeFileSync(join(dir, `${name}.json`), JSON.stringify(v));
+    const file = (name: string) => join(dir, `${name}.json`);
+    const run = (doc: string, env: Record<string, string> = {}) => {
+      const out = spawnSync(process.execPath, ["tools/grade-version.mjs", file("read"), file(doc), "--outcomes", file("outcomes"), "--scores", file("scores"), "--versions", file("versions"), "--resamples", "200"], { encoding: "utf8", timeout: 60_000, env: { ...process.env, ...env } });
+      return { status: out.status, stdout: out.stdout, stderr: out.stderr };
+    };
+
+    it("prints what it printed at 9af32ca, before the workers, and ends with 0", () => {
+      expect(run("doc")).toEqual({ status: 0, stderr: "", stdout: `NOT CHECKED against the outside copy of the chain (no --chain): practice only
+version 1: the read's hours from 2027-01-15T00:00:00Z to 2027-01-29T00:00:00Z (the chain until 2027-01-29T00:00:00Z, read at 2027-01-29T00:00:00Z); params sha256 8cbcda75c5ae802925a0a24b0958dc9e1c954e7f51afe5336291914c750fb056, the announced hash
+version 1: 6000 counted calls (the size is tested on these), 6000 graded after the marker cap, from 150 operators over 10 days; 0 without a score (coverage 100.0%); 0 past an operator's first 100; 0 past a marker's 100 in a day
+  today's baseline    contact rate: Brier 0.25000, score 0.22280, edge 10.9%; lower bound of the gain, operators redrawn 2.530e-2, days redrawn 2.720e-2
+  past-only baseline  contact rate: Brier 0.25000, score 0.22280, edge 10.9%; lower bound of the gain, operators redrawn 2.530e-2, days redrawn 2.720e-2
+  margin over the stricter (today's): 10.9%; bar 6.0%
+  with one operator out, the smallest lower bound: 2.468e-2 (operator -480, margin 10.8%); it must stay above zero
+practice only: not a verdict (no --chain): pass
+` });
+    });
+
+    it("ends with 1 and the reason when the read is refused", () => {
+      const out = run("other");
+      expect([out.status, out.stderr]).toEqual([1, expect.stringMatching(/^the params' sha256 .* announced hash .*\n$/)]);
+    });
+
+    it("ends with 1 and no verdict when a worker dies", () => {
+      // Loaded before the grader: ends the second worker as soon as it starts.
+      const kill = join(dir, "kill.mjs");
+      writeFileSync(kill, `let n = 0;\nprocess.on("worker", (w) => { if (++n === 2) w.terminate(); });\n`);
+      const out = run("doc", { NODE_OPTIONS: `--import ${pathToFileURL(kill).href}` });
+      expect([out.status, out.stderr]).toEqual([1, expect.stringMatching(/^a grading worker .*\n$/)]);
+      expect(out.stdout).not.toMatch(/practice only: not a verdict|VERDICT/);
+    });
+  });
 });

@@ -731,7 +731,7 @@ impl Core {
         } else if unreadable {
             (false, with_udp(format!("{p}'s ALL.TXT is growing, but the Companion cannot read its lines. Is this a new version of {p}?")))
         } else if held {
-            (false, with_udp(format!("{p}'s band is not known yet; it will be after your next transmission or band change.")))
+            (false, with_udp(format!("{p}'s band is not known yet; it will be after your next transmission or band change. Check that JTDX is connected to your radio (CAT).")))
         } else if !growing && !expected && !heard && now >= f.since + NOTHING_S {
             (false, format!("Nothing from {p} yet. Is it running?"))
         } else if !growing && expected {

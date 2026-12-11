@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Builder, Manager, Runtime, State};
 use tauri_plugin_updater::Update;
 
 use crate::core::{self, Core, StationSaved, View};
@@ -182,8 +182,27 @@ async fn save_station(shared: State<'_, Shared>, settings: Settings) -> Result<(
     Ok((shared.core.lock().unwrap().view(now()), saved))
 }
 
+/// Only one copy of a program built on `builder` runs at a time. A second start runs
+/// `second_start` in the copy already running, and exits while its plugins are being set up:
+/// before the program's own setup, so it opens no settings and starts no thread. Where the
+/// system offers no way to tell (Linux without a D-Bus session), the program starts unguarded.
+pub fn one_copy<R: Runtime>(builder: Builder<R>, mut second_start: impl FnMut(&AppHandle<R>) + Send + Sync + 'static) -> Builder<R> {
+    builder.plugin(tauri_plugin_single_instance::init(move |app, _, _| second_start(app)))
+}
+
+/// Brings the window to the front, hidden or minimised. With no window yet there is nothing to
+/// do: it is about to open. A step that fails does not stop the next.
+fn bring_forward(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
 pub fn run() {
-    tauri::Builder::default()
+    // First, before anything that opens a file or a socket: plugins are set up in this order.
+    one_copy(tauri::Builder::default(), bring_forward)
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let core = Core::open(&app.path().app_config_dir()?, &app.path().app_data_dir()?)?;

@@ -58,7 +58,9 @@
 // params.json is what fit-version printed (and the version's announcement carries).
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { pathToFileURL } from "node:url";
+import { Worker } from "node:worker_threads";
 import { canonicalJson, hourName, publicPart } from "../src/fingerprints.ts";
 import { attemptKey, base, countCalls, noteIndex, scoreFor } from "../src/gate0.ts";
 import { predictP } from "./fit-version.mjs";
@@ -399,14 +401,64 @@ function judgeAll(rows, doc, opts, fitted) {
   return { baselines, stricter, margin: baselines[stricter].skill, lower, fails };
 }
 
+/** The read with one operator's calls taken out: a function of the operator. */
+export function leaveOut({ rows, doc, opts }) {
+  const fits = todayFits(rows);
+  return (op) => {
+    const j = judgeAll(rows.filter((r) => r.op !== op), doc, opts, (y) => fits(op, y));
+    return { op, lower: j.lower, margin: j.margin, pass: j.lower > 0 };
+  };
+}
+
+const WORKER = new URL("./grade-worker.mjs", import.meta.url);
+
+/**
+ * leaveOut's reading of each of `ops`, in their order, worked out on `n` worker threads,
+ * each given the next operator as it answers. A thread that throws or ends makes it throw.
+ */
+async function leaveOutOn(n, worker, data, ops) {
+  const threads = [], readings = [];
+  let next = 0, left = ops.length;
+  try {
+    await new Promise((resolve, reject) => {
+      for (let k = 0; k < n; k++) {
+        const thread = new Worker(worker, { workerData: data });
+        threads.push(thread);
+        let i;
+        const give = () => {
+          i = next++;
+          if (i < ops.length) thread.postMessage(ops[i]);
+        };
+        thread.on("message", (r) => {
+          if (i >= ops.length || r?.op !== ops[i]) return reject(new Error("a grading worker answered with another reading than it was asked for: no verdict"));
+          readings[i] = r;
+          if (--left === 0) resolve();
+          give();
+        });
+        thread.on("error", (e) => reject(new Error(`a grading worker failed, no verdict: ${e?.message ?? e}`, { cause: e })));
+        thread.on("messageerror", reject);
+        thread.on("exit", (code) => reject(new Error(`a grading worker ended before the grading did (exit code ${code}): no verdict`)));
+        give();
+      }
+    });
+    return readings;
+  } finally {
+    await Promise.all(threads.map((t) => t.terminate()));
+  }
+}
+
 /**
  * The verdict at a read. `doc` is the version's params (its contact step and past-only
  * baseline); `versions` GET /v0/versions; `outcomes` and `notes` the owner's export. A read
  * exists only once the size is met; checkRead holds the export to the same count, so a read
  * is never called undecided here (which by 118 would use no attempt). The size is the count
  * before the marker cap, and the calls left after it are graded however many (D2).
+ * The readings with one operator out are worked out on `workers` threads (0: on this one;
+ * unless given, one a core from 100 operators up); the result is the same on any number,
+ * since each is worked out alone and they are compared in the operators' order. Async, and
+ * not blocked waiting for them, so that a thread that dies is heard of.
  */
-export function gradeVersion(read, { doc, versions, outcomes, notes, seed = SEED, resamples = 2000, size = SIZE }) {
+export async function gradeVersion(read, { doc, versions, outcomes, notes, seed = SEED, resamples = 2000, size = SIZE, workers, worker = WORKER }) {
   if (!doc?.baseline || !doc?.contact) throw new Error("the version's params, with its contact step and past-only baseline, are needed");
   checkRead(read, versions, doc, { outcomes, notes }, size);
   const g = gradedCalls(read, { doc, outcomes, notes });
@@ -433,12 +485,13 @@ export function gradeVersion(read, { doc, versions, outcomes, notes, seed = SEED
   if (!(coverage >= MIN_COVERAGE)) reasons.push(`a score for ${pct(coverage)} of calls; at least ${pct(MIN_COVERAGE)} is needed`);
   // Decision 29 (the owner, 2026-12-07): with any one operator's calls taken out, the gain
   // stays real, every lower bound above zero. The 6% bar is not judged again.
+  const n = Math.min(ops.size, workers ?? (ops.size < 100 ? 0 : availableParallelism()));
+  const data = { rows, doc, opts };
+  const readings = n > 0 ? await leaveOutOn(n, worker, data, [...ops]) : [...ops].map(leaveOut(data));
   let worst = null, looPass = true;
-  for (const op of ops) {
-    const j = judgeAll(rows.filter((r) => r.op !== op), doc, opts, (y) => fits(op, y));
-    const pass = j.lower > 0;
-    looPass &&= pass;
-    if (!worst || !(j.lower >= worst.lower)) worst = { op, lower: j.lower, margin: j.margin, pass };
+  for (const r of readings) {
+    looPass &&= r.pass;
+    if (!worst || !(r.lower >= worst.lower)) worst = r;
   }
   if (!looPass) reasons.push(`it does not pass with operator ${worst.op} taken out`);
   return { ...head, verdict: reasons.length ? "fail" : "pass", reasons, baselines: whole.baselines, stricter: whole.stricter, margin: whole.margin, leaveOneOut: { pass: looPass, worst } };
@@ -466,7 +519,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     } else {
       console.log("NOT CHECKED against the outside copy of the chain (no --chain): practice only");
     }
-    const r = gradeVersion(read, { doc, versions, outcomes, notes, seed, resamples });
+    const r = await gradeVersion(read, { doc, versions, outcomes, notes, seed, resamples });
     console.log(`version ${read.version}: the read's hours from ${read.from} to ${read.to} (the chain until ${read.until}, read at ${read.at}); params sha256 ${sha256(canonicalJson(doc))}, the announced hash`);
     if (gradedFile) writeFileSync(gradedFile, r.graded.map((h) => `${h}\n`).join(""));
     console.log(`version ${r.version}: ${r.counted} counted calls (the size is tested on these), ${r.calls} graded after the marker cap, from ${r.operators} operators over ${r.days} days; ${r.unscored} without a score (coverage ${pct(r.coverage)}); ${r.capped} past an operator's first 100; ${r.markerCapped} past a marker's 100 in a day`);

@@ -480,7 +480,7 @@ fn jtdx_decodes_held_for_want_of_a_band_are_told() {
     append(&file, &format!("{date}_{time} -15  0.1 1234 ~ CQ K1ABC FN42\n"));
     s.poll_jtdx(T0 + 28);
     let v = s.core.view(T0 + 28).listener;
-    assert_eq!((v.ok, v.text.as_str()), (false, "JTDX's band is not known yet; it will be after your next transmission or band change."));
+    assert_eq!((v.ok, v.text.as_str()), (false, "JTDX's band is not known yet; it will be after your next transmission or band change. Check that JTDX is connected to your radio (CAT)."));
     let (_, date, time) = stamp(T0 + 30);
     append(&file, &format!("{date}_{time}  14.074 MHz  FT8\n{date}_{time} -15  0.1 1234 ~ CQ DL1XYZ JO62\n"));
     s.poll_jtdx(T0 + 43);

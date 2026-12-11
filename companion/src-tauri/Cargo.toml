@@ -30,6 +30,8 @@ ureq = "3"
 # when the operator presses Install. As in Nexus: rustls rather than native TLS (no OpenSSL to
 # link on Linux), and without the zip feature, which only macOS's .app.tar.gz needs.
 tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls"] }
+# One copy at a time (the owner approved it).
+tauri-plugin-single-instance = "2"
 
 # The updater's tests run a program on Tauri's mock runtime (no window, no new crates).
 [dev-dependencies]
