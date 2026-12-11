@@ -7,7 +7,7 @@
 # made. Test builds stay with companion.yml.
 #
 # The updater: each installer the program can update itself from is signed with the key in
-# the TAURI_SIGNING_PRIVATE_KEY secret, and latest.json, which every installed copy asks for
+# the TAURI_SIGNING_PRIVATE_KEY secret of the environment "companion-release.", and latest.json, which every installed copy asks for
 # once a day, is built from the signatures and published with the release. A tag build
 # without the key fails: a release without latest.json would leave every installed copy
 # finding nothing, forever, with nobody told. A rehearsal without the key builds unsigned
@@ -63,6 +63,10 @@ jobs:
     needs: version
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    # Holds the updater's signing key, and gives it only to main and to tags companion-v*.
+    # The full stop is part of the environment's name: without it GitHub would make a new one,
+    # with no key and no rules.
+    environment: "companion-release."
     timeout-minutes: 60
     strategy:
       fail-fast: false
