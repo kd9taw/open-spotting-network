@@ -1,0 +1,24 @@
+{
+  "v": 1,
+  "call": "Q1DX",
+  "other": "Q2DX",
+  "band": "20m",
+  "mode": "FT8",
+  "snr": -10,
+  "expected": -2.2,
+  "error": 5.8,
+  "line": "full",
+  "why": null,
+  "asOf": 1796428800,
+  "stale": false,
+  "limits": [
+    "It shows association, not an experiment.",
+    "Decode-only data compresses differences: 10 dB of power shows as about 3 dB.",
+    "It is relative to the station's area: 0 dB is the area's middle station.",
+    "A station at a field's edge is nearer some receivers.",
+    "Hearing figures exist only for stations that report spots.",
+    "It makes no claim about contacts or about hardware."
+  ],
+  "credit": "Data from the Open Spotting Network (openspotting.org).",
+  "attribution": "Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE."
+}

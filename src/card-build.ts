@@ -1,0 +1,508 @@
+// The station report card's assembly (decisions 161 and 170), run by the daily job
+// (tools/build-cards.mjs) on train 1's fit (src/station-model.ts). Pure code: no file, no
+// network. For each station, mode and band it puts together the card's parts, applies
+// decision 170's minimums and the daily checks (a part whose check failed, or had too few to
+// judge, is withheld on every card with its reason), compares the station with its area (its
+// field's middle station, decision 170 (2)), and lays the cards out in shards. A station
+// withheld on request keeps counting in its area's figures (decision 170 (6)).
+// The area tables carry no callsign (the open dataset holds only those, decision 170 (7)).
+import { SECTORS, SHARDS, TEXT, shardOf, type AtHisEnd, type BandCard, type Shard, type StoredStation } from "./card-shape";
+import { station } from "./stats";
+import { BANDS, MINIMUMS, PM_CLASSES, Paths, cardParts, centre, fit, pathMeans, profiles, type Hours, type StationModel } from "./station-model";
+
+const NB = BANDS.length;
+const r1 = (x: number) => Math.round(x * 10) / 10;
+const r3 = (x: number) => Math.round(x * 1000) / 1000;
+
+/** A daily check as the run publishes it. */
+export interface CheckResult {
+  figure: number | null;
+  n: number;
+  pass: boolean;
+  why?: string;
+}
+type Coverage = CheckResult & { plusMinus: Record<string, number | null> };
+/** The daily checks a card's parts depend on, for one mode. */
+export interface CardChecks {
+  nextDay: CheckResult;
+  coverage: { sending: Coverage; hearing: Coverage };
+  direction: CheckResult;
+  dayNight: CheckResult;
+}
+const PARTS = ["sending", "hearing", "balance", "direction", "pattern", "dayNight", "worstHours", "reach", "middleHalf", "weekly"] as const;
+type Part = (typeof PARTS)[number];
+/** Which daily checks must pass for each part to be shown. Reach is counted, not modelled, so no check holds it back. */
+export const GATES: Record<Part, string[]> = {
+  sending: ["nextDay", "coverage.sending"],
+  hearing: ["nextDay", "coverage.hearing"],
+  balance: ["nextDay", "coverage.sending", "coverage.hearing"],
+  direction: ["direction"],
+  pattern: ["direction"],
+  dayNight: ["dayNight"],
+  worstHours: ["dayNight"],
+  reach: [],
+  middleHalf: ["nextDay"],
+  weekly: ["nextDay"],
+};
+/** Why a part's checks hold it back, or undefined when they all passed. */
+function gateWhy(part: Part, checks: CardChecks | null): string | undefined {
+  for (const path of GATES[part]) {
+    const c = path.split(".").reduce<unknown>((o, k) => (o as Record<string, unknown> | undefined)?.[k], checks) as CheckResult | undefined;
+    if (!c) return TEXT.unchecked;
+    if (!c.pass) return c.why === TEXT.tooFew ? TEXT.tooFew : TEXT.failed;
+  }
+  return undefined;
+}
+
+interface Sum {
+  sum: number;
+  n: number;
+}
+/** One station-band's inputs: sending and hearing already in dB against its area's middle station. */
+export interface BandInput {
+  sending: { value: number; n: number };
+  hearing: { value: number; n: number };
+  sectors: Sum[];
+  day: Sum;
+  night: Sum;
+  hours: Sum[];
+  /** The area's stations with a sending figure. */
+  areaStations: number;
+  reach: { receivers: number; far: number };
+  areaReach: { receivers: number; far: number };
+  middleHalf: { sending: [number, number] | null; hearing: [number, number] | null };
+  /** Up to 26 weekly figures, oldest first, this run's last. */
+  weekly: { to: number; sending: number | null; hearing: number | null }[];
+}
+
+/** The ± for a figure of `n` pair-hours, from the coverage check's measured classes. */
+function plusMinus(c: Coverage | undefined, n: number): number | null {
+  let k: string | null = null;
+  for (const min of PM_CLASSES) if (n >= min) k = `${min}+`;
+  return k === null ? null : (c?.plusMinus[k] ?? null);
+}
+
+/** One station-band's card: decision 170's minimums, then the daily checks, each withheld part with its reason. */
+export function bandCard(x: BandInput, checks: CardChecks | null): BandCard {
+  const weeks = x.weekly.filter((w) => w.sending !== null || w.hearing !== null);
+  const p = cardParts({ ...x, weeks: weeks.map((w) => w.sending ?? w.hearing!) });
+  const why: Record<string, string> = { ...p.why };
+  const figure = (v: number | null, which: "sending" | "hearing") => {
+    if (v === null) return null;
+    const pm = plusMinus(checks?.coverage[which], x[which].n);
+    if (pm === null) return (why[which] = TEXT.noPlusMinus), null;
+    return { db: r1(v), pm, pairHours: x[which].n };
+  };
+  const last = weeks.at(-1), before = weeks.at(-2);
+  const changed = (k: "sending" | "hearing") => last?.[k] != null && before?.[k] != null && Math.abs(last[k]! - before[k]!) >= 3;
+  const card: BandCard = {
+    sending: figure(p.sending, "sending"),
+    hearing: figure(p.hearing, "hearing"),
+    balance: p.balance === null ? null : { db: r1(p.balance) },
+    direction: p.direction === null ? null : { db: p.direction.map((v) => (v === null ? null : r1(v))) },
+    pattern: p.pattern === null || p.pattern === "no clear pattern" ? p.pattern : { best: SECTORS[p.pattern.best]!, worst: SECTORS[p.pattern.worst]!, spread: r1(p.pattern.spread) },
+    dayNight: p.dayNight === null ? null : { db: r1(p.dayNight) },
+    worstHours: p.worstHours === null ? null : { worst: p.worstHours.worst, swing: r1(p.worstHours.swing) },
+    reach: p.reach ? { ...x.reach, area: x.areaReach } : null,
+    middleHalf: p.middleHalf ? { sending: x.middleHalf.sending, hearing: x.middleHalf.hearing } : null,
+    weekly: p.weekly ? { weeks, changed: { sending: changed("sending"), hearing: changed("hearing") } } : null,
+    why,
+  };
+  for (const part of PARTS) {
+    const held = gateWhy(part, checks);
+    if (held) (card[part] = null), (why[part] = held);
+  }
+  // A balance needs both figures as shown.
+  if (card.balance !== null && (card.sending === null || card.hearing === null)) (card.balance = null), (why.balance = why.sending ?? why.hearing!);
+  return card;
+}
+
+/** Distance between two squares' centres, km. */
+function km(a: number, b: number) {
+  const p = centre(a), q = centre(b), r = Math.PI / 180;
+  const h = Math.sin(((q.lat - p.lat) * r) / 2) ** 2 + Math.cos(p.lat * r) * Math.cos(q.lat * r) * Math.sin(((q.lon - p.lon) * r) / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(h));
+}
+/** A receiver this far away or more counts as far. */
+export const FAR_KM = 3000;
+
+/** A set of whole numbers below 2^53, open addressing: a week's sender-receiver pairs outgrow a Set. */
+class NumberSet {
+  private t = new Float64Array(1 << 12);
+  private n = 0;
+  add(key: number): boolean {
+    if (this.n * 2 >= this.t.length) this.grow();
+    return this.put(this.t, key + 1);
+  }
+  private put(t: Float64Array, v: number): boolean {
+    const mask = t.length - 1;
+    let h = Math.imul((v >>> 0) ^ Math.imul(Math.floor(v / 4294967296), 0x9e3779b1), 0x85ebca6b);
+    h ^= h >>> 13;
+    for (let i = (h >>> 0) & mask; ; i = (i + 1) & mask) {
+      if (t[i] === v) return false;
+      if (t[i] === 0) return (t[i] = v), this.n++, true;
+    }
+  }
+  private grow() {
+    const old = this.t;
+    this.t = new Float64Array(old.length * 2);
+    this.n = 0;
+    for (const v of old) if (v !== 0) this.put(this.t, v);
+  }
+}
+
+/**
+ * One pass over the card window for what the fit does not give: each station's field (the one
+ * it was seen in most), each receiver-band's leftover by UTC hour of day (receiver-bands with a
+ * hearing figure only), and each sender-band's reach: distinct receivers, and those 3,000 km
+ * or more away.
+ */
+export function cardPass(hours: Hours, m: StationModel) {
+  const K = m.calls.length * NB;
+  const slot = new Int32Array(K).fill(-1);
+  let slots = 0;
+  for (let k = 0; k < K; k++) if (m.hearingN[k]! >= MINIMUMS.hearing) slot[k] = slots++;
+  const hourly = { slot, sum: new Float64Array(slots * 24), n: new Uint32Array(slots * 24) };
+  const votes = new Map<number, number>();
+  const receivers = new Uint32Array(K), far = new Uint32Array(K), pairs = new NumberSet(), paths = new Paths();
+  const vote = (st: number, grid: number) => {
+    const key = st * 324 + Math.floor(grid / 100);
+    votes.set(key, (votes.get(key) ?? 0) + 1);
+  };
+  hours((t) => {
+    const g = t.calls.map((c) => m.index.get(c) ?? -1);
+    for (let i = 0; i < t.band.length; i++) {
+      const s = g[t.sender[i]!]!, r = g[t.receiver[i]!]!;
+      if (s >= 0) vote(s, t.senderGrid[i]!);
+      if (r >= 0) vote(r, t.receiverGrid[i]!);
+      if (s < 0 || r < 0) continue;
+      const sb = s * NB + t.band[i]!;
+      if (pairs.add(sb * m.calls.length + r)) {
+        receivers[sb]!++;
+        if (km(t.senderGrid[i]!, t.receiverGrid[i]!) >= FAR_KM) far[sb]!++;
+      }
+    }
+    const p = paths.part(t, m.index, 10, false), mean = pathMeans(p, m.sending, m.hearing, false);
+    const hod = Math.floor((t.hour % 86400) / 3600);
+    for (let i = 0; i < p.n; i++) {
+      const r = p.ri[i]!, s = p.si[i]!;
+      if (r < 0 || slot[r]! < 0) continue;
+      const j = slot[r]! * 24 + hod;
+      hourly.sum[j]! += p.y[i]! - mean[p.cell[i]!]! - (s < 0 ? 0 : m.sending[s]!) - m.hearing[r]!;
+      hourly.n[j]!++;
+    }
+  });
+  const field = new Int16Array(m.calls.length).fill(-1), best = new Uint32Array(m.calls.length);
+  for (const [key, n] of votes) {
+    const st = Math.floor(key / 324), f = key % 324;
+    if (n > best[st]! || (n === best[st]! && f < field[st]!)) (best[st] = n), (field[st] = f);
+  }
+  return { field, hourly, receivers, far };
+}
+
+const fieldName = (f: number) => String.fromCharCode(65 + Math.floor(f / 18), 65 + (f % 18));
+const middleOf = (sorted: number[]) => sorted[Math.floor(sorted.length / 2)]!;
+const at = (sorted: number[], q: number) => sorted[Math.round(q * (sorted.length - 1))]!;
+
+/** One area's table: a field on a band, in one mode. No callsign. */
+export interface AreaRow {
+  mode: string;
+  band: string;
+  field: string;
+  /** Stations with a figure; the middle half against the middle station, dB. */
+  sending: { stations: number; low: number | null; high: number | null };
+  hearing: { stations: number; low: number | null; high: number | null };
+  /** The middle station's reach (stations with a sending figure). */
+  reach: { receivers: number | null; far: number | null };
+}
+interface Area {
+  sending: number[];
+  hearing: number[];
+  receivers: number[];
+  far: number[];
+}
+const range = (v: number[]): [number, number] => [r1(at(v, 0.25) - middleOf(v)), r1(at(v, 0.75) - middleOf(v))];
+
+/** A run's figures per station-band, in dB against the area's middle station (null under 50 pair-hours): the weekly series' history. */
+export interface WeekFigures {
+  asOf: number;
+  figures: Record<string, Record<string, [number | null, number | null]>>;
+}
+export interface ModeInput {
+  mode: string;
+  /** The card window's hours, the last 168. */
+  hours: Hours;
+  /** The fit of those hours, when the caller has it already. */
+  model?: StationModel;
+  checks: CardChecks | null;
+  atHisEnd: AtHisEnd | null;
+  /** Why there is no at-his-end line, when there is none. */
+  atHisEndWhy?: string;
+  /** Earlier runs' figures, a week apart, newest first. */
+  history: WeekFigures[];
+}
+
+/**
+ * The cards of a run: every station of every mode, in all 4,096 shards (a shard with no
+ * station is written too, so a station that drops out is gone), its parts by mode and band in
+ * BANDS order. `withheld` names stations removed on request (any form of their call): their
+ * card is withheld and holds nothing, and their figures still count in their areas.
+ */
+export function buildCards(modes: ModeInput[], o: { asOf: number; withheld: Iterable<string> }) {
+  const withheld = new Set([...o.withheld].map((c) => station(c)));
+  const stations = new Map<string, StoredStation>();
+  const figures: Record<string, WeekFigures> = {};
+  const areas: AreaRow[] = [];
+  for (const mi of modes) {
+    const m = mi.model ?? fit(mi.hours);
+    const pass = cardPass(mi.hours, m), prof = profiles(mi.hours, m);
+    const byArea = new Map<number, Area>();
+    const area = (k: number) => byArea.get((k % NB) * 324 + pass.field[Math.floor(k / NB)]!);
+    for (let k = 0; k < m.calls.length * NB; k++) {
+      const f = pass.field[Math.floor(k / NB)]!;
+      if (f < 0 || (!m.sendingN[k] && !m.hearingN[k])) continue;
+      const key = (k % NB) * 324 + f;
+      let a = byArea.get(key);
+      if (!a) byArea.set(key, (a = { sending: [], hearing: [], receivers: [], far: [] }));
+      if (m.sendingN[k]! >= MINIMUMS.sending) a.sending.push(m.sending[k]!), a.receivers.push(pass.receivers[k]!), a.far.push(pass.far[k]!);
+      if (m.hearingN[k]! >= MINIMUMS.hearing) a.hearing.push(m.hearing[k]!);
+    }
+    for (const a of byArea.values()) for (const v of [a.sending, a.hearing, a.receivers, a.far]) v.sort((x, y) => x - y);
+    // Keys are band x 324 + field, and fields number in alphabetical order: by band, then field.
+    for (const [key, a] of [...byArea].sort(([x], [y]) => x - y)) {
+      const mid = (v: number[]) => (v.length ? range(v) : [null, null]);
+      const [sl, sh] = mid(a.sending), [hl, hh] = mid(a.hearing);
+      areas.push({
+        mode: mi.mode, band: BANDS[Math.floor(key / 324)]!, field: fieldName(key % 324),
+        sending: { stations: a.sending.length, low: sl, high: sh },
+        hearing: { stations: a.hearing.length, low: hl, high: hh },
+        reach: { receivers: a.receivers.length ? middleOf(a.receivers) : null, far: a.far.length ? middleOf(a.far) : null },
+      });
+    }
+
+    const week: WeekFigures = { asOf: o.asOf, figures: {} };
+    const order = m.calls.map((_, i) => i).sort((x, y) => (m.calls[x]! < m.calls[y]! ? -1 : 1));
+    for (const i of order) {
+      const call = m.calls[i]!;
+      const cards: Record<string, BandCard> = {};
+      for (let b = 0; b < NB; b++) {
+        const k = i * NB + b;
+        if (!m.sendingN[k] && !m.hearingN[k]) continue;
+        const a = area(k);
+        const rel = (v: number, all: number[] | undefined) => (all?.length ? v - middleOf(all) : 0);
+        const sending = { value: rel(m.sending[k]!, a?.sending), n: m.sendingN[k]! };
+        const hearing = { value: rel(m.hearing[k]!, a?.hearing), n: m.hearingN[k]! };
+        const s = sending.n >= MINIMUMS.sending ? r1(sending.value) : null, h = hearing.n >= MINIMUMS.hearing ? r1(hearing.value) : null;
+        if (s !== null || h !== null) (week.figures[call] ??= {})[BANDS[b]!] = [s, h];
+        const past = mi.history.slice(0, 25).reverse().map((w) => ({ to: w.asOf, sending: w.figures[call]?.[BANDS[b]!]?.[0] ?? null, hearing: w.figures[call]?.[BANDS[b]!]?.[1] ?? null }));
+        const slot = pass.hourly.slot[k]!;
+        cards[BANDS[b]!] = bandCard(
+          {
+            sending,
+            hearing,
+            sectors: Array.from({ length: 8 }, (_, j) => ({ sum: prof.sector.sum[k * 8 + j]!, n: prof.sector.n[k * 8 + j]! })),
+            day: { sum: prof.dayNight.sum[k * 2]!, n: prof.dayNight.n[k * 2]! },
+            night: { sum: prof.dayNight.sum[k * 2 + 1]!, n: prof.dayNight.n[k * 2 + 1]! },
+            hours: Array.from({ length: 24 }, (_, j) => (slot < 0 ? { sum: 0, n: 0 } : { sum: pass.hourly.sum[slot * 24 + j]!, n: pass.hourly.n[slot * 24 + j]! })),
+            areaStations: a?.sending.length ?? 0,
+            reach: { receivers: pass.receivers[k]!, far: pass.far[k]! },
+            areaReach: { receivers: a?.receivers.length ? middleOf(a.receivers) : 0, far: a?.far.length ? middleOf(a.far) : 0 },
+            middleHalf: {
+              sending: a && a.sending.length >= MINIMUMS.middleHalfArea ? range(a.sending) : null,
+              hearing: a && a.hearing.length >= MINIMUMS.middleHalfArea ? range(a.hearing) : null,
+            },
+            weekly: [...past, { to: o.asOf, sending: s, hearing: h }].filter((w) => w.sending !== null || w.hearing !== null),
+          },
+          mi.checks,
+        );
+      }
+      const st = stations.get(call) ?? { status: "thin" as const, modes: {} };
+      st.modes![mi.mode] = cards;
+      stations.set(call, st);
+    }
+    figures[mi.mode] = week;
+  }
+
+  const shards = new Map<string, Shard>();
+  const models = Object.fromEntries(modes.map((mi) => [mi.mode, mi.atHisEnd ? { atHisEnd: mi.atHisEnd } : { atHisEnd: null, why: mi.atHisEndWhy ?? TEXT.notMeasured }]));
+  for (let i = 0; i < SHARDS; i++) {
+    const shard = i.toString(16).padStart(3, "0");
+    shards.set(shard, { v: 1, asOf: o.asOf, shard, models, stations: {} });
+  }
+  const counts = { stations: 0, full: 0, thin: 0, withheld: 0 };
+  for (const call of [...stations.keys()].sort()) {
+    let st = stations.get(call)!;
+    if (withheld.has(call)) st = { status: "withheld" };
+    else {
+      const any = Object.values(st.modes!).some((bands) => Object.values(bands).some((c) => c.sending !== null || c.hearing !== null));
+      st = { status: any ? "full" : "thin", modes: st.modes };
+    }
+    counts.stations++;
+    counts[st.status]++;
+    shards.get(shardOf(call))!.stations[call] = st;
+  }
+  return { shards, figures, areas, counts };
+}
+
+/** Pair-hours a station-band needs for its part in the at-his-end line. */
+const LINE_MIN = MINIMUMS.sending;
+/** Judged pairs the at-his-end check needs, as the direction check does. */
+export const AT_HIS_END_MIN = 100;
+/**
+ * Every pair of stations that heard each other in the same hour on a band, as rows for the
+ * at-his-end line: the report at the other end (y), the report here (snr), the sending gap
+ * and, where both have a hearing figure, the hearing gap.
+ */
+function eachPair(hours: Hours, m: StationModel, visit: (y: number, snr: number, sg: number, hg: number | null) => void) {
+  hours((t) => {
+    const g = t.calls.map((c) => m.index.get(c) ?? -1);
+    const rows = new Map<number, number>();
+    const n = t.calls.length;
+    for (let i = 0; i < t.band.length; i++) rows.set((t.sender[i]! * n + t.receiver[i]!) * 16 + t.band[i]!, t.snrSum[i]! / t.count[i]!);
+    for (let i = 0; i < t.band.length; i++) {
+      const me = g[t.sender[i]!]!, them = g[t.receiver[i]!]!, b = t.band[i]!;
+      if (me < 0 || them < 0) continue;
+      const snr = rows.get((t.receiver[i]! * n + t.sender[i]!) * 16 + b);
+      if (snr === undefined) continue;
+      const a = me * NB + b, o = them * NB + b;
+      if (m.sendingN[a]! < LINE_MIN || m.sendingN[o]! < LINE_MIN) continue;
+      const both = m.hearingN[a]! >= LINE_MIN && m.hearingN[o]! >= LINE_MIN;
+      visit(t.snrSum[i]! / t.count[i]!, snr, m.sending[a]! - m.sending[o]!, both ? m.hearing[o]! - m.hearing[a]! : null);
+    }
+  });
+}
+/** Least squares by the normal equations, solved by elimination. */
+function solve(xtx: number[][], xty: number[]): number[] | null {
+  const n = xty.length, a = xtx.map((row, i) => [...row, xty[i]!]);
+  for (let c = 0; c < n; c++) {
+    let p = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(a[r]![c]!) > Math.abs(a[p]![c]!)) p = r;
+    if (Math.abs(a[p]![c]!) < 1e-9) return null;
+    [a[c], a[p]] = [a[p]!, a[c]!];
+    for (let r = 0; r < n; r++) {
+      if (r === c) continue;
+      const f = a[r]![c]! / a[c]![c]!;
+      for (let k = c; k <= n; k++) a[r]![k]! -= f * a[c]![k]!;
+    }
+  }
+  return a.map((row, i) => row[n]! / row[i]!);
+}
+/**
+ * The at-his-end line (the design's section 3), fitted on the fit window's pairs with the
+ * window's own offsets: the full line on pairs where both have a hearing figure, the plain
+ * line (without hearing) on every pair. Errors are filled in by judgeAtHisEnd.
+ */
+export function fitAtHisEnd(hours: Hours, m: StationModel): AtHisEnd | null {
+  const full = { xtx: [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]], xty: [0, 0, 0, 0] };
+  const plain = { xtx: [[0, 0, 0], [0, 0, 0], [0, 0, 0]], xty: [0, 0, 0] };
+  const add = (acc: { xtx: number[][]; xty: number[] }, x: number[], y: number) => {
+    for (let i = 0; i < x.length; i++) {
+      acc.xty[i]! += x[i]! * y;
+      for (let j = 0; j < x.length; j++) acc.xtx[i]![j]! += x[i]! * x[j]!;
+    }
+  };
+  eachPair(hours, m, (y, snr, sg, hg) => {
+    add(plain, [1, snr, sg], y);
+    if (hg !== null) add(full, [1, snr, sg, hg], y);
+  });
+  const f = solve(full.xtx, full.xty), p = solve(plain.xtx, plain.xty);
+  if (!f || !p) return null;
+  const k = (x: number) => Math.round(x * 1000) / 1000;
+  return {
+    full: { c: k(f[0]!), snr: k(f[1]!), sending: k(f[2]!), hearing: k(f[3]!), error: 0 },
+    plain: { c: k(p[0]!), snr: k(p[1]!), sending: k(p[2]!), error: 0 },
+  };
+}
+/**
+ * Judges the line on later hours with the same offsets: its mean error against "the same as I
+ * hear him" (the report here taken as the report there). The check passes when the full line
+ * beats it on 100+ pairs. Returns the line with its judged errors.
+ */
+export function judgeAtHisEnd(hours: Hours, m: StationModel, line: AtHisEnd): { line: AtHisEnd; check: CheckResult & { before: number | null; after: number | null } } {
+  let n = 0, before = 0, after = 0, np = 0, plainErr = 0;
+  const { full: f, plain: p } = line;
+  eachPair(hours, m, (y, snr, sg, hg) => {
+    np++;
+    plainErr += Math.abs(y - (p.c + p.snr * snr + p.sending * sg));
+    if (hg === null) return;
+    n++;
+    before += Math.abs(y - snr);
+    after += Math.abs(y - (f.c + f.snr * snr + f.sending * sg + f.hearing * hg));
+  });
+  const figure = n && before ? r3((before - after) / before) : null;
+  const check = { figure, n, pass: n >= AT_HIS_END_MIN && after < before, before: n ? r3(before / n) : null, after: n ? r3(after / n) : null, ...(n < AT_HIS_END_MIN && { why: TEXT.tooFew }) };
+  return { line: { full: { ...f, error: n ? r1(after / n) : 0 }, plain: { ...p, error: np ? r1(plainErr / np) : 0 } }, check };
+}
+
+/** WSPR bands as wspr.live numbers them (MHz), to the card's bands. */
+const WSPR_BANDS: Record<number, string> = { 1: "160m", 3: "80m", 5: "60m", 7: "40m", 10: "30m", 14: "20m", 18: "17m", 21: "15m", 24: "12m", 28: "10m", 50: "6m" };
+/** One row of a day's per-receiver WSPR summary: a receiver, a band and the field of the senders it heard. */
+export interface WsprRow {
+  day: string;
+  band: number;
+  call: string;
+  loc4: string;
+  txf: string;
+  n: number;
+  senders: number;
+  snrPerDbm: number;
+}
+/** The monthly WSPR hearing check's output: no callsign, its own licence (decision 172). */
+export interface WsprCheck {
+  v: 1;
+  licence: "CC BY-NC 4.0";
+  source: string;
+  mode: "FT8";
+  days: [string, string];
+  matched: number;
+  sameSide: number | null;
+  clear: { n: number; sameSide: number | null };
+}
+const median = (v: number[]) => {
+  const s = [...v].sort((a, b) => a - b), h = s.length >> 1;
+  return s.length % 2 ? s[h]! : (s[h - 1]! + s[h]!) / 2;
+};
+/**
+ * The WSPR hearing check (the owner's call of 2026-12-13): of the stations with an FT8 hearing
+ * figure and a WSPR receiving figure on the same band, the share that both put on the same side
+ * of their area's middle, overall and where both are 2+ dB from it. The WSPR figure is the
+ * receiver's power-adjusted report less the median of its peers the same day, band, field and
+ * sender field (groups of 3+), weighted by senders up to 10, averaged by station-band; it needs
+ * 5 such rows. `hearing` is the FT8 figures by "call|band" (50+ pair-hours), dB against the
+ * area's middle station. Published on the checks page only, never on a card.
+ */
+export function wsprHearingCheck(rows: WsprRow[], hearing: Map<string, number>, days: { from: string; to: string }): WsprCheck {
+  const groups = new Map<string, WsprRow[]>();
+  for (const r of rows) {
+    const field = r.loc4.slice(0, 2).toUpperCase();
+    if (r.day < days.from || r.day > days.to || !WSPR_BANDS[r.band] || !/^[A-R]{2}$/.test(field)) continue;
+    const key = `${r.day}|${r.band}|${field}|${r.txf}`;
+    groups.set(key, [...(groups.get(key) ?? []), r]);
+  }
+  const by = new Map<string, { w: number; sum: number; rows: number }>();
+  for (const g of groups.values()) {
+    if (g.length < 3) continue;
+    const mid = median(g.map((r) => r.snrPerDbm));
+    for (const r of g) {
+      const key = `${station(r.call)}|${WSPR_BANDS[r.band]}`, w = Math.min(r.senders, 10);
+      const e = by.get(key) ?? { w: 0, sum: 0, rows: 0 };
+      e.w += w;
+      e.sum += (r.snrPerDbm - mid) * w;
+      e.rows++;
+      by.set(key, e);
+    }
+  }
+  let matched = 0, same = 0, clear = 0, clearSame = 0;
+  for (const [key, e] of by) {
+    const h = hearing.get(key);
+    if (h === undefined || e.rows < 5 || !e.w) continue;
+    const w = e.sum / e.w;
+    matched++;
+    if (Math.sign(h) === Math.sign(w)) same++;
+    if (Math.abs(h) >= 2 && Math.abs(w) >= 2) (clear++, Math.sign(h) === Math.sign(w) && clearSame++);
+  }
+  return {
+    v: 1, licence: "CC BY-NC 4.0", source: TEXT.wsprSource, mode: "FT8", days: [days.from, days.to],
+    matched, sameSide: matched ? r3(same / matched) : null, clear: { n: clear, sameSide: clear ? r3(clearSame / clear) : null },
+  };
+}

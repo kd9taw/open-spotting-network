@@ -8,6 +8,10 @@ import { join, resolve } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { afterAll, describe, expect, it } from "vitest";
 import { decodeHour } from "../src/station-model";
+import { CREDIT, shardOf } from "../src/cards";
+import { ATTRIBUTION } from "../src/intake";
+import { valid } from "../test/json-schema";
+import checkSchema from "../schema/v0/cards-check-reply.schema.json";
 import { buildPairs, poolRuns, study } from "./build-cards.mjs";
 
 const DAY = "2026-12-05", START = Date.parse(`${DAY}T00:00:00Z`) / 1000;
@@ -109,4 +113,62 @@ describe.skipIf(!existsSync("data/pairs-study/FT8/2026-12-11/22.bin.gz"))("the c
     expect(r.nextDay.senders).toBe(25537);
     expect([r.nextDay.before.toFixed(2), r.nextDay.after.toFixed(2)]).toEqual(["6.31", "5.32"]);
   }, 1_800_000);
+});
+
+// Train 2: the daily run writes the cards (decision 170) and, apart, the WSPR hearing check
+// (decision 172: wspr.live-derived output is CC BY-NC, in its own file). Made-up world.
+describe("the daily run's cards and the WSPR hearing check, as files", () => {
+  const GRIDS = ["FN42", "JO31", "EM12"];
+  const calls = Array.from({ length: 30 }, (_, i) => `Q${i % 10}${String.fromCharCode(65 + Math.floor(i / 10))}X`);
+  const cwd = join(dir, "daily");
+  const CALL = /Q[0-9][A-Z]/;
+  const run = (args: string[]) => execFileSync(process.execPath, [resolve("tools/build-cards.mjs"), ...args], { cwd, stdio: ["ignore", "pipe", "pipe"] }).toString();
+
+  it("day: hour tables, checks and every shard of cards, printing no callsign", () => {
+    mkdirSync(join(cwd, "capture"), { recursive: true });
+    let seed = 3;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    for (let h = 0; h < 8; h++) {
+      const rows: Record<string, unknown>[] = [];
+      for (let s = 0; s < calls.length; s++)
+        for (let r = 0; r < calls.length; r++)
+          if (s !== r && rnd() < 0.5) rows.push({ senderCall: calls[s], receiverCall: calls[r], senderGrid: GRIDS[s % 3], receiverGrid: GRIDS[r % 3], snrDb: -10 + (s % 7) - (r % 5), rxTime: START + h * 3600 + 60 });
+      writeFileSync(join(cwd, "capture", `${(START + h * 3600 + 120) * 1000}.gz`), gzipSync(rows.map((r) => JSON.stringify(spot(r))).join("\n") + "\n"));
+    }
+    writeFileSync(join(cwd, "withheld.txt"), `${calls[4]!.toLowerCase()}\n`);
+    const out = run(["day", DAY, "capture", "data/pairs", "data/bucket", "--withheld", "withheld.txt"]);
+    expect(out).not.toMatch(CALL);
+    const printed = JSON.parse(out);
+    expect(printed.cards).toMatchObject({ shards: 4096, stations: 30, withheld: 1 });
+    const v1 = join(cwd, "data", "bucket", "cards", "v1");
+    const shard = (c: string) => JSON.parse(gunzipSync(readFileSync(join(v1, `${shardOf(c)}.json.gz`))).toString());
+    expect(shard(calls[0]!).stations[calls[0]!].status).toMatch(/^(full|thin)$/);
+    expect(shard(calls[4]!).stations[calls[4]!]).toEqual({ status: "withheld" });
+    expect(existsSync(join(v1, "fff.json.gz")) && existsSync(join(v1, "000.json.gz"))).toBe(true);
+    const meta = readFileSync(join(v1, "meta.json"), "utf8");
+    expect(meta).not.toMatch(CALL);
+    expect(JSON.parse(meta)).toMatchObject({ v: 1, asOf: START + 86400, modes: { FT8: { checks: { nextDay: expect.any(Object) } } } });
+    // What GET /v0/cards/check gives from it fits its schema.
+    expect(valid(checkSchema, { v: 1, asOf: START + 86400, stale: false, modes: JSON.parse(meta).modes, wspr: null, credit: CREDIT, attribution: ATTRIBUTION })).toBe(true);
+    // The open dataset's part: area tables, no callsign.
+    expect(readFileSync(join(cwd, "data", "bucket", "areas", "v1", `${DAY}.json`), "utf8")).not.toMatch(CALL);
+  }, 120_000);
+
+  it("wspr-check: its own file, labelled CC BY-NC, no callsign, and nothing added to the cards", () => {
+    const wspr = (d: string) => (mkdirSync(join(cwd, "wspr", "stations", d.slice(0, 7)), { recursive: true }), join(cwd, "wspr", "stations", d.slice(0, 7), `${d}.receivers.tsv.gz`));
+    const head = "day\tband\trx_sign\trx_loc4\ttxf\tn\tsenders\tsnr_per_dbm_med\tkm_med";
+    for (const d of ["2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05"]) {
+      const lines = calls.slice(0, 9).map((c, i) => [d, 14, c, GRIDS[i % 3], "JO", 5, 3, -20 - (i % 4), 900].join("\t"));
+      writeFileSync(wspr(d), gzipSync([head, ...lines].join("\n") + "\n"));
+    }
+    const v1 = join(cwd, "data", "bucket", "cards", "v1");
+    const before = readFileSync(join(v1, "meta.json"), "utf8");
+    const out = run(["wspr-check", DAY, "wspr", "data/pairs", "data/bucket"]);
+    expect(out).not.toMatch(CALL);
+    const file = readFileSync(join(v1, "wspr-check.json"), "utf8");
+    expect(file).not.toMatch(CALL);
+    expect(JSON.parse(file)).toMatchObject({ v: 1, licence: "CC BY-NC 4.0", mode: "FT8", days: ["2026-11-29", DAY] });
+    expect(readFileSync(join(v1, "meta.json"), "utf8")).toBe(before);
+    expect(gunzipSync(readFileSync(join(v1, `${shardOf(calls[0]!)}.json.gz`))).toString()).not.toMatch(/wspr|CC BY-NC/i);
+  }, 60_000);
 });

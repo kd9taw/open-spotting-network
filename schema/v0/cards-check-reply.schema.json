@@ -1,0 +1,462 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/cards-check-reply.schema.json",
+  "title": "DRAFT GET /v0/cards/check reply",
+  "description": "DRAFT: the shape and every text wait for the owner's approval. The daily proof behind the report cards (decision 170): for each mode, the offsets fitted on the 7 days before the judged day and judged against it. A part whose check fails, or has too few judged items (100 for direction and day-night, 250 for coverage, pooling up to the last 7 daily runs), is withheld on every card. No callsign. wspr is the monthly WSPR hearing check, published here only and never on a card; it is derived from wspr.live and licensed apart, under its licence field.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "asOf",
+    "stale",
+    "modes",
+    "wspr",
+    "credit",
+    "attribution"
+  ],
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "asOf": {
+      "description": "The end of the last full UTC day the daily run covers, Unix seconds. The ETag header is this number in quotes.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "stale": {
+      "description": "True when the run is more than 36 hours old: the figures are kept but out of date.",
+      "type": "boolean"
+    },
+    "modes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "FT8": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "fit",
+            "judged",
+            "checks",
+            "floors"
+          ],
+          "properties": {
+            "fit": {
+              "description": "The fit window, from, to (ISO 8601).",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "judged": {
+              "description": "The judged window, from, to.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "checks": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "nextDay",
+                "coverage",
+                "direction",
+                "dayNight"
+              ],
+              "properties": {
+                "nextDay": {
+                  "description": "The share by which the station figures cut the next day's error; floor 10%.",
+                  "$ref": "#/$defs/check"
+                },
+                "coverage": {
+                  "description": "The share of figures that stayed inside their ±; floor 75-85%.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "sending",
+                    "hearing"
+                  ],
+                  "properties": {
+                    "sending": {
+                      "$ref": "#/$defs/check"
+                    },
+                    "hearing": {
+                      "$ref": "#/$defs/check"
+                    }
+                  }
+                },
+                "direction": {
+                  "description": "Of the 6 dB direction patterns, the share that held; floor 80%.",
+                  "$ref": "#/$defs/check"
+                },
+                "dayNight": {
+                  "description": "Of the 3 dB day-night differences, the share that held; floor 80%.",
+                  "$ref": "#/$defs/check"
+                },
+                "atHisEnd": {
+                  "description": "The expected-report line against taking the report heard as the report there: the share of error cut; it must beat it.",
+                  "$ref": "#/$defs/check"
+                }
+              }
+            },
+            "floors": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "nextDayCut",
+                "coverage",
+                "direction",
+                "dayNight"
+              ],
+              "properties": {
+                "nextDayCut": {
+                  "type": "number"
+                },
+                "coverage": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                },
+                "direction": {
+                  "type": "number"
+                },
+                "dayNight": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        },
+        "FT4": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "fit",
+            "judged",
+            "checks",
+            "floors"
+          ],
+          "properties": {
+            "fit": {
+              "description": "The fit window, from, to (ISO 8601).",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "judged": {
+              "description": "The judged window, from, to.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "checks": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "nextDay",
+                "coverage",
+                "direction",
+                "dayNight"
+              ],
+              "properties": {
+                "nextDay": {
+                  "description": "The share by which the station figures cut the next day's error; floor 10%.",
+                  "$ref": "#/$defs/check"
+                },
+                "coverage": {
+                  "description": "The share of figures that stayed inside their ±; floor 75-85%.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "sending",
+                    "hearing"
+                  ],
+                  "properties": {
+                    "sending": {
+                      "$ref": "#/$defs/check"
+                    },
+                    "hearing": {
+                      "$ref": "#/$defs/check"
+                    }
+                  }
+                },
+                "direction": {
+                  "description": "Of the 6 dB direction patterns, the share that held; floor 80%.",
+                  "$ref": "#/$defs/check"
+                },
+                "dayNight": {
+                  "description": "Of the 3 dB day-night differences, the share that held; floor 80%.",
+                  "$ref": "#/$defs/check"
+                },
+                "atHisEnd": {
+                  "description": "The expected-report line against taking the report heard as the report there: the share of error cut; it must beat it.",
+                  "$ref": "#/$defs/check"
+                }
+              }
+            },
+            "floors": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "nextDayCut",
+                "coverage",
+                "direction",
+                "dayNight"
+              ],
+              "properties": {
+                "nextDayCut": {
+                  "type": "number"
+                },
+                "coverage": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                },
+                "direction": {
+                  "type": "number"
+                },
+                "dayNight": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "wspr": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "v",
+            "licence",
+            "source",
+            "mode",
+            "days",
+            "matched",
+            "sameSide",
+            "clear"
+          ],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "licence": {
+              "const": "CC BY-NC 4.0"
+            },
+            "source": {
+              "type": "string",
+              "minLength": 1
+            },
+            "mode": {
+              "const": "FT8"
+            },
+            "days": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "matched": {
+              "description": "Station-bands with an FT8 hearing figure and a WSPR receiving figure.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "sameSide": {
+              "description": "The share of them both figures put on the same side of the area's middle.",
+              "oneOf": [
+                {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "clear": {
+              "description": "The same, where both figures are 2 dB or more from the middle.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "n",
+                "sameSide"
+              ],
+              "properties": {
+                "n": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "sameSide": {
+                  "oneOf": [
+                    {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "credit": {
+      "description": "DRAFT. The credit the API terms ask a program to show with these figures, exactly as sent.",
+      "type": "string",
+      "minLength": 1
+    },
+    "attribution": {
+      "description": "The credit to the services the figures are built on. Show it with the figures, exactly as sent.",
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "$defs": {
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "figure",
+        "n",
+        "pass"
+      ],
+      "properties": {
+        "figure": {
+          "oneOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "n": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pass": {
+          "type": "boolean"
+        },
+        "held": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "runs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 7
+        },
+        "why": {
+          "type": "string"
+        },
+        "before": {
+          "oneOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "after": {
+          "oneOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "plusMinus": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "50+": {
+              "oneOf": [
+                {
+                  "type": "number",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "100+": {
+              "oneOf": [
+                {
+                  "type": "number",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "200+": {
+              "oneOf": [
+                {
+                  "type": "number",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "500+": {
+              "oneOf": [
+                {
+                  "type": "number",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "senders": {
+          "description": "Stations whose reports were judged (next-day check).",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

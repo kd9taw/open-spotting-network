@@ -1,0 +1,183 @@
+// The station report card's public requests (decisions 161, 170 and 171), read from the
+// shards the daily run (tools/build-cards.mjs) writes to the bucket:
+//   GET /v0/stations/{call}/card[?band=]       one station's headline figures, or one band's card
+//   GET /v0/stations/{call}/at/{other}?band=&snr=[&mode=]   the expected report at the other station
+//   GET /v0/cards/check                         the daily proof, with no callsigns
+// One callsign per request and no listing of any kind (decision 161: no rankings; decision
+// 171: no bulk collection of station figures). A card is one shard read.
+//
+// DRAFT: the reply shapes, and every text a person reads (src/card-shape.ts), wait for the
+// owner's approval of the public shape before any deploy (decision 170).
+import { ATTRIBUTION, isCall } from "./intake";
+import { station } from "./stats";
+import { BANDS, CALL, MODES } from "./station-model";
+import { CREDIT, LIMITS, META_KEY, STALE_S, TEXT, WSPR_KEY, shardKey, shardOf, type Shard } from "./card-shape";
+
+export * from "./card-shape";
+const CACHE_S = 3600;
+
+/** The station a callsign names, by train 1's call pattern after the project's station rule; null if it is no callsign. */
+export function cardCall(given: string): string | null {
+  const call = given.toUpperCase();
+  if (!isCall(call)) return null;
+  const s = station(call);
+  return CALL.test(s) && isCall(s) ? s : null;
+}
+
+const CARD = /^\/v0\/stations\/([^/]+)\/card$/;
+const AT = /^\/v0\/stations\/([^/]+)\/at\/([^/]+)$/;
+const CHECK = "/v0/cards/check";
+/** Whether a path is one of the three card requests (public: CORS like the other public calls). */
+export const isCardPath = (path: string) => path === CHECK || CARD.test(path) || AT.test(path);
+
+export interface CardBucket {
+  get(key: string): Promise<{ arrayBuffer(): Promise<ArrayBuffer>; json<T>(): Promise<T> } | null>;
+}
+interface Deps {
+  bucket: CardBucket;
+  cache: Pick<Cache, "match" | "put">;
+  now: number;
+}
+
+const refuse = (why: string) => Response.json({ why }, { status: 400 });
+const noRun = () => Response.json({ why: TEXT.noRun }, { status: 503, headers: { "cache-control": "no-store" } });
+const decode = (segment: string) => {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return "";
+  }
+};
+const CALL_WANT = "must be a callsign, at most 11 characters";
+const BAND_WANT = `band: must be one of ${BANDS.join(", ")}`;
+const credit = { credit: CREDIT, attribution: ATTRIBUTION };
+const r1 = (x: number) => Math.round(x * 10) / 10;
+
+/** The three GETs. Every name in the request is checked before anything is read. */
+export async function cardRoute(request: Request, url: URL, d: Deps): Promise<Response> {
+  if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
+  if (url.pathname === CHECK) return cached(request, new URL(CHECK, url.origin), d, () => checks(d));
+  const card = CARD.exec(url.pathname), at = AT.exec(url.pathname);
+  const call = cardCall(decode((card ?? at)![1]!));
+  if (!call) return refuse(`call: ${CALL_WANT}`);
+  if (card) {
+    const band = url.searchParams.get("band");
+    if (band !== null && !(BANDS as readonly string[]).includes(band)) return refuse(BAND_WANT);
+    const key = new URL(`/v0/stations/${call}/card${band === null ? "" : `?band=${band}`}`, url.origin);
+    return cached(request, key, d, () => cardReply(call, band, d));
+  }
+  const other = cardCall(decode(at![2]!));
+  if (!other) return refuse(`other: ${CALL_WANT}`);
+  const band = url.searchParams.get("band");
+  if (band === null || !(BANDS as readonly string[]).includes(band)) return refuse(BAND_WANT);
+  const snrText = url.searchParams.get("snr") ?? "";
+  const snr = Number(snrText);
+  if (!/^-?\d{1,2}$/.test(snrText) || Math.abs(snr) > 60) return refuse("snr: must be a whole number of dB from -60 to 60, the report you hear the other station at");
+  const mode = url.searchParams.get("mode") ?? "FT8";
+  if (!(MODES as readonly string[]).includes(mode)) return refuse(`mode: must be ${MODES.join(" or ")}`);
+  const key = new URL(`/v0/stations/${call}/at/${other}?band=${band}&snr=${snr}&mode=${mode}`, url.origin);
+  return cached(request, key, d, () => atReply(call, other, band, snr, mode, d));
+}
+
+/** Kept at the edge for an hour under a key that names only what was asked; a run's end is the ETag. */
+async function cached(request: Request, key: URL, d: Deps, build: () => Promise<Response>): Promise<Response> {
+  const keyRequest = new Request(key);
+  let reply = await d.cache.match(keyRequest);
+  if (!reply) {
+    reply = await build();
+    if (reply.status === 200) await d.cache.put(keyRequest, reply.clone());
+  }
+  const etag = reply.headers.get("etag");
+  if (etag && request.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers: { etag, "cache-control": reply.headers.get("cache-control") ?? "" } });
+  return reply;
+}
+const answer = (body: unknown, asOf: number) => Response.json(body, { headers: { "cache-control": `public, max-age=${CACHE_S}`, etag: `"${asOf}"` } });
+
+async function readShard(d: Deps, call: string): Promise<Shard | null> {
+  const o = await d.bucket.get(shardKey(shardOf(call)));
+  if (!o) return null;
+  const bytes = new Uint8Array(await o.arrayBuffer());
+  return JSON.parse(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).text()) as Shard;
+}
+const stale = (asOf: number, d: Deps) => d.now / 1000 - asOf > STALE_S;
+
+async function cardReply(call: string, band: string | null, d: Deps): Promise<Response> {
+  const shard = await readShard(d, call);
+  if (!shard) return noRun();
+  const st = shard.stations[call];
+  const bands: Record<string, unknown>[] = [];
+  if (st?.modes)
+    for (const mode of MODES)
+      for (const b of BANDS) {
+        const c = st.modes[mode]?.[b];
+        if (!c || (band !== null && b !== band)) continue;
+        if (band !== null) bands.push({ mode, band: b, ...c });
+        else {
+          const why = Object.fromEntries(Object.entries(c.why).filter(([k]) => k === "sending" || k === "hearing"));
+          bands.push({ mode, band: b, sending: c.sending, hearing: c.hearing, why });
+        }
+      }
+  return answer(
+    {
+      v: 1,
+      call,
+      status: st?.status ?? "none",
+      asOf: shard.asOf,
+      stale: stale(shard.asOf, d),
+      days: 7,
+      ...(band !== null && { band }),
+      bands,
+      limits: LIMITS,
+      ...credit,
+    },
+    shard.asOf,
+  );
+}
+
+async function atReply(call: string, other: string, band: string, snr: number, mode: string, d: Deps): Promise<Response> {
+  const same = shardOf(call) === shardOf(other);
+  const [a, b] = await Promise.all([readShard(d, call), same ? null : readShard(d, other)]);
+  const theirsShard = same ? a : b;
+  if (!a || !theirsShard) return noRun();
+  const me = a.stations[call], them = theirsShard.stations[other];
+  const line = a.models[mode];
+  const mine = me?.modes?.[mode]?.[band], theirs = them?.modes?.[mode]?.[band];
+  let out: { expected: number | null; error: number | null; line: "full" | "plain" | null; why: string | null } = { expected: null, error: null, line: null, why: null };
+  if (me?.status === "withheld" || them?.status === "withheld") out.why = TEXT.withheld;
+  else if (!line?.atHisEnd) out.why = line?.why ?? TEXT.notMeasured;
+  else if (!mine?.sending || !theirs?.sending) out.why = TEXT.notEnough;
+  else {
+    const { full, plain } = line.atHisEnd;
+    const gap = mine.sending.db - theirs.sending.db;
+    out = mine.hearing && theirs.hearing
+      ? { expected: r1(full.c + full.snr * snr + full.sending * gap + full.hearing * (theirs.hearing.db - mine.hearing.db)), error: full.error, line: "full", why: null }
+      : { expected: r1(plain.c + plain.snr * snr + plain.sending * gap), error: plain.error, line: "plain", why: TEXT.plainLine };
+  }
+  return answer({ v: 1, call, other, band, mode, snr, ...out, asOf: a.asOf, stale: stale(a.asOf, d), limits: LIMITS, ...credit }, a.asOf);
+}
+
+interface Meta {
+  v: 1;
+  asOf: number;
+  modes: Record<string, { fit: unknown; judged: unknown; checks: unknown; floors: unknown }>;
+}
+interface WsprCheck {
+  v: 1;
+  licence: string;
+  source: string;
+  mode: string;
+  days: unknown;
+  matched: number;
+  sameSide: number | null;
+  clear: unknown;
+}
+/** The daily proof: each mode's checks, and the monthly WSPR hearing check apart, under its own licence. */
+async function checks(d: Deps): Promise<Response> {
+  const [m, w] = await Promise.all([d.bucket.get(META_KEY), d.bucket.get(WSPR_KEY)]);
+  if (!m) return noRun();
+  const meta = await m.json<Meta>();
+  const x = w ? await w.json<WsprCheck>() : null;
+  const modes = Object.fromEntries(Object.entries(meta.modes).map(([k, v]) => [k, { fit: v.fit, judged: v.judged, checks: v.checks, floors: v.floors }]));
+  const wspr = x && { v: x.v, licence: x.licence, source: x.source, mode: x.mode, days: x.days, matched: x.matched, sameSide: x.sameSide, clear: x.clear };
+  return answer({ v: 1, asOf: meta.asOf, stale: stale(meta.asOf, d), modes, wspr, ...credit }, meta.asOf);
+}

@@ -27,7 +27,7 @@ export function gridCode(grid: string): number | undefined {
   return ((g.charCodeAt(0) - 65) * 18 + g.charCodeAt(1) - 65) * 100 + (g.charCodeAt(2) - 48) * 10 + g.charCodeAt(3) - 48;
 }
 /** The centre of a square, degrees. */
-function centre(code: number) {
+export function centre(code: number) {
   const f = Math.floor(code / 100), d = code % 100;
   return { lat: (f % 18) * 10 - 90 + (d % 10) + 0.5, lon: Math.floor(f / 18) * 20 - 180 + Math.floor(d / 10) * 2 + 1 };
 }
@@ -77,7 +77,7 @@ export interface HourTable {
   receiverGrid: Uint16Array;
 }
 
-const CALL = /^[A-Z0-9/]+$/;
+export const CALL = /^[A-Z0-9/]+$/;
 /**
  * Builds one hour table from capture rows. A row of another hour, mode or band, or without
  * both grids, both calls and a dB, is refused. So is, and counted in `refused`, a row whose
@@ -251,7 +251,7 @@ export interface FitOptions {
 
 const CELLS = NB * 324 * 324;
 /** One hour's rows that take part: station-band indexes (-1 where the model has no such station), path, dB. */
-interface Part {
+export interface Part {
   n: number;
   si: Int32Array;
   ri: Int32Array;
@@ -263,7 +263,7 @@ interface Part {
   rg: Uint16Array;
 }
 /** Scratch for grouping an hour's rows by path, reused across hours. */
-class Paths {
+export class Paths {
   private count = new Int32Array(CELLS);
   private id = new Int32Array(CELLS).fill(-1);
 
@@ -305,7 +305,7 @@ class Paths {
 }
 
 /** Each path's mean that hour of report less offsets (offsets of a station the model lacks are 0). */
-function pathMeans(p: Part, S: Float32Array, H: Float32Array, round: boolean) {
+export function pathMeans(p: Part, S: Float32Array, H: Float32Array, round: boolean) {
   const m = new Float64Array(p.cells);
   for (let i = 0; i < p.n; i++) m[p.cell[i]!]! += p.y[i]! - (p.si[i]! < 0 ? 0 : S[p.si[i]!]!) - (p.ri[i]! < 0 ? 0 : H[p.ri[i]!]!);
   for (let c = 0; c < p.cells; c++) m[c] = round ? Math.fround(m[c]! / p.size[c]!) : m[c]! / p.size[c]!;

@@ -1,0 +1,100 @@
+{
+  "v": 1,
+  "asOf": 1796428800,
+  "stale": false,
+  "modes": {
+    "FT8": {
+      "fit": [
+        "2026-12-05T00:00:00.000Z",
+        "2026-12-12T00:00:00.000Z"
+      ],
+      "judged": [
+        "2026-12-12T00:00:00.000Z",
+        "2026-12-13T00:00:00.000Z"
+      ],
+      "checks": {
+        "nextDay": {
+          "figure": 0.157,
+          "n": 2000,
+          "pass": true
+        },
+        "coverage": {
+          "sending": {
+            "plusMinus": {
+              "50+": 2.5,
+              "100+": 2.1,
+              "200+": 1.6,
+              "500+": 1.1
+            },
+            "figure": 0.8,
+            "n": 900,
+            "pass": true,
+            "held": 720,
+            "runs": 1
+          },
+          "hearing": {
+            "plusMinus": {
+              "50+": 2.4,
+              "100+": 2,
+              "200+": 1.5,
+              "500+": 1
+            },
+            "figure": 0.79,
+            "n": 800,
+            "pass": true,
+            "held": 632,
+            "runs": 1
+          }
+        },
+        "direction": {
+          "figure": 0.91,
+          "n": 400,
+          "pass": true,
+          "held": 364,
+          "runs": 1
+        },
+        "dayNight": {
+          "figure": 0.86,
+          "n": 150,
+          "pass": true,
+          "held": 129,
+          "runs": 3
+        },
+        "atHisEnd": {
+          "figure": 0.266,
+          "n": 600,
+          "pass": true,
+          "before": 7.9,
+          "after": 5.8
+        }
+      },
+      "floors": {
+        "nextDayCut": 0.1,
+        "coverage": [
+          0.75,
+          0.85
+        ],
+        "direction": 0.8,
+        "dayNight": 0.8
+      }
+    }
+  },
+  "wspr": {
+    "v": 1,
+    "licence": "CC BY-NC 4.0",
+    "source": "Derived from WSPR spots fetched from wspr.live",
+    "mode": "FT8",
+    "days": [
+      "2026-12-06",
+      "2026-12-12"
+    ],
+    "matched": 1200,
+    "sameSide": 0.75,
+    "clear": {
+      "n": 300,
+      "sameSide": 0.91
+    }
+  },
+  "credit": "Data from the Open Spotting Network (openspotting.org).",
+  "attribution": "Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE."
+}

@@ -4,6 +4,7 @@ import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, 
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
 import { heardRoute } from "./heard-object";
+import { cardRoute, isCardPath } from "./cards";
 import { timingId, timingRecord } from "./timing";
 
 export { FeedBridge } from "./feed-bridge";
@@ -15,7 +16,7 @@ const HOUR_MS = 3600_000;
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    const method = PUBLIC[url.pathname];
+    const method = PUBLIC[url.pathname] ?? (isCardPath(url.pathname) ? "GET" : undefined);
     // The owner's routes get no CORS headers, so no web page can read them.
     if (!method) return route(request, env, url);
     if (request.method === "OPTIONS") {
@@ -86,6 +87,8 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
     if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
     return bandsNow(url, { bucket: env.ARCHIVE, cache: caches.default, now: Date.now() });
   }
+  // The station report card: read from the daily run's shards (src/cards.ts).
+  if (isCardPath(url.pathname)) return cardRoute(request, url, { bucket: env.ARCHIVE, cache: caches.default, now: Date.now() });
   // What receivers decoded: its own object, behind its own switch (src/heard-object.ts).
   if (url.pathname === "/v0/heard") return heardRoute(request, env);
   const posts = ["/v0/outcome", "/v0/station", "/v0/score", "/v0/check"];

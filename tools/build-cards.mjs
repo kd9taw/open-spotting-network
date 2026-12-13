@@ -23,6 +23,20 @@
 //     <pairs>/runs/<mode>/<day>.json; a check with too few judged pools the runs before it.
 //   Direction and day-night need 100 judged, coverage 250 (the owner, 2026-12-13): a check
 //   short of it is withheld, "too few to judge".
+//   The daily run then writes the cards (train 2, src/card-build.ts): the offsets fitted on the
+//   168 hours that end with the day, each part withheld where its check failed. Every shard,
+//   <bucket>/cards/v1/<3 hex>.json.gz, all 4,096 of them, and <bucket>/cards/v1/meta.json (the
+//   checks, no callsign); the area tables, <bucket>/areas/v1/<day>.json (no callsign); and the
+//   day's figures by station, <pairs>/figures/<mode>/<day>.json.gz (private: the weekly series'
+//   history). --withheld names a file of callsigns removed on request, one a line: their cards
+//   are withheld and their figures still count in their areas (decision 170 (6)).
+//   node tools/build-cards.mjs day <YYYY-MM-DD> [capture dir] [pairs dir] [bucket dir=data/bucket] [--withheld <file>]
+//   node tools/build-cards.mjs wspr-check <YYYY-MM-DD> [wspr dir=data/wspr] [pairs dir=data/pairs] [bucket dir=data/bucket]
+//     The WSPR hearing check (the owner, 2026-12-13), run monthly: the day's FT8 hearing figures
+//     against the per-receiver WSPR summaries of the same 7 days,
+//     <wspr>/stations/<YYYY-MM>/<day>.receivers.tsv.gz. Written to its own file,
+//     <bucket>/cards/v1/wspr-check.json, labelled CC BY-NC 4.0 (decision 172: figures derived
+//     from wspr.live), and never into a card.
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { register } from "node:module";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -36,6 +50,8 @@ register(
     }`),
 );
 const M = await import("../src/station-model.ts");
+const B = await import("../src/card-build.ts");
+const S = await import("../src/card-shape.ts");
 
 const GRACE_MS = 10 * 60_000;
 /** The capability study's station rule: upper case, then the longest part between slashes, the first on a tie. */
@@ -124,6 +140,8 @@ const quantile = (sorted, q) => sorted[Math.min(sorted.length - 1, Math.max(0, M
 function spread(values, counts) {
   const v = [];
   for (let k = 0; k < values.length; k++) if (counts[k] >= M.MINIMUMS.sending) v.push(values[k]);
+  // None yet, as on the first day's run, when the week before it is empty.
+  if (!v.length) return { stationBands: 0, sd: null, p5: null, p95: null };
   const mean = v.reduce((a, b) => a + b, 0) / v.length;
   const sd = Math.sqrt(v.reduce((a, b) => a + (b - mean) ** 2, 0) / v.length);
   v.sort((a, b) => a - b);
@@ -228,10 +246,15 @@ export function check(mode, fitFrom, fitTo, judgeFrom, judgeTo, pairsDir = "data
     const pm = M.measurePlusMinus(fa, fb);
     coverage[which] = { plusMinus: Object.fromEntries(M.PM_CLASSES.map((cl, i) => [`${cl}+`, pm[i] === null ? null : Number(pm[i].toFixed(2))])), ...round(alone(M.checkCoverage(fb, fc, pm), "coverage")) };
   }
+  // The at-his-end line: fitted on the fit window, judged on the day after (the design's section 3).
+  const fittedLine = B.fitAtHisEnd(hoursOf(pairsDir, mode, fitFrom, fitTo), fitted);
+  const line = fittedLine && B.judgeAtHisEnd(later, fitted, fittedLine);
+  const atHisEnd = line ? line.check : { figure: null, n: 0, pass: false, before: null, after: null, why: S.TEXT.tooFew };
   return {
     ...rest,
-    checks: { nextDay, coverage, direction: round(alone(M.checkDirection(fitP.sector, judgeP.sector), "direction")), dayNight: round(alone(M.checkDayNight(fitP.dayNight, judgeP.dayNight), "dayNight")) },
+    checks: { nextDay, coverage, direction: round(alone(M.checkDirection(fitP.sector, judgeP.sector), "direction")), dayNight: round(alone(M.checkDayNight(fitP.dayNight, judgeP.dayNight), "dayNight")), atHisEnd },
     floors: M.FLOORS,
+    atHisEndLine: line ? line.line : null,
     run: stamp(),
   };
 }
@@ -243,6 +266,77 @@ export function dailyCheck(mode, day, pairsDir = "data/pairs") {
   const p = poolRuns(`${pairsDir}/runs`, mode, day, tallies(r.checks));
   const coverage = Object.fromEntries(["sending", "hearing"].map((w) => [w, { plusMinus: r.checks.coverage[w].plusMinus, ...p.coverage[w] }]));
   return { ...r, checks: { ...r.checks, direction: p.direction, dayNight: p.dayNight, coverage }, unreadableRuns: p.unreadable };
+}
+
+const daysBefore = (day, k) => new Date(Date.parse(`${day}T00:00:00Z`) - k * 86_400_000).toISOString().slice(0, 10);
+const figuresPath = (pairsDir, mode, day) => `${pairsDir}/figures/${mode}/${day}.json.gz`;
+/** A run's figures by station, or null where that run is missing or unreadable. */
+function readFigures(pairsDir, mode, day) {
+  try {
+    return JSON.parse(gunzipSync(readFileSync(figuresPath(pairsDir, mode, day))).toString());
+  } catch {
+    return null;
+  }
+}
+const writeFile = (path, data) => (mkdirSync(path.slice(0, path.lastIndexOf("/")), { recursive: true }), writeFileSync(path, data));
+
+/**
+ * The day's cards from the 168 hours that end with it, each mode's parts held back by its
+ * daily checks (`daily`, dailyCheck's results). Writes every shard, the meta file, the area
+ * tables and the day's figures; returns counts only.
+ */
+export function cardsRun(day, { pairsDir = "data/pairs", bucketDir = "data/bucket", withheld = [], daily = [] } = {}) {
+  const end = Date.parse(`${day}T00:00:00Z`) / 1000 + 86400;
+  const modes = M.MODES.map((mode) => {
+    const d = daily.find((x) => x.mode === mode);
+    const c = d?.checks;
+    const at = c?.atHisEnd;
+    return {
+      mode,
+      hours: hoursOf(pairsDir, mode, end - 168 * 3600, end),
+      checks: c ? { nextDay: c.nextDay, coverage: c.coverage, direction: c.direction, dayNight: c.dayNight } : null,
+      atHisEnd: at?.pass ? d.atHisEndLine : null,
+      atHisEndWhy: !at ? S.TEXT.unchecked : at.pass ? undefined : at.why === S.TEXT.tooFew ? S.TEXT.tooFew : S.TEXT.failed,
+      // A week apart, newest first, up to 25 earlier weeks.
+      history: Array.from({ length: 25 }, (_, k) => readFigures(pairsDir, mode, daysBefore(day, 7 * (k + 1)))).filter((f) => f !== null),
+    };
+  });
+  const built = B.buildCards(modes, { asOf: end, withheld });
+  for (const [mode, f] of Object.entries(built.figures)) writeFile(figuresPath(pairsDir, mode, day), gzipSync(JSON.stringify(f)));
+  const v1 = `${bucketDir}/cards/v1`;
+  for (const [shard, doc] of built.shards) writeFile(`${bucketDir}/${S.shardKey(shard)}`, gzipSync(JSON.stringify(doc)));
+  const meta = { v: 1, asOf: end, modes: Object.fromEntries(daily.map((d) => [d.mode, { fit: d.fit, judged: d.judged, checks: d.checks, floors: d.floors }])) };
+  writeFile(`${bucketDir}/${S.META_KEY}`, JSON.stringify(meta));
+  writeFile(`${bucketDir}/areas/v1/${day}.json`, JSON.stringify({ v: 1, asOf: end, areas: built.areas }));
+  return { ...built.counts, shards: built.shards.size, areas: built.areas.length, dir: v1 };
+}
+
+/** The monthly WSPR hearing check: the day's FT8 hearing figures against the WSPR receivers of the same 7 days. Writes its own file; returns it. */
+export function wsprCheck(day, { wsprDir = "data/wspr", pairsDir = "data/pairs", bucketDir = "data/bucket" } = {}) {
+  const figures = readFigures(pairsDir, "FT8", day);
+  if (!figures) throw new Error(`no FT8 figures for ${day}: run the day first`);
+  const hearing = new Map();
+  for (const [call, bands] of Object.entries(figures.figures)) for (const [band, [, h]] of Object.entries(bands)) if (h !== null) hearing.set(`${call}|${band}`, h);
+  const days = Array.from({ length: 7 }, (_, k) => daysBefore(day, 6 - k));
+  const rows = [];
+  let missing = 0;
+  for (const d of days) {
+    const path = `${wsprDir}/stations/${d.slice(0, 7)}/${d}.receivers.tsv.gz`;
+    if (!existsSync(path)) {
+      missing++;
+      continue;
+    }
+    const [head, ...lines] = gunzipSync(readFileSync(path)).toString().split("\n");
+    const col = Object.fromEntries(head.split("\t").map((c, i) => [c, i]));
+    for (const line of lines) {
+      if (!line) continue;
+      const f = line.split("\t");
+      rows.push({ day: f[col.day], band: Number(f[col.band]), call: f[col.rx_sign] ?? "", loc4: f[col.rx_loc4] ?? "", txf: f[col.txf], n: Number(f[col.n]), senders: Number(f[col.senders]), snrPerDbm: Number(f[col.snr_per_dbm_med]) });
+    }
+  }
+  const out = B.wsprHearingCheck(rows.filter((r) => Number.isFinite(r.snrPerDbm) && Number.isFinite(r.senders)), hearing, { from: days[0], to: day });
+  writeFile(`${bucketDir}/${S.WSPR_KEY}`, JSON.stringify(out));
+  return { ...out, missingDays: missing };
 }
 
 /** Size on disk of a day's hour tables, by mode. */
@@ -268,11 +362,22 @@ if (cmd === "pairs") {
   if (!M.MODES.includes(mode)) throw new Error("usage: node tools/build-cards.mjs check <FT8|FT4> <fit from> <fit to> <judge from> <judge to> [pairs dir]");
   console.log(JSON.stringify(check(mode, parseHour(a), parseHour(b), parseHour(c), parseHour(d), pairs)));
 } else if (cmd === "day") {
-  const [day, capture, pairs = "data/pairs"] = args;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day ?? "")) throw new Error("usage: node tools/build-cards.mjs day <YYYY-MM-DD> [capture dir] [pairs dir]");
+  const w = args.indexOf("--withheld");
+  const listed = w < 0 ? null : args[w + 1];
+  if (w >= 0 && !listed) throw new Error("--withheld needs a file");
+  const [day, capture, pairs = "data/pairs", bucket = "data/bucket"] = w < 0 ? args : [...args.slice(0, w), ...args.slice(w + 2)];
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day ?? "")) throw new Error("usage: node tools/build-cards.mjs day <YYYY-MM-DD> [capture dir] [pairs dir] [bucket dir] [--withheld <file>]");
+  const withheld = listed ? readFileSync(listed, "utf8").split("\n").map((l) => l.trim()).filter(Boolean) : [];
   const built = buildPairs(day, capture, pairs);
-  const out = { built, size: daySize(pairs, day), checks: M.MODES.map((m) => dailyCheck(m, day, pairs)) };
+  const checks = M.MODES.map((m) => dailyCheck(m, day, pairs));
+  const cards = cardsRun(day, { pairsDir: pairs, bucketDir: bucket, withheld, daily: checks });
+  // The at-his-end line's coefficients are in the shards; printed are the checks alone.
+  const out = { built, size: daySize(pairs, day), checks: checks.map(({ atHisEndLine, ...c }) => c), cards };
   console.log(JSON.stringify({ ...out, run: stamp() }));
+} else if (cmd === "wspr-check") {
+  const [day, wspr, pairs, bucket] = args;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day ?? "")) throw new Error("usage: node tools/build-cards.mjs wspr-check <YYYY-MM-DD> [wspr dir] [pairs dir] [bucket dir]");
+  console.log(JSON.stringify({ ...wsprCheck(day, { wsprDir: wspr, pairsDir: pairs, bucketDir: bucket }), run: stamp() }));
 } else if (cmd !== undefined) {
-  throw new Error(`unknown command ${cmd}: pairs, study, check or day`);
+  throw new Error(`unknown command ${cmd}: pairs, study, check, day or wspr-check`);
 }

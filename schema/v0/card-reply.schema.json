@@ -1,0 +1,606 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/card-reply.schema.json",
+  "title": "DRAFT GET /v0/stations/{call}/card reply",
+  "description": "DRAFT: the shape and every text wait for the owner's approval. One station's report card (decisions 161 and 170), built daily from PSK Reporter's spots of the last 7 full UTC days, FT8 and FT4. Without band: each band's sending and hearing. With ?band=: that band's full card, each mode. One callsign per request; there is no list or ranking of stations. status is full when a figure is shown, thin when the station is known but under every minimum, withheld when it was removed on request (it still counts in its area's figures), none when the run never saw it. A part that is not shown is null with its reason in why.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "call",
+    "status",
+    "asOf",
+    "stale",
+    "days",
+    "bands",
+    "limits",
+    "credit",
+    "attribution"
+  ],
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "call": {
+      "description": "A station by its base callsign, in capitals.",
+      "type": "string",
+      "pattern": "^[A-Z0-9/]{3,11}$"
+    },
+    "status": {
+      "enum": [
+        "full",
+        "thin",
+        "withheld",
+        "none"
+      ]
+    },
+    "asOf": {
+      "description": "The end of the last full UTC day the daily run covers, Unix seconds. The ETag header is this number in quotes.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "stale": {
+      "description": "True when the run is more than 36 hours old: the figures are kept but out of date.",
+      "type": "boolean"
+    },
+    "days": {
+      "description": "Full UTC days the figures cover.",
+      "const": 7
+    },
+    "band": {
+      "description": "The band asked for, when one was.",
+      "$ref": "#/$defs/band"
+    },
+    "bands": {
+      "description": "By mode, then band from 160m to 6m. Empty for none and withheld.",
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/headline"
+          },
+          {
+            "$ref": "#/$defs/full"
+          }
+        ]
+      }
+    },
+    "limits": {
+      "description": "DRAFT. What the figures can and cannot say. Show them with the figures.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1
+    },
+    "credit": {
+      "description": "DRAFT. The credit the API terms ask a program to show with these figures, exactly as sent.",
+      "type": "string",
+      "minLength": 1
+    },
+    "attribution": {
+      "description": "The credit to the services the figures are built on. Show it with the figures, exactly as sent.",
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "if": {
+    "required": [
+      "band"
+    ]
+  },
+  "then": {
+    "properties": {
+      "bands": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/full"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "band": {
+      "enum": [
+        "160m",
+        "80m",
+        "60m",
+        "40m",
+        "30m",
+        "20m",
+        "17m",
+        "15m",
+        "12m",
+        "10m",
+        "6m"
+      ]
+    },
+    "mode": {
+      "enum": [
+        "FT8",
+        "FT4"
+      ]
+    },
+    "sector": {
+      "enum": [
+        "N",
+        "NE",
+        "E",
+        "SE",
+        "S",
+        "SW",
+        "W",
+        "NW"
+      ]
+    },
+    "figure": {
+      "description": "A figure in dB against the middle station of the station's area (its Maidenhead field) on the band, 0 dB being that station; pm is the ± that 8 in 10 stations stayed inside from one week to the next at this many pair-hours, measured daily; pairHours is how many sender-receiver hours it rests on.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "db",
+        "pm",
+        "pairHours"
+      ],
+      "properties": {
+        "db": {
+          "description": "dB, to one decimal.",
+          "type": "number"
+        },
+        "pm": {
+          "type": "number",
+          "minimum": 0
+        },
+        "pairHours": {
+          "type": "integer",
+          "minimum": 50
+        }
+      }
+    },
+    "range": {
+      "description": "The middle half of the area's stations, dB against its middle station: from, to.",
+      "type": "array",
+      "items": {
+        "description": "dB, to one decimal.",
+        "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "why": {
+      "description": "For each part that is null, why: not enough data (below decision 170's minimum), its daily check failed, too few to judge, not yet checked, no ± measured for this many pair-hours, or no swing of 6 dB. DRAFT wording.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sending": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hearing": {
+          "type": "string",
+          "minLength": 1
+        },
+        "balance": {
+          "type": "string",
+          "minLength": 1
+        },
+        "direction": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pattern": {
+          "type": "string",
+          "minLength": 1
+        },
+        "dayNight": {
+          "type": "string",
+          "minLength": 1
+        },
+        "worstHours": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reach": {
+          "type": "string",
+          "minLength": 1
+        },
+        "middleHalf": {
+          "type": "string",
+          "minLength": 1
+        },
+        "weekly": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "headline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "band",
+        "sending",
+        "hearing",
+        "why"
+      ],
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/mode"
+        },
+        "band": {
+          "$ref": "#/$defs/band"
+        },
+        "sending": {
+          "description": "How strongly the station is heard.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/figure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hearing": {
+          "description": "How well the station hears, from the spots it reports; only for stations that report.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/figure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "why": {
+          "$ref": "#/$defs/why"
+        }
+      }
+    },
+    "full": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "band",
+        "sending",
+        "hearing",
+        "balance",
+        "direction",
+        "pattern",
+        "dayNight",
+        "worstHours",
+        "reach",
+        "middleHalf",
+        "weekly",
+        "why"
+      ],
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/mode"
+        },
+        "band": {
+          "$ref": "#/$defs/band"
+        },
+        "sending": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/figure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hearing": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/figure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "balance": {
+          "description": "Sending less hearing, dB.",
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "db"
+              ],
+              "properties": {
+                "db": {
+                  "description": "dB, to one decimal.",
+                  "type": "number"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "direction": {
+          "description": "Sending by the 8 sectors of bearing from the station, from north, dB against its own sending; null for a sector with under 20 pair-hours.",
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "db"
+              ],
+              "properties": {
+                "db": {
+                  "type": "array",
+                  "items": {
+                    "oneOf": [
+                      {
+                        "description": "dB, to one decimal.",
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "minItems": 8,
+                  "maxItems": 8
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pattern": {
+          "description": "The best and worst sector when they differ by 6 dB or more; otherwise the text no clear pattern.",
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "best",
+                "worst",
+                "spread"
+              ],
+              "properties": {
+                "best": {
+                  "$ref": "#/$defs/sector"
+                },
+                "worst": {
+                  "$ref": "#/$defs/sector"
+                },
+                "spread": {
+                  "type": "number",
+                  "minimum": 6
+                }
+              }
+            },
+            {
+              "const": "no clear pattern"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dayNight": {
+          "description": "Hearing by day less hearing by night at the station (the sun above 10 degrees, below -6), dB.",
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "db"
+              ],
+              "properties": {
+                "db": {
+                  "description": "dB, to one decimal.",
+                  "type": "number"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "worstHours": {
+          "description": "The UTC hour of the day the station hears worst, and the swing from its best hour, dB (shown at a swing of 6 dB or more).",
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "worst",
+                "swing"
+              ],
+              "properties": {
+                "worst": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 23
+                },
+                "swing": {
+                  "type": "number",
+                  "minimum": 6
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reach": {
+          "description": "Distinct receivers that heard the station, and those 3,000 km or more away, beside the area's middle station's.",
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "receivers",
+                "far",
+                "area"
+              ],
+              "properties": {
+                "receivers": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "far": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "area": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "receivers",
+                    "far"
+                  ],
+                  "properties": {
+                    "receivers": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "far": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "middleHalf": {
+          "description": "Where the middle half of the area's stations lie, for sending and hearing (each null under 20 area stations).",
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sending",
+                "hearing"
+              ],
+              "properties": {
+                "sending": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/$defs/range"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "hearing": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/$defs/range"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "weekly": {
+          "description": "Up to 26 weekly figures, oldest first; changed is true where the last differs from the one before by 3 dB or more.",
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "weeks",
+                "changed"
+              ],
+              "properties": {
+                "weeks": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 26,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "to",
+                      "sending",
+                      "hearing"
+                    ],
+                    "properties": {
+                      "to": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "sending": {
+                        "oneOf": [
+                          {
+                            "description": "dB, to one decimal.",
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "hearing": {
+                        "oneOf": [
+                          {
+                            "description": "dB, to one decimal.",
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                },
+                "changed": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "sending",
+                    "hearing"
+                  ],
+                  "properties": {
+                    "sending": {
+                      "type": "boolean"
+                    },
+                    "hearing": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "why": {
+          "$ref": "#/$defs/why"
+        }
+      }
+    }
+  }
+}
