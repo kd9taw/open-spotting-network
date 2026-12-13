@@ -115,8 +115,8 @@ function show(view) {
     $(id).querySelector(".dot").className = `dot ${dot}`;
     $(id).title = text;
   };
-  const heard = view.listener.ok && view.listener.text.startsWith("Hearing");
-  strip("strip-listener", heard ? "Hearing WSJT-X" : view.listener.ok ? "Waiting for WSJT-X" : "Not hearing WSJT-X", heard ? "ok" : view.listener.ok ? "off" : "");
+  const hearing = view.listener.ok && view.listener.text.startsWith("Hearing");
+  strip("strip-listener", hearing ? "Hearing WSJT-X" : view.listener.ok ? "Waiting for WSJT-X" : "Not hearing WSJT-X", hearing ? "ok" : view.listener.ok ? "off" : "");
   $("strip-listener").title = view.listener.text;
   // Records off, scores still asked for: never shown as sending nothing.
   const sendingText = settings.send_outcomes ? "Sending on" : settings.show_scores ? "Asking for scores only" : "Sending off";
@@ -239,7 +239,7 @@ $("send-heard-top").addEventListener("change", (e) => save({ send_heard: e.targe
 for (const b of document.querySelectorAll(".side nav button")) b.addEventListener("click", () => showView(b.dataset.view));
 
 // The first-run screen: either answer closes it for this session and is remembered. The
-// program decides what each changes: "Stop sending" turns off both switches. If the answer
+// program decides what each changes: "Stop sending" turns off all three switches. If the answer
 // cannot be saved, the main window says why on "Stations", and its switches and strip show
 // what is really happening.
 async function answerFirstRun(stop) {

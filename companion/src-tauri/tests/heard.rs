@@ -336,7 +336,7 @@ fn a_429_waits_as_long_as_retry_after_says() {
 #[test]
 fn a_429_that_took_some_batches_keeps_only_those_the_limit_held() {
     let dir = Dir::new("heard-partial");
-    let out = HeardOutbox::new(dir.path());
+    let mut out = HeardOutbox::new(dir.path());
     let lines: Vec<String> = (0..3).map(|i| format!(r#"{{"kind":"heard","band":"{i}0m","slots":[{{"t":{T0},"dec":[]}}]}}"#)).collect();
     fs::write(dir.path().join("heard.jsonl"), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
     let batch = out.batch();
@@ -375,7 +375,7 @@ fn batches_older_than_the_server_takes_are_dropped_and_counted() {
     assert_eq!(s.core.heard_request(late), None, "a batch the server would refuse for its age is not sent");
     assert_eq!(s.outbox().text(), "");
     let view = s.core.view(late);
-    assert!(view.heard.panel.iter().any(|(label, n)| label == "Batches dropped unsent as too old or too many" && *n == 1), "{:?}", view.heard.panel);
+    assert!(view.heard.panel.iter().any(|(label, n)| label == "Batches dropped unsent: too old, too many, or damaged" && *n == 1), "{:?}", view.heard.panel);
 }
 
 #[test]
@@ -450,4 +450,117 @@ fn nothing_on_the_heard_path_opens_a_socket() {
             assert!(!text.contains(word), "{name} holds {word}");
         }
     }
+}
+
+// Review fixes.
+
+fn waiting_in(view: &core::View) -> u64 {
+    view.heard.panel.iter().find(|(label, _)| label == "Periods waiting to be sent").map(|(_, n)| *n).expect("the waiting count is shown")
+}
+
+/// The window asks for the view every two seconds, under the Core's lock: the count of
+/// periods waiting is kept in memory, not read from the file each time. Read once on open.
+#[test]
+fn the_view_does_not_read_the_waiting_file() {
+    let mut s = one_waiting();
+    let waiting = waiting_in(&s.core.view(T0 + 1));
+    assert!(waiting > 0);
+    // Changed behind its back: the view goes on showing what the program itself kept.
+    let line = s.outbox().text();
+    fs::write(s.dir.join("data").join("heard.jsonl"), line.repeat(3)).unwrap();
+    assert_eq!(waiting_in(&s.core.view(T0 + 2)), waiting);
+    // Opened again, it counts the file once.
+    s.reopen();
+    assert_eq!(waiting_in(&s.core.view(T0 + 3)), waiting * 3);
+    // And keeps the count as batches are settled.
+    let (_, batch) = s.core.heard_request(T0 + 60).unwrap();
+    s.core.heard_done(T0 + 60, &batch, ok(3));
+    assert_eq!(waiting_in(&s.core.view(T0 + 61)), 0);
+}
+
+/// "Off" pressed after the batch was taken for sending but before it went: it does not go,
+/// nor after "on" is pressed again, since turning it off dropped it.
+#[test]
+fn off_pressed_between_taking_a_batch_and_posting_it_sends_nothing() {
+    for back_on in [false, true] {
+        let s = one_waiting();
+        let core = Mutex::new(s.core);
+        let request = core.lock().unwrap().heard_request(T0 + 60).expect("a batch is due");
+        let off = Settings { send_heard: Some(false), ..core.lock().unwrap().settings().clone() };
+        core.lock().unwrap().save_settings(off).unwrap();
+        if back_on {
+            let on = Settings { send_heard: Some(true), ..core.lock().unwrap().settings().clone() };
+            core.lock().unwrap().save_settings(on).unwrap();
+        }
+        let http = Fake::default().body(200, r#"{"accepted":1,"refused":[]}"#);
+        core::heard_send(&core, &http, T0 + 60, request);
+        assert_eq!(http.requests().len(), 0, "back on: {back_on}");
+    }
+}
+
+/// A damaged line in the file (a crash part-way through a write, a disk error) never spoils
+/// a request: it is left out, removed and counted, and the batches around it go.
+#[test]
+fn a_damaged_line_in_the_waiting_file_is_dropped_and_counted_and_spoils_nothing() {
+    let mut s = one_waiting();
+    let good = s.outbox().text();
+    let file = s.dir.join("data").join("heard.jsonl");
+    // A good line, a damaged one, and a write cut off part-way, with no end of line.
+    fs::write(&file, format!("{good}{{\"v\":1,\"kind\":\"heard\",\"sl\n{{\"v\":1,\"ki")).unwrap();
+    s.reopen();
+    // A new batch written after the cut-off one is whole.
+    s.poll(T0 + 60);
+    s.decode_period(T0 + 60, "CQ Q0BBB FN42");
+    let (_, batch) = s.core.heard_request(T0 + 120).expect("the good batches are due");
+    assert_eq!(batch.len(), 2, "{batch:?}");
+    let body: serde_json::Value = serde_json::from_str(&heard_outbox::body(&batch)).expect("the request is valid JSON");
+    assert_eq!(body["batches"][0]["slots"][0]["dec"][0]["msg"], "CQ Q0AAA FN42");
+    assert_eq!(body["batches"][1]["slots"].as_array().unwrap().iter().filter(|s| s["dec"][0]["msg"] == "CQ Q0BBB FN42").count(), 1);
+    assert!(!s.outbox().text().contains("\"sl\n"), "the damaged lines are removed");
+    assert_eq!(s.outbox().text().lines().count(), 2);
+    let view = s.core.view(T0 + 121);
+    assert!(view.heard.panel.iter().any(|(label, n)| label == "Batches dropped unsent: too old, too many, or damaged" && *n == 2), "{:?}", view.heard.panel);
+}
+
+/// The one-time notice says the program sends what the radio decodes: not while it is off.
+#[test]
+fn the_notice_is_not_shown_while_sending_decodes_is_off() {
+    let mut s = left_by_0_3(|_| {});
+    assert!(s.core.view(T0).heard.notice);
+    let off = Settings { send_heard: Some(false), ..s.core.settings().clone() };
+    s.core.save_settings(off).unwrap();
+    assert!(!s.core.view(T0).heard.notice);
+}
+
+/// At most 2,000 batches wait; past that the oldest go, and are counted.
+#[test]
+fn at_most_two_thousand_batches_wait_and_the_oldest_go() {
+    let dir = Dir::new("heard-cap");
+    let lines: String = (0..2_005).map(|i| format!(r#"{{"kind":"heard","n":{i},"slots":[{{"t":{T0},"dec":[]}}]}}"#) + "\n").collect();
+    fs::write(dir.path().join("heard.jsonl"), lines).unwrap();
+    let mut out = HeardOutbox::new(dir.path());
+    assert_eq!(out.trim(T0).unwrap(), 5);
+    let text = out.text();
+    assert_eq!(text.lines().count(), heard_outbox::MAX_BATCHES);
+    assert!(text.starts_with(r#"{"kind":"heard","n":5,"#), "the oldest five went");
+    assert!(text.lines().last().unwrap().contains(r#""n":2004,"#), "the newest stay");
+}
+
+/// A request stays under 60 KB: batches past that wait for the next one. A single batch over
+/// it is sent alone.
+#[test]
+fn a_request_is_split_to_stay_under_sixty_kilobytes() {
+    let dir = Dir::new("heard-size");
+    let pad = "x".repeat(25_000);
+    let line = |i: usize, pad: &str| format!(r#"{{"kind":"heard","n":{i},"pad":"{pad}","slots":[{{"t":{T0},"dec":[]}}]}}"#);
+    let lines: Vec<String> = (0..3).map(|i| line(i, &pad)).collect();
+    fs::write(dir.path().join("heard.jsonl"), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    let out = HeardOutbox::new(dir.path());
+    let batch = out.batch();
+    assert_eq!(batch, lines[..2]);
+    assert!(heard_outbox::body(&batch).len() < heard_outbox::MAX_BODY);
+    // One batch over the size on its own.
+    let big = line(9, &"x".repeat(70_000));
+    fs::write(dir.path().join("heard.jsonl"), format!("{big}\n{}\n", lines[0])).unwrap();
+    assert_eq!(HeardOutbox::new(dir.path()).batch(), [big]);
 }

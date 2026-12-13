@@ -48,11 +48,26 @@ pub enum Kept {
 
 pub struct HeardOutbox {
     file: PathBuf,
+    /// The periods waiting, counted from the file once on opening and kept up to date by
+    /// every change made here: the window asks for it every two seconds.
+    waiting: u64,
+    /// How many times everything waiting was deleted.
+    clears: u64,
 }
 
 /// The request body for a batch: the lines themselves, not a re-encoding of them.
 pub fn body(batch: &[String]) -> String {
     format!("{{\"batches\":[{}]}}", batch.join(","))
+}
+
+/// Whether a line can go in a request: a damaged one (a write cut off part-way, a disk
+/// error) would make the whole request invalid JSON.
+fn whole(line: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(line).is_ok_and(|v| v.is_object())
+}
+
+fn slots_in<'a>(lines: impl IntoIterator<Item = &'a str>) -> u64 {
+    lines.into_iter().map(|l| contents(l).0).sum()
 }
 
 /// The periods and messages in one line, and its oldest period.
@@ -65,8 +80,16 @@ fn contents(line: &str) -> (u64, u64, Option<f64>) {
 }
 
 impl HeardOutbox {
+    /// Opens the file in `dir`. A last line cut off part-way is ended, so that the next
+    /// batch added starts a line of its own; `trim` removes the damaged line.
     pub fn new(dir: &Path) -> Self {
-        Self { file: dir.join("heard.jsonl") }
+        let mut out = Self { file: dir.join("heard.jsonl"), waiting: 0, clears: 0 };
+        let text = out.text();
+        if !text.is_empty() && !text.ends_with('\n') {
+            let _ = std::fs::OpenOptions::new().append(true).open(&out.file).and_then(|mut f| f.write_all(b"\n"));
+        }
+        out.waiting = slots_in(text.lines());
+        out
     }
 
     /// The file exactly as it is on disk.
@@ -76,10 +99,16 @@ impl HeardOutbox {
 
     /// How many periods are waiting.
     pub fn waiting_slots(&self) -> u64 {
-        self.text().lines().map(|l| contents(l).0).sum()
+        self.waiting
     }
 
-    pub fn add(&self, batches: &[HeardBatch]) -> io::Result<()> {
+    /// How many times `clear` deleted everything waiting: a batch taken for sending before
+    /// a clear must not go.
+    pub fn clears(&self) -> u64 {
+        self.clears
+    }
+
+    pub fn add(&mut self, batches: &[HeardBatch]) -> io::Result<()> {
         if batches.is_empty() {
             return Ok(());
         }
@@ -91,15 +120,17 @@ impl HeardOutbox {
         if let Some(dir) = self.file.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::OpenOptions::new().create(true).append(true).open(&self.file)?.write_all(text.as_bytes())
+        std::fs::OpenOptions::new().create(true).append(true).open(&self.file)?.write_all(text.as_bytes())?;
+        self.waiting += batches.iter().map(|b| b.slots.len() as u64).sum::<u64>();
+        Ok(())
     }
 
-    /// Drops batches holding a period older than `MAX_AGE_S` at `now`, then the oldest past
-    /// `MAX_BATCHES`. Says how many went.
-    pub fn trim(&self, now: u64) -> io::Result<u64> {
+    /// Drops damaged lines and batches holding a period older than `MAX_AGE_S` at `now`,
+    /// then the oldest past `MAX_BATCHES`. Says how many went.
+    pub fn trim(&mut self, now: u64) -> io::Result<u64> {
         let text = self.text();
         let lines: Vec<&str> = text.lines().collect();
-        let fresh: Vec<&str> = lines.iter().filter(|l| contents(l).2.is_none_or(|t| (now as f64) - t <= MAX_AGE_S as f64)).copied().collect();
+        let fresh: Vec<&str> = lines.iter().filter(|l| whole(l) && contents(l).2.is_none_or(|t| (now as f64) - t <= MAX_AGE_S as f64)).copied().collect();
         let keep = &fresh[fresh.len().saturating_sub(MAX_BATCHES)..];
         let dropped = lines.len() - keep.len();
         if dropped > 0 {
@@ -109,23 +140,26 @@ impl HeardOutbox {
     }
 
     /// Deletes every unsent batch.
-    pub fn clear(&self) -> io::Result<()> {
-        match std::fs::remove_file(&self.file) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
+    pub fn clear(&mut self) -> io::Result<()> {
+        self.clears += 1;
+        self.write(&[])
     }
 
-    fn write(&self, lines: &[&str]) -> io::Result<()> {
+    fn write(&mut self, lines: &[&str]) -> io::Result<()> {
         if lines.is_empty() {
-            self.clear()
+            match std::fs::remove_file(&self.file) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
         } else {
-            std::fs::write(&self.file, lines.iter().flat_map(|l| [*l, "\n"]).collect::<String>())
+            std::fs::write(&self.file, lines.iter().flat_map(|l| [*l, "\n"]).collect::<String>())?;
         }
+        self.waiting = slots_in(lines.iter().copied());
+        Ok(())
     }
 
     /// The next batches to send, oldest first: at most `PER_REQUEST`, and under `MAX_BODY`
-    /// together unless the first is over it alone.
+    /// together unless the first is over it alone. `trim` first, to leave out damaged lines.
     pub fn batch(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let mut size = body(&[]).len();
@@ -141,7 +175,7 @@ impl HeardOutbox {
 
     /// Removes the lines of `batch` whose positions are not in `keep`. Lines added since
     /// stay, and if the file no longer starts with `batch` nothing is removed.
-    fn settle(&self, batch: &[String], keep: &[usize]) -> io::Result<()> {
+    fn settle(&mut self, batch: &[String], keep: &[usize]) -> io::Result<()> {
         let text = self.text();
         let lines: Vec<&str> = text.lines().collect();
         if lines.len() < batch.len() || !lines.iter().zip(batch).all(|(a, b)| a == b) {
@@ -153,7 +187,7 @@ impl HeardOutbox {
 
     /// What a reply means for the batches it answers. `Ok` once the server answered for
     /// them; `Err` says why some or all are still here.
-    pub fn finish(&self, batch: &[String], result: Result<Reply, String>) -> Result<Settled, (Settled, Kept)> {
+    pub fn finish(&mut self, batch: &[String], result: Result<Reply, String>) -> Result<Settled, (Settled, Kept)> {
         let reply = match result {
             Ok(r) => r,
             Err(e) => return Err((Settled::default(), Kept::Failed(format!("the server could not be reached ({e})")))),

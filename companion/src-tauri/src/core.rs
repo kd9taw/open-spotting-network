@@ -218,6 +218,8 @@ pub struct Core {
     next_heard_at: u64,
     /// The wait after the last failure in a row; 0 after a success.
     heard_wait: u64,
+    /// `heard_outbox.clears()` when the last batch was taken for sending.
+    heard_taken_at: u64,
 }
 
 /// My callsign, my four-character locator, the decoding program, and whether its decodes come
@@ -310,6 +312,7 @@ impl Core {
             heard_counts: HeardCounts::default(),
             heard_note: String::new(),
             next_heard_at: 0,
+            heard_taken_at: 0,
             heard_wait: 0,
         })
     }
@@ -358,8 +361,8 @@ impl Core {
     }
 
     /// The operator's answer to the first-run screen (decision 87). "Stop sending" leaves
-    /// nothing being sent, so it turns off both switches: with either on, score requests
-    /// still go out. "Carry on" changes nothing. Says what `save_settings` says.
+    /// nothing being sent, so it turns off all three switches: with either of the first two
+    /// on, score requests still go out. "Carry on" changes nothing. Says what `save_settings` says.
     pub fn answer_first_run(&mut self, stop: bool) -> Result<bool, String> {
         self.answer_first_run_heard(stop, true)
     }
@@ -442,7 +445,15 @@ impl Core {
             return None;
         }
         self.next_heard_at = now + HEARD_EVERY_S;
+        self.heard_taken_at = self.heard_outbox.clears();
         Some((url(&self.settings.server, "/v0/heard"), batch))
+    }
+
+    /// Whether the batch `heard_request` last gave may still be posted: sending is on, and
+    /// it was not turned off since, which deleted the batch (and turning it on again does not
+    /// bring that back).
+    pub fn heard_may_send(&self) -> bool {
+        self.heard_on() && self.heard_outbox.clears() == self.heard_taken_at
     }
 
     fn trim_heard(&mut self, now: u64) {
@@ -501,7 +512,8 @@ impl Core {
         HeardView {
             on: self.heard_on(),
             first_run_ticked: self.settings.send_heard != Some(false),
-            notice: self.settings.heard_notice == Some(true),
+            // It says decodes are being sent: not while they are not.
+            notice: self.settings.heard_notice == Some(true) && self.heard_on(),
             words: words::WORDS,
             panel: panel.into_iter().map(|(label, n)| (label.to_string(), n)).collect(),
             note: self.heard_note.clone(),
@@ -1157,10 +1169,19 @@ pub fn network_pass(core: &Mutex<Core>, http: &dyn Http, now: u64) {
 /// outcomes never wait on it. The lock is not held while the request is on its way.
 pub fn heard_pass(core: &Mutex<Core>, http: &dyn Http, now: u64) {
     let request = core.lock().unwrap().heard_request(now);
-    if let Some((url, batch)) = request {
-        let result = http.post_json(&url, &crate::heard_outbox::body(&batch));
-        core.lock().unwrap().heard_done(now, &batch, result);
+    if let Some(request) = request {
+        heard_send(core, http, now, request);
     }
+}
+
+/// Posts the batch `heard_request` gave, unless sending was turned off since: "off" may be
+/// pressed while the lock is not held. Checked under the lock right before the post.
+pub fn heard_send(core: &Mutex<Core>, http: &dyn Http, now: u64, (url, batch): (String, Vec<String>)) {
+    if !core.lock().unwrap().heard_may_send() {
+        return;
+    }
+    let result = http.post_json(&url, &crate::heard_outbox::body(&batch));
+    core.lock().unwrap().heard_done(now, &batch, result);
 }
 
 /// "Save" on "Station details": keeps the settings on this computer and then, if sending is
