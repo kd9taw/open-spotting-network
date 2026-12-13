@@ -142,7 +142,7 @@ describe("hour tables", () => {
     expect([...t.receiverGrid]).toEqual([gridCode("JO31")!, gridCode("JO31")!]);
   });
 
-  it("refuse and count a call that is not letters, digits, slashes and hyphens once the station rule has run", () => {
+  it("refuse and count a call that is not letters, digits and slashes once the station rule has run", () => {
     // The receiver's call is free text from its reporting program, and the stored table joins calls with "\n".
     const b = new HourBuilder(H0, "FT8");
     const spot = (o: Partial<SpotRow>): SpotRow => ({ band: "20m", mode: "FT8", senderCall: "Q1AA", receiverCall: "Q2BB", senderGrid: "FN42", receiverGrid: "JO31", snrDb: -10, rxTime: H0 + 100, ...o });
@@ -150,12 +150,20 @@ describe("hour tables", () => {
     expect(b.add(spot({ senderCall: "Q1 AA" }))).toBe(false);
     expect(b.add(spot({ receiverCall: "Q2BB-1" }))).toBe(true); // the station rule drops the suffix first
     expect(b.add(spot({}))).toBe(true);
-    expect(b.refused).toEqual({ call: 2, db: 0 });
+    // A hyphen the station rule leaves is junk: a trailing one, a bare one, one inside a call
+    // ("Q1-AA-1" becomes "Q1-AA"; "Q1-AA" itself becomes "Q1", its "-AA" read as a suffix).
+    for (const c of ["Q1AA-", "-", "--", "Q1-AA-1"]) expect(b.add(spot({ senderCall: c }))).toBe(false);
+    expect(b.refused).toEqual({ call: 6, db: 0 });
     expect(decodeHour(encodeHour(b.table())).calls).toEqual(["Q1AA", "Q2BB"]);
-    // A rule that keeps a skimmer's suffix (the capability study's) keeps its hyphen.
-    const kept = new HourBuilder(H0, "FT8", (c) => c);
+    // The capability study's rule keeps a skimmer's suffix; its reproduction passes the pattern that keeps the hyphen.
+    const kept = new HourBuilder(H0, "FT8", (c) => c, Infinity, /^[A-Z0-9/-]+$/);
     expect(kept.add(spot({ receiverCall: "Q2BB-1" }))).toBe(true);
+    expect(kept.add(spot({ receiverCall: "Q1-AA" }))).toBe(true);
     expect(kept.refused).toEqual({ call: 0, db: 0 });
+    // The identity alone does not let a hyphen through.
+    const identityOnly = new HourBuilder(H0, "FT8", (c) => c);
+    for (const c of ["Q2BB-1", "Q1-AA", "Q1AA-", "-"]) expect(identityOnly.add(spot({ receiverCall: c }))).toBe(false);
+    expect(identityOnly.refused).toEqual({ call: 4, db: 0 });
   });
 
   it("refuse and count a dB report that is not a whole number from -60 to +60", () => {

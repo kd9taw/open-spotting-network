@@ -2,12 +2,13 @@
 // It prints totals, shares and timings only: no callsign or locator is ever printed, and the
 // hour tables it writes stay private (they hold callsigns).
 //
-//   node tools/build-cards.mjs pairs <YYYY-MM-DD> [capture dir=data/capture] [pairs dir=data/pairs] [--study]
+//   node tools/build-cards.mjs pairs <YYYY-MM-DD> [capture dir=data/capture] [pairs dir=data/pairs, data/pairs-study with --study] [--study]
 //     Builds the day's hour tables, <pairs>/<mode>/<day>/<HH>.bin.gz, FT8 and FT4. Capture files
 //     are named by the millisecond they were stored; an hour is closed GRACE (10 minutes) after
 //     it ends, and reports stored later are counted as late. --study builds them as the
 //     capability study did, to reproduce it: a station is the upper-cased call's longest part
-//     between slashes, any whole dB is kept, and an hour is closed 60 minutes after it ends.
+//     between slashes (a skimmer's "-1" kept, so a hyphen is allowed), any whole dB is kept, and
+//     an hour is closed 60 minutes after it ends.
 //   node tools/build-cards.mjs check <mode> <fit from> <fit to> <judge from> <judge to> [pairs dir=data/pairs]
 //     Times are UTC hours, 2026-12-05T00, each window running up to its "to" hour. Fits the
 //     offsets on the fit window and runs decision 170's daily checks against the judge window:
@@ -39,6 +40,8 @@ const M = await import("../src/station-model.ts");
 const GRACE_MS = 10 * 60_000;
 /** The capability study's station rule: upper case, then the longest part between slashes, the first on a tie. */
 const studyIdentity = (call) => call.toUpperCase().split("/").reduce((a, b) => (b.length > a.length ? b : a));
+/** The study's stations may keep a hyphen; production's may not. */
+const STUDY_CALL = /^[A-Z0-9/-]+$/;
 const t0 = performance.now();
 const stamp = () => ({ seconds: Math.round((performance.now() - t0) / 100) / 10, peakRssMB: Math.round(process.resourceUsage().maxRSS / 1024) });
 
@@ -50,7 +53,8 @@ const parseHour = (s) => {
 };
 
 /** Builds one UTC day's hour tables from the capture. Returns aggregate counts. */
-export function buildPairs(day, captureDir = "data/capture", pairsDir = "data/pairs", study = false) {
+export function buildPairs(day, captureDir = "data/capture", pairsDir, study = false) {
+  pairsDir ??= study ? "data/pairs-study" : "data/pairs"; // a study build never overwrites production's tables
   const start = Date.parse(`${day}T00:00:00Z`), end = start + 86_400_000;
   const grace = study ? 60 * 60_000 : GRACE_MS, early = study ? 60 * 60_000 : 5 * 60_000;
   const files = readdirSync(captureDir)
@@ -99,7 +103,7 @@ export function buildPairs(day, captureDir = "data/capture", pairsDir = "data/pa
         continue;
       }
       let b = open.get(hour);
-      if (!b) open.set(hour, (b = Object.fromEntries(M.MODES.map((m) => [m, new M.HourBuilder(hour, m, ...(study ? [studyIdentity, Infinity] : []))]))));
+      if (!b) open.set(hour, (b = Object.fromEntries(M.MODES.map((m) => [m, new M.HourBuilder(hour, m, ...(study ? [studyIdentity, Infinity, STUDY_CALL] : []))]))));
       if (b[s.mode]?.add(s)) out.used++;
     }
   }
@@ -174,22 +178,35 @@ const tallies = (k) => ({
   dayNight: { held: k.dayNight.held, n: k.dayNight.n },
   coverage: Object.fromEntries(["sending", "hearing"].map((w) => [w, { held: k.coverage[w].held, n: k.coverage[w].n }])),
 });
+const isTally = (t) => typeof t?.held === "number" && typeof t?.n === "number";
+/** A kept run's items, or null for a file that is truncated or not a run's tallies. */
+function readRun(path) {
+  try {
+    const t = JSON.parse(readFileSync(path, "utf8"));
+    return [t?.direction, t?.dayNight, t?.coverage?.sending, t?.coverage?.hearing].every(isTally) ? t : null;
+  } catch {
+    return null;
+  }
+}
 /**
  * Keeps a daily run's own judged items in <runs>/<mode>/<day>.json and returns its checks with
- * their minimums applied, pooling the runs before the day (most recent first) where short.
+ * their minimums applied, pooling the runs before the day (most recent first) where short. A
+ * kept run that cannot be read is skipped and counted (`unreadable`).
  */
 export function poolRuns(runsDir, mode, day, today) {
   const dir = `${runsDir}/${mode}`;
   mkdirSync(dir, { recursive: true });
-  const earlier = readdirSync(dir)
+  const read = readdirSync(dir)
     .filter((f) => /^\d{4}-\d{2}-\d{2}\.json$/.test(f) && f.slice(0, 10) < day)
     .sort()
     .reverse()
     .slice(0, M.POOL_RUNS - 1)
-    .map((f) => JSON.parse(readFileSync(`${dir}/${f}`, "utf8")));
+    .map((f) => readRun(`${dir}/${f}`));
+  const earlier = read.filter((t) => t !== null);
   writeFileSync(`${dir}/${day}.json`, JSON.stringify(today));
   const pool = (which, get) => round(M.pooled(get(today), earlier.map(get), M.MIN_JUDGED[which], M.PASSES[which]));
   return {
+    unreadable: read.length - earlier.length,
     direction: pool("direction", (t) => t.direction),
     dayNight: pool("dayNight", (t) => t.dayNight),
     coverage: Object.fromEntries(["sending", "hearing"].map((w) => [w, pool("coverage", (t) => t.coverage[w])])),
@@ -225,7 +242,7 @@ export function dailyCheck(mode, day, pairsDir = "data/pairs") {
   const r = check(mode, start - 168 * 3600, start, start, start + 86400, pairsDir);
   const p = poolRuns(`${pairsDir}/runs`, mode, day, tallies(r.checks));
   const coverage = Object.fromEntries(["sending", "hearing"].map((w) => [w, { plusMinus: r.checks.coverage[w].plusMinus, ...p.coverage[w] }]));
-  return { ...r, checks: { ...r.checks, direction: p.direction, dayNight: p.dayNight, coverage } };
+  return { ...r, checks: { ...r.checks, direction: p.direction, dayNight: p.dayNight, coverage }, unreadableRuns: p.unreadable };
 }
 
 /** Size on disk of a day's hour tables, by mode. */

@@ -1,9 +1,10 @@
 // The station report card's offline core, tools/build-cards.mjs (decisions 161 and 170).
 // It lives with the tools because it reads files: the Worker's typecheck has no Node types.
 // The fixture capture is made up, with Q-prefixed calls, which no country is given.
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { afterAll, describe, expect, it } from "vitest";
 import { decodeHour } from "../src/station-model";
@@ -47,6 +48,17 @@ describe("capture lines the hour tables refuse", () => {
   });
 });
 
+describe("the study's hour tables", () => {
+  it("go to data/pairs-study when no pairs folder is named, never to the production data/pairs", () => {
+    const cwd = join(dir, "cwd");
+    mkdirSync(join(cwd, "capture"), { recursive: true });
+    writeFileSync(join(cwd, "capture", `${(START + 90) * 1000}.gz`), gzipSync(JSON.stringify(spot({})) + "\n"));
+    execFileSync(process.execPath, [resolve("tools/build-cards.mjs"), "pairs", DAY, "capture", "--study"], { cwd, stdio: "pipe" });
+    expect(existsSync(join(cwd, "data", "pairs-study", "FT8", DAY, "00.bin.gz"))).toBe(true);
+    expect(existsSync(join(cwd, "data", "pairs"))).toBe(false);
+  }, 60_000);
+});
+
 describe("daily runs pooled for a thin check", () => {
   const tally = (n: number) => ({ direction: { held: n, n }, dayNight: { held: n, n }, coverage: { sending: { held: n, n }, hearing: { held: n, n } } });
   it("store each run's own judged items and pool the 6 runs before it while a check is short", () => {
@@ -60,6 +72,23 @@ describe("daily runs pooled for a thin check", () => {
     expect(out.direction.why).toBeUndefined();
     expect(out.coverage.sending).toMatchObject({ n: 100, runs: 7, pass: false, why: "too few to judge" });
     expect(JSON.parse(readFileSync(join(runs, "FT4", `${DAY}.json`), "utf8"))).toEqual(tally(10));
+    expect(out.unreadable).toBe(0);
+  });
+
+  it("skip and count a truncated or malformed run file, pooling the rest", () => {
+    const runs = join(dir, "runs-bad");
+    rmSync(runs, { recursive: true, force: true });
+    mkdirSync(join(runs, "FT4"), { recursive: true });
+    const put = (d: string, text: string) => writeFileSync(join(runs, "FT4", `${d}.json`), text);
+    put("2026-12-04", JSON.stringify(tally(30)).slice(0, 20)); // truncated
+    put("2026-12-03", "null");
+    put("2026-12-02", JSON.stringify({ direction: { held: 1, n: 1 } })); // a check missing
+    put("2026-12-01", JSON.stringify({ ...tally(30), dayNight: { held: "1", n: 30 } })); // not a number
+    put("2026-11-30", JSON.stringify(tally(30)));
+    const out = poolRuns(runs, "FT4", DAY, tally(10));
+    expect(out.unreadable).toBe(4);
+    expect(out.direction).toMatchObject({ n: 40, runs: 2, pass: false, why: "too few to judge" });
+    expect(out.dayNight).toMatchObject({ n: 40, runs: 2 });
   });
 });
 

@@ -77,12 +77,12 @@ export interface HourTable {
   receiverGrid: Uint16Array;
 }
 
-const CALL = /^[A-Z0-9/-]+$/;
+const CALL = /^[A-Z0-9/]+$/;
 /**
  * Builds one hour table from capture rows. A row of another hour, mode or band, or without
  * both grids, both calls and a dB, is refused. So is, and counted in `refused`, a row whose
  * dB is not a whole number from -60 to +60 (`maxDb`), or whose station (after the station rule) is not
- * letters, digits, slashes and hyphens: a receiver's call is free text from its reporting
+ * letters, digits and slashes (`call`): a receiver's call is free text from its reporting
  * program, and the stored table joins calls with "\n". (The project's rule drops a skimmer's
  * "-1"; the capability study's kept it.)
  */
@@ -91,6 +91,7 @@ export class HourBuilder {
   readonly mode: string;
   private identity: (call: string) => string;
   private maxDb: number;
+  private call: RegExp;
   private ids = new Map<string, number>();
   private names: string[] = [];
   private rows = new Map<number, number>();
@@ -100,13 +101,15 @@ export class HourBuilder {
   /**
    * `identity` names the station a call belongs to: by default the project's station rule.
    * `maxDb` bounds a report's size; the capability study's reproduction passes Infinity, as
-   * the study kept every whole number.
+   * the study kept every whole number, and a `call` pattern that also allows hyphens, as its
+   * station kept a skimmer's "-1".
    */
-  constructor(hour: number, mode: string, identity: (call: string) => string = station, maxDb = 60) {
+  constructor(hour: number, mode: string, identity: (call: string) => string = station, maxDb = 60, call = CALL) {
     this.hour = hour;
     this.mode = mode;
     this.identity = identity;
     this.maxDb = maxDb;
+    this.call = call;
   }
 
   private id(c: string) {
@@ -124,7 +127,7 @@ export class HourBuilder {
     if (sg === undefined || rg === undefined) return false;
     if (!Number.isInteger(snr) || Math.abs(snr) > this.maxDb) return this.refused.db++, false;
     const sc = this.identity(x.senderCall), rc = this.identity(x.receiverCall);
-    if (!CALL.test(sc) || !CALL.test(rc)) return this.refused.call++, false;
+    if (!this.call.test(sc) || !this.call.test(rc)) return this.refused.call++, false;
     const s = this.id(sc), r = this.id(rc);
     const key = (s * 2 ** 21 + r) * 16 + b;
     const c = this.cols;
