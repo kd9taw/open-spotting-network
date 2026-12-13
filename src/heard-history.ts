@@ -1,0 +1,196 @@
+// The history upload, POST /v0/heard/history (decisions 165 and 167 e). The OSN Companion
+// sends it only when the operator presses its button: what WSJT-X or JTDX kept in ALL.TXT,
+// converted on the operator's computer into heard batches marked hist: true. The raw file
+// never leaves that computer.
+//
+// The body is one gzipped part: JSON lines, each a heard batch, all under one callsign and
+// on one UTC day. `?part=k&of=n` numbers the parts of a day too large for one (both 1 when
+// left out). Every line is checked as the live record is (src/heard.ts), but not held to
+// seven days, and stored rebuilt from its known fields, gzipped, at
+// heard/v1/history/<callsign>/<day>.gz (<day>.<k>of<n>.gz for a split day), a slash in the
+// callsign written as "_". The same part again is answered "have it"; a longer version of a
+// part replaces it, and a shorter one is not taken. A day stored split into a different number
+// of parts than before keeps its earlier parts until the new split has all its parts and they add
+// up to more bytes unzipped; then they are deleted. One request at a time stores a callsign's
+// day: another for the same day meanwhile is answered 503, to be sent again. While a day is held split more than one way, a reader takes
+// the complete split (all its parts held) with the most bytes unzipped, on a tie the one in fewer
+// parts; a split missing parts is read only when no split is complete, and then the one with the
+// most bytes (splitToRead). No other split is read as that day.
+//
+// Checked here, with no platform in reach (test/core-portable.test.ts); the route, the limits
+// and the write are the Heard object's (src/heard-object.ts), in an instance of its own
+// ("history") so it never shares memory with live batches, behind the same off switch.
+
+import { HEARD_OFF_WHY, checkHeard } from "./heard";
+
+/** At most this much gzipped in one part. */
+export const HISTORY_MAX_PART_BYTES = 4 * 1024 * 1024;
+/** At most this much once unzipped: a part past it is refused before all of it is unzipped. */
+export const HISTORY_MAX_RAW_BYTES = 16 * 1024 * 1024;
+/** Parts a UTC day for one callsign, counted whatever became of them. */
+export const HISTORY_PARTS_A_DAY = 2000;
+/** Held in all for one callsign, gzipped, until the owner looks at it. */
+export const HISTORY_MAX_BYTES_A_CALL = 2 * 1024 ** 3;
+/**
+ * Parts a UTC day from one internet address, whatever the callsigns, and bytes stored from it,
+ * gzipped. Counted by the day's salted marker of the address (src/intake.ts markerFor), never
+ * the address: the marker changes each day, so the bytes are counted a day, not in all.
+ */
+export const HISTORY_PARTS_A_DAY_AN_ADDRESS = 2000;
+export const HISTORY_BYTES_A_DAY_AN_ADDRESS = 2 * 1024 ** 3;
+/** The most parts one day may be split into. */
+export const HISTORY_MAX_PARTS_OF_A_DAY = 64;
+
+const DAY_MS = 86_400_000;
+
+export interface HistoryPart {
+  /** The callsign as sent. Limits count by its base. */
+  call: string;
+  key: string;
+  /** SHA-256 of the stored text. */
+  hash: string;
+  /** The stored text's length in bytes, unzipped. */
+  raw: number;
+  gz: Uint8Array;
+  ip?: string;
+}
+export interface HistoryAnswer {
+  status: 200 | 403 | 429 | 503;
+  result?: "stored" | "replaced" | "have it" | "longer held";
+  why?: string;
+  retryAfter?: number;
+}
+
+/**
+ * The request as one part to store, or why it is refused. `nowS` is the server's clock.
+ * Every line is rebuilt from its known fields, as the live record is.
+ */
+export async function checkHistoryPart(request: Request, nowS: number): Promise<{ ok: true; part: HistoryPart; day: string } | { ok: false; status: 400 | 413; why: string }> {
+  const url = new URL(request.url);
+  const number = (name: string) => (url.searchParams.has(name) ? Number(url.searchParams.get(name)) : 1);
+  const [part, of] = [number("part"), number("of")];
+  if (!Number.isInteger(part) || !Number.isInteger(of) || part < 1 || part > of || of > HISTORY_MAX_PARTS_OF_A_DAY) {
+    return { ok: false, status: 400, why: `part and of: whole numbers, 1 <= part <= of <= ${HISTORY_MAX_PARTS_OF_A_DAY}` };
+  }
+  const body = await readBytes(request, HISTORY_MAX_PART_BYTES);
+  if (!body) return { ok: false, status: 413, why: `body over ${HISTORY_MAX_PART_BYTES} bytes` };
+  const text = await gunzip(body, HISTORY_MAX_RAW_BYTES);
+  if (text === "not gzip") return { ok: false, status: 400, why: "body is not gzip" };
+  if (text === "too long") return { ok: false, status: 413, why: `body over ${HISTORY_MAX_RAW_BYTES} bytes unzipped` };
+
+  const lines = text.split("\n").filter((l) => l !== "");
+  if (!lines.length) return { ok: false, status: 400, why: "a part holds at least one line" };
+  const kept: string[] = [];
+  let call: string | undefined;
+  let day: number | undefined;
+  for (const [i, line] of lines.entries()) {
+    const refuse = (why: string) => ({ ok: false as const, status: 400 as const, why: `line ${i + 1}: ${why}` });
+    let json: unknown;
+    try {
+      json = JSON.parse(line);
+    } catch {
+      return refuse("not JSON");
+    }
+    const got = checkHeard(json, nowS, true);
+    if (!got.ok) return refuse(got.why);
+    const batch = got.record;
+    call ??= batch.call;
+    if (batch.call !== call) return refuse("call: every line of a part has the same callsign");
+    for (const [j, s] of batch.slots.entries()) {
+      day ??= Math.floor(s.t / 86_400);
+      if (Math.floor(s.t / 86_400) !== day) return refuse(`slots[${j}].t: every slot of a part is on one UTC day`);
+    }
+    kept.push(JSON.stringify(batch));
+  }
+  const bytes = new TextEncoder().encode(`${kept.join("\n")}\n`);
+  const date = new Date(day! * DAY_MS).toISOString().slice(0, 10);
+  const key = `heard/v1/history/${call!.replaceAll("/", "_")}/${date}${of > 1 ? `.${part}of${of}` : ""}.gz`;
+  const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const gz = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
+  return { ok: true, part: { call: call!, key, hash, raw: bytes.length, gz }, day: date };
+}
+
+/** A stored key as its day's prefix (`.../<callsign>/<day>.`) and the number of parts it is one of. */
+export function splitOf(key: string): { prefix: string; of: number } {
+  const m = /^(.*\/\d{4}-\d{2}-\d{2})(?:\.\d+of(\d+))?\.gz$/.exec(key);
+  return m ? { prefix: `${m[1]}.`, of: Number(m[2] ?? 1) } : { prefix: key, of: 1 };
+}
+
+/**
+ * The keys a reader takes as a day held split more than one way: the complete split (all its
+ * parts held) with the most bytes unzipped, on a tie the one in fewer parts; a split missing
+ * parts is read only when no split is complete, and then the one with the most bytes.
+ */
+export function splitToRead(held: { key: string; raw: number }[]): string[] {
+  const splits = new Map<number, { keys: string[]; raw: number }>();
+  for (const h of held) {
+    const { of } = splitOf(h.key);
+    const split = splits.get(of) ?? { keys: [], raw: 0 };
+    split.keys.push(h.key);
+    split.raw += h.raw;
+    splits.set(of, split);
+  }
+  const complete = (of: number, split: { keys: string[] }) => Number(split.keys.length === of);
+  const best = [...splits].sort(([a, x], [b, y]) => complete(b, y) - complete(a, x) || y.raw - x.raw || a - b)[0];
+  return best ? best[1].keys.sort() : [];
+}
+
+/** The seconds from `now` (ms) to the next UTC midnight, when the day's count starts again. */
+export const toNextDay = (now: number) => Math.ceil(((Math.floor(now / DAY_MS) + 1) * DAY_MS - now) / 1000);
+
+/** The body's bytes, read no further than `max` whatever its declared length; null past it. */
+async function readBytes(request: Request, max: number): Promise<Uint8Array | null> {
+  if (Number(request.headers.get("content-length")) > max) return null;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = request.body?.getReader();
+  for (;;) {
+    const { value, done } = (await reader?.read()) ?? { done: true, value: undefined };
+    if (done || !value) break;
+    size += value.length;
+    if (size > max) {
+      void reader!.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.length;
+  }
+  return out;
+}
+
+/** The text a gzip body holds, unzipped no further than `max` bytes. */
+async function gunzip(bytes: Uint8Array, max: number): Promise<string | "not gzip" | "too long"> {
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")).getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > max) {
+        void reader.cancel().catch(() => {});
+        return "too long";
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return "not gzip";
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.length;
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(out);
+  } catch {
+    return "not gzip";
+  }
+}

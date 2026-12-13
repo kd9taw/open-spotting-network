@@ -353,14 +353,16 @@ describe("promise 5: unconfirmed, and in no live product", () => {
 
   it("the object answers nothing back: it takes batches and writes them, no more", () => {
     const methods = Object.getOwnPropertyNames(Heard.prototype).filter((m) => m !== "constructor").sort();
-    expect(methods).toEqual(["add", "alarm"]);
+    // addHistory takes one part of the history upload and says only what became of it.
+    expect(methods).toEqual(["add", "addHistory", "alarm"]);
   });
 
   it("no live product reads it: only the router and its own module name the Heard object or binding", () => {
     const users = readdirSync("src")
       .filter((f) => f.endsWith(".ts") && !["heard.ts", "heard-object.ts", "intake.ts"].includes(f))
       .filter((f) => /\.\/heard(-object)?"|\bHEARD\b/.test(readFileSync(`src/${f}`, "utf8")));
-    expect(users).toEqual(["index.ts"]);
+    // The history upload's route (src/heard-history.ts) only writes, as the live one does.
+    expect(users).toEqual(["heard-history.ts", "index.ts"]);
     // The router only passes POST /v0/heard on.
     const index = readFileSync("src/index.ts", "utf8");
     expect(index.match(/\bheardRoute\b|\bHEARD\b/g)).toEqual(["heardRoute", "heardRoute"]);

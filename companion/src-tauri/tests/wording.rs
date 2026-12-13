@@ -18,6 +18,9 @@
 //! Companion 0.3.0, which reads WSJT-X's files), replacing "Listens to WSJT-X on this
 //! computer." in the fixture. Later that day the owner approved its JTDX form (review M1),
 //! which replaced it in the fixture, and the one-time notice for those upgrading from 0.2.x.
+//! On 2026-12-13 the owner approved naming the main switch in the "Station details" sentence
+//! on what is sent: "When you save while "Take part in OSN" and "Send contact outcomes"
+//! are on, they are also sent", in the fixture and the window.
 
 /// On the first-run screen only: it has no side bar, and nothing has been sent yet
 /// (the owner, 2026-12-05 and 2026-12-06). The notice's pointer to "What is sent" becomes
@@ -176,7 +179,8 @@ fn the_fixture_holds_the_decided_notice_and_consent_text() {
         "This program is sending your contact outcomes.",
         "On unless you turn it off. This switch only controls whether scores are displayed",
         "On unless you turn it off. While it is off",
-        "When you save while \"Send contact outcomes\" is on, they are also sent",
+        // The owner approved naming the main switch here on 2026-12-13.
+        "When you save while \"Take part in OSN\" and \"Send contact outcomes\" are on, they are also sent",
         "These are what you declare about your own station.",
         "Reads the files WSJT-X or JTDX writes on this computer, and listens to it on the network if you set that up. It never sends it anything, never changes its files, never takes another program's port and never keys your radio.",
     ] {

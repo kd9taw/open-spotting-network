@@ -3,7 +3,7 @@ import bandsModel from "./bands-model.json";
 import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, type Refusal } from "./intake";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
-import { heardRoute } from "./heard-object";
+import { heardHistoryRoute, heardRoute } from "./heard-object";
 import { cardRoute, isCardPath } from "./cards";
 import { timingId, timingRecord } from "./timing";
 
@@ -91,6 +91,7 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   if (isCardPath(url.pathname)) return cardRoute(request, url, { bucket: env.ARCHIVE, cache: caches.default, now: Date.now() });
   // What receivers decoded: its own object, behind its own switch (src/heard-object.ts).
   if (url.pathname === "/v0/heard") return heardRoute(request, env);
+  if (url.pathname === "/v0/heard/history") return heardHistoryRoute(request, env);
   const posts = ["/v0/outcome", "/v0/station", "/v0/score", "/v0/check"];
   const gets = ["/v0/outcomes", "/v0/stations", "/v0/scores", "/v0/programs", "/v0/stats", "/v0/fingerprints"];
   const method = posts.includes(url.pathname) ? "POST" : gets.includes(url.pathname) ? "GET" : null;

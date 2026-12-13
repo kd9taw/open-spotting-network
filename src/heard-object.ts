@@ -14,7 +14,8 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { base } from "./gate0";
-import { HEARD_BANDS_AT_ONCE, HEARD_CALL_PER_HOUR, HEARD_IP_PER_HOUR, HEARD_MAX_BATCHES, checkHeard, type HeardBatch, type HeardSlot } from "./heard";
+import { HEARD_BANDS_AT_ONCE, HEARD_CALL_PER_HOUR, HEARD_IP_PER_HOUR, HEARD_MAX_BATCHES, HEARD_OFF_WHY, checkHeard, type HeardBatch, type HeardSlot } from "./heard";
+import { HISTORY_BYTES_A_DAY_AN_ADDRESS, HISTORY_MAX_BYTES_A_CALL, HISTORY_PARTS_A_DAY, HISTORY_PARTS_A_DAY_AN_ADDRESS, checkHistoryPart, splitOf, toNextDay, type HistoryAnswer, type HistoryPart } from "./heard-history";
 import { MAX_BODY_BYTES, markerFor, readCapped } from "./intake";
 
 const MINUTE = 60_000;
@@ -29,7 +30,7 @@ const OBJECT_MAX_CHARS = 8_000_000;
 /** Past this much held and not yet written (the bucket failing), new batches are refused. */
 const HELD_MAX_CHARS = 1_000_000_000;
 
-export const HEARD_OFF_WHY = "heard: not being collected now; keep the batches and send them later";
+export { HEARD_OFF_WHY };
 
 export interface HeardResult {
   accepted: number;
@@ -53,6 +54,18 @@ export async function heardRoute(request: Request, env: Env): Promise<Response> 
   return Response.json(error ? { accepted, refused, why: error.why } : { accepted, refused }, { status: error?.status ?? 200, headers });
 }
 
+/** POST /v0/heard/history: one part of the history upload (src/heard-history.ts). */
+export async function heardHistoryRoute(request: Request, env: Env): Promise<Response> {
+  if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { allow: "POST" } });
+  if (!isOn(env)) return Response.json({ why: HEARD_OFF_WHY }, { status: 503 });
+  const got = await checkHistoryPart(request, Math.floor(Date.now() / 1000));
+  if (!got.ok) return Response.json({ why: got.why }, { status: got.status });
+  const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
+  const answer = await env.HEARD.getByName("history").addHistory({ ...got.part, ip });
+  if (answer.why) return Response.json({ why: answer.why }, { status: answer.status, headers: answer.retryAfter === undefined ? undefined : { "retry-after": String(answer.retryAfter) } });
+  return Response.json({ result: answer.result, call: got.part.call, day: got.day });
+}
+
 export class Heard extends DurableObject<Env> {
   /** Requests this hour, by `c:<callsign> <marker>` and `i:<marker>`. In memory: a restart forgives. */
   private counts = { hour: 0, n: new Map<string, number>() };
@@ -62,6 +75,8 @@ export class Heard extends DurableObject<Env> {
   private repeats = new Map<string, number>();
   private held = 0;
   private salt?: { day: number; salt: string };
+  /** History days being stored, by key prefix (`<callsign>/<day>.`): one request a day at a time. */
+  private storing = new Set<string>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -70,6 +85,12 @@ export class Heard extends DurableObject<Env> {
     sql.exec("CREATE TABLE IF NOT EXISTS pending (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, lines TEXT NOT NULL, keys TEXT NOT NULL)");
     // A random salt a day for the address marker, deleted the next day.
     sql.exec("CREATE TABLE IF NOT EXISTS salts (day INTEGER PRIMARY KEY, salt TEXT NOT NULL)");
+    // The history upload (src/heard-history.ts): every part held, and parts a day by base callsign.
+    sql.exec("CREATE TABLE IF NOT EXISTS history (key TEXT PRIMARY KEY, call TEXT NOT NULL, hash TEXT NOT NULL, raw INTEGER NOT NULL, gz INTEGER NOT NULL)");
+    sql.exec("CREATE INDEX IF NOT EXISTS history_call ON history (call)");
+    sql.exec("CREATE TABLE IF NOT EXISTS history_count (call TEXT NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (call, day))");
+    // The same by the day's marker of the address (never the address), with bytes stored from it.
+    sql.exec("CREATE TABLE IF NOT EXISTS history_addr (marker TEXT NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL, gz INTEGER NOT NULL, PRIMARY KEY (marker, day))");
     // The held size is summed in SQLite, and only keys still inside the repeat window come
     // back into memory: after a long bucket outage the store may hold far more than the
     // object's memory, and a constructor that failed would keep the alarm from draining it.
@@ -156,6 +177,90 @@ export class Heard extends DurableObject<Env> {
       if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(nextMinute(now));
     }
     return out;
+  }
+
+  /**
+   * One part of the history upload, checked by the route: the limits, "have it" for the same
+   * part, a longer version replacing a shorter, then the write. It says only what became of it.
+   */
+  async addHistory(part: HistoryPart): Promise<HistoryAnswer> {
+    if (!isOn(this.env)) return { status: 503, why: HEARD_OFF_WHY };
+    const now = Date.now();
+    const today = new Date(now).toISOString().slice(0, 10);
+    const call = base(part.call);
+    // The address is never stored: only the day's marker of it. Everything that waits comes
+    // first; from here to the counts' insert nothing does, so two requests cannot both pass a
+    // count.
+    const from = await markerFor(this.#todaysSalt(now), part.ip ?? "unknown");
+    // One request at a time for a callsign's day, whichever part or split: another waits for
+    // nothing and is asked to send again, before anything is counted. Each request awaits the
+    // bucket between reading the day's rows and changing them, and two at once could lose the
+    // day, or leave the bucket and the table holding different copies.
+    const { prefix, of } = splitOf(part.key);
+    if (this.storing.has(prefix)) return { status: 503, why: "heard: another part of this callsign's day is being stored; send again in a few seconds", retryAfter: 5 };
+    this.storing.add(prefix);
+    try {
+      return await this.#storeHistory(part, call, from, now, today, prefix, of);
+    } finally {
+      this.storing.delete(prefix);
+    }
+  }
+
+  async #storeHistory(part: HistoryPart, call: string, from: string, now: number, today: string, prefix: string, of: number): Promise<HistoryAnswer> {
+    const sql = this.ctx.storage.sql;
+    const count = sql.exec<{ n: number }>("SELECT n FROM history_count WHERE call = ? AND day = ?", call, today).toArray()[0]?.n ?? 0;
+    if (count >= HISTORY_PARTS_A_DAY) return { status: 429, why: `limit: ${HISTORY_PARTS_A_DAY} history parts a day for one callsign`, retryAfter: toNextDay(now) };
+    const addr = sql.exec<{ n: number; gz: number }>("SELECT n, gz FROM history_addr WHERE marker = ? AND day = ?", from, today).toArray()[0] ?? { n: 0, gz: 0 };
+    if (addr.n >= HISTORY_PARTS_A_DAY_AN_ADDRESS) return { status: 429, why: `limit: ${HISTORY_PARTS_A_DAY_AN_ADDRESS} history parts a day from one address`, retryAfter: toNextDay(now) };
+    if (addr.gz + part.gz.length > HISTORY_BYTES_A_DAY_AN_ADDRESS) return { status: 429, why: "limit: 2 GB of history a day from one address", retryAfter: toNextDay(now) };
+    sql.exec("DELETE FROM history_count WHERE day < ?", today);
+    sql.exec("INSERT INTO history_count (call, day, n) VALUES (?, ?, 1) ON CONFLICT (call, day) DO UPDATE SET n = n + 1", call, today);
+    sql.exec("DELETE FROM history_addr WHERE day < ?", today);
+    sql.exec("INSERT INTO history_addr (marker, day, n, gz) VALUES (?, ?, 1, 0) ON CONFLICT (marker, day) DO UPDATE SET n = n + 1", from, today);
+
+    const held = sql.exec<{ hash: string; raw: number; gz: number }>("SELECT hash, raw, gz FROM history WHERE key = ?", part.key).toArray()[0];
+    if (held?.hash === part.hash) return { status: 200, result: "have it" };
+    if (held && held.raw >= part.raw) return { status: 200, result: "longer held" };
+    const total = sql.exec<{ n: number | null }>("SELECT SUM(gz) AS n FROM history WHERE call = ?", call).one().n ?? 0;
+    if (total - (held?.gz ?? 0) + part.gz.length > HISTORY_MAX_BYTES_A_CALL) return { status: 403, why: "limit: 2 GB of history for one callsign, until it is looked at" };
+    // The bytes are counted before the write, still with nothing awaited since the check, so
+    // parts sent at once cannot pass the limit together; a failed write gives them back.
+    sql.exec("UPDATE history_addr SET gz = gz + ? WHERE marker = ? AND day = ?", part.gz.length, from, today);
+    try {
+      await this.env.ARCHIVE.put(part.key, part.gz, { customMetadata: { sha256: part.hash, at: String(now), from } });
+    } catch (e) {
+      console.error("heard history: writing to the bucket failed:", e instanceof Error ? e.message : String(e));
+      sql.exec("UPDATE history_addr SET gz = gz - ? WHERE marker = ? AND day = ?", part.gz.length, from, today);
+      return { status: 503, why: "heard: the store could not be written; send again later" };
+    }
+    sql.exec(
+      "INSERT INTO history (key, call, hash, raw, gz) VALUES (?, ?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET hash = excluded.hash, raw = excluded.raw, gz = excluded.gz",
+      part.key, call, part.hash, part.raw, part.gz.length,
+    );
+    // The same day held split another way stays until this split has all its parts and they
+    // add up to more bytes unzipped; then its parts go. A shorter upload, or one stopped part
+    // way, never takes the place of a longer one. Readers take the complete split with the most
+    // bytes, a split missing parts only when none is complete (splitToRead, src/heard-history.ts).
+    const splits = new Map<number, { keys: string[]; raw: number }>();
+    for (const r of sql.exec<{ key: string; raw: number }>("SELECT key, raw FROM history WHERE call = ? AND substr(key, 1, ?) = ?", call, prefix.length, prefix)) {
+      const s = splitOf(r.key);
+      if (s.prefix !== prefix) continue;
+      const split = splits.get(s.of) ?? { keys: [], raw: 0 };
+      split.keys.push(r.key);
+      split.raw += r.raw;
+      splits.set(s.of, split);
+    }
+    const mine = splits.get(of)!;
+    const stale = mine.keys.length < of ? [] : [...splits].filter(([n, split]) => n !== of && split.raw < mine.raw).flatMap(([, split]) => split.keys);
+    if (stale.length) {
+      try {
+        await this.env.ARCHIVE.delete(stale);
+        for (const k of stale) sql.exec("DELETE FROM history WHERE key = ?", k);
+      } catch (e) {
+        console.error("heard history: deleting a day's earlier parts failed:", e instanceof Error ? e.message : String(e));
+      }
+    }
+    return { status: 200, result: held ? "replaced" : "stored" };
   }
 
   /** Once a minute: everything held goes to the bucket as one gzipped object, then is deleted here. */

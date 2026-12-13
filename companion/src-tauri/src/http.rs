@@ -47,6 +47,8 @@ impl Reply {
 pub trait Http: Send + Sync {
     /// `Err` means no reply at all: no network, no such host, a timeout.
     fn post_json(&self, url: &str, body: &str) -> Result<Reply, String>;
+    /// A gzip file as the body: one part of the history upload.
+    fn post_gzip(&self, url: &str, body: &[u8]) -> Result<Reply, String>;
 }
 
 pub struct Ureq(ureq::Agent);
@@ -64,10 +66,18 @@ impl Default for Ureq {
 
 impl Http for Ureq {
     fn post_json(&self, url: &str, body: &str) -> Result<Reply, String> {
-        let mut response = self.0.post(url).header("content-type", "application/json").send(body).map_err(|e| e.to_string())?;
-        let status = response.status().as_u16();
-        let retry_after = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).map(str::to_string);
-        let body = response.body_mut().read_to_string().map_err(|e| e.to_string())?;
-        Ok(Reply { status, body, retry_after })
+        reply(self.0.post(url).header("content-type", "application/json").send(body))
     }
+
+    fn post_gzip(&self, url: &str, body: &[u8]) -> Result<Reply, String> {
+        reply(self.0.post(url).header("content-type", "application/gzip").send(body))
+    }
+}
+
+fn reply(sent: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Reply, String> {
+    let mut response = sent.map_err(|e| e.to_string())?;
+    let status = response.status().as_u16();
+    let retry_after = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).map(str::to_string);
+    let body = response.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    Ok(Reply { status, body, retry_after })
 }

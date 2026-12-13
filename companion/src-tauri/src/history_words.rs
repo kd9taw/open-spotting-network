@@ -1,0 +1,78 @@
+//! Every word the window shows about the history upload ("Send my decode history"), in one
+//! place. The window's HTML holds none of them: it is given them in `View::history`.
+//!
+//! DRAFT: none of this wording is approved yet. The owner approves it before any release
+//! (decisions 165 and 167); `tests/history_words.rs` pins each string so that a change is
+//! deliberate.
+
+use serde::Serialize;
+
+/// The heading over the button, under "What is sent".
+pub const TITLE: &str = "Send my decode history.";
+
+/// Under the heading: the design's wording (section 4), adapted to the main switch.
+pub const TEXT: &str = "This reads the ALL.TXT files WSJT-X or JTDX has kept on this computer and sends the server every FT8 and FT4 message in them, as \"Send what my radio decodes\" does, marked as history. It stops where sending what your radio decodes began. Your own transmissions are read to learn your callsign and locator on each day; their text is not sent. A day with no transmission is sent with your callsign and locator as they are set now, and marked so. Days under another callsign are listed here and sent only if you tick them. The files themselves never leave this computer. It runs only when you press the button, and only while \"Take part in OSN\" and \"Send what my radio decodes\" are on; turning either off pauses it. It can be paused, and never runs by itself.";
+
+pub const BUTTON: &str = "Send history";
+pub const PAUSE: &str = "Pause";
+
+/// Beside the button while it cannot be used.
+pub const UNAVAILABLE: &str = "To send your decode history, turn on \"Take part in OSN\" and \"Send what my radio decodes\".";
+
+/// Over the list of days under other callsigns.
+pub const GROUPS_HEADING: &str = "Days under another callsign, sent only if ticked:";
+
+pub const READING: &str = "Reading the files on this computer.";
+pub const NOTE_SWITCHED_OFF: &str = "Paused: \"Take part in OSN\" or \"Send what my radio decodes\" was turned off. Press \"Send history\" to go on.";
+pub const NOTE_PAUSED: &str = "Paused. Press \"Send history\" to go on.";
+pub const NOTE_NO_STATION: &str = "Your callsign and locator are not known yet. Start WSJT-X or JTDX with My Call and My Grid set, then press \"Send history\" again.";
+pub const NOTE_NO_FILES: &str = "No ALL.TXT files were found on this computer.";
+
+/// A run that stopped on the server's answer or for want of one.
+pub fn note_stopped(why: &str) -> String {
+    format!("Paused: {why}. Press \"Send history\" to go on.")
+}
+
+pub fn note_unreadable_file(why: &str) -> String {
+    format!("The files could not be read: {why}")
+}
+
+/// What a run has done so far.
+pub struct Counts<'a> {
+    pub files: u64,
+    pub megabytes: u64,
+    pub from: &'a str,
+    pub sent: u64,
+    pub held: u64,
+    pub skipped: u64,
+    pub settings: u64,
+    pub refused: u64,
+    pub unreadable: u64,
+}
+
+/// What a run has done, in one line.
+pub fn progress(c: &Counts) -> String {
+    let Counts { files, megabytes, from, sent, held, skipped, settings, refused, unreadable } = c;
+    format!(
+        "Found {files} file(s), {megabytes} MB, from {from}. Days sent: {sent}; already there: {held}; under another callsign, not ticked: {skipped}; sent with your callsign and locator as set now: {settings}; refused by the server: {refused}. Lines that could not be read: {unreadable}."
+    )
+}
+
+/// One callsign's days, beside its box.
+pub fn group(call: &str, days: u64, from: &str, to: &str) -> String {
+    let who = if call.is_empty() { "No callsign in the transmissions" } else { call };
+    format!("{who}: {days} day(s), {from} to {to}")
+}
+
+/// The static words, as the window is given them.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Words {
+    pub title: &'static str,
+    pub text: &'static str,
+    pub button: &'static str,
+    pub pause: &'static str,
+    pub unavailable: &'static str,
+    pub groups_heading: &'static str,
+}
+
+pub const WORDS: Words = Words { title: TITLE, text: TEXT, button: BUTTON, pause: PAUSE, unavailable: UNAVAILABLE, groups_heading: GROUPS_HEADING };

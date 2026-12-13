@@ -54,7 +54,7 @@ impl Program {
 
     /// Whether `name` is an ALL.TXT this program writes: WSJT-X's `ALL.TXT`, or its split
     /// `YYYY-ALL.TXT` and `YYYY-MM-ALL.TXT`; JTDX's monthly `yyyyMM_ALL.TXT`.
-    fn writes_all_txt(self, name: &str) -> bool {
+    pub(crate) fn writes_all_txt(self, name: &str) -> bool {
         let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
         match self {
             Program::Wsjtx => {

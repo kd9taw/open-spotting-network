@@ -9,11 +9,13 @@
 mod files;
 mod heard;
 mod history;
+mod history_parts;
 mod jtdx;
 mod session;
 pub use files::{parse_adif_record, parse_all_txt_line, parse_settings_ini, AllTxtLine, FileError, LoggedQso, ProgramSettings};
 pub use heard::HeardReader;
-pub use history::{DayStation, HistoryCounts, HistoryDay, HistoryDays, HistoryDecode, HistoryLine, HistoryReader, HistoryTx, Layout};
+pub use history::{civil_date, sender as tx_sender, DayStation, HistoryCounts, HistoryDay, HistoryDays, HistoryDecode, HistoryLine, HistoryReader, HistoryTx, Layout};
+pub use history_parts::{day_parts, DayPart, GridBook, Today};
 pub use jtdx::JtdxAllTxt;
 pub use session::Session;
 

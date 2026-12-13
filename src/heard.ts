@@ -17,6 +17,9 @@ export const HEARD_IP_PER_HOUR = 300;
 /** Bands one callsign at one address may send at once (within HEARD_BANDS_WINDOW_MS). */
 export const HEARD_BANDS_AT_ONCE = 4;
 
+/** The answer, with a 503, while the server is not collecting (HEARD_ON, src/heard-object.ts). */
+export const HEARD_OFF_WHY = "heard: not being collected now; keep the batches and send them later";
+
 const OLDEST_S = 7 * 86400;
 const AHEAD_S = 600;
 
@@ -60,6 +63,10 @@ export interface HeardBatch {
   dial: number;
   mode: "FT8" | "FT4";
   slots: HeardSlot[];
+  /** History upload only: true. */
+  hist?: true;
+  /** History upload only: the callsign and locator are today's settings, not that day's transmissions. */
+  settings?: true;
 }
 
 interface Fields {
@@ -96,9 +103,22 @@ const MARK: Field = { test: (v) => v === true, want: "true or left out", nullabl
 /** The first of `keys` given in `json` as anything but true. */
 const badMark = (json: unknown, keys: string[]) => keys.find((k) => Object.hasOwn(json as object, k) && (json as Record<string, unknown>)[k] !== true);
 
-/** `json` as a heard batch, or the first thing wrong with it. `nowS` is the server's clock. */
-export function checkHeard(json: unknown, nowS: number): Checked<HeardBatch> {
+/**
+ * `json` as a heard batch, or the first thing wrong with it. `nowS` is the server's clock.
+ * `history`: a batch of the history upload (decisions 165 and 167 e), which must carry
+ * `hist: true`, may carry `settings: true` (its callsign and locator are today's settings,
+ * not that day's transmissions), and is not held to seven days.
+ */
+export function checkHeard(json: unknown, nowS: number, history = false): Checked<HeardBatch> {
   const F = FIELDS();
+  let marks: { hist?: true; settings?: true } = {};
+  if (history && typeof json === "object" && json !== null && !Array.isArray(json)) {
+    const { hist, settings, ...rest } = json as Record<string, unknown>;
+    if (hist !== true) return { ok: false, why: "hist: must be true" };
+    if (Object.hasOwn(json, "settings") && settings !== true) return { ok: false, why: "settings: must be true or left out" };
+    marks = { hist, ...(settings === true && { settings }) };
+    json = rest;
+  }
   const got = check(json, F.batch);
   if (!got.ok) return got;
   const batch = got.record as unknown as HeardBatch;
@@ -116,7 +136,7 @@ export function checkHeard(json: unknown, nowS: number): Checked<HeardBatch> {
     if (notMark) return { ok: false, why: `${at}.${notMark}: must be true or left out` };
     const { t, dec, tx, inf } = s.record as { t: number; dec: unknown[] | null; tx: true | null; inf: true | null };
     if ((t * 2) % (step * 2) !== 0) return { ok: false, why: `${at}.t: must start an ${batch.mode} slot (a multiple of ${step} s)` };
-    if (t < nowS - OLDEST_S) return { ok: false, why: `${at}.t: more than seven days old` };
+    if (!history && t < nowS - OLDEST_S) return { ok: false, why: `${at}.t: more than seven days old` };
     if (t > nowS + AHEAD_S) return { ok: false, why: `${at}.t: in the future` };
     if (seen.has(t)) return { ok: false, why: `${at}.t: the same slot twice` };
     seen.add(t);
@@ -140,5 +160,5 @@ export function checkHeard(json: unknown, nowS: number): Checked<HeardBatch> {
     slots.push({ t, dec: decodes, ...(inf && { inf }) });
   }
   batch.slots = slots;
-  return { ok: true, record: batch };
+  return { ok: true, record: { ...batch, ...marks } };
 }

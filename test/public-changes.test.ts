@@ -6,6 +6,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CALL_PER_HOUR, IP_PER_HOUR, MAX_BODY_BYTES, MAX_RECORDS, MAX_TARGETS, PUBLIC, SCORES_PER_HOUR, STATIONS_PER_HOUR } from "../src/intake";
 import { HEARD_BANDS_AT_ONCE, HEARD_CALL_PER_HOUR, HEARD_IP_PER_HOUR, HEARD_MAX_BATCHES, HEARD_MAX_DECODES, HEARD_MAX_SLOTS } from "../src/heard";
+import { HISTORY_BYTES_A_DAY_AN_ADDRESS, HISTORY_MAX_BYTES_A_CALL, HISTORY_MAX_PART_BYTES, HISTORY_MAX_PARTS_OF_A_DAY, HISTORY_MAX_RAW_BYTES, HISTORY_PARTS_A_DAY, HISTORY_PARTS_A_DAY_AN_ADDRESS } from "../src/heard-history";
 
 type Entry = {
   rev: number; date: string; kind: string; applies: string[]; title: string; what: string; do: string;
@@ -34,7 +35,8 @@ async function surface(): Promise<string> {
   const routes = Object.entries(PUBLIC).map(([path, method]) => `${method} ${path}`).sort();
   const limits = { MAX_BODY_BYTES, MAX_RECORDS, MAX_TARGETS, CALL_PER_HOUR, IP_PER_HOUR, STATIONS_PER_HOUR, SCORES_PER_HOUR };
   const heard = { HEARD_MAX_BATCHES, HEARD_MAX_SLOTS, HEARD_MAX_DECODES, HEARD_CALL_PER_HOUR, HEARD_IP_PER_HOUR, HEARD_BANDS_AT_ONCE };
-  const all = [...files, "routes", ...routes, "limits", JSON.stringify(limits), JSON.stringify(heard)].join("\n");
+  const history = { HISTORY_MAX_PART_BYTES, HISTORY_MAX_RAW_BYTES, HISTORY_PARTS_A_DAY, HISTORY_MAX_BYTES_A_CALL, HISTORY_MAX_PARTS_OF_A_DAY, HISTORY_PARTS_A_DAY_AN_ADDRESS, HISTORY_BYTES_A_DAY_AN_ADDRESS };
+  const all = [...files, "routes", ...routes, "limits", JSON.stringify(limits), JSON.stringify(heard), JSON.stringify(history)].join("\n");
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(all));
   return `sha256:${[...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
 }

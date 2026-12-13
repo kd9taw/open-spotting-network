@@ -1,0 +1,444 @@
+// The history upload (decisions 165 and 167 e): POST /v0/heard/history takes one gzipped part
+// of a UTC day of heard batches marked hist: true, sent only when the operator presses the
+// Companion's button. Stored at heard/v1/history/<callsign>/<day>.gz in the osn-capture
+// bucket; the same part again is answered "have it"; a longer version replaces a shorter.
+// The object runs here on node:sqlite in place of its Durable Object storage.
+import { DatabaseSync } from "node:sqlite";
+import { gzipSync } from "node:zlib";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("cloudflare:workers", () => ({
+  DurableObject: class {
+    constructor(public ctx: unknown, public env: unknown) {}
+  },
+}));
+vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sockets in tests"); } }));
+
+const { Heard, HEARD_OFF_WHY, heardHistoryRoute } = await import("../src/heard-object");
+const { HISTORY_MAX_PART_BYTES, HISTORY_MAX_RAW_BYTES, HISTORY_PARTS_A_DAY, HISTORY_MAX_BYTES_A_CALL, HISTORY_PARTS_A_DAY_AN_ADDRESS, HISTORY_BYTES_A_DAY_AN_ADDRESS, splitToRead } = await import("../src/heard-history");
+const { default: worker } = await import("../src/index");
+
+/** 2026-12-13 10:00:30 UTC. */
+const NOW = Date.UTC(2026, 11, 13, 10, 0, 30);
+/** A day years back: history is not held to the live record's seven days. */
+const DAY = "2022-03-01";
+const DAY_S = Date.UTC(2022, 2, 1) / 1000;
+
+const decode = (msg = "CQ Q0ABC EN52") => ({ df: 1234, snr: -12, dt: 0.3, msg });
+const batch = (extra: Record<string, unknown> = {}) => ({
+  v: 1, kind: "heard", call: "Q0TEST", me: "EN52", app: "OSN Companion 0.4.0", src: "WSJT-X", band: "20m", dial: 14_074_000, mode: "FT8",
+  slots: [{ t: DAY_S + 3600, dec: [decode()] }, { t: DAY_S + 3615, tx: true }, { t: DAY_S + 3630, dec: [], inf: true }],
+  hist: true,
+  ...extra,
+});
+const part = (lines: unknown[]) => gzipSync(lines.map((l) => (typeof l === "string" ? l : JSON.stringify(l))).join("\n") + "\n");
+
+let db: DatabaseSync;
+let objects: Map<string, Uint8Array>;
+let env: { HEARD_ON?: string; ARCHIVE: unknown; HEARD: unknown };
+let heard: InstanceType<typeof Heard>;
+
+const ctx = () => ({
+  storage: {
+    sql: {
+      exec(query: string, ...bindings: unknown[]) {
+        const rows = db.prepare(query).all(...(bindings as never[])) as Record<string, unknown>[];
+        return { toArray: () => rows, one: () => rows[0]!, [Symbol.iterator]: () => rows[Symbol.iterator]() };
+      },
+    },
+    transactionSync: <T>(f: () => T) => f(),
+    getAlarm: async () => null,
+    setAlarm: async () => undefined,
+  },
+});
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
+  db = new DatabaseSync(":memory:");
+  objects = new Map();
+  const bucket = {
+    put: async (key: string, data: Uint8Array) => void objects.set(key, new Uint8Array(data)),
+    delete: async (keys: string | string[]) => void [keys].flat().forEach((k) => objects.delete(k)),
+  };
+  env = { HEARD_ON: "on", ARCHIVE: bucket, HEARD: { getByName: () => heard } };
+  heard = new Heard(ctx() as never, env as never);
+});
+afterEach(() => vi.useRealTimers());
+
+const post = async (body: Uint8Array | string, query = "", headers: Record<string, string> = {}) => {
+  const r = await heardHistoryRoute(new Request(`https://api.example/v0/heard/history${query}`, { method: "POST", body, headers: { "cf-connecting-ip": "192.0.2.1", ...headers } }), env as never);
+  return { status: r.status, body: (await r.json()) as Record<string, unknown>, retryAfter: r.headers.get("retry-after") };
+};
+const unzip = (key: string) => new Response(new Blob([objects.get(key)!]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+
+describe("a part is stored once per callsign and day", () => {
+  it("a valid part is stored at heard/v1/history/<callsign>/<day>.gz, as sent", async () => {
+    const lines = [batch(), batch({ band: "40m", dial: 7_074_000 })];
+    expect(await post(part(lines))).toMatchObject({ status: 200, body: { result: "stored", call: "Q0TEST", day: DAY } });
+    expect([...objects.keys()]).toEqual([`heard/v1/history/Q0TEST/${DAY}.gz`]);
+    expect(await unzip(`heard/v1/history/Q0TEST/${DAY}.gz`)).toBe(lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+  });
+
+  it("the same part again is answered \"have it\", and nothing is written", async () => {
+    await post(part([batch()]));
+    objects.clear();
+    expect((await post(part([batch()]))).body.result).toBe("have it");
+    expect(objects.size).toBe(0);
+  });
+
+  it("a longer version of the day replaces it; a shorter one is not taken", async () => {
+    await post(part([batch()]));
+    const longer = [batch(), batch({ band: "40m", dial: 7_074_000 })];
+    expect((await post(part(longer))).body.result).toBe("replaced");
+    expect((await unzip(`heard/v1/history/Q0TEST/${DAY}.gz`)).split("\n").filter(Boolean)).toHaveLength(2);
+    expect((await post(part([batch({ band: "15m", dial: 21_074_000 })]))).body.result).toBe("longer held");
+    expect((await unzip(`heard/v1/history/Q0TEST/${DAY}.gz`)).split("\n").filter(Boolean)).toHaveLength(2);
+  });
+
+  it("a day split in parts stores each part under its number", async () => {
+    expect((await post(part([batch()]), "?part=2&of=3")).status).toBe(200);
+    expect([...objects.keys()]).toEqual([`heard/v1/history/Q0TEST/${DAY}.2of3.gz`]);
+    for (const q of ["?part=0&of=3", "?part=4&of=3", "?part=1&of=65", "?part=x&of=2"]) expect((await post(part([batch()]), q)).status, q).toBe(400);
+  });
+
+  describe("a day stored again split another way", () => {
+    const keys = () => ({ bucket: [...objects.keys()].sort(), held: (db.prepare("SELECT key FROM history ORDER BY key").all() as { key: string }[]).map((r) => r.key) });
+    const expectDay = (splits: string[], others: string[] = []) => {
+      const want = [...others, ...splits.map((d) => `heard/v1/history/Q0TEST/${DAY}${d}.gz`)].sort();
+      expect(keys()).toEqual({ bucket: want, held: want });
+    };
+    const lines = (n: number) => [batch(), batch({ band: "40m", dial: 7_074_000 }), batch({ band: "15m", dial: 21_074_000 }), batch({ band: "10m", dial: 28_074_000 })].slice(0, n);
+
+    it("a shorter new split keeps the longer day held: nothing is lost to a part of another split", async () => {
+      expect((await post(part(lines(3)))).body.result).toBe("stored");
+      expect((await post(part(lines(1)), "?part=1&of=2")).body.result).toBe("stored");
+      expectDay(["", ".1of2"]);
+      expect((await unzip(`heard/v1/history/Q0TEST/${DAY}.gz`)).split("\n").filter(Boolean)).toHaveLength(3);
+      // Complete but still shorter: the longer day stays.
+      expect((await post(part(lines(1)), "?part=2&of=2")).body.result).toBe("stored");
+      expectDay(["", ".1of2", ".2of2"]);
+    });
+
+    it("once the new split holds more than the earlier one, the earlier parts go, bucket and table; others are not touched", async () => {
+      // Another day and another callsign are not touched.
+      await post(part([batch({ slots: [{ t: DAY_S + 86_400, dec: [] }] })]));
+      await post(part([batch({ call: "Q0ABC" })]), "?part=1&of=2");
+      const others = [`heard/v1/history/Q0ABC/${DAY}.1of2.gz`, "heard/v1/history/Q0TEST/2022-03-02.gz"];
+      await post(part(lines(3)));
+      expect((await post(part(lines(2)), "?part=1&of=2")).body.result).toBe("stored");
+      expectDay(["", ".1of2"], others);
+      expect((await post(part(lines(2)), "?part=2&of=2")).body.result).toBe("stored");
+      expectDay([".1of2", ".2of2"], others);
+      // Back to one part, longer than both parts together: the plain <day>.gz.
+      expect((await post(part([...lines(4), batch({ band: "17m", dial: 18_100_000 })]))).body.result).toBe("stored");
+      expectDay([""], others);
+    });
+
+    /** What a reader takes as the day, from the bucket's objects and their unzipped bytes. */
+    const readerDay = async () => splitToRead(await Promise.all([...objects.keys()].map(async (key) => ({ key, raw: new TextEncoder().encode(await unzip(key)).length }))));
+
+    it("held split two ways, the day is one answer for a reader: the complete split with the most bytes unzipped", async () => {
+      await post(part(lines(3)));
+      await post(part(lines(1)), "?part=1&of=3");
+      await post(part(lines(1)), "?part=2&of=3");
+      expect(await readerDay()).toEqual([`heard/v1/history/Q0TEST/${DAY}.gz`]);
+      expect((await unzip(`heard/v1/history/Q0TEST/${DAY}.gz`)).split("\n").filter(Boolean)).toHaveLength(3);
+      // The third part takes the new split past the plain day's bytes: then only it is held.
+      await post(part(lines(2)), "?part=3&of=3");
+      expectDay([".1of3", ".2of3", ".3of3"]);
+    });
+
+    it("a split not yet complete does not replace a complete day, even when it holds more bytes", async () => {
+      await post(part(lines(2)));
+      expect((await post(part(lines(4)), "?part=1&of=3")).body.result).toBe("stored");
+      expectDay(["", ".1of3"]);
+      // A reader takes the complete day, not the stopped split's larger part.
+      expect(await readerDay()).toEqual([`heard/v1/history/Q0TEST/${DAY}.gz`]);
+      expect((await unzip(`heard/v1/history/Q0TEST/${DAY}.gz`)).split("\n").filter(Boolean)).toHaveLength(2);
+      await post(part(lines(1)), "?part=2&of=3");
+      expectDay(["", ".1of3", ".2of3"]);
+      // Complete, and more bytes: now the plain day goes.
+      await post(part(lines(1)), "?part=3&of=3");
+      expectDay([".1of3", ".2of3", ".3of3"]);
+    });
+  });
+
+  describe("the split a reader takes for a day held more than one way", () => {
+    const k = (d: string) => `heard/v1/history/Q0TEST/${DAY}${d}.gz`;
+    it("a complete day of 1,000 B outranks a stopped 1of3 of 1,500 B", () => {
+      expect(splitToRead([{ key: k(""), raw: 1000 }, { key: k(".1of3"), raw: 1500 }])).toEqual([k("")]);
+    });
+    it("among complete splits, the most bytes; on a tie, the one in fewer parts", () => {
+      expect(splitToRead([{ key: k(""), raw: 1000 }, { key: k(".1of2"), raw: 600 }, { key: k(".2of2"), raw: 500 }])).toEqual([k(".1of2"), k(".2of2")]);
+      expect(splitToRead([{ key: k(".1of2"), raw: 500 }, { key: k(".2of2"), raw: 500 }, { key: k(""), raw: 1000 }])).toEqual([k("")]);
+    });
+    it("with no complete split, the one with the most bytes", () => {
+      expect(splitToRead([{ key: k(".1of2"), raw: 900 }, { key: k(".1of3"), raw: 700 }, { key: k(".2of3"), raw: 700 }])).toEqual([k(".1of3"), k(".2of3")]);
+      expect(splitToRead([])).toEqual([]);
+    });
+  });
+
+  describe("one callsign's day is stored by one request at a time", () => {
+    const BUSY = { status: 503, body: { why: "heard: another part of this callsign's day is being stored; send again in a few seconds" }, retryAfter: "5" };
+    const held = () => db.prepare("SELECT key, hash FROM history ORDER BY key").all() as { key: string; hash: string }[];
+    const sha = async (key: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(await unzip(key))))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const five = () => [batch(), batch({ band: "40m", dial: 7_074_000 }), batch({ band: "15m", dial: 21_074_000 }), batch({ band: "10m", dial: 28_074_000 }), batch({ band: "17m", dial: 18_100_000 })];
+    /** Holds the bucket's `put` or `delete` until `open()`; `entered` resolves once it is called. */
+    const hold = (name: "put" | "delete") => {
+      const bucket = env.ARCHIVE as Record<string, (...a: unknown[]) => Promise<void>>;
+      const real = bucket[name]!;
+      let open!: () => void;
+      let entered!: () => void;
+      const gate = new Promise<void>((r) => (open = r));
+      const called = new Promise<void>((r) => (entered = r));
+      bucket[name] = async (...a) => {
+        bucket[name] = real;
+        entered();
+        await gate;
+        return real(...a);
+      };
+      return { open, called };
+    };
+    const counts = () => ({
+      call: (db.prepare("SELECT n FROM history_count").all() as { n: number }[]).map((r) => r.n),
+      addr: db.prepare("SELECT n, gz FROM history_addr").all() as { n: number; gz: number }[],
+    });
+
+    it("a day posted while another split's earlier parts are being deleted is answered 503: the day is never lost", async () => {
+      await post(part(five().slice(0, 2)));
+      await post(part(five().slice(0, 1)), "?part=1&of=2");
+      const del = hold("delete");
+      const second = post(part(five().slice(1, 3)), "?part=2&of=2");
+      await del.called;
+      expect(await post(part(five()))).toMatchObject(BUSY);
+      del.open();
+      expect((await second).body.result).toBe("stored");
+      const want = [`heard/v1/history/Q0TEST/${DAY}.1of2.gz`, `heard/v1/history/Q0TEST/${DAY}.2of2.gz`];
+      expect({ bucket: [...objects.keys()].sort(), held: held().map((r) => r.key) }).toEqual({ bucket: want, held: want });
+      // Sent again, as the 503 asks, it is taken.
+      expect((await post(part(five()))).body.result).toBe("stored");
+      expect({ bucket: [...objects.keys()], held: held().map((r) => r.key) }).toEqual({ bucket: [`heard/v1/history/Q0TEST/${DAY}.gz`], held: [`heard/v1/history/Q0TEST/${DAY}.gz`] });
+    });
+
+    it("the same part twice at once is stored and charged once; the second is 503 and counted nowhere", async () => {
+      const put = hold("put");
+      const first = post(part([batch()]));
+      await put.called;
+      expect(await post(part([batch()]))).toMatchObject(BUSY);
+      put.open();
+      expect((await first).body.result).toBe("stored");
+      expect(counts()).toEqual({ call: [1], addr: [{ n: 1, gz: part([batch()]).length }] });
+      // Freed once answered: sent again it is "have it".
+      expect((await post(part([batch()]))).body.result).toBe("have it");
+    });
+
+    it("two versions of a part at once cannot leave the bucket and the table with different copies", async () => {
+      const put = hold("put");
+      const first = post(part(five().slice(0, 1)));
+      await put.called;
+      expect(await post(part(five().slice(0, 2)))).toMatchObject(BUSY);
+      put.open();
+      await first;
+      const key = `heard/v1/history/Q0TEST/${DAY}.gz`;
+      expect(held()).toEqual([{ key, hash: await sha(key) }]);
+    });
+
+    it("another day, or another callsign, is not held up; a write that fails frees the day", async () => {
+      const put = hold("put");
+      const first = post(part([batch()]));
+      await put.called;
+      expect((await post(part([batch({ call: "Q0ABC" })]))).status).toBe(200);
+      expect((await post(part([batch({ slots: [{ t: DAY_S + 86_400, dec: [] }] })]))).status).toBe(200);
+      put.open();
+      await first;
+      (env.ARCHIVE as { put: unknown }).put = async () => { throw new Error("bucket down"); };
+      expect((await post(part(five().slice(0, 2)))).status).toBe(503);
+      expect((await post(part(five().slice(0, 2)))).body.why).toBe("heard: the store could not be written; send again later");
+    });
+  });
+
+  it("a callsign with a slash is stored under a name without one", async () => {
+    expect((await post(part([batch({ call: "Q0TEST/P" })]))).status).toBe(200);
+    expect([...objects.keys()]).toEqual([`heard/v1/history/Q0TEST_P/${DAY}.gz`]);
+  });
+
+  it("is routed from the worker, as a public POST", async () => {
+    const r = await worker.fetch(new Request("https://api.example/v0/heard/history", { method: "POST", body: part([batch()]) }), env as never);
+    expect(r.status).toBe(200);
+    expect(r.headers.get("access-control-allow-origin")).toBe("*");
+    const get = await worker.fetch(new Request("https://api.example/v0/heard/history"), env as never);
+    expect([get.status, get.headers.get("allow")]).toEqual([405, "POST"]);
+  });
+});
+
+describe("promise 7: the limits, and HEARD_ON off answers 503", () => {
+  it("HEARD_ON anything but \"on\" answers 503 and stores nothing; the object refuses too", async () => {
+    // The route answers without reaching the object.
+    const object = env.HEARD;
+    env.HEARD = { getByName: () => { throw new Error("the object was reached"); } };
+    for (const off of [undefined, "", "off", "ON"]) {
+      env.HEARD_ON = off;
+      expect(await post(part([batch()]))).toMatchObject({ status: 503, body: { why: HEARD_OFF_WHY } });
+    }
+    env.HEARD = object;
+    expect(objects.size).toBe(0);
+    const direct = await heard.addHistory({ call: "Q0TEST", key: `heard/v1/history/Q0TEST/${DAY}.gz`, hash: "x", raw: 1, gz: new Uint8Array([1]) });
+    expect(direct.status).toBe(503);
+    expect(objects.size).toBe(0);
+  });
+
+  it(`a part over ${HISTORY_MAX_PART_BYTES} bytes is refused 413 before it is read`, async () => {
+    const big = new Uint8Array(HISTORY_MAX_PART_BYTES + 1);
+    expect((await post(big)).status).toBe(413);
+    expect((await post(new Uint8Array(1), "", { "content-length": String(HISTORY_MAX_PART_BYTES + 1) })).status).toBe(413);
+  });
+
+  it(`at most ${HISTORY_PARTS_A_DAY} parts a day for one callsign, then 429 until the next UTC day`, async () => {
+    for (let i = 0; i < HISTORY_PARTS_A_DAY; i++) db.prepare("INSERT INTO history_count (call, day, n) VALUES (?, ?, 1) ON CONFLICT (call, day) DO UPDATE SET n = n + 1").all("Q0TEST", "2026-12-13");
+    const over = await post(part([batch()]));
+    expect(over.status).toBe(429);
+    expect(over.body.why).toBe(`limit: ${HISTORY_PARTS_A_DAY} history parts a day for one callsign`);
+    expect(over.retryAfter).toBe(String((Date.UTC(2026, 11, 14) - NOW) / 1000));
+    expect(objects.size).toBe(0);
+    // Another callsign is not held back, and the next day the first is not either.
+    expect((await post(part([batch({ call: "Q0ABC" })]))).status).toBe(200);
+    vi.setSystemTime(Date.UTC(2026, 11, 14, 0, 0, 1));
+    expect((await post(part([batch()]))).status).toBe(200);
+  });
+
+  it("the count is by the base callsign: a suffix does not get a second allowance", async () => {
+    db.prepare("INSERT INTO history_count (call, day, n) VALUES (?, ?, ?)").all("Q0TEST", "2026-12-13", HISTORY_PARTS_A_DAY);
+    expect((await post(part([batch({ call: "Q0TEST/P" })]))).status).toBe(429);
+  });
+
+  it(`at most ${HISTORY_MAX_BYTES_A_CALL} bytes held for one callsign; a replaced part counts once`, async () => {
+    await post(part([batch()]));
+    const held = (db.prepare("SELECT gz FROM history WHERE call = 'Q0TEST'").get() as { gz: number }).gz;
+    db.prepare("UPDATE history SET gz = ? WHERE call = 'Q0TEST'").all(HISTORY_MAX_BYTES_A_CALL - held);
+    // Another day's part already holds the rest.
+    db.prepare("INSERT INTO history (call, key, hash, raw, gz) VALUES ('Q0TEST', 'other', 'h', 1, ?)").all(held);
+    const over = await post(part([batch(), batch({ band: "40m", dial: 7_074_000 })]), "?part=1&of=2");
+    expect(over).toMatchObject({ status: 403, body: { why: "limit: 2 GB of history for one callsign, until it is looked at" } });
+    expect(objects.size).toBe(1);
+  });
+});
+
+describe("the limits by internet address, kept only as the day's marker of it", () => {
+  const from = (ip: string) => ({ "cf-connecting-ip": ip });
+  const rows = () => db.prepare("SELECT * FROM history_addr").all() as { marker: string; day: string; n: number; gz: number }[];
+
+  it("the address itself is never stored; every callsign from it counts toward one allowance", async () => {
+    expect((await post(part([batch()]), "", from("192.0.2.7"))).status).toBe(200);
+    expect((await post(part([batch({ call: "Q0ABC" })]), "", from("192.0.2.7"))).status).toBe(200);
+    const [row, ...more] = rows();
+    expect(more).toEqual([]);
+    expect(row!.n).toBe(2);
+    expect(row!.marker).not.toContain("192.0.2.7");
+    expect(JSON.stringify(db.prepare("SELECT * FROM history").all())).not.toContain("192.0.2.7");
+  });
+
+  it(`at most ${HISTORY_PARTS_A_DAY_AN_ADDRESS} parts a day from one address, then 429 until the next UTC day`, async () => {
+    expect(HISTORY_PARTS_A_DAY_AN_ADDRESS).toBe(2000);
+    await post(part([batch()]), "", from("192.0.2.7"));
+    db.prepare("UPDATE history_addr SET n = ?").all(HISTORY_PARTS_A_DAY_AN_ADDRESS);
+    // Another callsign from the same address is held back too.
+    const over = await post(part([batch({ call: "Q0ABC" })]), "", from("192.0.2.7"));
+    expect(over).toMatchObject({ status: 429, body: { why: `limit: ${HISTORY_PARTS_A_DAY_AN_ADDRESS} history parts a day from one address` } });
+    expect(over.retryAfter).toBe(String((Date.UTC(2026, 11, 14) - NOW) / 1000));
+    expect(objects.has(`heard/v1/history/Q0ABC/${DAY}.gz`)).toBe(false);
+    // Another address is not.
+    expect((await post(part([batch({ call: "Q0ABC" })]), "", from("192.0.2.8"))).status).toBe(200);
+    vi.setSystemTime(Date.UTC(2026, 11, 14, 0, 0, 1));
+    expect((await post(part([batch({ call: "Q0DEF" })]), "", from("192.0.2.7"))).status).toBe(200);
+  });
+
+  it("at most 2 GB a day from one address, then 429 until the next UTC day", async () => {
+    expect(HISTORY_BYTES_A_DAY_AN_ADDRESS).toBe(2 * 1024 ** 3);
+    await post(part([batch()]), "", from("192.0.2.7"));
+    db.prepare("UPDATE history_addr SET gz = ?").all(HISTORY_BYTES_A_DAY_AN_ADDRESS - 10);
+    const over = await post(part([batch({ call: "Q0ABC" })]), "", from("192.0.2.7"));
+    expect(over).toMatchObject({ status: 429, body: { why: "limit: 2 GB of history a day from one address" } });
+    expect(over.retryAfter).toBe(String((Date.UTC(2026, 11, 14) - NOW) / 1000));
+    expect((await post(part([batch({ call: "Q0ABC" })]), "", from("192.0.2.8"))).status).toBe(200);
+  });
+
+  it("bytes are counted before the write, so parts sent at once cannot pass 2 GB together", async () => {
+    await post(part([batch()]), "", from("192.0.2.7"));
+    const size = part([batch({ call: "Q0ABC" })]).length;
+    db.prepare("UPDATE history_addr SET gz = ?").all(HISTORY_BYTES_A_DAY_AN_ADDRESS - size - size / 2);
+    const bucket = env.ARCHIVE as { put: (k: string, d: Uint8Array) => Promise<void> };
+    const put = bucket.put;
+    let open!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    bucket.put = async (k, d) => { await gate; return put(k, d); };
+    let settled = 0;
+    const both = Promise.all(["Q0ABC", "Q0DEF"].map((call) => post(part([batch({ call })]), "", from("192.0.2.7")).finally(() => settled++)));
+    // One request is held at the write while the other is answered; without the count taken
+    // before the write, neither is answered until the write is let through.
+    await vi.waitFor(() => expect(settled).toBe(1), { timeout: 300 }).catch(() => undefined);
+    open();
+    expect((await both).map((r) => r.status).sort()).toEqual([200, 429]);
+    expect(rows()[0]!.gz).toBe(HISTORY_BYTES_A_DAY_AN_ADDRESS - size / 2);
+  });
+
+  it("a write that fails gives its bytes back", async () => {
+    await post(part([batch()]), "", from("192.0.2.7"));
+    const before = rows()[0]!.gz;
+    (env.ARCHIVE as { put: unknown }).put = async () => { throw new Error("bucket down"); };
+    expect((await post(part([batch({ call: "Q0ABC" })]), "", from("192.0.2.7"))).status).toBe(503);
+    expect(rows()[0]!.gz).toBe(before);
+  });
+});
+
+describe("what a part may hold", () => {
+  const refused = async (lines: unknown[]) => {
+    const r = await post(part(lines));
+    expect(objects.size).toBe(0);
+    return [r.status, r.body.why];
+  };
+
+  it("every line is a heard batch with hist: true, checked as the live record is, but not held to seven days", async () => {
+    expect(await refused([batch({ hist: undefined })])).toEqual([400, "line 1: hist: must be true"]);
+    expect(await refused([batch(), batch({ mode: "WSPR" })])).toEqual([400, "line 2: mode: must be one of FT8, FT4"]);
+    expect(await refused([batch({ me: "EN52wa" })])).toEqual([400, "line 1: me: must be a four-character locator"]);
+    expect(await refused([batch({ slots: [{ t: DAY_S + 3600, tx: true, msg: "CQ Q0TEST EN52" }] })])).toEqual([400, "line 1: slots[0].msg: not a known field"]);
+    expect(await refused(["{"])).toEqual([400, "line 1: not JSON"]);
+  });
+
+  it("settings: true marks a day whose callsign and locator came from today's settings; false and null are refused", async () => {
+    expect((await post(part([batch({ settings: true })]))).status).toBe(200);
+    objects.clear();
+    expect(await refused([batch({ settings: false })])).toEqual([400, "line 1: settings: must be true or left out"]);
+  });
+
+  it("one callsign and one UTC day in a part", async () => {
+    expect(await refused([batch(), batch({ call: "Q0ABC" })])).toEqual([400, "line 2: call: every line of a part has the same callsign"]);
+    expect(await refused([batch(), batch({ slots: [{ t: DAY_S + 86_400, dec: [] }] })])).toEqual([400, "line 2: slots[0].t: every slot of a part is on one UTC day"]);
+    expect(await refused([batch({ slots: [{ t: Math.floor(NOW / 1000) + 3600, dec: [] }] })])).toEqual([400, "line 1: slots[0].t: in the future"]);
+  });
+
+  it("a body that is not gzip, or is empty, is refused", async () => {
+    expect(await refused(["not gzip"].map(() => ""))).toEqual([400, "a part holds at least one line"]);
+    const r = await post("plain text");
+    expect([r.status, r.body.why]).toEqual([400, "body is not gzip"]);
+  });
+
+  it("the cap once unzipped is 16 MiB", async () => {
+    expect(HISTORY_MAX_RAW_BYTES).toBe(16 * 1024 * 1024);
+    const r = await post(gzipSync(new Uint8Array(16 * 1024 * 1024 + 1).fill(32)));
+    expect([r.status, r.body.why]).toEqual([413, `body over ${16 * 1024 * 1024} bytes unzipped`]);
+  });
+
+  it("a part that unzips past the cap is refused, without unzipping all of it", async () => {
+    const bomb = gzipSync(new Uint8Array(64 * 1024 * 1024).fill(32));
+    expect(bomb.length).toBeLessThan(HISTORY_MAX_PART_BYTES);
+    const r = await post(bomb);
+    expect(r.status).toBe(413);
+  });
+
+  it("the live route still refuses hist", async () => {
+    const r = await worker.fetch(new Request("https://api.example/v0/heard", { method: "POST", body: JSON.stringify({ batches: [batch()] }) }), env as never);
+    expect(((await r.json()) as { refused: { why: string }[] }).refused[0]!.why).toBe("hist: not a known field");
+  });
+});

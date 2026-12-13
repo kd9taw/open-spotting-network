@@ -1,4 +1,4 @@
-//! The Tauri shell: a window, eight commands, and the six background threads.
+//! The Tauri shell: a window, eleven commands, and the seven background threads.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -134,6 +134,29 @@ fn answer_first_run(shared: State<Shared>, stop: bool, heard: bool) -> Result<Vi
     Ok(shared.core.lock().unwrap().view(now()))
 }
 
+/// "Send history": starts the history upload, or goes on with it (decision 165).
+#[tauri::command]
+fn history_send(shared: State<Shared>) -> Result<View, String> {
+    let mut core = shared.core.lock().unwrap();
+    core.history_press()?;
+    Ok(core.view(now()))
+}
+
+#[tauri::command]
+fn history_pause(shared: State<Shared>) -> View {
+    let mut core = shared.core.lock().unwrap();
+    core.history_pause();
+    core.view(now())
+}
+
+/// A box beside an earlier callsign's days (decision 167 e).
+#[tauri::command]
+fn history_tick(shared: State<Shared>, group: String, on: bool) -> Result<View, String> {
+    let mut core = shared.core.lock().unwrap();
+    core.history_tick(&group, on)?;
+    Ok(core.view(now()))
+}
+
 #[tauri::command]
 fn upgrade_notice_seen(shared: State<Shared>) -> Result<View, String> {
     let mut core = shared.core.lock().unwrap();
@@ -229,6 +252,13 @@ pub fn run() {
             });
             let core = shared.core.clone();
             std::thread::spawn(move || follow_files(&core));
+            // The history upload: idle until "Send history" is pressed; the files are looked for
+            // and read only then.
+            let (core, http) = (shared.core.clone(), shared.http.clone());
+            std::thread::spawn(move || loop {
+                core::history_pass(&core, &*http, now(), &files::found, &mut |s| std::thread::sleep(Duration::from_secs(s)));
+                std::thread::sleep(Duration::from_secs(1));
+            });
             let (core, handle) = (shared.core.clone(), app.handle().clone());
             std::thread::spawn(move || loop {
                 check_for_update(&handle, &core, &update);
@@ -239,7 +269,7 @@ pub fn run() {
             std::thread::spawn(move || watch_wsjtx(&handle));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![state, save_settings, delete_unsent, answer_first_run, save_station, install_update, upgrade_notice_seen, heard_notice_seen])
+        .invoke_handler(tauri::generate_handler![state, save_settings, delete_unsent, answer_first_run, save_station, install_update, upgrade_notice_seen, heard_notice_seen, history_send, history_pause, history_tick])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");
 }
