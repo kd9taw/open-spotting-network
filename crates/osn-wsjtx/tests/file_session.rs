@@ -161,7 +161,7 @@ fn decodes_from_the_files_feed_the_list_sent_for_scoring() {
     let mut s = session();
     feed_line(&mut s, &rx(T0, "20m", "FT8", -12, "CQ K1ABC FN42"));
     feed_line(&mut s, &rx(T0 + 15, "20m", "FT8", 3, "QA1ZZZ QL1XYZ JO62"));
-    assert_eq!(s.recent_decodes(T0 + 28), [("QL1XYZ".to_string(), 3), ("K1ABC".to_string(), -12)]);
+    assert_eq!(s.recent_decodes(T0 + 28), [("K1ABC".to_string(), -12), ("QL1XYZ".to_string(), 3)]);
     assert_eq!(s.recent_calls(T0 + 13 + 301), ["QL1XYZ"], "each kept 300 s from its decode time, slot start + 13");
 }
 
@@ -212,7 +212,7 @@ fn the_slot_clock_finds_the_right_day_across_midnight() {
     // A decode from a WSJT-X whose clock runs ahead of this computer's, arriving before
     // midnight here: at most 2 s before its slot starts, or it is not live.
     s.feed(midnight - 1, &udp_decode(midnight, -7, "CQ QL1XYZ JO62"));
-    assert_eq!(s.recent_decodes(midnight + 13), [("QL1XYZ".to_string(), -7), ("K1ABC".to_string(), -12)]);
+    assert_eq!(s.recent_decodes(midnight + 13), [("K1ABC".to_string(), -12), ("QL1XYZ".to_string(), -7)]);
     // K1ABC is placed at midnight - 2, QL1XYZ at midnight + 13: each is kept 300 s.
     assert_eq!(s.recent_calls(midnight + 299), ["QL1XYZ"]);
     assert_eq!(s.recent_calls(midnight + 314), Vec::<String>::new());

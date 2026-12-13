@@ -125,7 +125,7 @@ fn it_lists_the_stations_lately_decoded_for_scoring() {
     s.feed(T0 + 1, &decode(0, -12, "CQ K1ABC FN42"));
     s.feed(T0 + 2, &decode(0, -3, "QA1ZZZ QL1XYZ JO62"));
     s.feed(T0 + 3, &decode(0, -3, "CQ K1ABC FN42"));
-    assert_eq!(s.recent_calls(T0 + 10), ["QL1XYZ", "K1ABC"]);
+    assert_eq!(s.recent_calls(T0 + 10), ["K1ABC", "QL1XYZ"]);
     assert_eq!(s.recent_calls(T0 + 400), Vec::<String>::new());
     assert_eq!(s.station(), Some(("W9XYZ".to_string(), "EN52".to_string(), "20m", "FT8".to_string())));
 }
@@ -137,8 +137,8 @@ fn each_listed_station_carries_the_db_of_its_latest_decode_at_most_300_seconds_o
     s.feed(T0, &decode(0, -12, "CQ K1ABC FN42"));
     s.feed(T0 + 30, &decode(0, -3, "Q9ZZZ K1ABC/P R-05"));
     s.feed(T0 + 60, &decode(0, 7, "QA1ZZZ QL1XYZ JO62"));
-    assert_eq!(s.recent_decodes(T0 + 61), [("QL1XYZ".to_string(), 7), ("K1ABC".to_string(), -3)]);
-    assert_eq!(s.recent_decodes(T0 + 330), [("QL1XYZ".to_string(), 7), ("K1ABC".to_string(), -3)], "300 seconds old");
+    assert_eq!(s.recent_decodes(T0 + 61), [("K1ABC".to_string(), -3), ("QL1XYZ".to_string(), 7)]);
+    assert_eq!(s.recent_decodes(T0 + 330), [("K1ABC".to_string(), -3), ("QL1XYZ".to_string(), 7)], "300 seconds old");
     assert_eq!(s.recent_decodes(T0 + 331), [("QL1XYZ".to_string(), 7)], "301 seconds old");
     s.tick(T0 + 331);
     assert_eq!(s.recent_calls(T0 + 331), ["QL1XYZ"]);
@@ -153,7 +153,7 @@ fn a_band_or_mode_change_lists_only_stations_decoded_on_the_new_band_and_mode() 
     assert_eq!(s.recent_decodes(T0 + 11), [], "nothing heard on 40 m yet");
     s.feed(T0 + 20, &decode(0, -20, "CQ QL1XYZ JO62"));
     s.feed(T0 + 20, &decode(0, -21, "CQ K1ABC FN42"));
-    assert_eq!(s.recent_decodes(T0 + 21), [("QL1XYZ".to_string(), -20), ("K1ABC".to_string(), -21)]);
+    assert_eq!(s.recent_decodes(T0 + 21), [("K1ABC".to_string(), -21), ("QL1XYZ".to_string(), -20)]);
     s.feed(T0 + 30, &status(StatusFields { mode: "FT4", dial_hz: 7_047_500, ..Default::default() }));
     assert_eq!(s.recent_calls(T0 + 31), Vec::<String>::new(), "nothing heard on 40 m FT4 yet");
     s.feed(T0 + 40, &status(StatusFields::default()));
