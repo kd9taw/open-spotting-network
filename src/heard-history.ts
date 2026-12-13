@@ -26,6 +26,13 @@ export const HISTORY_MAX_RAW_BYTES = 16 * 1024 * 1024;
 export const HISTORY_PARTS_A_DAY = 2000;
 /** Held in all for one callsign, gzipped, until the owner looks at it. */
 export const HISTORY_MAX_BYTES_A_CALL = 2 * 1024 ** 3;
+/**
+ * Parts a UTC day from one internet address, whatever the callsigns, and bytes stored from it,
+ * gzipped. Counted by the day's salted marker of the address (src/intake.ts markerFor), never
+ * the address: the marker changes each day, so the bytes are counted a day, not in all.
+ */
+export const HISTORY_PARTS_A_DAY_AN_ADDRESS = 2000;
+export const HISTORY_BYTES_A_DAY_AN_ADDRESS = 2 * 1024 ** 3;
 /** The most parts one day may be split into. */
 export const HISTORY_MAX_PARTS_OF_A_DAY = 64;
 

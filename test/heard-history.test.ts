@@ -15,7 +15,7 @@ vi.mock("cloudflare:workers", () => ({
 vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sockets in tests"); } }));
 
 const { Heard, HEARD_OFF_WHY, heardHistoryRoute } = await import("../src/heard-object");
-const { HISTORY_MAX_PART_BYTES, HISTORY_MAX_RAW_BYTES, HISTORY_PARTS_A_DAY, HISTORY_MAX_BYTES_A_CALL } = await import("../src/heard-history");
+const { HISTORY_MAX_PART_BYTES, HISTORY_MAX_RAW_BYTES, HISTORY_PARTS_A_DAY, HISTORY_MAX_BYTES_A_CALL, HISTORY_PARTS_A_DAY_AN_ADDRESS, HISTORY_BYTES_A_DAY_AN_ADDRESS } = await import("../src/heard-history");
 const { default: worker } = await import("../src/index");
 
 /** 2026-12-13 10:00:30 UTC. */
@@ -188,6 +188,46 @@ describe("promise 7: the limits, and HEARD_ON off answers 503", () => {
     const over = await post(part([batch(), batch({ band: "40m", dial: 7_074_000 })]), "?part=1&of=2");
     expect(over).toMatchObject({ status: 403, body: { why: "limit: 2 GB of history for one callsign, until it is looked at" } });
     expect(objects.size).toBe(1);
+  });
+});
+
+describe("the limits by internet address, kept only as the day's marker of it", () => {
+  const from = (ip: string) => ({ "cf-connecting-ip": ip });
+  const rows = () => db.prepare("SELECT * FROM history_addr").all() as { marker: string; day: string; n: number; gz: number }[];
+
+  it("the address itself is never stored; every callsign from it counts toward one allowance", async () => {
+    expect((await post(part([batch()]), "", from("192.0.2.7"))).status).toBe(200);
+    expect((await post(part([batch({ call: "Q0ABC" })]), "", from("192.0.2.7"))).status).toBe(200);
+    const [row, ...more] = rows();
+    expect(more).toEqual([]);
+    expect(row!.n).toBe(2);
+    expect(row!.marker).not.toContain("192.0.2.7");
+    expect(JSON.stringify(db.prepare("SELECT * FROM history").all())).not.toContain("192.0.2.7");
+  });
+
+  it(`at most ${HISTORY_PARTS_A_DAY_AN_ADDRESS} parts a day from one address, then 429 until the next UTC day`, async () => {
+    expect(HISTORY_PARTS_A_DAY_AN_ADDRESS).toBe(2000);
+    await post(part([batch()]), "", from("192.0.2.7"));
+    db.prepare("UPDATE history_addr SET n = ?").all(HISTORY_PARTS_A_DAY_AN_ADDRESS);
+    // Another callsign from the same address is held back too.
+    const over = await post(part([batch({ call: "Q0ABC" })]), "", from("192.0.2.7"));
+    expect(over).toMatchObject({ status: 429, body: { why: `limit: ${HISTORY_PARTS_A_DAY_AN_ADDRESS} history parts a day from one address` } });
+    expect(over.retryAfter).toBe(String((Date.UTC(2026, 11, 14) - NOW) / 1000));
+    expect(objects.has(`heard/v1/history/Q0ABC/${DAY}.gz`)).toBe(false);
+    // Another address is not.
+    expect((await post(part([batch({ call: "Q0ABC" })]), "", from("192.0.2.8"))).status).toBe(200);
+    vi.setSystemTime(Date.UTC(2026, 11, 14, 0, 0, 1));
+    expect((await post(part([batch({ call: "Q0DEF" })]), "", from("192.0.2.7"))).status).toBe(200);
+  });
+
+  it("at most 2 GB a day from one address, then 429 until the next UTC day", async () => {
+    expect(HISTORY_BYTES_A_DAY_AN_ADDRESS).toBe(2 * 1024 ** 3);
+    await post(part([batch()]), "", from("192.0.2.7"));
+    db.prepare("UPDATE history_addr SET gz = ?").all(HISTORY_BYTES_A_DAY_AN_ADDRESS - 10);
+    const over = await post(part([batch({ call: "Q0ABC" })]), "", from("192.0.2.7"));
+    expect(over).toMatchObject({ status: 429, body: { why: "limit: 2 GB of history a day from one address" } });
+    expect(over.retryAfter).toBe(String((Date.UTC(2026, 11, 14) - NOW) / 1000));
+    expect((await post(part([batch({ call: "Q0ABC" })]), "", from("192.0.2.8"))).status).toBe(200);
   });
 });
 

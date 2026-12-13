@@ -15,7 +15,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { base } from "./gate0";
 import { HEARD_BANDS_AT_ONCE, HEARD_CALL_PER_HOUR, HEARD_IP_PER_HOUR, HEARD_MAX_BATCHES, HEARD_OFF_WHY, checkHeard, type HeardBatch, type HeardSlot } from "./heard";
-import { HISTORY_MAX_BYTES_A_CALL, HISTORY_PARTS_A_DAY, checkHistoryPart, splitOf, toNextDay, type HistoryAnswer, type HistoryPart } from "./heard-history";
+import { HISTORY_BYTES_A_DAY_AN_ADDRESS, HISTORY_MAX_BYTES_A_CALL, HISTORY_PARTS_A_DAY, HISTORY_PARTS_A_DAY_AN_ADDRESS, checkHistoryPart, splitOf, toNextDay, type HistoryAnswer, type HistoryPart } from "./heard-history";
 import { MAX_BODY_BYTES, markerFor, readCapped } from "./intake";
 
 const MINUTE = 60_000;
@@ -87,6 +87,8 @@ export class Heard extends DurableObject<Env> {
     sql.exec("CREATE TABLE IF NOT EXISTS history (key TEXT PRIMARY KEY, call TEXT NOT NULL, hash TEXT NOT NULL, raw INTEGER NOT NULL, gz INTEGER NOT NULL)");
     sql.exec("CREATE INDEX IF NOT EXISTS history_call ON history (call)");
     sql.exec("CREATE TABLE IF NOT EXISTS history_count (call TEXT NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (call, day))");
+    // The same by the day's marker of the address (never the address), with bytes stored from it.
+    sql.exec("CREATE TABLE IF NOT EXISTS history_addr (marker TEXT NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL, gz INTEGER NOT NULL, PRIMARY KEY (marker, day))");
     // The held size is summed in SQLite, and only keys still inside the repeat window come
     // back into memory: after a long bucket outage the store may hold far more than the
     // object's memory, and a constructor that failed would keep the alarm from draining it.
@@ -185,18 +187,25 @@ export class Heard extends DurableObject<Env> {
     const now = Date.now();
     const today = new Date(now).toISOString().slice(0, 10);
     const call = base(part.call);
+    // The address is never stored: only the day's marker of it. Everything that waits comes
+    // first; from here to the counts' insert nothing does, so two requests cannot both pass a
+    // count.
+    const from = await markerFor(this.#todaysSalt(now), part.ip ?? "unknown");
     const count = sql.exec<{ n: number }>("SELECT n FROM history_count WHERE call = ? AND day = ?", call, today).toArray()[0]?.n ?? 0;
     if (count >= HISTORY_PARTS_A_DAY) return { status: 429, why: `limit: ${HISTORY_PARTS_A_DAY} history parts a day for one callsign`, retryAfter: toNextDay(now) };
+    const addr = sql.exec<{ n: number; gz: number }>("SELECT n, gz FROM history_addr WHERE marker = ? AND day = ?", from, today).toArray()[0] ?? { n: 0, gz: 0 };
+    if (addr.n >= HISTORY_PARTS_A_DAY_AN_ADDRESS) return { status: 429, why: `limit: ${HISTORY_PARTS_A_DAY_AN_ADDRESS} history parts a day from one address`, retryAfter: toNextDay(now) };
+    if (addr.gz + part.gz.length > HISTORY_BYTES_A_DAY_AN_ADDRESS) return { status: 429, why: "limit: 2 GB of history a day from one address", retryAfter: toNextDay(now) };
     sql.exec("DELETE FROM history_count WHERE day < ?", today);
     sql.exec("INSERT INTO history_count (call, day, n) VALUES (?, ?, 1) ON CONFLICT (call, day) DO UPDATE SET n = n + 1", call, today);
+    sql.exec("DELETE FROM history_addr WHERE day < ?", today);
+    sql.exec("INSERT INTO history_addr (marker, day, n, gz) VALUES (?, ?, 1, 0) ON CONFLICT (marker, day) DO UPDATE SET n = n + 1", from, today);
 
     const held = sql.exec<{ hash: string; raw: number; gz: number }>("SELECT hash, raw, gz FROM history WHERE key = ?", part.key).toArray()[0];
     if (held?.hash === part.hash) return { status: 200, result: "have it" };
     if (held && held.raw >= part.raw) return { status: 200, result: "longer held" };
     const total = sql.exec<{ n: number | null }>("SELECT SUM(gz) AS n FROM history WHERE call = ?", call).one().n ?? 0;
     if (total - (held?.gz ?? 0) + part.gz.length > HISTORY_MAX_BYTES_A_CALL) return { status: 403, why: "limit: 2 GB of history for one callsign, until it is looked at" };
-    // The address is never stored: only the day's marker of it.
-    const from = await markerFor(this.#todaysSalt(now), part.ip ?? "unknown");
     try {
       await this.env.ARCHIVE.put(part.key, part.gz, { customMetadata: { sha256: part.hash, at: String(now), from } });
     } catch (e) {
@@ -207,6 +216,7 @@ export class Heard extends DurableObject<Env> {
       "INSERT INTO history (key, call, hash, raw, gz) VALUES (?, ?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET hash = excluded.hash, raw = excluded.raw, gz = excluded.gz",
       part.key, call, part.hash, part.raw, part.gz.length,
     );
+    sql.exec("UPDATE history_addr SET gz = gz + ? WHERE marker = ? AND day = ?", part.gz.length, from, today);
     // The same day held split another way: its parts go, so only this split remains.
     const { prefix, of } = splitOf(part.key);
     const stale = sql
