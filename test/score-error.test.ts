@@ -41,7 +41,7 @@ const ask = async () => {
     }),
     env,
   );
-  return { status: r.status, body: await r.json() };
+  return { status: r.status, body: (await r.json()) as { asOf: number } };
 };
 
 describe("a failed hearsYou call", () => {
@@ -51,6 +51,7 @@ describe("a failed hearsYou call", () => {
     vi.spyOn(Date, "now").mockReturnValue(1_796_587_396_500);
     hearsYou = async () => [];
     const empty = await ask();
+    expect(empty.body.asOf).toBe(1_796_587_396);
     expect(logged).not.toHaveBeenCalled();
 
     hearsYou = async () => { throw new Error("Durable Object reset because its code was updated."); };
