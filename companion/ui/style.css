@@ -110,6 +110,7 @@ h2 { font-size: 18px; line-height: 1.2; }
 .sent .text { min-height: 0; padding-right: 10px; }
 .consent { font-size: 12.5px; margin: 6px 0 4px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .consent p + p { margin-top: 7px; }
+.fold summary { margin-top: 12px; font-size: 14px; cursor: pointer; }
 .outbox, .outbox .box { min-width: 0; }
 .outbox { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 8px; min-height: 0; }
 .outbox .box { border: 1px solid var(--line); border-radius: 4px; background: var(--panel); padding: 9px 10px; font-size: 12.5px; min-height: 0; display: flex; flex-direction: column; }

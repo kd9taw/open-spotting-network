@@ -20,7 +20,7 @@
         <li>Someone who compares these calls with public reception reports, or the station you called, may be able to tell which number is you, and so see all your calls in that test. This is more likely while few operators take part.</li>
         <li>The server sees your internet address, as any server does. No audio and no logbook are sent.</li>
         <li>To have your records removed, write to hello@openspotting.org and name the callsign. The full detail is at https://openspotting.org/your-data.</li>
-        <li>To stop everything it sends to OSN, press "Stop sending" now, or later turn off both switches under "What is sent", in the side bar of the main window: "Send contact outcomes" and "Show scores".</li>
+        <li>To stop everything it sends to OSN, press "Stop sending" now, or later turn off "Take part in OSN" under "What is sent", in the side bar of the main window.</li>
         <li>About once a day it asks GitHub whether a newer version exists. GitHub sees your internet address and nothing else is sent; nothing is installed until you press Install.</li>
         <li>It starts when you press "Carry on".</li>
       </ul>
@@ -94,6 +94,10 @@
     <main class="main view sent" id="view-sent" aria-labelledby="h-sent" hidden>
       <div class="text" tabindex="0">
         <h1 id="h-sent">What is sent</h1>
+        <!-- The main switch: off, nothing is sent or kept, whatever the three below say. DRAFT. -->
+        <label class="switch row"><span class="lbl">Take part in OSN</span><input type="checkbox" id="take-part"><span class="track" aria-hidden="true"></span><span class="state"></span></label>
+        <details class="fold">
+        <summary>Choose what to send</summary>
         <label class="switch row"><span class="lbl">Send contact outcomes</span><input type="checkbox" id="send-outcomes"><span class="track" aria-hidden="true"></span><span class="state"></span></label>
         <div class="consent">
           <p>On unless you turn it off. While it is off, nothing is recorded or kept. While it is on,
@@ -156,6 +160,7 @@
           <dl id="heard-panel"></dl>
           <p id="heard-note" class="note"></p>
         </div>
+        </details>
         <p class="consent">About once a day this program also asks GitHub whether a newer version
           exists, whatever these switches say. GitHub sees your internet address; nothing else is
           sent, and nothing is downloaded until you press Install.</p>

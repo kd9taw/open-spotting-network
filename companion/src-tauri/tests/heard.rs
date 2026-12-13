@@ -166,7 +166,9 @@ fn carry_on_with_the_box_ticked_turns_it_on_and_unticked_saves_off() {
 fn stop_sending_on_the_first_screen_turns_it_off_too() {
     let mut s = Station::unanswered();
     s.core.answer_first_run_heard(true, true).unwrap();
-    assert_eq!(s.core.settings().send_heard, Some(false));
+    // By the main switch (the owner, 2026-12-13).
+    assert_eq!(s.core.settings().take_part, Some(false));
+    assert!(!s.core.heard_on() && !s.core.view(T0).heard.on);
 }
 
 #[test]

@@ -267,6 +267,12 @@ impl Core {
             settings.heard_notice = Some(settings.send_outcomes);
             let _ = settings.save(&settings_path);
         }
+        // Passed the first screen before the main switch (the owner, 2026-12-13): on if any of
+        // the three switches is, off otherwise; each of them keeps what it says. Kept at once.
+        if settings.first_run_seen && settings.take_part.is_none() {
+            settings.take_part = Some(settings.send_outcomes || settings.show_scores || settings.send_heard == Some(true));
+            let _ = settings.save(&settings_path);
+        }
         Ok(Core {
             settings,
             settings_path,
@@ -334,7 +340,7 @@ impl Core {
         new.heard_notice = self.settings.heard_notice;
         new.validate()?;
         new.save(&self.settings_path).map_err(|e| format!("The settings could not be saved: {e}"))?;
-        if !new.show_scores {
+        if !new.shows_scores() {
             // The operator can no longer see any score, and the records must say so.
             for (call, p) in self.scores.drain() {
                 self.session.set_score(&call, Score { p, shown: false });
@@ -342,7 +348,7 @@ impl Core {
             self.visible.clear();
             self.attribution.clear();
         }
-        if !new.show_scores && !new.send_outcomes {
+        if !new.shows_scores() && !new.sends_outcomes() {
             // No more requests, so the next one, whenever it comes, starts afresh.
             self.score_note.clear();
             self.backoff.ok();
@@ -350,7 +356,7 @@ impl Core {
         }
         let moved = (new.udp_addr.as_str(), new.udp_port) != (self.settings.udp_addr.as_str(), self.settings.udp_port);
         self.settings = new;
-        if self.settings.send_heard != Some(true) {
+        if !self.settings.sends_heard() {
             // While it is off nothing is kept, nor anything waiting sent.
             self.let_heard_go();
             if let Err(e) = self.heard_outbox.clear() {
@@ -361,23 +367,20 @@ impl Core {
     }
 
     /// The operator's answer to the first-run screen (decision 87). "Stop sending" leaves
-    /// nothing being sent, so it turns off all three switches: with either of the first two
-    /// on, score requests still go out. "Carry on" changes nothing. Says what `save_settings` says.
+    /// nothing being sent: it turns the main switch, "Take part in OSN", off. "Carry on" turns
+    /// it on. Says what `save_settings` says.
     pub fn answer_first_run(&mut self, stop: bool) -> Result<bool, String> {
         self.answer_first_run_heard(stop, true)
     }
 
     /// The same, with the first screen's box for what the radio decodes as the operator left
-    /// it: ticked unless unticked (decision 167). "Stop sending" turns it off too.
+    /// it: ticked unless unticked (decision 167). The three switches keep what they say, so
+    /// that turning the main switch on later takes part as "Carry on" would have.
     pub fn answer_first_run_heard(&mut self, stop: bool, heard: bool) -> Result<bool, String> {
         // Passed on 0.3.0 or later: not an upgrader, and the box was seen.
         self.settings.upgrade_notice.get_or_insert(false);
         self.settings.heard_notice = Some(false);
-        let mut s = Settings { first_run_seen: true, send_heard: Some(heard && !stop), ..self.settings.clone() };
-        if stop {
-            s.send_outcomes = false;
-            s.show_scores = false;
-        }
+        let s = Settings { first_run_seen: true, take_part: Some(!stop), send_heard: Some(heard), ..self.settings.clone() };
         self.save_settings(s)
     }
 
@@ -392,7 +395,7 @@ impl Core {
 
     /// Whether what the radio decodes is being sent: switched on, and the first screen passed.
     pub fn heard_on(&self) -> bool {
-        self.settings.first_run_seen && self.settings.send_heard == Some(true)
+        self.settings.first_run_seen && self.settings.sends_heard()
     }
 
     /// The reader building `heard` batches, while sending them is on and my station is known.
@@ -741,7 +744,7 @@ impl Core {
         records.retain(|r| has_fresh_reply(r, &self.replies));
         // An attempt settles within RECOUNT_S of its first call, so older replies cannot matter.
         self.replies.retain(|&r| now < r + RECOUNT_S + REPLY_FRESH_S);
-        if let Err(e) = self.outbox.add(&records, self.settings.send_outcomes) {
+        if let Err(e) = self.outbox.add(&records, self.settings.sends_outcomes()) {
             self.upload_note = format!("A record could not be written to the outbox: {e}");
         }
         if !records.is_empty() {
@@ -818,7 +821,7 @@ impl Core {
     /// With "Show scores" off the reply is still used, so records carry their scores, and
     /// nothing is displayed.
     pub fn score_done(&mut self, sent_at: u64, result: Result<Reply, String>) {
-        let (show, sending) = (self.settings.show_scores, self.settings.send_outcomes);
+        let (show, sending) = (self.settings.shows_scores(), self.settings.sends_outcomes());
         // After a 429, no score request until Retry-After has passed (decision 109).
         let held = result.as_ref().ok().and_then(Reply::wait_s).unwrap_or(0);
         if !show && !sending {
@@ -864,7 +867,7 @@ impl Core {
 
     /// The outcome records to send now, if sending is on and a batch is due.
     pub fn upload_request(&mut self, now: u64) -> Option<(String, Vec<String>)> {
-        if !self.settings.first_run_seen || !self.settings.send_outcomes || now < self.next_upload_at {
+        if !self.settings.first_run_seen || !self.settings.sends_outcomes() || now < self.next_upload_at {
             return None;
         }
         self.trim_outbox(now);
@@ -896,7 +899,7 @@ impl Core {
         if !self.settings.first_run_seen {
             return Err("Nothing is sent until the first screen is answered.".into());
         }
-        if !self.settings.send_outcomes {
+        if !self.settings.sends_outcomes() {
             return Err("Station details are sent only while \"Send contact outcomes\" is on.".into());
         }
         let Some((call, grid, _, _)) = self.session.station().filter(|s| !s.0.is_empty() && !s.1.is_empty()) else {
@@ -1059,7 +1062,7 @@ impl Core {
             station: self.session.station().map(|(call, grid, band, mode)| StationView { call, grid, band: band.to_string(), mode }),
             rows: self.session.recent_calls(now).into_iter().map(|call| Row { p: self.shown_score(&call, now), call }).collect(),
             attribution: self.attribution.clone(),
-            score_note: self.session.station().and_then(|(call, ..)| callsign_note(&call)).filter(|_| self.settings.show_scores || self.settings.send_outcomes).unwrap_or_else(|| self.score_note.clone()),
+            score_note: self.session.station().and_then(|(call, ..)| callsign_note(&call)).filter(|_| self.settings.shows_scores() || self.settings.sends_outcomes()).unwrap_or_else(|| self.score_note.clone()),
             outbox: crate::outbox::on_screen(&self.outbox.text()),
             upload_note: match self.dropped {
                 0 => self.upload_note.clone(),

@@ -65,6 +65,11 @@ pub struct Settings {
     /// The one-time notice for an install the update turned `send_heard` on for: `Some(true)`
     /// while it is due. Set by the program, never by the window.
     pub heard_notice: Option<bool>,
+    /// The main switch, "Take part in OSN" (the owner, 2026-12-13). `Some(false)`: nothing
+    /// is sent or kept, whatever the three switches say; on, each of them applies. `None`
+    /// until the first screen is answered: "Carry on" turns it on, "Stop sending" off. An
+    /// install from before it is turned on when it opens if any of the three is on.
+    pub take_part: Option<bool>,
 }
 
 impl Default for Settings {
@@ -90,6 +95,7 @@ impl Default for Settings {
             upgrade_notice: None,
             send_heard: None,
             heard_notice: None,
+            take_part: None,
         }
     }
 }
@@ -111,6 +117,27 @@ fn is_locator(s: &str) -> bool {
 }
 
 impl Settings {
+    /// "Take part in OSN" is not off. Before the first screen is answered nothing is sent
+    /// anyway (`first_run_seen`).
+    fn takes_part(&self) -> bool {
+        self.take_part != Some(false)
+    }
+
+    /// Contact-outcome records are kept and sent: the main switch and "Send contact outcomes".
+    pub fn sends_outcomes(&self) -> bool {
+        self.takes_part() && self.send_outcomes
+    }
+
+    /// Scores are displayed: the main switch and "Show scores".
+    pub fn shows_scores(&self) -> bool {
+        self.takes_part() && self.show_scores
+    }
+
+    /// What the radio decodes is kept and sent: the main switch and its own switch.
+    pub fn sends_heard(&self) -> bool {
+        self.takes_part() && self.send_heard == Some(true)
+    }
+
     /// The saved settings, or the defaults if there are none or the file cannot be read as
     /// settings.
     pub fn load(path: &Path) -> Settings {

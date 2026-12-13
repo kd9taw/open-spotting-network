@@ -118,17 +118,22 @@ function show(view) {
   const hearing = view.listener.ok && view.listener.text.startsWith("Hearing");
   strip("strip-listener", hearing ? "Hearing WSJT-X" : view.listener.ok ? "Waiting for WSJT-X" : "Not hearing WSJT-X", hearing ? "ok" : view.listener.ok ? "off" : "");
   $("strip-listener").title = view.listener.text;
+  // What is really happening: "Take part in OSN" off stops all three switches.
+  const part = settings.take_part !== false;
+  const outcomes = part && settings.send_outcomes;
+  const scores = part && settings.show_scores;
   // Records off, scores still asked for: never shown as sending nothing.
-  const sendingText = settings.send_outcomes ? "Sending on" : settings.show_scores ? "Asking for scores only" : "Sending off";
-  strip("strip-sending", sendingText, settings.send_outcomes || settings.show_scores ? "ok" : "off");
+  const sendingText = outcomes ? "Sending on" : scores ? "Asking for scores only" : "Sending off";
+  strip("strip-sending", sendingText, outcomes || scores ? "ok" : "off");
   $("strip-last").textContent = view.last_sent === null ? "No records sent since opened" : `Records last sent ${hhmm(view.last_sent)} UTC`;
   $("listener-full").textContent = view.listener.text;
   const st = view.station;
   // Until the operator picks a unit, go by the callsign once WSJT-X has said it.
   if (settings.height_unit === "" && st?.call && !unitTouched) setUnit(feetCall(st.call) ? "ft" : "m");
-  $("sending-notice").hidden = !settings.send_outcomes;
+  $("sending-notice").hidden = !outcomes;
   $("station").textContent = st ? `WSJT-X reports ${st.call || "no callsign"} in ${st.grid || "no locator"}, ${st.band} ${st.mode}.` : "";
 
+  setSwitch("take-part", part);
   setSwitch("show-scores", settings.show_scores);
   setSwitch("send-outcomes", settings.send_outcomes);
   setSwitch("send-outcomes-top", settings.send_outcomes);
@@ -149,7 +154,7 @@ function show(view) {
   fitRows();
   // While records are being made, a failed score request means calls make no record, so
   // the operator is told at the top whether or not scores are shown.
-  const sending = settings.send_outcomes;
+  const sending = outcomes;
   $("reach-note").textContent = sending ? view.score_note : "";
   $("score-note").textContent = sending ? "" : view.score_note;
   $("attribution").textContent = view.attribution;
@@ -229,6 +234,7 @@ async function save(changed, where) {
   }
 }
 
+$("take-part").addEventListener("change", (e) => save({ take_part: e.target.checked }, here()));
 $("show-scores").addEventListener("change", (e) => save({ show_scores: e.target.checked }, here()));
 $("send-outcomes").addEventListener("change", (e) => save({ send_outcomes: e.target.checked }, here()));
 
@@ -239,7 +245,7 @@ $("send-heard-top").addEventListener("change", (e) => save({ send_heard: e.targe
 for (const b of document.querySelectorAll(".side nav button")) b.addEventListener("click", () => showView(b.dataset.view));
 
 // The first-run screen: either answer closes it for this session and is remembered. The
-// program decides what each changes: "Stop sending" turns off all three switches. If the answer
+// program decides what each changes: "Stop sending" turns off "Take part in OSN". If the answer
 // cannot be saved, the main window says why on "Stations", and its switches and strip show
 // what is really happening.
 async function answerFirstRun(stop) {
