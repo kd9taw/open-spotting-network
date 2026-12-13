@@ -1,0 +1,56 @@
+// The station report card's offline core, tools/build-cards.mjs (decisions 161 and 170).
+// It lives with the tools because it reads files: the Worker's typecheck has no Node types.
+// The fixture capture is made up, with Q-prefixed calls, which no country is given.
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
+import { afterAll, describe, expect, it } from "vitest";
+import { decodeHour } from "../src/station-model";
+import { buildPairs, study } from "./build-cards.mjs";
+
+const DAY = "2026-12-05", START = Date.parse(`${DAY}T00:00:00Z`) / 1000;
+const dir = mkdtempSync(join(tmpdir(), "cards-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+const spot = (o: Record<string, unknown>) => ({ sq: 1, freqHz: 14074000, band: "20m", mode: "FT8", snrDb: -10, rxTime: START + 60, senderCall: "Q1AA", senderGrid: "FN42", senderDxcc: 0, receiverCall: "Q2BB", receiverGrid: "JO31", receiverDxcc: 0, ...o });
+/** A capture file stored at unix second `at`. */
+const store = (at: number, rows: Record<string, unknown>[]) => writeFileSync(join(dir, "capture", `${at * 1000}.gz`), gzipSync(rows.map((r) => JSON.stringify(spot(r))).join("\n") + "\n"));
+
+describe("hour tables from the capture", () => {
+  it("are built per mode and UTC hour; a report stored over 10 minutes after its hour ends is late", () => {
+    rmSync(join(dir, "capture"), { recursive: true, force: true });
+    mkdirSync(join(dir, "capture"), { recursive: true });
+    store(START - 3600, [{ rxTime: START + 60 }]); // stored before the day's window: not read
+    store(START + 90, [{}, { snrDb: -4 }, { mode: "FT4" }, { band: "2m" }, { rxTime: START - 30 }]);
+    store(START + 3600 + 9 * 60, [{ snrDb: 0, senderCall: "Q3CC" }]); // hour 0, 9 minutes after it ends: kept
+    store(START + 3600 + 11 * 60, [{ snrDb: 0, senderCall: "Q4DD" }, { rxTime: START + 3600 + 30 }]); // hour 0 now late; hour 1 kept
+    const out = buildPairs(DAY, join(dir, "capture"), join(dir, "pairs"));
+    expect(out).toMatchObject({ files: 3, rows: 7, used: 5, late: 1, hours: 2, pairHours: { FT8: 3, FT4: 1 } });
+    const h0 = decodeHour(gunzipSync(readFileSync(join(dir, "pairs", "FT8", DAY, "00.bin.gz"))));
+    expect(h0.calls).toEqual(["Q1AA", "Q2BB", "Q3CC"]);
+    expect([...h0.snrSum]).toEqual([-14, 0]);
+    expect([...h0.count]).toEqual([2, 1]);
+    expect(decodeHour(gunzipSync(readFileSync(join(dir, "pairs", "FT4", DAY, "00.bin.gz")))).band.length).toBe(1);
+    expect(existsSync(join(dir, "pairs", "FT8", DAY, "01.bin.gz"))).toBe(true);
+  });
+});
+
+// Promise 3: on the capability study's own week the job reproduces the study. The hour
+// tables are built locally from the capture with `pairs <day> data/capture data/pairs-study
+// --study` for 5-11 Dec 2026; where they are absent (as in CI) this is skipped.
+describe.skipIf(!existsSync("data/pairs-study/FT8/2026-12-11/22.bin.gz"))("the capability study, reproduced", () => {
+  it("fitted 5-9 Dec, judged 10-11 Dec, FT8: 135,628 sender-bands at 50+ pair-hours, 3.84 dB spread, a 0.157 next-day cut", () => {
+    const h = (s: string) => Date.parse(`${s}:00:00Z`) / 1000;
+    const r = study("FT8", h("2026-12-05T00"), h("2026-12-10T00"), h("2026-12-10T00"), h("2026-12-11T23"), "data/pairs-study");
+    console.log(JSON.stringify(r));
+    expect(r.sending.stationBands).toBe(135628);
+    expect(r.sending.sd.toFixed(2)).toBe("3.84");
+    expect(r.hearing.stationBands).toBe(93204);
+    expect(r.hearing.sd.toFixed(2)).toBe("3.85");
+    expect(r.nextDay.figure.toFixed(3)).toBe("0.157");
+    expect(r.nextDay.n).toBe(39687577);
+    expect(r.nextDay.senders).toBe(25537);
+    expect([r.nextDay.before.toFixed(2), r.nextDay.after.toFixed(2)]).toEqual(["6.31", "5.32"]);
+  }, 1_800_000);
+});
