@@ -7,9 +7,11 @@
 # osn-cards, the bucket the Worker serves the cards from (binding CARDS in wrangler.jsonc).
 #
 # What the owner sets up once, before the first run:
-#   1. In Cloudflare R2: create the bucket osn-cards. Create two R2 API tokens:
+#   1. In Cloudflare R2: create the bucket osn-cards, before the next Worker deploy (the
+#      deploy fails while the CARDS binding names a bucket that does not exist). Create two R2 API tokens:
 #      one "Object Read & Write" for osn-cards only, and one "Object Read only" for
-#      osn-capture only. Note each token's access key ID and secret access key, and the
+#      osn-capture only. Each token's secret access key is shown once only, when it is
+#      created: copy it straight into step 3. Note each access key ID, and the
 #      account's S3 endpoint (https://<account id>.r2.cloudflarestorage.com).
 #   2. In GitHub, Settings > Environments: create an environment named `cards`. Under
 #      "Deployment branches and tags" choose "Selected branches and tags" and add the
