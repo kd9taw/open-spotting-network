@@ -320,6 +320,8 @@ fn history_stops_where_live_heard_began() {
     assert!(!slots.is_empty());
     assert!(slots.iter().all(|&t| t < live - 60), "{slots:?}");
     assert_eq!(sent.len(), 1, "the day after live began is not sent");
+    // Live's lines are not used, and not counted as unreadable either: only lines after now are.
+    assert_eq!(s.view().unreadable, 0);
 }
 
 // Promise 6: other-callsign days skipped unless ticked; days with no transmission marked.
@@ -431,4 +433,130 @@ fn the_window_cannot_set_where_history_stops() {
     let edited = Settings { heard_from: Some(1), ..s.core().settings().clone() };
     s.core().save_settings(edited).unwrap();
     assert_eq!(s.core().settings().heard_from, None);
+}
+
+/// JTDX's folder, beside WSJT-X's, holding `text` in a monthly ALL.TXT.
+fn jtdx_folder(s: &Station, text: &str) -> PathBuf {
+    let folder = s.dir.join("JTDX");
+    fs::create_dir_all(&folder).unwrap();
+    append(&folder.join("202001_ALL.TXT"), text);
+    folder
+}
+
+/// A JTDX 2.2.159 decode or transmission at `t`, after a dial line on 20 m.
+fn jtdx_rx(t: u64, message: &str) -> String {
+    format!("20{}  14.074 MHz  FT8 JTDX v2.2.159\n20{}  -5  0.0 1000 ~ {message}\n", stamp(t), stamp(t))
+}
+
+fn all_sent(http: &Fake) -> String {
+    http.gz_requests().iter().map(|(_, gz)| gunzip(gz)).collect()
+}
+
+fn stored(n: usize) -> Fake {
+    (0..n).fold(Fake::default(), |f, _| f.body(200, r#"{"result":"stored"}"#))
+}
+
+/// A JTDX whose JTDX.ini says WriteDecodedALLTXT=false writes only decodes with my callsign:
+/// its files are not read, as live sends nothing from it.
+#[test]
+fn a_jtdx_set_to_write_only_my_decodes_is_not_read() {
+    for (write_decoded, sent) in [(None, true), (Some(true), true), (Some(false), false)] {
+        let s = Station::new();
+        let jtdx = jtdx_folder(&s, &jtdx_rx(D1 + 3645, "CQ Q0JTX FN42"));
+        s.core().program_settings("JTDX", Some(ProgramSettings { write_decoded, ..Default::default() }));
+        let http = stored(3);
+        s.core().history_press().unwrap();
+        let found = || vec![(Program::Wsjtx, s.folder.clone()), (Program::Jtdx, jtdx.clone())];
+        core::history_pass(&s.core, &http, T0, &found, &mut |_| {});
+        assert_eq!(all_sent(&http).contains("Q0JTX"), sent, "{write_decoded:?}");
+        assert_eq!(http.gz_requests().len(), 2, "WSJT-X's days are sent either way");
+        assert_eq!(s.view().phase, "done");
+    }
+}
+
+/// A JTDX day whose every decode holds my callsign was written with "decoded messages" off:
+/// left out, its lines counted with those not used.
+#[test]
+fn a_jtdx_day_with_only_my_decodes_is_left_out_and_counted() {
+    let s = Station::new();
+    let jtdx = jtdx_folder(&s, &(jtdx_rx(D1 + 3 * DAY + 600, "Q0RX Q0XYZ -09") + &jtdx_rx(D1 + 3 * DAY + 630, "Q0XYZ <Q0RX> RR73")));
+    let http = stored(2);
+    s.core().history_press().unwrap();
+    let found = || vec![(Program::Wsjtx, s.folder.clone()), (Program::Jtdx, jtdx.clone())];
+    core::history_pass(&s.core, &http, T0, &found, &mut |_| {});
+    let days: Vec<u64> = requests(&http).iter().map(|(_, l)| day_of(l)).collect();
+    assert_eq!(days, vec![D1 / DAY, D1 / DAY + 1]);
+    assert!(!all_sent(&http).contains("Q0XYZ -09"));
+    assert_eq!((s.view().unreadable, s.view().phase.as_str()), (2, "done"));
+}
+
+/// One line stamped in the future (a clock set wrong) does not hide the days after it.
+#[test]
+fn a_line_stamped_in_the_future_is_dropped_and_counted_and_the_days_after_it_still_go() {
+    let s = Station::new();
+    let mut text = String::new();
+    text += &rx(D1 + 3600, "CQ Q0XYZ FN42");
+    text += &tx(D1 + 3615, "Q0XYZ Q0RX EN52");
+    text += &tx(T0 + 365 * DAY, "Q0XYZ Q0RX EN52");
+    text += &rx(D1 + DAY + 7200, "CQ Q0BBB JO22");
+    text += &rx(D1 + 2 * DAY + 600, "CQ Q0CCC FN31");
+    text += &tx(D1 + 2 * DAY + 615, "Q0CCC Q0RX EN52");
+    fs::write(s.folder.join("ALL.TXT"), text).unwrap();
+    let http = stored(3);
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    let days: Vec<u64> = requests(&http).iter().map(|(_, l)| day_of(l)).collect();
+    assert_eq!(days, vec![D1 / DAY, D1 / DAY + 1, D1 / DAY + 2]);
+    assert_eq!((s.view().unreadable, s.view().phase.as_str()), (1, "done"));
+}
+
+/// Pause, or a switch turned off, stops the reading of the files too, not only the sending.
+#[test]
+fn pause_stops_the_reading_of_the_files() {
+    let s = Station::new();
+    let http = Fake::default();
+    s.core().history_press().unwrap();
+    let found = || {
+        s.core().history_pause();
+        s.found()
+    };
+    core::history_pass(&s.core, &http, T0, &found, &mut |_| {});
+    assert!(http.gz_requests().is_empty());
+    let v = s.view();
+    assert_eq!((v.phase.as_str(), v.note.as_str()), ("paused", words::NOTE_PAUSED));
+    assert!(v.groups.is_empty(), "the files were read through after the pause");
+
+    // Each reading asks before every line, and stops when told.
+    let files = history::all_txt_files(&s.found());
+    let asked = Cell::new(0);
+    let go = || {
+        asked.set(asked.get() + 1);
+        asked.get() < 3
+    };
+    assert_eq!(history::scan(&files, "Q0RX", T0, &go).err().map(|e| e.kind()), Some(std::io::ErrorKind::Interrupted));
+    assert_eq!(asked.get(), 3);
+    let mut days = history::Days::open(&files, "Q0RX", T0, T0).unwrap();
+    assert!(days.next_day(&|| true).unwrap().is_some());
+    assert_eq!(days.next_day(&|| false).err().map(|e| e.kind()), Some(std::io::ErrorKind::Interrupted));
+}
+
+/// Free text such as "TNX Q0ZZZ 73" names no callsign: no group to tick is made from it.
+#[test]
+fn free_text_transmissions_make_no_group() {
+    let s = Station::new();
+    append(&s.folder.join("ALL.TXT"), &(rx(D1 + 4 * DAY, "CQ Q0XYZ FN42") + &tx(D1 + 4 * DAY + 15, "TNX Q0ZZZ 73")));
+    s.core().history_press().unwrap();
+    s.pass(&stored(2), &mut Vec::new());
+    let groups: Vec<String> = s.view().groups.iter().map(|g| g.group.clone()).collect();
+    assert_eq!(groups, vec![String::new(), "Q0OLD".to_string()]);
+}
+
+/// A part is at most 16 MiB unzipped, as the server takes it.
+#[test]
+fn a_part_is_at_most_16_mib_unzipped() {
+    assert_eq!(history::MAX_PART_RAW, 16 * 1024 * 1024);
+    let lines: Vec<String> = (0..20_000).map(|i| format!("{i:06}{}", "x".repeat(1000))).collect();
+    let pieces = history::pack(&lines, history::MAX_PART_GZ).unwrap();
+    assert_eq!(pieces.len(), 2);
+    assert!(pieces.iter().all(|p| gunzip(&p.gz).len() <= 16 * 1024 * 1024));
 }

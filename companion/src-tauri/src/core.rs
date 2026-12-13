@@ -701,6 +701,17 @@ impl Core {
         self.history.ledger.has(key, hash)
     }
 
+    /// Whether the run is still on: reading or sending, not paused, and both switches on.
+    pub fn history_going(&self) -> bool {
+        matches!(self.history.phase, Phase::Reading | Phase::Sending) && self.history_available()
+    }
+
+    /// Whether the JTDX instance `name`'s settings say it writes only the decodes that hold
+    /// my callsign (WriteDecodedALLTXT=false): its ALL.TXT gives a false picture.
+    pub fn jtdx_writes_only_mine(&self, name: &str) -> bool {
+        self.programs.get(name).and_then(|s| s.write_decoded) == Some(false)
+    }
+
     /// Whether the next request may go: the run is sending and both switches are on.
     pub fn history_may_send(&self) -> bool {
         self.history.phase == Phase::Sending && self.history_available()
@@ -1499,35 +1510,47 @@ pub fn save_station(core: &Mutex<Core>, http: &dyn Http, settings: Settings, now
 /// One pass of the history thread (decisions 165 and 167 e). Does nothing unless "Send
 /// history" was pressed; then reads the files in `found`, sends every day not yet answered for,
 /// one request each `history::PACE_S` seconds (`wait` is how it waits), and stops at once
-/// when paused or switched off. The core is never held while a file is read or a request is
-/// on its way.
+/// when paused or switched off, the reading of the files included. A JTDX whose settings say
+/// it writes only the decodes that hold my callsign is not read, as live sends nothing from
+/// it. The core is never held while a file is read or a request is on its way.
 pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn Fn() -> Vec<(Program, PathBuf)>, wait: &mut dyn FnMut(u64)) {
     let Some(job) = core.lock().unwrap().history_job(now) else { return };
     let end = |done: bool, unreadable: u64, note: Option<String>| core.lock().unwrap().history_end(done, unreadable, note);
-    let files = history::all_txt_files(&found());
+    let go = || core.lock().unwrap().history_going();
+    // A pause or a switch turned off while reading: the note is already set.
+    let failed = |e: io::Error, unreadable: u64| end(false, unreadable, (e.kind() != io::ErrorKind::Interrupted).then(|| history_words::note_unreadable_file(&e.to_string())));
+    let found: Vec<(Program, PathBuf)> =
+        found().into_iter().filter(|(p, dir)| !(*p == Program::Jtdx && core.lock().unwrap().jtdx_writes_only_mine(&crate::files::instance(dir)))).collect();
+    let files = history::all_txt_files(&found);
     if files.is_empty() {
         return end(false, 0, Some(history_words::NOTE_NO_FILES.to_string()));
     }
-    let scan = match history::scan(&files, &job.call, job.before) {
+    let scan = match history::scan(&files, &job.call, job.before, &go) {
         Ok(scan) => scan,
-        Err(e) => return end(false, 0, Some(history_words::note_unreadable_file(&e.to_string()))),
+        Err(e) => return failed(e, 0),
     };
     core.lock().unwrap().history_scanned(&scan);
-    let mut days = match history::Days::open(&files, &job.call) {
+    let mut days = match history::Days::open(&files, &job.call, job.before, now) {
         Ok(days) => days,
-        Err(e) => return end(false, 0, Some(history_words::note_unreadable_file(&e.to_string()))),
+        Err(e) => return failed(e, 0),
     };
     let today = osn_wsjtx::Today { call: &job.call, grid: &job.grid };
     let mut sent_one = false;
+    // JTDX lines left out as written with "decoded messages" off, counted with those not used.
+    let mut mine_only = 0;
     loop {
-        let day = match days.next_day() {
+        let day = match days.next_day(&go) {
             Ok(Some(day)) => day,
             Ok(None) => break,
-            Err(e) => return end(false, days.unreadable(), Some(history_words::note_unreadable_file(&e.to_string()))),
+            Err(e) => return failed(e, days.unreadable() + mine_only),
         };
         for part in osn_wsjtx::day_parts(&day, &scan.book, today, APP, job.before) {
             if part.other_call && !core.lock().unwrap().history_ticked(&part.group) {
                 core.lock().unwrap().history_counted(HistoryOutcome::Stop, false);
+                continue;
+            }
+            mine_only += part.mine_only;
+            if part.batches.is_empty() {
                 continue;
             }
             let lines: Vec<String> = part.batches.iter().map(|b| serde_json::to_string(b).expect("batches are plain data")).collect();
@@ -1545,14 +1568,14 @@ pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn F
                     wait(history::PACE_S);
                 }
                 if !core.lock().unwrap().history_may_send() {
-                    return end(false, days.unreadable(), None);
+                    return end(false, days.unreadable() + mine_only, None);
                 }
                 sent_one = true;
                 let result = http.post_gzip(&format!("{}?part={}&of={}", job.url, piece.part, piece.of), &piece.gz);
                 // Bound first: a guard in the match itself would still be held in `end`.
                 let answered = core.lock().unwrap().history_result(&key, &piece.hash, result);
                 match answered {
-                    HistoryOutcome::Stop => return end(false, days.unreadable(), None),
+                    HistoryOutcome::Stop => return end(false, days.unreadable() + mine_only, None),
                     HistoryOutcome::Refused => outcome = HistoryOutcome::Refused,
                     HistoryOutcome::Stored if outcome == HistoryOutcome::Held => outcome = HistoryOutcome::Stored,
                     _ => {}
@@ -1561,5 +1584,5 @@ pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn F
             core.lock().unwrap().history_counted(outcome, part.settings);
         }
     }
-    end(true, days.unreadable(), None);
+    end(true, days.unreadable() + mine_only, None);
 }

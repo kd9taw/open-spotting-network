@@ -15,7 +15,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { base } from "./gate0";
 import { HEARD_BANDS_AT_ONCE, HEARD_CALL_PER_HOUR, HEARD_IP_PER_HOUR, HEARD_MAX_BATCHES, HEARD_OFF_WHY, checkHeard, type HeardBatch, type HeardSlot } from "./heard";
-import { HISTORY_MAX_BYTES_A_CALL, HISTORY_PARTS_A_DAY, checkHistoryPart, toNextDay, type HistoryAnswer, type HistoryPart } from "./heard-history";
+import { HISTORY_MAX_BYTES_A_CALL, HISTORY_PARTS_A_DAY, checkHistoryPart, splitOf, toNextDay, type HistoryAnswer, type HistoryPart } from "./heard-history";
 import { MAX_BODY_BYTES, markerFor, readCapped } from "./intake";
 
 const MINUTE = 60_000;
@@ -207,6 +207,21 @@ export class Heard extends DurableObject<Env> {
       "INSERT INTO history (key, call, hash, raw, gz) VALUES (?, ?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET hash = excluded.hash, raw = excluded.raw, gz = excluded.gz",
       part.key, call, part.hash, part.raw, part.gz.length,
     );
+    // The same day held split another way: its parts go, so only this split remains.
+    const { prefix, of } = splitOf(part.key);
+    const stale = sql
+      .exec<{ key: string }>("SELECT key FROM history WHERE call = ? AND substr(key, 1, ?) = ?", call, prefix.length, prefix)
+      .toArray()
+      .map((r) => r.key)
+      .filter((k) => splitOf(k).prefix === prefix && splitOf(k).of !== of);
+    if (stale.length) {
+      try {
+        await this.env.ARCHIVE.delete(stale);
+        for (const k of stale) sql.exec("DELETE FROM history WHERE key = ?", k);
+      } catch (e) {
+        console.error("heard history: deleting a day's earlier parts failed:", e instanceof Error ? e.message : String(e));
+      }
+    }
     return { status: 200, result: held ? "replaced" : "stored" };
   }
 

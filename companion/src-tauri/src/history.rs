@@ -8,7 +8,12 @@
 //!   give each day's callsign and locator, and for the days and callsigns the window lists.
 //!   The second reads the files side by side, a day at a time, so only one day is held in
 //!   memory however large the files are. A line of a day already passed (a clock set back) is
-//!   counted with the unreadable ones and not used.
+//!   counted with the unreadable ones and not used. A line stamped at or after the moment live
+//!   sending began is live's and not used either, so a line stamped in the future cannot hide
+//!   the days after it; one stamped after now is counted with the unreadable ones.
+//! - **Stopping.** Both readings ask before every line whether the run is still on, and stop
+//!   with [`io::ErrorKind::Interrupted`] when it is not: a pause or a switch turned off stops
+//!   the reading of the files as well as the sending.
 //! - **The split rule.** A part is one callsign's UTC day. When its gzip is over
 //!   [`MAX_PART_GZ`] (or its text over [`MAX_PART_RAW`]), its batches, in order, are cut into
 //!   the fewest runs of equal count (the k-th run starts at batch k·len/n) whose every gzip
@@ -19,13 +24,14 @@
 //!   longer.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::ErrorKind;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
 use flate2::write::GzEncoder;
 use flate2::{Compression, Crc};
-use osn_wsjtx::{DayStation, GridBook, HistoryCounts, HistoryDay, HistoryDays, HistoryLine, HistoryReader};
+use osn_wsjtx::{GridBook, HistoryCounts, HistoryDay, HistoryDays, HistoryLine, HistoryReader};
 use serde::{Deserialize, Serialize};
 
 use crate::files::Program;
@@ -34,7 +40,7 @@ use crate::files::Program;
 pub const PACE_S: u64 = 2;
 /// The server's limits on one part (`src/heard-history.ts`): gzipped, unzipped, and parts of a day.
 pub const MAX_PART_GZ: usize = 4 * 1024 * 1024;
-pub const MAX_PART_RAW: usize = 32 * 1024 * 1024;
+pub const MAX_PART_RAW: usize = 16 * 1024 * 1024;
 pub const MAX_PARTS: usize = 64;
 
 const DAY: u64 = 86_400;
@@ -82,16 +88,19 @@ pub struct Scan {
 }
 
 /// The first reading: every transmission in `files`, before `before`, for the callsigns and
-/// locators, and the days under a callsign other than `my_call`.
-pub fn scan(files: &[PathBuf], my_call: &str, before: u64) -> io::Result<Scan> {
+/// locators, and the days under a callsign other than `my_call`. Only the callsigns each day's
+/// transmissions show are kept, not the transmissions. `go` is asked before every line.
+pub fn scan(files: &[PathBuf], my_call: &str, before: u64, go: &dyn Fn() -> bool) -> io::Result<Scan> {
     let mut book = GridBook::new();
-    let mut tx_days = HistoryDays::new();
+    // By day, the base callsigns its transmissions show; empty for a day whose show none.
+    let mut calls: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
     let mut first: Option<u64> = None;
     let mut bytes = 0;
     for path in files {
         bytes += std::fs::metadata(path)?.len();
         let mut cursor = Cursor::open(path)?;
         while let Some(line) = cursor.take()? {
+            asked(go)?;
             let t = time_of(&line);
             if t >= before {
                 continue;
@@ -99,26 +108,31 @@ pub fn scan(files: &[PathBuf], my_call: &str, before: u64) -> io::Result<Scan> {
             first = Some(first.map_or(t / DAY, |f| f.min(t / DAY)));
             if let HistoryLine::Tx(x) = &line {
                 book.add(x);
-                tx_days.add(line);
+                let day = calls.entry(t / DAY).or_default();
+                day.extend(osn_wsjtx::tx_sender(&x.message).map(|c| osn_outcome::base_call(&c)));
             }
         }
     }
     let mine = osn_outcome::base_call(my_call);
     let mut groups: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
-    for day in tx_days.finish(my_call) {
-        let others: Vec<String> = match day.station {
-            DayStation::Call { call, .. } => vec![call],
-            DayStation::Mixed(calls) => calls,
-            DayStation::Unknown => vec![String::new()],
-            DayStation::NoTransmissions => Vec::new(),
-        };
+    for (day, shown) in calls {
+        let others = if shown.is_empty() { vec![String::new()] } else { shown.into_iter().collect() };
         for g in others.into_iter().filter(|c| *c != mine) {
-            let e = groups.entry(g).or_insert((0, day.day, day.day));
-            *e = (e.0 + 1, e.1.min(day.day), e.2.max(day.day));
+            let e = groups.entry(g).or_insert((0, day, day));
+            *e = (e.0 + 1, e.1.min(day), e.2.max(day));
         }
     }
     let groups = groups.into_iter().map(|(group, (days, from, to))| Group { group, days, from: date(from), to: date(to) }).collect();
     Ok(Scan { files: files.len() as u64, bytes, from: first.map(date).unwrap_or_default(), book, groups })
+}
+
+/// `Interrupted` when `go` says the run is no longer on.
+fn asked(go: &dyn Fn() -> bool) -> io::Result<()> {
+    if go() {
+        Ok(())
+    } else {
+        Err(io::Error::new(ErrorKind::Interrupted, "paused"))
+    }
 }
 
 fn time_of(line: &HistoryLine) -> u64 {
@@ -175,28 +189,43 @@ impl Cursor {
 pub struct Days {
     cursors: Vec<Cursor>,
     my_call: String,
+    /// Lines stamped at or after this are live's, and not used.
+    before: u64,
+    /// Lines stamped after this cannot be right, and are counted.
+    now: u64,
     last: Option<u64>,
     late: u64,
 }
 
 impl Days {
-    pub fn open(files: &[PathBuf], my_call: &str) -> io::Result<Days> {
-        Ok(Days { cursors: files.iter().map(|p| Cursor::open(p)).collect::<io::Result<_>>()?, my_call: my_call.to_string(), last: None, late: 0 })
+    pub fn open(files: &[PathBuf], my_call: &str, before: u64, now: u64) -> io::Result<Days> {
+        let cursors = files.iter().map(|p| Cursor::open(p)).collect::<io::Result<_>>()?;
+        Ok(Days { cursors, my_call: my_call.to_string(), before, now, last: None, late: 0 })
     }
 
     /// The next day, every file's lines of it together, or `None` at the end of them all.
-    pub fn next_day(&mut self) -> io::Result<Option<HistoryDay>> {
+    /// `go` is asked before every line.
+    pub fn next_day(&mut self, go: &dyn Fn() -> bool) -> io::Result<Option<HistoryDay>> {
+        let (before, now, last) = (self.before, self.now, self.last);
+        // Not used: live's (and counted if after now), or of a day already passed (counted).
+        let drop = |t: u64| (t >= before).then_some(t > now).or_else(|| last.is_some_and(|last| t / DAY <= last).then_some(true));
         for c in &mut self.cursors {
-            while c.day().is_some_and(|d| self.last.is_some_and(|last| d <= last)) {
+            while let Some(counted) = c.next.as_ref().and_then(|l| drop(time_of(l))) {
+                asked(go)?;
                 c.take()?;
-                self.late += 1;
+                self.late += u64::from(counted);
             }
         }
         let Some(day) = self.cursors.iter().filter_map(Cursor::day).min() else { return Ok(None) };
         let mut days = HistoryDays::new();
         for c in &mut self.cursors {
             while c.day() == Some(day) {
-                days.add(c.take()?.expect("a line is waiting"));
+                asked(go)?;
+                let line = c.take()?.expect("a line is waiting");
+                match drop(time_of(&line)) {
+                    Some(counted) => self.late += u64::from(counted),
+                    None => days.add(line),
+                }
             }
         }
         self.last = Some(day);
@@ -204,7 +233,7 @@ impl Days {
     }
 
     /// Lines read that were not used: not shaped as any writer writes them, or without the
-    /// date, dial or slot they need, or of a day already passed.
+    /// date, dial or slot they need, or of a day already passed, or stamped after now.
     pub fn unreadable(&self) -> u64 {
         let sum = |c: &HistoryCounts| c.unreadable + c.no_context + c.ambiguous_date + c.off_grid;
         self.cursors.iter().map(|c| sum(&c.reader.counts())).sum::<u64>() + self.late

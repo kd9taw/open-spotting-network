@@ -582,23 +582,47 @@ fn station(tx: &[HistoryTx]) -> DayStation {
     }
 }
 
-/// Who sent a message: the call after `CQ` (and its modifier, if any), else the second word.
-/// In a DXpedition message, the part after the last `;`.
-pub(crate) fn sender(message: &str) -> Option<String> {
+/// Who sent a message, read only from a standard FT8 or FT4 form by the shared parser
+/// ([`crate::parse_text`]): `CQ [modifier] call [locator]`, or `to from` followed by nothing,
+/// a locator, `R locator`, a report, an `R` report, `RRR`, `RR73` or `73`. In a DXpedition
+/// message, the part after the last `;`. Free text such as `TNX Q0ZZZ 73` names no sender.
+pub fn sender(message: &str) -> Option<String> {
     let part = message.rsplit(';').next()?;
     let words: Vec<&str> = part.split_whitespace().collect();
-    let call = match words.as_slice() {
-        ["CQ" | "QRZ", modifier, call, ..] if !is_call(modifier) => *call,
-        ["CQ" | "QRZ", call, ..] => *call,
-        [_, call, ..] => *call,
-        _ => return None,
+    let from = match crate::parse_text(part) {
+        crate::Text::Cq { from } => {
+            let at = words.iter().position(|w| w.trim_matches(|c| c == '<' || c == '>').eq_ignore_ascii_case(&from))?;
+            let modifier = at == 1 || (at == 2 && !is_call(words[1]));
+            let rest = match &words[at + 1..] {
+                [] => true,
+                [g] => is_grid(g),
+                _ => false,
+            };
+            (modifier && rest).then_some(from)?
+        }
+        crate::Text::Directed { from, .. } => {
+            let rest = match &words[2..] {
+                [] => true,
+                ["R", g] => is_grid(g),
+                [w] => is_grid(w) || is_report(w) || w.strip_prefix('R').is_some_and(is_report) || matches!(*w, "RRR" | "RR73" | "73"),
+                _ => false,
+            };
+            (is_call(words[0]) && is_call(words[1]) && rest).then_some(from)?
+        }
+        crate::Text::Unknown => return None,
     };
-    let call = call.strip_prefix('<').and_then(|c| c.strip_suffix('>')).unwrap_or(call);
-    is_call(call).then(|| call.to_ascii_uppercase())
+    is_call(&from).then_some(from)
 }
 
-/// A locator as the message's last word, when it is one.
+/// `-05` or `+12`.
+fn is_report(w: &str) -> bool {
+    let b = w.as_bytes();
+    b.len() == 3 && (b[0] == b'-' || b[0] == b'+') && b[1].is_ascii_digit() && b[2].is_ascii_digit()
+}
+
+/// A locator as the last word of a standard message that names its sender.
 pub(crate) fn own_grid(message: &str) -> Option<String> {
+    sender(message)?;
     let last = message.rsplit(';').next()?.split_whitespace().last()?;
     (is_grid(last) && last != "RR73").then(|| last.to_string())
 }

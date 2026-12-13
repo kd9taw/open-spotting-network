@@ -15,7 +15,7 @@ vi.mock("cloudflare:workers", () => ({
 vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sockets in tests"); } }));
 
 const { Heard, HEARD_OFF_WHY, heardHistoryRoute } = await import("../src/heard-object");
-const { HISTORY_MAX_PART_BYTES, HISTORY_PARTS_A_DAY, HISTORY_MAX_BYTES_A_CALL } = await import("../src/heard-history");
+const { HISTORY_MAX_PART_BYTES, HISTORY_MAX_RAW_BYTES, HISTORY_PARTS_A_DAY, HISTORY_MAX_BYTES_A_CALL } = await import("../src/heard-history");
 const { default: worker } = await import("../src/index");
 
 /** 2026-12-13 10:00:30 UTC. */
@@ -57,7 +57,10 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
   db = new DatabaseSync(":memory:");
   objects = new Map();
-  const bucket = { put: async (key: string, data: Uint8Array) => void objects.set(key, new Uint8Array(data)) };
+  const bucket = {
+    put: async (key: string, data: Uint8Array) => void objects.set(key, new Uint8Array(data)),
+    delete: async (keys: string | string[]) => void [keys].flat().forEach((k) => objects.delete(k)),
+  };
   env = { HEARD_ON: "on", ARCHIVE: bucket, HEARD: { getByName: () => heard } };
   heard = new Heard(ctx() as never, env as never);
 });
@@ -97,6 +100,29 @@ describe("a part is stored once per callsign and day", () => {
     expect((await post(part([batch()]), "?part=2&of=3")).status).toBe(200);
     expect([...objects.keys()]).toEqual([`heard/v1/history/Q0TEST/${DAY}.2of3.gz`]);
     for (const q of ["?part=0&of=3", "?part=4&of=3", "?part=1&of=65", "?part=x&of=2"]) expect((await post(part([batch()]), q)).status, q).toBe(400);
+  });
+
+  it("a day stored again split another way leaves only the new parts", async () => {
+    const two = [batch(), batch({ band: "40m", dial: 7_074_000 })];
+    expect((await post(part([batch()]))).body.result).toBe("stored");
+    // Another day and another callsign are not touched.
+    await post(part([batch({ slots: [{ t: DAY_S + 86_400, dec: [] }] })]));
+    await post(part([batch({ call: "Q0ABC" })]), "?part=1&of=2");
+    const others = [`heard/v1/history/Q0ABC/${DAY}.1of2.gz`, "heard/v1/history/Q0TEST/2022-03-02.gz"];
+    const keys = () => ({ bucket: [...objects.keys()].sort(), held: (db.prepare("SELECT key FROM history ORDER BY key").all() as { key: string }[]).map((r) => r.key) });
+    const expectKeys = (day: string[]) => {
+      const want = [...others, ...day.map((d) => `heard/v1/history/Q0TEST/${DAY}${d}.gz`)].sort();
+      expect(keys()).toEqual({ bucket: want, held: want });
+    };
+    expect((await post(part(two), "?part=1&of=2")).body.result).toBe("stored");
+    expectKeys([".1of2"]);
+    expect((await post(part(two), "?part=2&of=2")).body.result).toBe("stored");
+    expectKeys([".1of2", ".2of2"]);
+    expect((await post(part(two), "?part=3&of=3")).body.result).toBe("stored");
+    expectKeys([".3of3"]);
+    // Back to one part: the plain <day>.gz.
+    expect((await post(part([...two, batch({ band: "15m", dial: 21_074_000 })]))).body.result).toBe("stored");
+    expectKeys([""]);
   });
 
   it("a callsign with a slash is stored under a name without one", async () => {
@@ -196,6 +222,12 @@ describe("what a part may hold", () => {
     expect(await refused(["not gzip"].map(() => ""))).toEqual([400, "a part holds at least one line"]);
     const r = await post("plain text");
     expect([r.status, r.body.why]).toEqual([400, "body is not gzip"]);
+  });
+
+  it("the cap once unzipped is 16 MiB", async () => {
+    expect(HISTORY_MAX_RAW_BYTES).toBe(16 * 1024 * 1024);
+    const r = await post(gzipSync(new Uint8Array(16 * 1024 * 1024 + 1).fill(32)));
+    expect([r.status, r.body.why]).toEqual([413, `body over ${16 * 1024 * 1024} bytes unzipped`]);
   });
 
   it("a part that unzips past the cap is refused, without unzipping all of it", async () => {

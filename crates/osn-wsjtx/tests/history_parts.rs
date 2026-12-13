@@ -140,3 +140,58 @@ fn the_same_lines_make_the_same_parts() {
     assert_eq!(a, b);
     assert!(!a.is_empty());
 }
+
+/// JTDX 2.2.159 lines on 2023-10-01, 20 m FT8: its dial line, then decodes and transmissions.
+fn jtdx(rows: &[(&str, &str)]) -> Vec<String> {
+    let mut out = vec!["20231001_120000  14.074 MHz  FT8 JTDX v2.2.159".to_string()];
+    for (hhmmss, msg) in rows {
+        out.push(match msg.strip_prefix("tx:") {
+            Some(m) => format!("20231001_{hhmmss}.010(0.05)  Transmitting 14.074 MHz + 1500Hz  FT8:  {m}"),
+            None => format!("20231001_{hhmmss}  -5  0.0 1000 ~ {msg}"),
+        });
+    }
+    out
+}
+
+fn sources(p: &DayPart) -> Vec<String> {
+    json(&p.batches).iter().map(|b| b["src"].as_str().unwrap().to_string()).collect()
+}
+
+// A JTDX writing only the decodes that hold my callsign (WriteDecodedALLTXT off) gives a false
+// picture, as the live path says (`a_jtdx_writing_only_my_decodes_sends_no_heard`): a JTDX day
+// whose every decode holds the day's callsign is left out, and its lines counted.
+#[test]
+fn a_jtdx_day_whose_every_decode_holds_my_callsign_is_left_out_and_counted() {
+    let only_mine = jtdx(&[("120000", "Q0AAA Q0XYZ -05"), ("120015", "tx:Q0XYZ Q0AAA R-07"), ("120030", "<Q0AAA> Q0XYZ RR73")]);
+    // Nothing to send; the part stays only to say how many lines were left out.
+    let p = parts(&only_mine, LATER);
+    assert_eq!((p.len(), p[0].batches.len(), p[0].mine_only), (1, 0, 3));
+
+    // Beside WSJT-X's lines of the same day, only JTDX's share is left out, and counted.
+    let mut both = only_mine.clone();
+    both.extend([rx("231001", "130000", "CQ Q0XYZ FN42"), tx("231001", "130015", "Q0XYZ Q0AAA EN52")]);
+    let p = parts(&both, LATER);
+    assert_eq!(p.len(), 1);
+    assert_eq!(sources(&p[0]), vec!["WSJT-X"]);
+    assert_eq!(p[0].mine_only, 3);
+
+    // One decode without my callsign and JTDX's share is kept.
+    let mut whole = only_mine.clone();
+    whole.push("20231001_120045  -9  0.1 1200 ~ CQ Q0XYZ FN42".to_string());
+    let p = parts(&whole, LATER);
+    assert_eq!((sources(&p[0]), p[0].mine_only, p[0].decodes), (vec!["JTDX".to_string()], 0, 3));
+}
+
+// Only a standard message sent by the operator gives a day's callsign: free text never makes a
+// group to tick.
+#[test]
+fn free_text_transmissions_give_no_callsign() {
+    for free in ["TNX Q0ZZZ 73", "Q0A Q0ZZ TNX", "73 Q0ZZZ GL"] {
+        let p = parts(&[rx("231001", "120000", "CQ Q0XYZ FN42"), tx("231001", "120015", free)], LATER);
+        assert_eq!((p.len(), p[0].group.as_str(), p[0].call.as_str(), p[0].settings), (1, "", "Q0AAA", true), "{free}");
+    }
+    for (standard, call) in [("CQ Q0OLD EM12", "Q0OLD"), ("CQ DX Q0OLD EM12", "Q0OLD"), ("Q0XYZ Q0OLD -05", "Q0OLD"), ("Q0XYZ Q0OLD R-05", "Q0OLD"), ("Q0XYZ Q0OLD RR73", "Q0OLD"), ("Q0XYZ <Q0OLD/P> 73", "Q0OLD"), ("Q0XYZ Q0OLD R EM12", "Q0OLD"), ("Q0XYZ Q0OLD", "Q0OLD")] {
+        let p = parts(&[rx("231001", "120000", "CQ Q0XYZ FN42"), tx("231001", "120015", standard)], LATER);
+        assert_eq!(p[0].group.as_str(), call, "{standard}");
+    }
+}

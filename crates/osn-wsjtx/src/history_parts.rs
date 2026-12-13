@@ -12,7 +12,11 @@
 //! - **Live wins.** Nothing stamped at or after `before`, the moment live `heard` began, is in
 //!   a part.
 //! - **The same batches as live.** Slots, empty-slot inference and every check the server
-//!   makes come from [`HeardBuilder`], so a part holds what live sending would have sent.
+//!   makes come from [`HeardBuilder`], so a part holds what live sending would have sent, but
+//!   for one case live can tell and history cannot: a JTDX set to write only the decodes that
+//!   hold my callsign (WriteDecodedALLTXT off), which live sends nothing from. The Companion
+//!   skips a JTDX whose settings say so now; here, JTDX's share of a callsign's day is left out
+//!   when every decode in it holds that callsign, and its lines counted in `mine_only`.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -78,11 +82,14 @@ pub struct DayPart {
     pub other_call: bool,
     /// The callsign or locator is today's setting, not what that day's transmissions showed.
     pub settings: bool,
+    /// Empty when all of the part was left out (`mine_only`).
     pub batches: Vec<HistoryBatch>,
     pub slots: u64,
     pub decodes: u64,
     /// Decodes left out for a value the server would refuse.
     pub unfit: u64,
+    /// JTDX lines left out: JTDX's share of the day held only decodes with the callsign in them.
+    pub mine_only: u64,
 }
 
 /// `day` as parts, one per callsign, in callsign order. `before`: the moment live `heard`
@@ -115,6 +122,19 @@ pub fn day_parts(day: &HistoryDay, book: &GridBook, today: Today, app: &str, bef
                 Some(c) => (c.clone(), c.clone(), *c != mine),
                 None => (mine.clone(), String::new(), day.station == DayStation::Unknown),
             };
+            // JTDX with "decoded messages" off writes only the decodes that hold my callsign
+            // (WriteDecodedALLTXT; `a_jtdx_writing_only_my_decodes_sends_no_heard` live). Old
+            // files do not say how it was set, so a JTDX share whose every decode holds the
+            // callsign is taken for that and left out.
+            let holds_call = |m: &str| m.split([' ', ';']).any(|w| !w.is_empty() && base_call(w.trim_matches(|c| c == '<' || c == '>')) == call);
+            let jtdx = |l: Layout| l == Layout::Jtdx;
+            let mine_only = decodes.iter().filter(|d| jtdx(d.layout)).all(|d| holds_call(&d.message));
+            let (decodes, txs, mine_only) = if mine_only && decodes.iter().map(|d| d.layout).chain(txs.iter().map(|x| x.layout)).any(jtdx) {
+                let left = (decodes.iter().filter(|d| jtdx(d.layout)).count() + txs.iter().filter(|x| jtdx(x.layout)).count()) as u64;
+                (decodes.into_iter().filter(|d| !jtdx(d.layout)).collect(), txs.into_iter().filter(|x| !jtdx(x.layout)).collect(), left)
+            } else {
+                (decodes, txs, 0)
+            };
             let grid = who.as_ref().and_then(|c| book.nearest(c, first));
             let settings = grid.is_none();
             let grid = grid.unwrap_or(today.grid);
@@ -135,9 +155,9 @@ pub fn day_parts(day: &HistoryDay, book: &GridBook, today: Today, app: &str, bef
                 builders.values_mut().flat_map(|b| b.tick((day.day + 1) * DAY + 3600)).map(|batch| HistoryBatch { batch, hist: true, settings }).collect();
             let slots = batches.iter().map(|b| b.batch.slots.len() as u64).sum();
             let decodes = batches.iter().flat_map(|b| &b.batch.slots).map(|s| s.dec.as_ref().map_or(0, Vec::len) as u64).sum();
-            DayPart { call, date: day.date.clone(), day: day.day, group, other_call, settings, batches, slots, decodes, unfit }
+            DayPart { call, date: day.date.clone(), day: day.day, group, other_call, settings, batches, slots, decodes, unfit, mine_only }
         })
-        .filter(|p| !p.batches.is_empty())
+        .filter(|p| !p.batches.is_empty() || p.mine_only > 0)
         .collect();
     out.sort_by(|a, b| (&a.call, &a.group).cmp(&(&b.call, &b.group)));
     out

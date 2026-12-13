@@ -9,7 +9,8 @@
 // seven days, and stored rebuilt from its known fields, gzipped, at
 // heard/v1/history/<callsign>/<day>.gz (<day>.<k>of<n>.gz for a split day), a slash in the
 // callsign written as "_". The same part again is answered "have it"; a longer version of a
-// part replaces it, and a shorter one is not taken.
+// part replaces it, and a shorter one is not taken. A day stored split into a different number
+// of parts than before loses its earlier parts, so a day is never held split two ways.
 //
 // Checked here, with no platform in reach (test/core-portable.test.ts); the route, the limits
 // and the write are the Heard object's (src/heard-object.ts), in an instance of its own
@@ -20,7 +21,7 @@ import { HEARD_OFF_WHY, checkHeard } from "./heard";
 /** At most this much gzipped in one part. */
 export const HISTORY_MAX_PART_BYTES = 4 * 1024 * 1024;
 /** At most this much once unzipped: a part past it is refused before all of it is unzipped. */
-export const HISTORY_MAX_RAW_BYTES = 32 * 1024 * 1024;
+export const HISTORY_MAX_RAW_BYTES = 16 * 1024 * 1024;
 /** Parts a UTC day for one callsign, counted whatever became of them. */
 export const HISTORY_PARTS_A_DAY = 2000;
 /** Held in all for one callsign, gzipped, until the owner looks at it. */
@@ -95,6 +96,12 @@ export async function checkHistoryPart(request: Request, nowS: number): Promise<
   const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
   const gz = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
   return { ok: true, part: { call: call!, key, hash, raw: bytes.length, gz }, day: date };
+}
+
+/** A stored key as its day's prefix (`.../<callsign>/<day>.`) and the number of parts it is one of. */
+export function splitOf(key: string): { prefix: string; of: number } {
+  const m = /^(.*\/\d{4}-\d{2}-\d{2})(?:\.\d+of(\d+))?\.gz$/.exec(key);
+  return m ? { prefix: `${m[1]}.`, of: Number(m[2] ?? 1) } : { prefix: key, of: 1 };
 }
 
 /** The seconds from `now` (ms) to the next UTC midnight, when the day's count starts again. */
