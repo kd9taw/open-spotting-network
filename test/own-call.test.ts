@@ -44,13 +44,11 @@ beforeEach(() => {
     storage: { sql, transactionSync: <T>(f: () => T) => f(), getAlarm: async () => null, setAlarm: async () => {} },
     blockConcurrencyWhile: (f: () => Promise<void>) => f(),
   };
-  const outcomes = new Outcomes(ctx as never, {} as never);
+  const outcomes = new Outcomes(ctx as never, { ARCHIVE: { put: async () => {} } /* a removal also writes the report cards' withheld list (test/cards-withheld.test.ts) */ } as never);
   asked = 0;
   env = {
     OUTCOMES: { getByName: () => outcomes },
     BRIDGE: { getByName: () => ({ hearsYou: async () => { asked++; return []; } }) },
-    // A removal also writes the report cards' withheld list (test/cards-withheld.test.ts).
-    ARCHIVE: { put: async () => {} },
     QUERY_TOKEN: TOKEN,
   } as unknown as Env;
 });

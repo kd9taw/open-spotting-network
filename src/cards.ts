@@ -102,13 +102,13 @@ async function cached(request: Request, key: URL, d: Deps, build: () => Promise<
 }
 const answer = (body: unknown, asOf: number) => Response.json(body, { headers: { "cache-control": `public, max-age=${CACHE_S}`, etag: `"${asOf}"` } });
 
-/** The run in force: the meta file, written after all of a run's shards, names it by its asOf. */
-async function runInForce(d: Deps): Promise<number | null> {
+/** The run in force: the meta file, written after all of a run's shards, names its folder. */
+async function runInForce(d: Deps): Promise<string | null> {
   const m = await d.bucket.get(META_KEY);
-  return m ? (await m.json<Meta>()).asOf : null;
+  return m ? (await m.json<Meta>()).set : null;
 }
-async function readShard(d: Deps, asOf: number, call: string): Promise<Shard | null> {
-  const o = await d.bucket.get(shardKey(asOf, shardOf(call)));
+async function readShard(d: Deps, set: string, call: string): Promise<Shard | null> {
+  const o = await d.bucket.get(shardKey(set, shardOf(call)));
   if (!o) return null;
   const bytes = new Uint8Array(await o.arrayBuffer());
   return JSON.parse(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).text()) as Shard;
@@ -176,6 +176,8 @@ async function atReply(call: string, other: string, band: string, snr: number, m
 interface Meta {
   v: 1;
   asOf: number;
+  /** The run's folder under cards/v1/. */
+  set: string;
   modes: Record<string, { fit: unknown; judged: unknown; checks: unknown; floors: unknown }>;
 }
 interface WsprCheck {

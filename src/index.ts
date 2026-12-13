@@ -4,7 +4,7 @@ import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, 
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
 import { heardHistoryRoute, heardRoute } from "./heard-object";
-import { cardRoute, isCardPath, keepCardsWithheld } from "./cards";
+import { cardRoute, isCardPath } from "./cards";
 import { timingId, timingRecord } from "./timing";
 
 export { FeedBridge } from "./feed-bridge";
@@ -45,7 +45,7 @@ export default {
     const at = controller.scheduledTime;
     await Promise.all([
       refreshBands(at, { bucket: env.ARCHIVE, capture: env.BRIDGE.getByName("feed"), model: bandsModel as Model }),
-      at % 86_400_000 < 15 * 60_000 && (async () => keepCardsWithheld(env.ARCHIVE, await env.OUTCOMES.getByName("log").cardsWithheld(), at))(),
+      at % 86_400_000 < 15 * 60_000 && env.OUTCOMES.getByName("log").writeCardsWithheld(at),
     ]);
   },
 } satisfies ExportedHandler<Env>;
@@ -93,7 +93,8 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
     return bandsNow(url, { bucket: env.ARCHIVE, cache: caches.default, now: Date.now() });
   }
   // The station report card: read from the daily run's shards (src/cards.ts).
-  if (isCardPath(url.pathname)) return cardRoute(request, url, { bucket: env.ARCHIVE, cache: caches.default, now: Date.now() });
+  // The cards' own bucket (osn-cards), apart from the capture.
+  if (isCardPath(url.pathname)) return cardRoute(request, url, { bucket: env.CARDS, cache: caches.default, now: Date.now() });
   // What receivers decoded: its own object, behind its own switch (src/heard-object.ts).
   if (url.pathname === "/v0/heard") return heardRoute(request, env);
   if (url.pathname === "/v0/heard/history") return heardHistoryRoute(request, env);
@@ -220,7 +221,7 @@ async function removal(request: Request, env: Env, url: URL): Promise<Response> 
   if (!isCall(call)) return refuse({ status: 400, why: "call: must be a callsign, at most 11 characters" });
   if (url.pathname === "/v0/export") return Response.json(await outcomes.exportCall(call));
   const done = await (request.method === "POST" ? outcomes.setAside(call) : outcomes.undoSetAside(call));
-  await keepCardsWithheld(env.ARCHIVE, await outcomes.cardsWithheld(), Date.now());
+  await outcomes.writeCardsWithheld(Date.now());
   return Response.json(done);
 }
 

@@ -8,11 +8,11 @@
 /** Shards a run writes: the first three hex digits of a hash of the station's base call. */
 export const SHARDS = 4096;
 /**
- * Each run's shards go under the run's own folder, named by its `asOf`; the meta file, written
- * last, names the run in force. A run that fails part way leaves the one before it served
- * whole: no reader ever sees a set half written (train 3).
+ * Each run's shards go under the run's own folder, `<asOf>-<built, unix s>`; the meta file,
+ * written last, names the folder in force (`set`). A run that fails part way, or a day built
+ * again, leaves the folder served whole: no reader ever sees a set half written (train 3).
  */
-export const shardKey = (asOf: number, shard: string) => `cards/v1/${asOf}/${shard}.json.gz`;
+export const shardKey = (set: string | number, shard: string) => `cards/v1/${set}/${shard}.json.gz`;
 export const META_KEY = "cards/v1/meta.json";
 /**
  * The callsigns whose cards are withheld at their request (decision 170 (6)), as the Worker

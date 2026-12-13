@@ -1,10 +1,27 @@
-# The station report card's daily run (decision 170 (1)): builds yesterday's cards from the
-# bucket and puts them in force (tools/cards-daily.mjs), then checks that the cards served
-# are not stale. Meant for the public repository, the only place it runs.
+# The station report card's daily run (decision 170 (1)): builds yesterday's cards and puts
+# them in force (tools/cards-daily.mjs), then checks that the cards served are not stale.
+# Meant for the public repository, the only place it runs.
 #
-# The bucket key is three secrets: CARDS_R2_ENDPOINT, CARDS_R2_ACCESS_KEY_ID and
-# CARDS_R2_SECRET_ACCESS_KEY. Without them the run does nothing, says so and succeeds. The
-# run prints counts and times only, never a callsign or a secret.
+# Two R2 buckets, two keys (the owner's call, 2026-12-13). The run only reads osn-capture
+# (the capture and the withheld list the Worker writes there); everything it writes goes to
+# osn-cards, the bucket the Worker serves the cards from (binding CARDS in wrangler.jsonc).
+#
+# What the owner sets up once, before the first run:
+#   1. In Cloudflare R2: create the bucket osn-cards. Create two R2 API tokens:
+#      one "Object Read & Write" for osn-cards only, and one "Object Read only" for
+#      osn-capture only. Note each token's access key ID and secret access key, and the
+#      account's S3 endpoint (https://<account id>.r2.cloudflarestorage.com).
+#   2. In GitHub, Settings > Environments: create an environment named `cards`. Under
+#      "Deployment branches and tags" choose "Selected branches and tags" and add the
+#      deployment branch rule `main` (only main may use it). No reviewers.
+#   3. In that environment (not the repository's secrets), add five environment secrets:
+#        CARDS_R2_ENDPOINT             the account's S3 endpoint
+#        CARDS_R2_ACCESS_KEY_ID        the osn-cards read and write token's access key ID
+#        CARDS_R2_SECRET_ACCESS_KEY    its secret access key
+#        CAPTURE_R2_ACCESS_KEY_ID      the osn-capture read-only token's access key ID
+#        CAPTURE_R2_SECRET_ACCESS_KEY  its secret access key
+# Without any one of them the run does nothing, says so and succeeds. The run prints counts,
+# days and times only, never a callsign or a secret.
 name: Report cards
 
 on:
@@ -34,17 +51,19 @@ concurrency:
 jobs:
   build:
     if: github.repository == 'kd9taw/open-spotting-network' && github.ref == 'refs/heads/main'
+    # The secrets are this environment's, which only main may use.
+    environment: cards
     runs-on: ubuntu-latest
     # Measured on a desktop with a real day (34 M capture rows): 15 minutes and 3.5 GB at
     # peak. A hosted runner (4 cores, 16 GB, 14 GB of disk) is slower; the run moves about
-    # 1.5 GB in and 0.1 GB out.
+    # 1.5 GB in and 0.1 GB out, and about 1.5 GB more for each day it builds again (2 at most).
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 22
       - name: Build the day's cards
@@ -52,13 +71,19 @@ jobs:
           CARDS_R2_ENDPOINT: ${{ secrets.CARDS_R2_ENDPOINT }}
           CARDS_R2_ACCESS_KEY_ID: ${{ secrets.CARDS_R2_ACCESS_KEY_ID }}
           CARDS_R2_SECRET_ACCESS_KEY: ${{ secrets.CARDS_R2_SECRET_ACCESS_KEY }}
-          CARDS_R2_BUCKET: osn-capture
+          CAPTURE_R2_ACCESS_KEY_ID: ${{ secrets.CAPTURE_R2_ACCESS_KEY_ID }}
+          CAPTURE_R2_SECRET_ACCESS_KEY: ${{ secrets.CAPTURE_R2_SECRET_ACCESS_KEY }}
           CARDS_DAY: ${{ inputs.day }}
           CARDS_FORCE: ${{ inputs.force && '1' || '' }}
           CARDS_WORK: ${{ runner.temp }}/cards
         run: node tools/cards-daily.mjs
       # The stale alarm: fails the run when the cards served are over 36 hours old, whether or
-      # not this run built any. No cards served yet is not a failure.
+      # not this run built any; and, once cards have been served, when there are none or the
+      # bucket's meta file is gone. Before the first cards are served, none is not a failure.
       - name: Stale alarm
         if: always()
+        env:
+          CARDS_R2_ENDPOINT: ${{ secrets.CARDS_R2_ENDPOINT }}
+          CARDS_R2_ACCESS_KEY_ID: ${{ secrets.CARDS_R2_ACCESS_KEY_ID }}
+          CARDS_R2_SECRET_ACCESS_KEY: ${{ secrets.CARDS_R2_SECRET_ACCESS_KEY }}
         run: node tools/cards-daily.mjs fresh https://api.openspotting.org

@@ -99,7 +99,7 @@ function shardFiles(stations: Record<string, StoredStation>, asOf = AS_OF) {
 const FILES = shardFiles(STATIONS);
 
 const meta = {
-  v: 1, asOf: AS_OF,
+  v: 1, asOf: AS_OF, set: String(AS_OF),
   modes: {
     FT8: {
       fit: ["2026-12-05T00:00:00.000Z", "2026-12-12T00:00:00.000Z"], judged: ["2026-12-12T00:00:00.000Z", "2026-12-13T00:00:00.000Z"],
@@ -124,7 +124,7 @@ beforeEach(() => {
   bucket = fakeBucket();
   cache = fakeCache();
   (globalThis as { caches?: unknown }).caches = { default: cache };
-  env = { ARCHIVE: bucket } as unknown as Env;
+  env = { CARDS: bucket } as unknown as Env;
   for (const [k, v] of FILES) bucket.held.set(k, v);
   bucket.held.set(C.META_KEY, JSON.stringify(meta));
   bucket.held.set(C.WSPR_KEY, JSON.stringify(wspr));
@@ -386,7 +386,7 @@ describe("train 3, promise 7: the meta file, written last, names the run in forc
   it("a later run's shards, half written, are not seen while the meta file names the earlier run", async () => {
     for (const k of [...bucket.held.keys()]) bucket.held.delete(k);
     for (const [k, v] of shardFiles(oldStations, OLD)) bucket.held.set(k, v);
-    bucket.held.set(C.META_KEY, JSON.stringify({ ...meta, asOf: OLD }));
+    bucket.held.set(C.META_KEY, JSON.stringify({ ...meta, asOf: OLD, set: String(OLD) }));
     // The later run stopped part way: some of its shards, Q1DX's among them, and no meta file.
     for (const [k, v] of shardFiles(STATIONS, AS_OF)) if (k.includes(C.shardOf("Q1DX"))) bucket.held.set(k, v);
     const { body } = await json("/v0/stations/Q1DX/card?band=20m");
@@ -396,11 +396,36 @@ describe("train 3, promise 7: the meta file, written last, names the run in forc
     expect((await json("/v0/stations/Q1DX/at/Q2DX?band=20m&snr=-10")).body).toMatchObject({ asOf: OLD });
   });
 
+  it("a run built again for the same day has its own folder, which the meta file names: the folder served is never written into", async () => {
+    // The day's cards rebuilt by hand into a new folder; until the meta file names it, the first stays served.
+    const again = `${AS_OF}-${AS_OF + 7200}`;
+    for (const [k, v] of shardFiles({ ...STATIONS, Q1DX: { status: "withheld" } }, AS_OF)) bucket.held.set(k.replace(`/${AS_OF}/`, `/${again}/`), v);
+    expect((await json("/v0/stations/Q1DX/card?band=20m")).body).toMatchObject({ status: "full" });
+    cache.held.clear();
+    bucket.held.set(C.META_KEY, JSON.stringify({ ...meta, set: again }));
+    bucket.reads.length = 0;
+    expect((await json("/v0/stations/Q1DX/card?band=20m")).body).toMatchObject({ asOf: AS_OF, status: "withheld" });
+    expect(bucket.reads).toEqual([C.META_KEY, C.shardKey(again, C.shardOf("Q1DX"))]);
+  });
+
   it("once the meta file names the later run, its cards are served", async () => {
     for (const [k, v] of shardFiles(oldStations, OLD)) bucket.held.set(k, v);
     const { body } = await json("/v0/stations/Q1DX/card?band=20m");
     expect(body).toMatchObject({ asOf: AS_OF });
     expect((body.bands as { sending: unknown }[])[0]!.sending).toEqual(part(2.1));
+  });
+});
+
+describe("the cards' own bucket (owner's call, 2026-12-13): the card routes read only the CARDS binding", () => {
+  it("cards held in the capture bucket (ARCHIVE) are not served, and it is never read", async () => {
+    const capture = fakeBucket();
+    for (const [k, v] of bucket.held) capture.held.set(k, v);
+    env = { ARCHIVE: capture, CARDS: fakeBucket() } as unknown as Env;
+    for (const path of ["/v0/stations/Q1DX/card", "/v0/stations/Q1DX/at/Q2DX?band=20m&snr=-10", "/v0/cards/check"]) expect((await get(path)).status, path).toBe(503);
+    expect(capture.reads).toEqual([]);
+    env = { ARCHIVE: capture, CARDS: bucket } as unknown as Env;
+    expect((await get("/v0/stations/Q1DX/card")).status).toBe(200);
+    expect(capture.reads).toEqual([]);
   });
 });
 

@@ -39,12 +39,10 @@ beforeEach(() => {
     storage: { sql, transactionSync: <T>(f: () => T) => f(), getAlarm: async () => null, setAlarm: async () => {} },
     blockConcurrencyWhile: (f: () => Promise<void>) => f(),
   };
-  outcomes = new Outcomes(ctx as never, {} as never);
+  outcomes = new Outcomes(ctx as never, { ARCHIVE: { put: async () => {} } /* a removal also writes the report cards' withheld list (test/cards-withheld.test.ts) */ } as never);
   env = {
     OUTCOMES: { getByName: () => outcomes },
     BRIDGE: { getByName: () => ({ hearsYou: async () => [] }) },
-    // A removal also writes the report cards' withheld list (test/cards-withheld.test.ts).
-    ARCHIVE: { put: async () => {} },
     QUERY_TOKEN: TOKEN,
   } as unknown as Env;
 });
@@ -135,7 +133,7 @@ describe("setting aside", () => {
     await send("Q0TEST");
     const at = Date.now();
     await call("POST", "/v0/removal", { call: "Q0TEST" });
-    expect(await json(await call("GET", "/v0/removals"))).toEqual([{ call: "Q0TEST", at: [at], outcomes: 1, stations: 1, scores: 1 }]);
+    expect(await json(await call("GET", "/v0/removals"))).toEqual([{ call: "Q0TEST", at: [at], withheld: at, outcomes: 1, stations: 1, scores: 1 }]);
   });
 });
 
@@ -154,6 +152,7 @@ describe("the hourly sweep", () => {
   it("deletes set-aside records only once 30 days have passed, and nothing sent in after", async () => {
     await send("Q0TEST");
     await send("W9XYZ");
+    const removedAt = Date.now();
     await call("POST", "/v0/removal", { call: "Q0TEST" });
     later(1000);
     await send("Q0TEST");
@@ -165,7 +164,8 @@ describe("the hourly sweep", () => {
 
     later(2000);
     await outcomes.alarm();
-    expect(await json(await call("GET", "/v0/removals"))).toEqual([]);
+    // The records and the request are gone; the card stays withheld until undone, and listed.
+    expect(await json(await call("GET", "/v0/removals"))).toEqual([{ call: "Q0TEST", at: [], withheld: removedAt, outcomes: 0, stations: 0, scores: 0 }]);
     // Undo now has nothing to bring back: the old records are gone.
     expect(await json(await call("DELETE", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 0, stations: 0, scores: 0 });
     // What came after stays (its score copy has gone by the existing eight-day rule).

@@ -18,7 +18,12 @@
       { "name": "HEARD", "class_name": "Heard" }
     ]
   },
-  "r2_buckets": [{ "binding": "ARCHIVE", "bucket_name": "osn-capture" }],
+  "r2_buckets": [
+    { "binding": "ARCHIVE", "bucket_name": "osn-capture" },
+    // The station report cards, served from their own bucket; the daily run writes it with
+    // its own key (.github/workflows/cards.yml), and only reads osn-capture.
+    { "binding": "CARDS", "bucket_name": "osn-cards" }
+  ],
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["FeedBridge"] },
     { "tag": "v2", "new_sqlite_classes": ["Outcomes"] },

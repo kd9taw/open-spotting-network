@@ -288,8 +288,9 @@ const writeFile = (path, data) => (mkdirSync(path.slice(0, path.lastIndexOf("/")
  * daily checks (`daily`, dailyCheck's results). Writes every shard, the meta file, the area
  * tables and the day's figures; returns counts only.
  */
-export function cardsRun(day, { pairsDir = "data/pairs", bucketDir = "data/bucket", withheld = [], daily = [] } = {}) {
+export function cardsRun(day, { pairsDir = "data/pairs", bucketDir = "data/bucket", withheld = [], daily = [], set } = {}) {
   const end = Date.parse(`${day}T00:00:00Z`) / 1000 + 86400;
+  set ??= String(end); // the run's folder under cards/v1/ (src/card-shape.ts)
   const modes = M.MODES.map((mode) => {
     const d = daily.find((x) => x.mode === mode);
     const c = d?.checks;
@@ -307,12 +308,12 @@ export function cardsRun(day, { pairsDir = "data/pairs", bucketDir = "data/bucke
   const built = B.buildCards(modes, { asOf: end, withheld });
   for (const [mode, f] of Object.entries(built.figures)) writeFile(figuresPath(pairsDir, mode, day), gzipSync(JSON.stringify(f)));
   const v1 = `${bucketDir}/cards/v1`;
-  for (const [shard, doc] of built.shards) writeFile(`${bucketDir}/${S.shardKey(end, shard)}`, gzipSync(JSON.stringify(doc)));
+  for (const [shard, doc] of built.shards) writeFile(`${bucketDir}/${S.shardKey(set, shard)}`, gzipSync(JSON.stringify(doc)));
   writeFile(`${bucketDir}/areas/v1/${day}.json`, JSON.stringify({ v: 1, asOf: end, areas: built.areas }));
   // Last: the meta file names the run in force (src/card-shape.ts).
-  const meta = { v: 1, asOf: end, modes: Object.fromEntries(daily.map((d) => [d.mode, { fit: d.fit, judged: d.judged, checks: d.checks, floors: d.floors }])) };
+  const meta = { v: 1, asOf: end, set, modes: Object.fromEntries(daily.map((d) => [d.mode, { fit: d.fit, judged: d.judged, checks: d.checks, floors: d.floors }])) };
   writeFile(`${bucketDir}/${S.META_KEY}`, JSON.stringify(meta));
-  return { ...built.counts, shards: built.shards.size, areas: built.areas.length, dir: `${v1}/${end}` };
+  return { ...built.counts, shards: built.shards.size, areas: built.areas.length, dir: `${v1}/${set}` };
 }
 
 /** The monthly WSPR hearing check: the day's FT8 hearing figures against the WSPR receivers of the same 7 days. Writes its own file; returns it. */
