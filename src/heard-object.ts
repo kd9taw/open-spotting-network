@@ -239,8 +239,8 @@ export class Heard extends DurableObject<Env> {
     );
     // The same day held split another way stays until this split has all its parts and they
     // add up to more bytes unzipped; then its parts go. A shorter upload, or one stopped part
-    // way, never takes the place of a longer one. Readers take the split with the most bytes
-    // (src/heard-history.ts).
+    // way, never takes the place of a longer one. Readers take the complete split with the most
+    // bytes, a split missing parts only when none is complete (splitToRead, src/heard-history.ts).
     const splits = new Map<number, { keys: string[]; raw: number }>();
     for (const r of sql.exec<{ key: string; raw: number }>("SELECT key, raw FROM history WHERE call = ? AND substr(key, 1, ?) = ?", call, prefix.length, prefix)) {
       const s = splitOf(r.key);

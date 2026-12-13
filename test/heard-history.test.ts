@@ -15,7 +15,7 @@ vi.mock("cloudflare:workers", () => ({
 vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sockets in tests"); } }));
 
 const { Heard, HEARD_OFF_WHY, heardHistoryRoute } = await import("../src/heard-object");
-const { HISTORY_MAX_PART_BYTES, HISTORY_MAX_RAW_BYTES, HISTORY_PARTS_A_DAY, HISTORY_MAX_BYTES_A_CALL, HISTORY_PARTS_A_DAY_AN_ADDRESS, HISTORY_BYTES_A_DAY_AN_ADDRESS } = await import("../src/heard-history");
+const { HISTORY_MAX_PART_BYTES, HISTORY_MAX_RAW_BYTES, HISTORY_PARTS_A_DAY, HISTORY_MAX_BYTES_A_CALL, HISTORY_PARTS_A_DAY_AN_ADDRESS, HISTORY_BYTES_A_DAY_AN_ADDRESS, splitToRead } = await import("../src/heard-history");
 const { default: worker } = await import("../src/index");
 
 /** 2026-12-13 10:00:30 UTC. */
@@ -135,17 +135,14 @@ describe("a part is stored once per callsign and day", () => {
       expectDay([""], others);
     });
 
-    it("held split two ways, the day is one answer for a reader: the split with the most bytes unzipped", async () => {
+    /** What a reader takes as the day, from the bucket's objects and their unzipped bytes. */
+    const readerDay = async () => splitToRead(await Promise.all([...objects.keys()].map(async (key) => ({ key, raw: new TextEncoder().encode(await unzip(key)).length }))));
+
+    it("held split two ways, the day is one answer for a reader: the complete split with the most bytes unzipped", async () => {
       await post(part(lines(3)));
       await post(part(lines(1)), "?part=1&of=3");
       await post(part(lines(1)), "?part=2&of=3");
-      const raw = new Map<number, number>();
-      for (const k of [...objects.keys()]) {
-        const of = Number(/\.\d+of(\d+)\.gz$/.exec(k)?.[1] ?? 1);
-        raw.set(of, (raw.get(of) ?? 0) + new TextEncoder().encode(await unzip(k)).length);
-      }
-      const read = [...raw].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]![0];
-      expect(read).toBe(1);
+      expect(await readerDay()).toEqual([`heard/v1/history/Q0TEST/${DAY}.gz`]);
       expect((await unzip(`heard/v1/history/Q0TEST/${DAY}.gz`)).split("\n").filter(Boolean)).toHaveLength(3);
       // The third part takes the new split past the plain day's bytes: then only it is held.
       await post(part(lines(2)), "?part=3&of=3");
@@ -156,12 +153,29 @@ describe("a part is stored once per callsign and day", () => {
       await post(part(lines(2)));
       expect((await post(part(lines(4)), "?part=1&of=3")).body.result).toBe("stored");
       expectDay(["", ".1of3"]);
+      // A reader takes the complete day, not the stopped split's larger part.
+      expect(await readerDay()).toEqual([`heard/v1/history/Q0TEST/${DAY}.gz`]);
       expect((await unzip(`heard/v1/history/Q0TEST/${DAY}.gz`)).split("\n").filter(Boolean)).toHaveLength(2);
       await post(part(lines(1)), "?part=2&of=3");
       expectDay(["", ".1of3", ".2of3"]);
       // Complete, and more bytes: now the plain day goes.
       await post(part(lines(1)), "?part=3&of=3");
       expectDay([".1of3", ".2of3", ".3of3"]);
+    });
+  });
+
+  describe("the split a reader takes for a day held more than one way", () => {
+    const k = (d: string) => `heard/v1/history/Q0TEST/${DAY}${d}.gz`;
+    it("a complete day of 1,000 B outranks a stopped 1of3 of 1,500 B", () => {
+      expect(splitToRead([{ key: k(""), raw: 1000 }, { key: k(".1of3"), raw: 1500 }])).toEqual([k("")]);
+    });
+    it("among complete splits, the most bytes; on a tie, the one in fewer parts", () => {
+      expect(splitToRead([{ key: k(""), raw: 1000 }, { key: k(".1of2"), raw: 600 }, { key: k(".2of2"), raw: 500 }])).toEqual([k(".1of2"), k(".2of2")]);
+      expect(splitToRead([{ key: k(".1of2"), raw: 500 }, { key: k(".2of2"), raw: 500 }, { key: k(""), raw: 1000 }])).toEqual([k("")]);
+    });
+    it("with no complete split, the one with the most bytes", () => {
+      expect(splitToRead([{ key: k(".1of2"), raw: 900 }, { key: k(".1of3"), raw: 700 }, { key: k(".2of3"), raw: 700 }])).toEqual([k(".1of3"), k(".2of3")]);
+      expect(splitToRead([])).toEqual([]);
     });
   });
 

@@ -13,7 +13,9 @@
 // of parts than before keeps its earlier parts until the new split has all its parts and they add
 // up to more bytes unzipped; then they are deleted. One request at a time stores a callsign's
 // day: another for the same day meanwhile is answered 503, to be sent again. While a day is held split more than one way, a reader takes
-// the split with the most bytes unzipped (on a tie, the one in fewer parts) and no other.
+// the complete split (all its parts held) with the most bytes unzipped, on a tie the one in fewer
+// parts; a split missing parts is read only when no split is complete, and then the one with the
+// most bytes (splitToRead). No other split is read as that day.
 //
 // Checked here, with no platform in reach (test/core-portable.test.ts); the route, the limits
 // and the write are the Heard object's (src/heard-object.ts), in an instance of its own
@@ -112,6 +114,25 @@ export async function checkHistoryPart(request: Request, nowS: number): Promise<
 export function splitOf(key: string): { prefix: string; of: number } {
   const m = /^(.*\/\d{4}-\d{2}-\d{2})(?:\.\d+of(\d+))?\.gz$/.exec(key);
   return m ? { prefix: `${m[1]}.`, of: Number(m[2] ?? 1) } : { prefix: key, of: 1 };
+}
+
+/**
+ * The keys a reader takes as a day held split more than one way: the complete split (all its
+ * parts held) with the most bytes unzipped, on a tie the one in fewer parts; a split missing
+ * parts is read only when no split is complete, and then the one with the most bytes.
+ */
+export function splitToRead(held: { key: string; raw: number }[]): string[] {
+  const splits = new Map<number, { keys: string[]; raw: number }>();
+  for (const h of held) {
+    const { of } = splitOf(h.key);
+    const split = splits.get(of) ?? { keys: [], raw: 0 };
+    split.keys.push(h.key);
+    split.raw += h.raw;
+    splits.set(of, split);
+  }
+  const complete = (of: number, split: { keys: string[] }) => Number(split.keys.length === of);
+  const best = [...splits].sort(([a, x], [b, y]) => complete(b, y) - complete(a, x) || y.raw - x.raw || a - b)[0];
+  return best ? best[1].keys.sort() : [];
 }
 
 /** The seconds from `now` (ms) to the next UTC midnight, when the day's count starts again. */
