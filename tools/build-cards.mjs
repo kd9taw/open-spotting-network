@@ -18,7 +18,10 @@
 //     The fit and the next-day error cut alone: the figures the capability study published.
 //   node tools/build-cards.mjs day <YYYY-MM-DD> [capture dir] [pairs dir]
 //     The daily run: the day's hour tables, then for each mode the checks of the 168 hours
-//     before the day against the day itself.
+//     before the day against the day itself. Each run's own judged items are kept in
+//     <pairs>/runs/<mode>/<day>.json; a check with too few judged pools the runs before it.
+//   Direction and day-night need 100 judged, coverage 250 (the owner, 2026-12-13): a check
+//   short of it is withheld, "too few to judge".
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { register } from "node:module";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -163,6 +166,36 @@ function fitAndJudge(mode, fitFrom, fitTo, judgeFrom, judgeTo, pairsDir) {
 }
 export const study = (mode, fitFrom, fitTo, judgeFrom, judgeTo, pairsDir = "data/pairs") => ({ ...fitAndJudge(mode, fitFrom, fitTo, judgeFrom, judgeTo, pairsDir).summary, run: stamp() });
 
+/** A check with its minimum of judged items, from one run alone. */
+const alone = (c, which) => M.pooled(c, [], M.MIN_JUDGED[which], M.PASSES[which]);
+/** The judged items of a run's checks, as they are kept. */
+const tallies = (k) => ({
+  direction: { held: k.direction.held, n: k.direction.n },
+  dayNight: { held: k.dayNight.held, n: k.dayNight.n },
+  coverage: Object.fromEntries(["sending", "hearing"].map((w) => [w, { held: k.coverage[w].held, n: k.coverage[w].n }])),
+});
+/**
+ * Keeps a daily run's own judged items in <runs>/<mode>/<day>.json and returns its checks with
+ * their minimums applied, pooling the runs before the day (most recent first) where short.
+ */
+export function poolRuns(runsDir, mode, day, today) {
+  const dir = `${runsDir}/${mode}`;
+  mkdirSync(dir, { recursive: true });
+  const earlier = readdirSync(dir)
+    .filter((f) => /^\d{4}-\d{2}-\d{2}\.json$/.test(f) && f.slice(0, 10) < day)
+    .sort()
+    .reverse()
+    .slice(0, M.POOL_RUNS - 1)
+    .map((f) => JSON.parse(readFileSync(`${dir}/${f}`, "utf8")));
+  writeFileSync(`${dir}/${day}.json`, JSON.stringify(today));
+  const pool = (which, get) => round(M.pooled(get(today), earlier.map(get), M.MIN_JUDGED[which], M.PASSES[which]));
+  return {
+    direction: pool("direction", (t) => t.direction),
+    dayNight: pool("dayNight", (t) => t.dayNight),
+    coverage: Object.fromEntries(["sending", "hearing"].map((w) => [w, pool("coverage", (t) => t.coverage[w])])),
+  };
+}
+
 /** Decision 170's daily checks for one mode: offsets fitted on [fitFrom, fitTo), judged on [judgeFrom, judgeTo). */
 export function check(mode, fitFrom, fitTo, judgeFrom, judgeTo, pairsDir = "data/pairs") {
   const { fitted, later, summary } = fitAndJudge(mode, fitFrom, fitTo, judgeFrom, judgeTo, pairsDir);
@@ -176,14 +209,23 @@ export function check(mode, fitFrom, fitTo, judgeFrom, judgeTo, pairsDir = "data
   for (const which of ["sending", "hearing"]) {
     const [fa, fb, fc] = [a, b, c].map((m) => figures(m, which, calls));
     const pm = M.measurePlusMinus(fa, fb);
-    coverage[which] = { plusMinus: Object.fromEntries(M.PM_CLASSES.map((cl, i) => [`${cl}+`, pm[i] === null ? null : Number(pm[i].toFixed(2))])), ...round(M.checkCoverage(fb, fc, pm)) };
+    coverage[which] = { plusMinus: Object.fromEntries(M.PM_CLASSES.map((cl, i) => [`${cl}+`, pm[i] === null ? null : Number(pm[i].toFixed(2))])), ...round(alone(M.checkCoverage(fb, fc, pm), "coverage")) };
   }
   return {
     ...rest,
-    checks: { nextDay, coverage, direction: round(M.checkDirection(fitP.sector, judgeP.sector)), dayNight: round(M.checkDayNight(fitP.dayNight, judgeP.dayNight)) },
+    checks: { nextDay, coverage, direction: round(alone(M.checkDirection(fitP.sector, judgeP.sector), "direction")), dayNight: round(alone(M.checkDayNight(fitP.dayNight, judgeP.dayNight), "dayNight")) },
     floors: M.FLOORS,
     run: stamp(),
   };
+}
+
+/** One mode's daily run: the checks of the 168 hours before the day against the day, thin checks pooled. */
+export function dailyCheck(mode, day, pairsDir = "data/pairs") {
+  const start = Date.parse(`${day}T00:00:00Z`) / 1000;
+  const r = check(mode, start - 168 * 3600, start, start, start + 86400, pairsDir);
+  const p = poolRuns(`${pairsDir}/runs`, mode, day, tallies(r.checks));
+  const coverage = Object.fromEntries(["sending", "hearing"].map((w) => [w, { plusMinus: r.checks.coverage[w].plusMinus, ...p.coverage[w] }]));
+  return { ...r, checks: { ...r.checks, direction: p.direction, dayNight: p.dayNight, coverage } };
 }
 
 /** Size on disk of a day's hour tables, by mode. */
@@ -212,8 +254,7 @@ if (cmd === "pairs") {
   const [day, capture, pairs = "data/pairs"] = args;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day ?? "")) throw new Error("usage: node tools/build-cards.mjs day <YYYY-MM-DD> [capture dir] [pairs dir]");
   const built = buildPairs(day, capture, pairs);
-  const start = Date.parse(`${day}T00:00:00Z`) / 1000;
-  const out = { built, size: daySize(pairs, day), checks: M.MODES.map((m) => check(m, start - 168 * 3600, start, start, start + 86400, pairs)) };
+  const out = { built, size: daySize(pairs, day), checks: M.MODES.map((m) => dailyCheck(m, day, pairs)) };
   console.log(JSON.stringify({ ...out, run: stamp() }));
 } else if (cmd !== undefined) {
   throw new Error(`unknown command ${cmd}: pairs, study, check or day`);

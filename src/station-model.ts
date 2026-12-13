@@ -424,6 +424,8 @@ export function profiles(hours: Hours, m: StationModel, o: { sectorMin?: number;
 
 /** The floors of decision 170's daily checks: a part whose check falls below its floor is withheld on every card. */
 export const FLOORS = { nextDayCut: 0.1, coverage: [0.75, 0.85] as const, direction: 0.8, dayNight: 0.8 };
+/** Each pooled check's test of its floor. */
+export const PASSES = { coverage: (f: number) => f >= FLOORS.coverage[0] && f <= FLOORS.coverage[1], direction: (f: number) => f >= FLOORS.direction, dayNight: (f: number) => f >= FLOORS.dayNight };
 /** A check's figure (null when nothing could be judged), how many it judged, and whether it passed its floor. */
 export interface Check {
   figure: number | null;
@@ -431,6 +433,28 @@ export interface Check {
   pass: boolean;
 }
 const check = (figure: number | null, n: number, pass: (f: number) => boolean): Check => ({ figure, n, pass: figure !== null && pass(figure) });
+/** Judged items: how many were judged, and how many of them held. */
+export interface Tally {
+  held: number;
+  n: number;
+}
+const share = (held: number, n: number, pass: (f: number) => boolean): Check & Tally => ({ figure: n ? held / n : null, n, held, pass: n > 0 && pass(held / n) });
+
+/** The judged items each check needs (the owner, 2026-12-13); a thin check pools daily runs. */
+export const MIN_JUDGED = { direction: 100, dayNight: 100, coverage: 250 };
+/** Daily runs a thin check pools: today's and those before it. */
+export const POOL_RUNS = 7;
+/**
+ * A check with its minimum of judged items applied. Short today, it adds the earlier daily
+ * runs' own items (most recent first, up to POOL_RUNS runs in all); still short, it is
+ * withheld, "too few to judge". `runs` is how many runs were counted.
+ */
+export function pooled(today: Tally, earlier: Tally[], min: number, pass: (f: number) => boolean): Check & Tally & { runs: number; why?: string } {
+  let { held, n } = today, runs = 1;
+  if (n < min) for (const t of earlier.slice(0, POOL_RUNS - 1)) (held += t.held), (n += t.n), runs++;
+  const c = share(held, n, pass);
+  return n < min ? { ...c, pass: false, runs, why: "too few to judge" } : { ...c, runs };
+}
 
 /** The share by which the offsets cut the error of the path-hour mean alone, on the next day; floor 10%. */
 export const checkNextDay = (j: Judged): Check => check(j.rows && j.before ? (j.before - j.after) / j.before : null, j.rows, (f) => f >= FLOORS.nextDayCut);
@@ -457,7 +481,7 @@ export function measurePlusMinus(a: Figures, b: Figures): (number | null)[] {
   return by.map((d) => (d.length ? d.sort((x, y) => x - y)[Math.ceil(0.8 * d.length) - 1]! : null));
 }
 /** The share of station-bands whose figure stayed inside its ± from one window to the next; floor 75-85%. */
-export function checkCoverage(a: Figures, b: Figures, pm: (number | null)[]): Check {
+export function checkCoverage(a: Figures, b: Figures, pm: (number | null)[]): Check & Tally {
   let n = 0, inside = 0;
   for (let k = 0; k < a.value.length; k++) {
     const c = pmClass(Math.min(a.n[k]!, b.n[k]!)), w = c >= 0 ? pm[c] : null;
@@ -465,7 +489,7 @@ export function checkCoverage(a: Figures, b: Figures, pm: (number | null)[]): Ch
     n++;
     if (Math.abs(b.value[k]! - a.value[k]!) <= w) inside++;
   }
-  return check(n ? inside / n : null, n, (f) => f >= FLOORS.coverage[0] && f <= FLOORS.coverage[1]);
+  return share(inside, n, PASSES.coverage);
 }
 
 /**
@@ -473,7 +497,7 @@ export function checkCoverage(a: Figures, b: Figures, pm: (number | null)[]): Ch
  * pair-hours, 6+ dB from best to worst), the share whose best sector still beat the worst
  * on the judged days, both seen 10+ times there; floor 80%.
  */
-export function checkDirection(fitted: Profile, judged: Profile): Check {
+export function checkDirection(fitted: Profile, judged: Profile): Check & Tally {
   let n = 0, held = 0;
   for (let k = 0; k * 8 < fitted.n.length; k++) {
     let best = -1, worst = -1, count = 0;
@@ -490,7 +514,7 @@ export function checkDirection(fitted: Profile, judged: Profile): Check {
     n++;
     if (judged.sum[k * 8 + best]! / nb - judged.sum[k * 8 + worst]! / nw > 0) held++;
   }
-  return check(n ? held / n : null, n, (f) => f >= FLOORS.direction);
+  return share(held, n, PASSES.direction);
 }
 
 /**
@@ -498,7 +522,7 @@ export function checkDirection(fitted: Profile, judged: Profile): Check {
  * (100+ pair-hours in each, in both windows), the share still worse the same way on the
  * judged days; floor 80%.
  */
-export function checkDayNight(fitted: Profile, judged: Profile): Check {
+export function checkDayNight(fitted: Profile, judged: Profile): Check & Tally {
   let n = 0, held = 0;
   const diff = (p: Profile, k: number) => p.sum[k * 2]! / p.n[k * 2]! - p.sum[k * 2 + 1]! / p.n[k * 2 + 1]!;
   const enough = (p: Profile, k: number) => p.n[k * 2]! >= MINIMUMS.dayNightPairs && p.n[k * 2 + 1]! >= MINIMUMS.dayNightPairs;
@@ -509,7 +533,7 @@ export function checkDayNight(fitted: Profile, judged: Profile): Check {
     n++;
     if (Math.sign(diff(judged, k)) === Math.sign(d)) held++;
   }
-  return check(n ? held / n : null, n, (f) => f >= FLOORS.dayNight);
+  return share(held, n, PASSES.dayNight);
 }
 
 /** Decision 170's minimums: below each, the part says "not enough data". */

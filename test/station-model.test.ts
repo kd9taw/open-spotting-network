@@ -7,6 +7,7 @@ import {
   FLOORS,
   HourBuilder,
   MINIMUMS,
+  MIN_JUDGED,
   bearing,
   cardParts,
   checkCoverage,
@@ -19,6 +20,7 @@ import {
   gridCode,
   judge,
   measurePlusMinus,
+  pooled,
   profiles,
   sunElevation,
   type HourTable,
@@ -317,12 +319,12 @@ describe("promise 4: the daily checks (decision 170)", () => {
     expect(pm[0]).toBeCloseTo(3.5, 5); // the 50-99 class: 80% changed 3.5 dB or less
     expect(pm.slice(1)).toEqual([null, null, null]);
     const inside = (shift: number) => checkCoverage({ value: earlier, n: counts }, { value: Float32Array.from(earlier, (v, i) => v + (i % 10 < shift ? 1 : 5)), n: counts }, [2, null, null, null]);
-    expect(inside(8)).toEqual({ figure: 0.8, n: 100, pass: true });
-    expect(inside(9)).toEqual({ figure: 0.9, n: 100, pass: false });
-    expect(inside(5)).toEqual({ figure: 0.5, n: 100, pass: false });
+    expect(inside(8)).toEqual({ figure: 0.8, n: 100, held: 80, pass: true });
+    expect(inside(9)).toEqual({ figure: 0.9, n: 100, held: 90, pass: false });
+    expect(inside(5)).toEqual({ figure: 0.5, n: 100, held: 50, pass: false });
     // Station-bands under 50 pair-hours in either window are not judged.
     const few = checkCoverage({ value: earlier, n: new Uint32Array(n).fill(49) }, { value: earlier, n: counts }, [2, null, null, null]);
-    expect(few).toEqual({ figure: null, n: 0, pass: false });
+    expect(few).toEqual({ figure: null, n: 0, held: 0, pass: false });
   });
 
   it("direction: patterns of 6+ dB that held, and the 80% floor", () => {
@@ -334,10 +336,10 @@ describe("promise 4: the daily checks (decision 170)", () => {
     };
     const fitP = prof(25, (_, s) => (s === 0 ? 4 : s === 4 ? -4 : 0));
     const held = (k: number) => prof(12, (j, s) => (s === 0 ? (j < k ? 2 : -2) : s === 4 ? (j < k ? -2 : 2) : 0));
-    expect(checkDirection(fitP, held(9))).toEqual({ figure: 0.9, n: 10, pass: true });
-    expect(checkDirection(fitP, held(7))).toEqual({ figure: 0.7, n: 10, pass: false });
+    expect(checkDirection(fitP, held(9))).toEqual({ figure: 0.9, n: 10, held: 9, pass: true });
+    expect(checkDirection(fitP, held(7))).toEqual({ figure: 0.7, n: 10, held: 7, pass: false });
     // Best and worst sectors seen fewer than 10 times on the judged day are not judged.
-    expect(checkDirection(fitP, prof(9, () => 0))).toEqual({ figure: null, n: 0, pass: false });
+    expect(checkDirection(fitP, prof(9, () => 0))).toEqual({ figure: null, n: 0, held: 0, pass: false });
     // Sectors under 20 pair-hours do not count, and 4+ sectors are needed.
     const thin = { sum: fitP.sum, n: fitP.n.map((v, i) => (i % 8 < 5 ? 19 : v)) };
     expect(checkDirection(thin, held(9)).n).toBe(0);
@@ -353,12 +355,33 @@ describe("promise 4: the daily checks (decision 170)", () => {
       return { sum, n: cnt };
     };
     const fitDN = dn(120, (k) => (k < 5 ? -4 : 4)); // five worse by day, five worse by night
-    expect(checkDayNight(fitDN, dn(100, (k) => (k === 0 ? 1 : k < 5 ? -1 : 1)))).toEqual({ figure: 0.9, n: 10, pass: true });
-    expect(checkDayNight(fitDN, dn(100, (k) => (k < 3 ? 1 : k < 5 ? -1 : 1)))).toEqual({ figure: 0.7, n: 10, pass: false });
+    expect(checkDayNight(fitDN, dn(100, (k) => (k === 0 ? 1 : k < 5 ? -1 : 1)))).toEqual({ figure: 0.9, n: 10, held: 9, pass: true });
+    expect(checkDayNight(fitDN, dn(100, (k) => (k < 3 ? 1 : k < 5 ? -1 : 1)))).toEqual({ figure: 0.7, n: 10, held: 7, pass: false });
     // Under 100 pair-hours by day or by night, in either window: not judged.
-    expect(checkDayNight(fitDN, dn(99, () => -1))).toEqual({ figure: null, n: 0, pass: false });
+    expect(checkDayNight(fitDN, dn(99, () => -1))).toEqual({ figure: null, n: 0, held: 0, pass: false });
     // Under 3 dB: no difference to hold.
     expect(checkDayNight(dn(120, () => 2.9), dn(100, () => 1)).n).toBe(0);
+  });
+
+  it("a check judges at least 100 items (direction, day and night) or 250 (coverage), or is withheld", () => {
+    expect(MIN_JUDGED).toEqual({ direction: 100, dayNight: 100, coverage: 250 });
+    const passes = (f: number) => f >= 0.8;
+    for (const min of [MIN_JUDGED.direction, MIN_JUDGED.coverage]) {
+      expect(pooled({ held: min, n: min }, [], min, passes)).toEqual({ figure: 1, n: min, held: min, pass: true, runs: 1 });
+      expect(pooled({ held: min - 1, n: min - 1 }, [], min, passes)).toEqual({ figure: 1, n: min - 1, held: min - 1, pass: false, runs: 1, why: "too few to judge" });
+    }
+    // Enough today: earlier runs are not pooled, and a figure under its floor fails as before.
+    expect(pooled({ held: 70, n: 100 }, [{ held: 900, n: 900 }], 100, passes)).toEqual({ figure: 0.7, n: 100, held: 70, pass: false, runs: 1 });
+  });
+
+  it("a thin check pools the last 7 daily runs (today and the 6 before), most recent first, and is withheld if still short", () => {
+    const passes = (f: number) => f >= 0.8;
+    const earlier = Array.from({ length: 7 }, () => ({ held: 14, n: 15 }));
+    // 10 today + 6 x 15 = 100: lifted over the minimum.
+    expect(pooled({ held: 10, n: 10 }, earlier, 100, passes)).toEqual({ figure: 94 / 100, n: 100, held: 94, pass: true, runs: 7 });
+    // 9 today + 6 x 15 = 99: the seventh earlier run is not taken, so still short.
+    expect(pooled({ held: 9, n: 9 }, earlier, 100, passes)).toMatchObject({ n: 99, pass: false, runs: 7, why: "too few to judge" });
+    expect(pooled({ held: 0, n: 0 }, [], 100, passes)).toEqual({ figure: null, n: 0, held: 0, pass: false, runs: 1, why: "too few to judge" });
   });
 
   it("profiles find a sender that is stronger toward some receivers, by sector", () => {

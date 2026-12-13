@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { afterAll, describe, expect, it } from "vitest";
 import { decodeHour } from "../src/station-model";
-import { buildPairs, study } from "./build-cards.mjs";
+import { buildPairs, poolRuns, study } from "./build-cards.mjs";
 
 const DAY = "2026-12-05", START = Date.parse(`${DAY}T00:00:00Z`) / 1000;
 const dir = mkdtempSync(join(tmpdir(), "cards-"));
@@ -44,6 +44,22 @@ describe("capture lines the hour tables refuse", () => {
     writeFileSync(join(dir, "capture", `${(START + 90) * 1000}.gz`), gzipSync(lines.join("\n") + "\n"));
     const out = buildPairs(DAY, join(dir, "capture"), join(dir, "pairs-refused"));
     expect(out).toMatchObject({ rows: 3, used: 1, notObject: 4, refused: { call: 1, db: 1 } });
+  });
+});
+
+describe("daily runs pooled for a thin check", () => {
+  const tally = (n: number) => ({ direction: { held: n, n }, dayNight: { held: n, n }, coverage: { sending: { held: n, n }, hearing: { held: n, n } } });
+  it("store each run's own judged items and pool the 6 runs before it while a check is short", () => {
+    const runs = join(dir, "runs");
+    rmSync(runs, { recursive: true, force: true });
+    mkdirSync(join(runs, "FT4"), { recursive: true });
+    // Seven earlier runs, a day missing, and one after the day (never pooled).
+    for (const d of ["2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30", "2026-12-01", "2026-12-03", "2026-12-04", "2026-12-06"]) writeFileSync(join(runs, "FT4", `${d}.json`), JSON.stringify(tally(d === "2026-11-27" ? 1000 : 15)));
+    const out = poolRuns(runs, "FT4", DAY, tally(10));
+    expect(out.direction).toMatchObject({ n: 100, runs: 7, pass: true });
+    expect(out.direction.why).toBeUndefined();
+    expect(out.coverage.sending).toMatchObject({ n: 100, runs: 7, pass: false, why: "too few to judge" });
+    expect(JSON.parse(readFileSync(join(runs, "FT4", `${DAY}.json`), "utf8"))).toEqual(tally(10));
   });
 });
 
