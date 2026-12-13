@@ -115,10 +115,14 @@ describe("a part is stored once per callsign and day", () => {
 
 describe("promise 7: the limits, and HEARD_ON off answers 503", () => {
   it("HEARD_ON anything but \"on\" answers 503 and stores nothing; the object refuses too", async () => {
+    // The route answers without reaching the object.
+    const object = env.HEARD;
+    env.HEARD = { getByName: () => { throw new Error("the object was reached"); } };
     for (const off of [undefined, "", "off", "ON"]) {
       env.HEARD_ON = off;
       expect(await post(part([batch()]))).toMatchObject({ status: 503, body: { why: HEARD_OFF_WHY } });
     }
+    env.HEARD = object;
     expect(objects.size).toBe(0);
     const direct = await heard.addHistory({ call: "Q0TEST", key: `heard/v1/history/Q0TEST/${DAY}.gz`, hash: "x", raw: 1, gz: new Uint8Array([1]) });
     expect(direct.status).toBe(503);
