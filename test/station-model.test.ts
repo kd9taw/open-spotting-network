@@ -207,7 +207,8 @@ describe("promise 1: the fit recovers known offsets", () => {
     const m = fit(source(tables(w)), { iterations: 400, shrink: 0 });
     expect(worstGap(m, w, "S")).toBeLessThan(0.01);
     expect(worstGap(m, w, "H")).toBeLessThan(0.01);
-  });
+    // 400 rounds: about 1.7 s on a desktop, over 5 s on a busy CI runner.
+  }, 30_000);
 
   it("within 0.3 dB with the study's settings (4 rounds, shrink 5) on a world with ±3 dB of noise", () => {
     const w = world(2, { noise: 3 });
