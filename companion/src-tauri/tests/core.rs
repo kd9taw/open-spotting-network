@@ -402,8 +402,9 @@ fn carry_on_on_the_first_run_screen_changes_nothing_but_marks_it_seen() {
     let mut core = Core::open(&dir.path().join("config"), &dir.path().join("data")).unwrap();
     let before = core.settings().clone();
     core.answer_first_run(false).unwrap();
-    // Passed on 0.3.0's first screen: never shown the notice for upgraders.
-    assert_eq!(*core.settings(), Settings { first_run_seen: true, upgrade_notice: Some(false), ..before });
+    // Passed on 0.3.0's first screen: never shown the notice for upgraders. Its box for what
+    // the radio decodes, ticked, is saved as on, with no notice due (decision 167).
+    assert_eq!(*core.settings(), Settings { first_run_seen: true, upgrade_notice: Some(false), send_heard: Some(true), heard_notice: Some(false), ..before });
 }
 
 #[test]

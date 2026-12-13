@@ -24,6 +24,9 @@
         <li>About once a day it asks GitHub whether a newer version exists. GitHub sees your internet address and nothing else is sent; nothing is installed until you press Install.</li>
         <li>It starts when you press "Carry on".</li>
       </ul>
+      <!-- What the radio decodes: its words come from the program (src/heard_words.rs). -->
+      <label class="heard-box"><input type="checkbox" id="first-heard" checked> <strong id="first-heard-label"></strong></label>
+      <p id="first-heard-text" class="consent"></p>
       <div class="choice">
         <button type="button" id="carry-on" class="primary">Carry on</button>
         <button type="button" id="first-stop">Stop sending</button>
@@ -50,6 +53,10 @@
         <span>0.3.0 reads the files WSJT-X or JTDX writes on this computer instead of holding its network port. What is sent is unchanged.</span>
         <button type="button" id="upgrade-ok">OK</button>
       </div>
+      <div id="heard-notice" class="update" role="status" hidden>
+        <span id="heard-notice-text"></span>
+        <button type="button" id="heard-ok">OK</button>
+      </div>
       <p class="promise">Reads the files WSJT-X or JTDX writes on this computer, and listens to it on the network if you set that up. It never sends it anything, never changes its files, never takes another program's port and never keys your radio.</p>
     </aside>
 
@@ -61,6 +68,10 @@
           with how strongly it hears each. The full list is under "What is sent" in the side
           bar.</p>
         <label class="switch"><span class="lbl">Send contact outcomes</span><input type="checkbox" id="send-outcomes-top"><span class="track" aria-hidden="true"></span><span class="state"></span></label>
+      </section>
+      <section id="heard-top" class="notice" hidden>
+        <p><strong id="heard-top-head"></strong> <span id="heard-top-text"></span></p>
+        <label class="switch"><span class="lbl" id="heard-top-lbl"></span><input type="checkbox" id="send-heard-top"><span class="track" aria-hidden="true"></span><span class="state"></span></label>
       </section>
       <p class="note msg" role="status"></p>
       <p id="reach-note" class="note" role="status"></p>
@@ -135,6 +146,15 @@
             a contact. The server deliberately withholds a share of scores from each operator, so
             that contacts made with and without a score can be compared and the score checked
             honestly. A withheld score shows as a dash, the same as a station with no score.</p>
+        </div>
+        <label class="switch row"><span class="lbl" id="heard-lbl"></span><input type="checkbox" id="send-heard"><span class="track" aria-hidden="true"></span><span class="state"></span></label>
+        <div class="consent">
+          <p id="heard-what"></p>
+        </div>
+        <div class="heard-panel">
+          <h2 id="heard-panel-head"></h2>
+          <dl id="heard-panel"></dl>
+          <p id="heard-note" class="note"></p>
         </div>
         <p class="consent">About once a day this program also asks GitHub whether a newer version
           exists, whatever these switches say. GitHub sees your internet address; nothing else is

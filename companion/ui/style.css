@@ -184,3 +184,10 @@ button[type=submit] { background: var(--action); color: var(--action-ink); borde
   .first h1 { font-size: 26px; }
   .first li { padding: 5px 0 5px 12px; font-size: 13px; }
 }
+
+/* What the radio decodes: the first screen's box, and the counts under "What is sent". */
+.first .heard-box { display: flex; gap: 8px; align-items: baseline; max-width: 620px; font-size: 13.5px; }
+.first .consent { margin: 0; max-width: 620px; border-bottom: 0; padding-bottom: 0; }
+.heard-panel { margin: 6px 0 12px; font-size: 12.5px; }
+.heard-panel dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; margin: 6px 0 0; }
+.heard-panel dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }

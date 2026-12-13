@@ -1,0 +1,81 @@
+//! Every word the window shows about "what my radio decodes" is pinned here, as written in
+//! `src/heard_words.rs`. All of it is DRAFT until the owner approves it (decision 167): a
+//! change to any of it has to change this file too, so it cannot pass unnoticed.
+//!
+//! The window's HTML and script hold none of these words: they come from the program, so
+//! the decided-wording tests in `wording.rs` still hold for everything else in the window.
+
+use osn_companion::heard_words::*;
+
+#[test]
+fn the_draft_wording_is_exactly_this() {
+    assert_eq!(FIRST_RUN_BOX, "Also send what my radio decodes.");
+    assert_eq!(FIRST_RUN_TEXT, "About once a minute this program sends the server every FT8 and FT4 message your radio decoded: the time, band and frequency, the message as decoded, its signal report, timing and audio offset, with your callsign and four-character locator. It also says in which periods you were transmitting, but not what you sent. These are kept with no time limit as part of an open record of propagation, and may be published with your callsign as the receiver, much as PSK Reporter shows who heard whom. WSJT-X keeps reporting to PSK Reporter as before. Untick the box to not send them.");
+    assert_eq!(SWITCH, "Send what my radio decodes");
+    assert_eq!(NOTICE_HEAD, "This program is sending what your radio decodes.");
+    assert_eq!(NOTICE_TEXT, "About once a minute it sends the server every FT8 and FT4 message your radio decoded, with your callsign and four-character locator. These may be published with your callsign as the receiver. The full list is under \"What is sent\" in the side bar.");
+    assert_eq!(WHAT_IS_SENT, "On unless you turn it off. While it is off, nothing is kept or sent. While it is on, about once a minute this program sends the server every FT8 and FT4 message your radio decoded since the last time: the time, band and dial frequency, the message exactly as decoded, its signal report, time offset and audio offset, with your callsign, your four-character locator and this program's name and version. It also says in which periods you were transmitting, but not what you sent, and in which periods your radio was decoding and heard nothing. Other modes, audio and your logbook are never sent. These are kept with no time limit as part of an open record of propagation, and may be published with your callsign as the receiver, much as PSK Reporter shows who heard whom. WSJT-X keeps reporting to PSK Reporter as before. If the server cannot be reached they wait on this computer and are sent later, for up to seven days, or less while very many are waiting; older ones are dropped.");
+    assert_eq!(NEW_NOTICE, "New in this version: this program also sends what your radio decodes, every FT8 and FT4 message, with your callsign. \"What is sent\" in the side bar says what that is, and has the switch to turn it off.");
+    assert_eq!(PANEL_HEADING, "What your radio decoded, since this program was opened");
+    assert_eq!(
+        [PANEL_SLOTS, PANEL_DECODES, PANEL_WAITING, PANEL_MISSING, PANEL_UNREADABLE, PANEL_OUT_OF_WINDOW, PANEL_REFUSED, PANEL_DROPPED],
+        [
+            "Periods sent",
+            "Messages sent",
+            "Periods waiting to be sent",
+            "Periods left out: their messages could not be found",
+            "Messages that could not be read",
+            "Periods left out as too old or too far ahead",
+            "Batches the server refused",
+            "Batches dropped unsent as too old or too many",
+        ]
+    );
+    assert_eq!(note_off(2), "The server is not collecting decodes now. They are kept and will be tried again in 2 minutes.");
+    assert_eq!(note_failed("the server answered 500", 4), "Decodes not sent: the server answered 500. They are kept and will be tried again in 4 minutes.");
+    assert_eq!(note_refused(3, 400), "The server refused 3 batch(es) of decodes as invalid (400). They were removed.");
+    assert_eq!(note_unwritten("disk full"), "Decodes could not be kept for sending: disk full");
+}
+
+/// Decision 167: the wording says decodes may be published with the receiver's callsign.
+/// Said wherever the record is explained: the first screen, the notice and "What is sent".
+#[test]
+fn every_explanation_says_decodes_may_be_published_with_the_callsign() {
+    for text in [FIRST_RUN_TEXT, NOTICE_TEXT, WHAT_IS_SENT] {
+        assert!(text.contains("may be published with your callsign as the receiver"), "{text}");
+    }
+    for text in [FIRST_RUN_TEXT, NOTICE_TEXT, WHAT_IS_SENT, NEW_NOTICE] {
+        assert!(text.contains("FT8 and FT4"), "{text}");
+    }
+}
+
+/// The window is given each static string, unchanged.
+#[test]
+fn the_window_is_given_every_static_string() {
+    assert_eq!(
+        serde_json::to_value(WORDS).unwrap(),
+        serde_json::json!({
+            "first_run_box": FIRST_RUN_BOX,
+            "first_run_text": FIRST_RUN_TEXT,
+            "switch": SWITCH,
+            "notice_head": NOTICE_HEAD,
+            "notice_text": NOTICE_TEXT,
+            "what_is_sent": WHAT_IS_SENT,
+            "new_notice": NEW_NOTICE,
+            "panel_heading": PANEL_HEADING,
+        })
+    );
+}
+
+/// None of these words is written into the window itself: the program gives them.
+#[test]
+fn the_window_holds_none_of_the_draft_words_itself() {
+    let html = include_str!("../../ui/index.html");
+    let js = include_str!("../../ui/app.js");
+    for text in [FIRST_RUN_BOX, FIRST_RUN_TEXT, SWITCH, NOTICE_HEAD, NOTICE_TEXT, WHAT_IS_SENT, NEW_NOTICE, PANEL_HEADING, PANEL_SLOTS] {
+        assert!(!html.contains(text) && !js.contains(text), "{text}");
+    }
+    // And it shows each of them, from what it is given.
+    for key in ["first_run_box", "first_run_text", "switch", "notice_head", "notice_text", "what_is_sent", "new_notice", "panel_heading"] {
+        assert!(js.contains(&format!("words.{key}")), "app.js never shows {key}");
+    }
+}

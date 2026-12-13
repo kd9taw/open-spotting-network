@@ -172,6 +172,35 @@ function show(view) {
   }
   // Once, for those who passed the first screen under 0.2.x, until OK is pressed.
   $("upgrade-notice").hidden = !view.upgrade_notice;
+
+  // What the radio decodes. Every word of it comes from the program (src/heard_words.rs).
+  const heard = view.heard;
+  const words = heard.words;
+  if (first) {
+    $("first-heard").checked = heard.first_run_ticked;
+    $("first-heard-label").textContent = words.first_run_box;
+    $("first-heard-text").textContent = words.first_run_text;
+    $("heard-top-head").textContent = words.notice_head;
+    $("heard-top-text").textContent = words.notice_text;
+    $("heard-top-lbl").textContent = words.switch;
+    $("heard-lbl").textContent = words.switch;
+    $("heard-what").textContent = words.what_is_sent;
+    $("heard-notice-text").textContent = words.new_notice;
+    $("heard-panel-head").textContent = words.panel_heading;
+  }
+  $("heard-top").hidden = !heard.on;
+  setSwitch("send-heard", heard.on);
+  setSwitch("send-heard-top", heard.on);
+  // Once, for an install the update turned on, until OK is pressed.
+  $("heard-notice").hidden = !heard.notice;
+  $("heard-panel").replaceChildren(...heard.panel.flatMap(([label, n]) => {
+    const dt = document.createElement("dt");
+    dt.textContent = label;
+    const dd = document.createElement("dd");
+    dd.textContent = String(n);
+    return [dt, dd];
+  }));
+  $("heard-note").textContent = heard.note;
 }
 
 // A failed refresh is told on the section open, and cleared by the next one that works.
@@ -204,6 +233,8 @@ $("show-scores").addEventListener("change", (e) => save({ show_scores: e.target.
 $("send-outcomes").addEventListener("change", (e) => save({ send_outcomes: e.target.checked }, here()));
 
 $("send-outcomes-top").addEventListener("change", (e) => save({ send_outcomes: e.target.checked }, here()));
+$("send-heard").addEventListener("change", (e) => save({ send_heard: e.target.checked }, here()));
+$("send-heard-top").addEventListener("change", (e) => save({ send_heard: e.target.checked }, here()));
 
 for (const b of document.querySelectorAll(".side nav button")) b.addEventListener("click", () => showView(b.dataset.view));
 
@@ -217,7 +248,7 @@ async function answerFirstRun(stop) {
   showView("stations");
   const where = here();
   try {
-    show(await invoke("answer_first_run", { stop }));
+    show(await invoke("answer_first_run", { stop, heard: $("first-heard").checked }));
   } catch (e) {
     note(where, String(e));
     await refresh();
@@ -244,6 +275,14 @@ $("update-install").addEventListener("click", async () => {
 $("upgrade-ok").addEventListener("click", async () => {
   try {
     show(await invoke("upgrade_notice_seen"));
+  } catch (e) {
+    note(here(), String(e));
+  }
+});
+
+$("heard-ok").addEventListener("click", async () => {
+  try {
+    show(await invoke("heard_notice_seen"));
   } catch (e) {
     note(here(), String(e));
   }
