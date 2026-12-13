@@ -11,7 +11,7 @@
 // the fit asks, and nothing of an hour is held after it. What a fit holds is two offsets and
 // two counts per station-band, plus work arrays of the same size and fixed scratch.
 // The daily job (tools/build-cards.mjs) reads the capture into hour tables with HourBuilder
-// and fits the last 168 hours; the checks of design section 4 are computed here too.
+// and fits the last 168 hours; the daily checks of decision 170 are computed here too.
 import { station } from "./stats";
 
 /** The bands a card is offered on, in this order in every table. */
@@ -77,25 +77,39 @@ export interface HourTable {
   receiverGrid: Uint16Array;
 }
 
-/** Builds one hour table from capture rows. A row of another hour, mode or band, or without both grids, both calls and a dB, is refused. */
+const CALL = /^[A-Z0-9/-]+$/;
+/**
+ * Builds one hour table from capture rows. A row of another hour, mode or band, or without
+ * both grids, both calls and a dB, is refused. So is, and counted in `refused`, a row whose
+ * dB is not a whole number from -60 to +60 (`maxDb`), or whose station (after the station rule) is not
+ * letters, digits, slashes and hyphens: a receiver's call is free text from its reporting
+ * program, and the stored table joins calls with "\n". (The project's rule drops a skimmer's
+ * "-1"; the capability study's kept it.)
+ */
 export class HourBuilder {
   readonly hour: number;
   readonly mode: string;
   private identity: (call: string) => string;
+  private maxDb: number;
   private ids = new Map<string, number>();
   private names: string[] = [];
   private rows = new Map<number, number>();
   private cols = { band: [] as number[], s: [] as number[], r: [] as number[], sum: [] as number[], n: [] as number[], sg: [] as number[], rg: [] as number[], first: [] as number[] };
+  readonly refused = { call: 0, db: 0 };
 
-  /** `identity` names the station a call belongs to: by default the project's station rule. */
-  constructor(hour: number, mode: string, identity: (call: string) => string = station) {
+  /**
+   * `identity` names the station a call belongs to: by default the project's station rule.
+   * `maxDb` bounds a report's size; the capability study's reproduction passes Infinity, as
+   * the study kept every whole number.
+   */
+  constructor(hour: number, mode: string, identity: (call: string) => string = station, maxDb = 60) {
     this.hour = hour;
     this.mode = mode;
     this.identity = identity;
+    this.maxDb = maxDb;
   }
 
-  private id(call: string) {
-    const c = this.identity(call);
+  private id(c: string) {
     let i = this.ids.get(c);
     if (i === undefined) this.ids.set(c, (i = this.names.push(c) - 1));
     return i;
@@ -105,10 +119,13 @@ export class HourBuilder {
     if (x.mode !== this.mode || !(x.rxTime >= this.hour && x.rxTime < this.hour + 3600)) return false;
     const b = (BANDS as readonly string[]).indexOf(x.band);
     const snr = x.snrDb;
-    if (b < 0 || typeof snr !== "number" || !Number.isFinite(snr) || !x.senderCall || !x.receiverCall) return false;
+    if (b < 0 || typeof snr !== "number" || !x.senderCall || !x.receiverCall) return false;
     const sg = gridCode(x.senderGrid ?? ""), rg = gridCode(x.receiverGrid ?? "");
     if (sg === undefined || rg === undefined) return false;
-    const s = this.id(x.senderCall), r = this.id(x.receiverCall);
+    if (!Number.isInteger(snr) || Math.abs(snr) > this.maxDb) return this.refused.db++, false;
+    const sc = this.identity(x.senderCall), rc = this.identity(x.receiverCall);
+    if (!CALL.test(sc) || !CALL.test(rc)) return this.refused.call++, false;
+    const s = this.id(sc), r = this.id(rc);
     const key = (s * 2 ** 21 + r) * 16 + b;
     const c = this.cols;
     const row = this.rows.get(key);
@@ -202,7 +219,9 @@ export function decodeHour(stored: Uint8Array): HourTable {
   const senderGrid = take((b, o, n) => new Uint16Array(b, o, n), 2);
   const receiverGrid = take((b, o, n) => new Uint16Array(b, o, n), 2);
   const band = take((b, o, n) => new Uint8Array(b, o, n), 1);
-  return { hour: v.getUint32(8, true), mode, calls: text ? text.split("\n") : [], band, sender, receiver, snrSum, count, senderGrid, receiverGrid };
+  const calls = text ? text.split("\n") : [];
+  for (let i = 0; i < n; i++) if (sender[i]! >= calls.length || receiver[i]! >= calls.length) throw new Error("hour table row names a call it does not have");
+  return { hour: v.getUint32(8, true), mode, calls, band, sender, receiver, snrSum, count, senderGrid, receiverGrid };
 }
 
 /** Runs `visit` on each hour table in turn, the same hours every time: the fit calls it once per pass. */
@@ -217,7 +236,6 @@ export interface StationModel {
   sendingN: Uint32Array;
   hearingN: Uint32Array;
 }
-export const heldBytes = (m: StationModel) => m.sending.byteLength + m.hearing.byteLength + m.sendingN.byteLength + m.hearingN.byteLength;
 
 export interface FitOptions {
   /** Rounds of the alternating fit (the study: 4). */
@@ -404,7 +422,7 @@ export function profiles(hours: Hours, m: StationModel, o: { sectorMin?: number;
   return { sector, dayNight };
 }
 
-/** Design section 4's floors: a part whose check falls below its floor is withheld on every card. */
+/** The floors of decision 170's daily checks: a part whose check falls below its floor is withheld on every card. */
 export const FLOORS = { nextDayCut: 0.1, coverage: [0.75, 0.85] as const, direction: 0.8, dayNight: 0.8 };
 /** A check's figure (null when nothing could be judged), how many it judged, and whether it passed its floor. */
 export interface Check {
@@ -494,7 +512,7 @@ export function checkDayNight(fitted: Profile, judged: Profile): Check {
   return check(n ? held / n : null, n, (f) => f >= FLOORS.dayNight);
 }
 
-/** Design section 1's minimums: below each, the part says "not enough data". */
+/** Decision 170's minimums: below each, the part says "not enough data". */
 export const MINIMUMS = { sending: 50, hearing: 50, sectorPairs: 20, sectors: 4, patternSpread: 6, dayNightPairs: 100, hourPairs: 20, hours: 12, hourSwing: 6, reachArea: 5, middleHalfArea: 20, weeks: 2 };
 const NOT_ENOUGH = "not enough data";
 interface Sum {
@@ -515,7 +533,7 @@ export interface CardInput {
   /** The weekly figures so far. */
   weeks: number[];
 }
-/** One station-band's parts with section 1's minimums applied: a part below its minimum is null, its reason in `why`. */
+/** One station-band's parts with decision 170's minimums applied: a part below its minimum is null, its reason in `why`. */
 export function cardParts(x: CardInput) {
   const why: Record<string, string> = {};
   const gate = <T>(part: string, ok: boolean, value: () => T): T | null => (ok ? value() : ((why[part] = NOT_ENOUGH), null));

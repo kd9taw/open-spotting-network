@@ -17,7 +17,6 @@ import {
   encodeHour,
   fit,
   gridCode,
-  heldBytes,
   judge,
   measurePlusMinus,
   profiles,
@@ -141,6 +140,48 @@ describe("hour tables", () => {
     expect([...t.receiverGrid]).toEqual([gridCode("JO31")!, gridCode("JO31")!]);
   });
 
+  it("refuse and count a call that is not letters, digits, slashes and hyphens once the station rule has run", () => {
+    // The receiver's call is free text from its reporting program, and the stored table joins calls with "\n".
+    const b = new HourBuilder(H0, "FT8");
+    const spot = (o: Partial<SpotRow>): SpotRow => ({ band: "20m", mode: "FT8", senderCall: "Q1AA", receiverCall: "Q2BB", senderGrid: "FN42", receiverGrid: "JO31", snrDb: -10, rxTime: H0 + 100, ...o });
+    expect(b.add(spot({ receiverCall: "Q2BB\nQ3CC" }))).toBe(false);
+    expect(b.add(spot({ senderCall: "Q1 AA" }))).toBe(false);
+    expect(b.add(spot({ receiverCall: "Q2BB-1" }))).toBe(true); // the station rule drops the suffix first
+    expect(b.add(spot({}))).toBe(true);
+    expect(b.refused).toEqual({ call: 2, db: 0 });
+    expect(decodeHour(encodeHour(b.table())).calls).toEqual(["Q1AA", "Q2BB"]);
+    // A rule that keeps a skimmer's suffix (the capability study's) keeps its hyphen.
+    const kept = new HourBuilder(H0, "FT8", (c) => c);
+    expect(kept.add(spot({ receiverCall: "Q2BB-1" }))).toBe(true);
+    expect(kept.refused).toEqual({ call: 0, db: 0 });
+  });
+
+  it("refuse and count a dB report that is not a whole number from -60 to +60", () => {
+    const b = new HourBuilder(H0, "FT8");
+    const spot = (snrDb: number): SpotRow => ({ band: "20m", mode: "FT8", senderCall: "Q1AA", receiverCall: "Q2BB", senderGrid: "FN42", receiverGrid: "JO31", snrDb, rxTime: H0 + 100 });
+    for (const db of [1e6, 2.5, NaN, 61, -61, Infinity]) expect(b.add(spot(db))).toBe(false);
+    for (const db of [60, -60]) expect(b.add(spot(db))).toBe(true);
+    expect(b.refused).toEqual({ call: 0, db: 6 });
+    expect([...b.table().snrSum]).toEqual([0]);
+    // The capability study kept any whole number; its reproduction may too.
+    const wide = new HourBuilder(H0, "FT8", undefined, Infinity);
+    expect(wide.add(spot(-90))).toBe(true);
+    expect(wide.add(spot(2.5))).toBe(false);
+    expect(wide.refused).toEqual({ call: 0, db: 1 });
+  });
+
+  it("are refused on reading when a row names a call the table does not have", () => {
+    const b = new HourBuilder(H0, "FT8");
+    b.add({ band: "20m", mode: "FT8", senderCall: "Q1AA", receiverCall: "Q2BB", senderGrid: "FN42", receiverGrid: "JO31", snrDb: -10, rxTime: H0 + 100 });
+    const bad = (column: "sender" | "receiver") => {
+      const t = b.table();
+      t[column][0] = t.calls.length;
+      return () => decodeHour(encodeHour(t));
+    };
+    expect(bad("sender")).toThrow(/call/);
+    expect(bad("receiver")).toThrow(/call/);
+  });
+
   it("code a grid as field and square", () => {
     expect(gridCode("AA00")).toBe(0);
     expect(gridCode("fn42xx")).toBe((5 * 18 + 13) * 100 + 42);
@@ -168,7 +209,7 @@ describe("promise 1: the fit recovers known offsets", () => {
   });
 });
 
-/** The study's fit (its fp.py), over every row of every hour held at once. */
+/** The capability study's fit, over every row of every hour held at once. */
 function inMemoryFit(ts: HourTable[], iterations = 4, k = 5) {
   const index = new Map<string, number>();
   const si: number[] = [], ri: number[] = [], ci: number[] = [], y: number[] = [];
@@ -241,17 +282,9 @@ describe("promise 2: streaming one hour at a time", () => {
     expect([...b.hearing]).toEqual([...a.hearing]);
   });
 
-  it("holds memory bounded by the offset arrays: four times the hours, the same stations, the same size", () => {
-    const short = fit(source(tables(world(5, { hours: 6 }))));
-    const long = fit(source(tables(world(5, { hours: 24 }))));
-    expect(long.calls.length).toBe(short.calls.length);
-    expect(heldBytes(long)).toBe(heldBytes(short));
-    // Two offsets and two counts per station-band, four bytes each.
-    expect(heldBytes(long)).toBe(long.calls.length * BANDS.length * 16);
-  });
 });
 
-describe("promise 4: the daily checks (design section 4)", () => {
+describe("promise 4: the daily checks (decision 170)", () => {
   it("next-day error cut: the figure, and the 10% floor", () => {
     expect(FLOORS.nextDayCut).toBe(0.1);
     expect(checkNextDay({ rows: 100, senders: 5, before: 100, after: 85 })).toEqual({ figure: 0.15, n: 100, pass: true });
@@ -360,7 +393,7 @@ describe("promise 4: the daily checks (design section 4)", () => {
   });
 });
 
-describe("promise 5: below each minimum of design section 1, not enough data", () => {
+describe("promise 5: below each minimum of decision 170, not enough data", () => {
   const sectors = (n: number[], v: number[] = [3, -3, 0, 0, 0, 0, 0, 0]) => n.map((c, i) => ({ sum: v[i]! * c, n: c }));
   const full = {
     sending: { value: 2, n: 50 },

@@ -36,6 +36,17 @@ describe("hour tables from the capture", () => {
   });
 });
 
+describe("capture lines the hour tables refuse", () => {
+  it("are skipped and counted: a line that is not an object, a call that is not a call, a dB out of range", () => {
+    rmSync(join(dir, "capture"), { recursive: true, force: true });
+    mkdirSync(join(dir, "capture"), { recursive: true });
+    const lines = ["null", "5", "[1]", '"x"', JSON.stringify(spot({})), JSON.stringify(spot({ receiverCall: "Q2BB\nQ3CC" })), JSON.stringify(spot({ snrDb: 1e6 }))];
+    writeFileSync(join(dir, "capture", `${(START + 90) * 1000}.gz`), gzipSync(lines.join("\n") + "\n"));
+    const out = buildPairs(DAY, join(dir, "capture"), join(dir, "pairs-refused"));
+    expect(out).toMatchObject({ rows: 3, used: 1, notObject: 4, refused: { call: 1, db: 1 } });
+  });
+});
+
 // Promise 3: on the capability study's own week the job reproduces the study. The hour
 // tables are built locally from the capture with `pairs <day> data/capture data/pairs-study
 // --study` for 5-11 Dec 2026; where they are absent (as in CI) this is skipped.

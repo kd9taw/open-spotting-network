@@ -7,10 +7,10 @@
 //     are named by the millisecond they were stored; an hour is closed GRACE (10 minutes) after
 //     it ends, and reports stored later are counted as late. --study builds them as the
 //     capability study did, to reproduce it: a station is the upper-cased call's longest part
-//     between slashes, and an hour is closed 60 minutes after it ends.
+//     between slashes, any whole dB is kept, and an hour is closed 60 minutes after it ends.
 //   node tools/build-cards.mjs check <mode> <fit from> <fit to> <judge from> <judge to> [pairs dir=data/pairs]
 //     Times are UTC hours, 2026-12-05T00, each window running up to its "to" hour. Fits the
-//     offsets on the fit window and runs design section 4's checks against the judge window:
+//     offsets on the fit window and runs decision 170's daily checks against the judge window:
 //     the next-day error cut; ± measured between the two halves of the fit window and its
 //     coverage judged from the second half to the judge window; the direction patterns and the
 //     day-night differences that held. Prints one JSON object, the shape of the daily proof.
@@ -56,7 +56,7 @@ export function buildPairs(day, captureDir = "data/capture", pairsDir = "data/pa
     .filter(({ at }) => at >= start - early && at < end + grace)
     .sort((a, b) => a.at - b.at);
   const open = new Map(); // hour (unix s) -> { FT8: HourBuilder, FT4: HourBuilder }
-  const out = { day, files: files.length, rows: 0, used: 0, late: 0, hours: 0, pairHours: { FT8: 0, FT4: 0 }, bytes: { FT8: 0, FT4: 0 } };
+  const out = { day, files: files.length, rows: 0, used: 0, late: 0, notObject: 0, refused: { call: 0, db: 0 }, hours: 0, pairHours: { FT8: 0, FT4: 0 }, bytes: { FT8: 0, FT4: 0 } };
   const closed = new Set();
   const close = (hour) => {
     for (const [mode, b] of Object.entries(open.get(hour))) {
@@ -66,6 +66,8 @@ export function buildPairs(day, captureDir = "data/capture", pairsDir = "data/pa
       const gz = gzipSync(M.encodeHour(t));
       writeFileSync(path, gz);
       out.pairHours[mode] += t.band.length;
+      out.refused.call += b.refused.call;
+      out.refused.db += b.refused.db;
       out.bytes[mode] += gz.length;
     }
     open.delete(hour);
@@ -82,6 +84,10 @@ export function buildPairs(day, captureDir = "data/capture", pairsDir = "data/pa
       } catch {
         continue;
       }
+      if (typeof s !== "object" || s === null || Array.isArray(s)) {
+        out.notObject++;
+        continue;
+      }
       if (!(s.rxTime * 1000 >= start && s.rxTime * 1000 < end)) continue;
       out.rows++;
       const hour = Math.floor(s.rxTime / 3600) * 3600;
@@ -90,7 +96,7 @@ export function buildPairs(day, captureDir = "data/capture", pairsDir = "data/pa
         continue;
       }
       let b = open.get(hour);
-      if (!b) open.set(hour, (b = Object.fromEntries(M.MODES.map((m) => [m, new M.HourBuilder(hour, m, ...(study ? [studyIdentity] : []))]))));
+      if (!b) open.set(hour, (b = Object.fromEntries(M.MODES.map((m) => [m, new M.HourBuilder(hour, m, ...(study ? [studyIdentity, Infinity] : []))]))));
       if (b[s.mode]?.add(s)) out.used++;
     }
   }
@@ -157,7 +163,7 @@ function fitAndJudge(mode, fitFrom, fitTo, judgeFrom, judgeTo, pairsDir) {
 }
 export const study = (mode, fitFrom, fitTo, judgeFrom, judgeTo, pairsDir = "data/pairs") => ({ ...fitAndJudge(mode, fitFrom, fitTo, judgeFrom, judgeTo, pairsDir).summary, run: stamp() });
 
-/** Design section 4's checks for one mode: offsets fitted on [fitFrom, fitTo), judged on [judgeFrom, judgeTo). */
+/** Decision 170's daily checks for one mode: offsets fitted on [fitFrom, fitTo), judged on [judgeFrom, judgeTo). */
 export function check(mode, fitFrom, fitTo, judgeFrom, judgeTo, pairsDir = "data/pairs") {
   const { fitted, later, summary } = fitAndJudge(mode, fitFrom, fitTo, judgeFrom, judgeTo, pairsDir);
   const { nextDay, ...rest } = summary;
