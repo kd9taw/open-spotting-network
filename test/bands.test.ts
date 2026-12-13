@@ -175,6 +175,20 @@ describe("the 15-minute cron (promise 1)", () => {
     expect(cellsOf(`bands/w/${END}.json`)).toContain(C10);
   });
 
+  it("rewrites that window from all four of its quarters, the oldest included", async () => {
+    // A cell seen only in the quarter ending END - 3Q, the rewritten window's oldest.
+    const oldest = { at: END - H + 2 * 60_000, data: gzipSync(grid("10m", "EN52", "JO22", calls("D", 5), calls("E", 5)).map((x) => JSON.stringify(x)).join("\n")) };
+    const capture = fakeBridge([...captureOf(hourSpots()), oldest]);
+    const C10 = B.cellOf(band("10m"), EN, JO);
+    const cellsOf = (key: string) => (JSON.parse(bucket.held.get(key)!) as { cells: number[] }).cells.filter((_, i) => i % 4 === 0);
+    await N.refreshBands(END + 1_000, { bucket, capture, model: tiny() });
+    const first = bucket.held.get(`bands/w/${END}.json`)!;
+    expect(cellsOf(`bands/w/${END}.json`)).toContain(C10);
+    await N.refreshBands(END + Q + 1_000, { bucket, capture, model: tiny() });
+    expect(cellsOf(`bands/w/${END}.json`)).toContain(C10);
+    expect(JSON.parse(bucket.held.get(`bands/w/${END}.json`)!)).toEqual(JSON.parse(first));
+  });
+
   it("leaves a newer stored document alone when an older run finishes after it", async () => {
     await N.refreshBands(END + Q + 1_000, { bucket, capture: bridge, model: tiny() });
     await N.refreshBands(END + 1_000, { bucket, capture: bridge, model: tiny() });

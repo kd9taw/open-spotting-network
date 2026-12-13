@@ -221,8 +221,8 @@ fn portable_and_prefixed_calls_are_the_same_station() {
 #[test]
 fn a_band_change_to_an_undecoded_station_is_followed_for_fifteen_minutes() {
     let mut tr = tracker();
-    tr.on_band_click(1000, "JA1ZZZ", "17m", MODE, "needed", "nearRx", Some(Score { p: 0.4, shown: true }));
-    tr.on_decode(1095, "JA1ZZZ", -15, false, "17m");
+    tr.on_band_click(1000, "QA1ZZZ", "17m", MODE, "needed", "nearRx", Some(Score { p: 0.4, shown: true }));
+    tr.on_decode(1095, "QA1ZZZ", -15, false, "17m");
     assert!(tr.tick(1899).is_empty());
     let out = tr.tick(1900);
     let Record::Qsy(q) = &out[0] else { panic!("expected a band-change record") };
@@ -233,9 +233,9 @@ fn a_band_change_to_an_undecoded_station_is_followed_for_fifteen_minutes() {
 #[test]
 fn a_band_change_decode_after_five_minutes_is_too_late_but_a_contact_still_counts() {
     let mut tr = tracker();
-    tr.on_band_click(1000, "JA1ZZZ", "17m", MODE, "spots", "continent", None);
-    tr.on_decode(1301, "JA1ZZZ", -15, false, "17m");
-    tr.on_logged(1500, "JA1ZZZ", "17m", MODE);
+    tr.on_band_click(1000, "QA1ZZZ", "17m", MODE, "spots", "continent", None);
+    tr.on_decode(1301, "QA1ZZZ", -15, false, "17m");
+    tr.on_logged(1500, "QA1ZZZ", "17m", MODE);
     let out = tr.tick(1500);
     let Record::Qsy(q) = &out[0] else { panic!() };
     assert_eq!((q.decoded, q.ok), (false, true));
@@ -244,8 +244,8 @@ fn a_band_change_decode_after_five_minutes_is_too_late_but_a_contact_still_count
 #[test]
 fn a_click_on_a_station_just_decoded_is_not_a_band_change_event() {
     let mut tr = tracker();
-    tr.on_decode(950, "JA1ZZZ", -15, false, "17m");
-    tr.on_band_click(1000, "JA1ZZZ", "17m", MODE, "needed", "nearRx", None);
+    tr.on_decode(950, "QA1ZZZ", -15, false, "17m");
+    tr.on_band_click(1000, "QA1ZZZ", "17m", MODE, "needed", "nearRx", None);
     assert!(tr.tick(3000).is_empty());
 }
 
