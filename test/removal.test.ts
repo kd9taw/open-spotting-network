@@ -54,10 +54,10 @@ const nowS = () => Math.floor(Date.now() / 1000);
 let n = 0;
 const record = (call: string) => ({
   v: 1, kind: "call", call, app: "nexus/1.2.3", t: nowS() - 60 - ++n, band: "20m", mode: "FT8",
-  me: "EN52", dx: "JA1XYZ", snr: -14, snrAge: 30, ntx: 4, init: "me", p: null, shown: null, ok: true, logged: true,
+  me: "EN52", dx: "QA1XYZ", snr: -14, snrAge: 30, ntx: 4, init: "me", p: null, shown: null, ok: true, logged: true,
 });
 const station = (call: string) => ({ v: 1, call, powerW: 100, antenna: null, grid: "EN52" });
-const ask = (call: string) => ({ v: 1, call, grid: "EN52", band: "20m", mode: "FT8", targets: ["JA1XYZ"], keep: true });
+const ask = (call: string) => ({ v: 1, call, grid: "EN52", band: "20m", mode: "FT8", targets: ["QA1XYZ"], keep: true });
 
 /** One of each kind under `call`. */
 async function send(call: string) {

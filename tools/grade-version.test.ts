@@ -752,7 +752,7 @@ describe("grade-version: the readings with one operator out, over worker threads
     const { worst } = (await grade(w, { workers: 0 })).leaveOneOut;
     const slow = workerOf(`const send = parentPort.postMessage.bind(parentPort);
 parentPort.postMessage = (r) => setTimeout(() => send(r), r.op === ${worst.op} ? 1500 : 0);
-await import(${JSON.stringify(REAL)});`);
+import(${JSON.stringify(REAL)});`);
     const { r, workers } = await watched(() => grade(w, { workers: 4, worker: slow }));
     expect(workers.length).toBe(4);
     expect(r.leaveOneOut.worst).toStrictEqual(worst);
@@ -771,7 +771,7 @@ await import(${JSON.stringify(REAL)});`);
     "exits at a reading as if all were well": [`parentPort.on("message", () => process.exit(0));`, /exit code 0/],
     "exits at a reading": [`parentPort.on("message", () => process.exit(3));`, /exit code 3/],
     "ends without a word": ["", /exit code 0/],
-    "exits after some readings": [`await import(${JSON.stringify(REAL)});\nlet n = 0;\nparentPort.on("message", () => { if (++n === 3) process.exit(0); });`, /exit code 0/],
+    "exits after some readings": [`import ${JSON.stringify(REAL)};\nlet n = 0;\nparentPort.on("message", () => { if (++n === 3) process.exit(0); });`, /exit code 0/],
     "answers for another operator": [`parentPort.on("message", (op) => parentPort.postMessage({ op: op + 1, lower: 1, margin: 1, pass: true }));`, /another reading/],
     "answers twice": [`parentPort.on("message", (op) => { for (let i = 0; i < 2; i++) parentPort.postMessage({ op, lower: 1, margin: 1, pass: true }); });`, /another reading/],
   };

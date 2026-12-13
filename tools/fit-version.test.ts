@@ -47,7 +47,7 @@ function makeLines(o: { ops: number; perOp: number; seed?: number; noDb?: (i: nu
   const lines = [];
   let id = o.idFrom ?? 0;
   for (let u = 0; u < o.ops; u++) {
-    const call = `K${u}XYZ`;
+    const call = `Q${u}XYZ`;
     for (let i = 0; i < o.perOp; i++) {
       const z = gauss() * 1.5;
       const h = sigmoid(z);
@@ -55,12 +55,12 @@ function makeLines(o: { ops: number; perOp: number; seed?: number; noDb?: (i: nu
       const db = Math.round(-24 + 30 * rnd());
       const withDb = !(o.noDb?.(lines.length) ?? false);
       const t = T0 + (o.slot ? o.slot(i) : i * 2000 + u); // about 43 calls a day: under the marker cap
-      const entry = served(`JA${i}ABC`, h, area ? "area" : "own", withDb ? db : null, t - 20, TRUE_CURVE);
+      const entry = served(`QA${i}ABC`, h, area ? "area" : "own", withDb ? db : null, t - 20, TRUE_CURVE);
       const ok = rnd() < entry.p!;
       const day = Math.floor(t / 86400);
       lines.push({
         id: ++id, at: (t + 30) * 1000, from: `m${u}-${day}`,
-        record: { v: 1, kind: "call", call, app: "osn-companion/0.2.3", t, band: "20m", mode: "FT8", me: "EN52", dx: `JA${i}ABC`, snr: db, snrAge: 10, ntx: 3, init: "me", p: null, shown: false, ok, logged: ok },
+        record: { v: 1, kind: "call", call, app: "osn-companion/0.2.3", t, band: "20m", mode: "FT8", me: "EN52", dx: `QA${i}ABC`, snr: db, snrAge: 10, ntx: 3, init: "me", p: null, shown: false, ok, logged: ok },
         copy: { at: (t - 20) * 1000, ...entry },
       });
     }
@@ -123,7 +123,7 @@ describe("fit-version", { timeout: 120_000 }, () => {
     expect(Object.keys(r.doc.contact).sort()).toEqual(["area", "own"]);
     expect(checkParams(JSON.parse(r.canonical)).ok).toBe(true);
     // The server applies the form without the dB even to a request that carried one.
-    const kept = served("JA1ABC", 0.4, "own", -10, T0, r.doc.contact);
+    const kept = served("QA1ABC", 0.4, "own", -10, T0, r.doc.contact);
     expect(Object.is(kept.p, predictP(r.doc.contact, 0.4, "own", -10))).toBe(true);
     expect(Object.is(kept.p, predictP(r.doc.contact, 0.4, "own", null))).toBe(true);
     // And with no dB calls at all.
@@ -285,7 +285,7 @@ describe("golden: the tool's numbers through the server's own step", { timeout: 
     const r = await fitVersion(makeLines({ ops: 50, perOp: 100 }), { cut: CUT });
     const request: ScoreRequest = {
       v: 1, call: "Q0TEST", grid: "EN52", band: "20m", mode: "FT8", keep: true,
-      targets: CAPTURE.map((_, i) => `JA${i}GLD`), snr: CAPTURE.map((c) => c.db),
+      targets: CAPTURE.map((_, i) => `QA${i}GLD`), snr: CAPTURE.map((c) => c.db),
     };
     const { kept } = scoreReply(request, T0, CAPTURE.map((c) => ({ h: c.h, basis: c.basis })), r.doc.contact, 1);
     const server = kept.map((k) => k.p);

@@ -72,7 +72,7 @@ const json = async (r: Response) => {
 };
 const scores = async () => json(await call("GET", "/v0/scores"));
 
-const TARGETS = ["JA1XYZ", "K1ABC", "DL1AA", "VK2BB"];
+const TARGETS = ["QA1XYZ", "K1ABC", "QL1AA", "QK2BB"];
 
 /** A score copy for `op` now, with an estimate (and its inputs) for every target. */
 async function copy(op: string, targets = TARGETS) {
@@ -104,15 +104,15 @@ describe("the hourly sweep cuts a kept copy", () => {
 
   it("to both stations when two calls follow inside the window", async () => {
     await copy("W9XYZ");
-    await called("W9XYZ", "VK2BB", 20);
-    await called("W9XYZ", "JA1XYZ", 90);
+    await called("W9XYZ", "QK2BB", 20);
+    await called("W9XYZ", "QA1XYZ", 90);
     later(8 * DAY + HOUR);
     await outcomes.alarm();
-    expect((await scores())[0].note.scores.map((s: any) => s.call)).toEqual(["JA1XYZ", "VK2BB"]);
+    expect((await scores())[0].note.scores.map((s: any) => s.call)).toEqual(["QA1XYZ", "QK2BB"]);
   });
 
   it("matching a portable or prefixed call to the station, as the Gate 0 analysis does", async () => {
-    await copy("W9XYZ", ["JA1XYZ", "K1ABC/P"]);
+    await copy("W9XYZ", ["QA1XYZ", "K1ABC/P"]);
     await called("W9XYZ", "K1ABC");
     later(8 * DAY + HOUR);
     await outcomes.alarm();
@@ -121,7 +121,7 @@ describe("the hourly sweep cuts a kept copy", () => {
 
   it("to an empty list when the station called was not scored", async () => {
     await copy("W9XYZ");
-    await called("W9XYZ", "ZL3CC");
+    await called("W9XYZ", "QL3CC");
     later(8 * DAY + HOUR);
     await outcomes.alarm();
     const kept = await scores();
@@ -169,35 +169,35 @@ describe("a cut copy lives as long as its record", () => {
   it("is hidden when its callsign is set aside, and deleted with the record 30 days later", async () => {
     await copy("W9XYZ");
     await called("W9XYZ", "K1ABC");
-    await copy("K2DEF");
-    await called("K2DEF", "DL1AA");
+    await copy("Q2DEF");
+    await called("Q2DEF", "QL1AA");
     later(8 * DAY + HOUR);
     await outcomes.alarm();
-    expect((await scores()).map((s: any) => s.note.call)).toEqual(["W9XYZ", "K2DEF"]);
+    expect((await scores()).map((s: any) => s.note.call)).toEqual(["W9XYZ", "Q2DEF"]);
 
     await json(await call("POST", "/v0/removal", { call: "W9XYZ" }));
-    expect((await scores()).map((s: any) => s.note.call)).toEqual(["K2DEF"]);
+    expect((await scores()).map((s: any) => s.note.call)).toEqual(["Q2DEF"]);
     later(30 * DAY + HOUR);
     await outcomes.alarm();
     // Undo brings nothing back: the record and its copy are both gone.
     expect(await json(await call("DELETE", "/v0/removal", { call: "W9XYZ" }))).toEqual({ outcomes: 0, stations: 0, scores: 0 });
-    expect((await scores()).map((s: any) => s.note.call)).toEqual(["K2DEF"]);
+    expect((await scores()).map((s: any) => s.note.call)).toEqual(["Q2DEF"]);
   });
 });
 
 describe("the Gate 0 analysis", () => {
   it("gives the same answer before and after the cut", async () => {
-    const ops = ["W9XYZ", "K2DEF", "N0GHI"];
+    const ops = ["W9XYZ", "Q2DEF", "Q0GHI"];
     for (const [k, op] of ops.entries()) {
       await copy(op);
       await called(op, TARGETS[k]!, 30, k !== 1);
       // A newer copy without the station: the analysis falls back to the older one.
-      await called(op, "VK2BB", 100);
+      await called(op, "QK2BB", 100);
       later(60_000);
-      await copy(op, ["JA1XYZ", "DL1AA"]);
-      await called(op, "DL1AA", 20, false);
+      await copy(op, ["QA1XYZ", "QL1AA"]);
+      await called(op, "QL1AA", 20, false);
       // The station called was not scored.
-      await called(op, "ZL3CC", 40);
+      await called(op, "QL3CC", 40);
       later(HOUR);
     }
     const read = async () => [await json(await call("GET", "/v0/outcomes")), await scores()] as const;
@@ -220,11 +220,11 @@ describe("the Gate 0 analysis", () => {
 // Decision 117: the dB a request sent is kept with its entry and goes exactly as the entry does.
 describe("the dB sent with a score request", () => {
   const ask = (targets: unknown[]) => ({ v: 1, call: "W9XYZ", grid: "EN52", band: "20m", mode: "FT8", targets, keep: true });
-  const MIXED = [{ call: "JA1XYZ", snr: -12 }, { call: "K1ABC", snr: 3 }, "DL1AA", { call: "VK2BB", snr: -20 }];
+  const MIXED = [{ call: "QA1XYZ", snr: -12 }, { call: "K1ABC", snr: 3 }, "QL1AA", { call: "QK2BB", snr: -20 }];
 
   it("is kept with each entry, cut with the rest at eight days, and the called station's stays", async () => {
     await json(await call("POST", "/v0/score", ask(MIXED)));
-    expect((await scores())[0].note.scores.map((s: any) => [s.call, s.snr])).toEqual([["JA1XYZ", -12], ["K1ABC", 3], ["DL1AA", undefined], ["VK2BB", -20]]);
+    expect((await scores())[0].note.scores.map((s: any) => [s.call, s.snr])).toEqual([["QA1XYZ", -12], ["K1ABC", 3], ["QL1AA", undefined], ["QK2BB", -20]]);
     await called("W9XYZ", "K1ABC");
     later(8 * DAY + HOUR);
     await outcomes.alarm();
@@ -253,15 +253,15 @@ describe("the dB sent with a score request", () => {
   });
 
   it("leaves a request without one answered and kept byte for byte as before", async () => {
-    const r = await call("POST", "/v0/score", ask(["JA1XYZ", "K1ABC"]));
+    const r = await call("POST", "/v0/score", ask(["QA1XYZ", "K1ABC"]));
     expect(await r.text()).toBe(
-      `{"v":1,"asOf":${nowS()},"ttl":120,"me":null,"scores":[{"call":"JA1XYZ","p":null,"show":false},{"call":"K1ABC","p":null,"show":false}],` +
+      `{"v":1,"asOf":${nowS()},"ttl":120,"me":null,"scores":[{"call":"QA1XYZ","p":null,"show":false},{"call":"K1ABC","p":null,"show":false}],` +
       `"attribution":"Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE."}`,
     );
-    const r2 = await call("POST", "/v0/score", ask([{ call: "JA1XYZ", snr: -12 }, { call: "K1ABC", snr: 3 }]));
-    expect(await r2.text()).toBe(await (await call("POST", "/v0/score", ask(["JA1XYZ", "K1ABC"]))).text());
+    const r2 = await call("POST", "/v0/score", ask([{ call: "QA1XYZ", snr: -12 }, { call: "K1ABC", snr: 3 }]));
+    expect(await r2.text()).toBe(await (await call("POST", "/v0/score", ask(["QA1XYZ", "K1ABC"]))).text());
     expect(JSON.stringify((await scores())[0].note)).toBe(
-      '{"call":"W9XYZ","band":"20m","mode":"FT8","scores":[{"call":"JA1XYZ","p":null,"show":false,"h":null,"basis":null,"version":0},{"call":"K1ABC","p":null,"show":false,"h":null,"basis":null,"version":0}]}',
+      '{"call":"W9XYZ","band":"20m","mode":"FT8","scores":[{"call":"QA1XYZ","p":null,"show":false,"h":null,"basis":null,"version":0},{"call":"K1ABC","p":null,"show":false,"h":null,"basis":null,"version":0}]}',
     );
   });
 
@@ -271,7 +271,7 @@ describe("the dB sent with a score request", () => {
     await json(await call("POST", "/v0/score", ask(MIXED)));
     // `timing` is the request's log id and send time (src/timing.ts): nothing of the operator's.
     expect(asked).toEqual([{
-      call: "W9XYZ", grid: "EN52", band: "20m", mode: "FT8", targets: ["JA1XYZ", "K1ABC", "DL1AA", "VK2BB"],
+      call: "W9XYZ", grid: "EN52", band: "20m", mode: "FT8", targets: ["QA1XYZ", "K1ABC", "QL1AA", "QK2BB"],
       timing: { id: expect.stringMatching(/^[0-9a-f]{8}$/), sentAt: expect.any(Number) },
     }]);
   });

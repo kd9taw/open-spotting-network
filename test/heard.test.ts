@@ -1,4 +1,4 @@
-// S1 of the heard design (tasks/heard-design.md, section 2): the checks on a `heard` batch,
+// The heard record (decisions 160 and 167), step 1: the checks on a `heard` batch,
 // pure, and POST /v0/check taking the new kind. Promise 1: a valid batch is accepted; each
 // malformed field is refused with a clear reason; FT8 and FT4 only; the operator's own
 // transmissions as a flag per slot only; a four-character locator only.

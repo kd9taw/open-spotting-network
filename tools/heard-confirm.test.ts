@@ -1,4 +1,4 @@
-// S3 of the heard design (tasks/heard-design.md, sections 2 and 6): the offline
+// The heard record (decisions 160 and 167), step 3: the offline
 // feed-confirmation tool. Promises:
 //  2. a receiver whose decodes match the feed's spots under its callsign is confirmed; one
 //     whose decodes contradict the feed is refused; one whose decodes are only missing from

@@ -43,7 +43,7 @@ async function build(specs: Spec[], graded: number) {
 
 describe("the read verifier", () => {
   it("accepts a read whose rows, removals and undos all match the chain", async () => {
-    const [a, b, c] = [row(1, 0), row(2, 0), row(1, 1, "JA1XYZ")];
+    const [a, b, c] = [row(1, 0), row(2, 0), row(1, 1, "QA1XYZ")];
     const [la, lb] = [await leafOf(a), await leafOf(b)];
     const { chain, read } = await build([
       { rows: [a], gone: [lb] },
@@ -121,7 +121,7 @@ describe("the read verifier", () => {
   });
 
   it("checks a row of another version by its version and hash alone, and refuses one of the read's own held back", async () => {
-    const [a, early] = [row(1, 0), row(2, 0, "ZL3CC", 0)];
+    const [a, early] = [row(1, 0), row(2, 0, "QL3CC", 0)];
     const { chain, read } = await build([{ rows: [a], others: [early] }, { lines: [removed(0, await leafOf(early))] }], 1);
     expect(await verifyRead(read, chain)).toEqual({ hours: 1, rows: 1, removed: 0 });
     const h = read.graded[0] as { others: { version: number; row: string }[] };

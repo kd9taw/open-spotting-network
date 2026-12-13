@@ -1,5 +1,5 @@
-// GET /v0/bands/now and the 15-minute cron behind it (tasks/spot-window-design.md,
-// section 4). The cron reads the quarter's capture rows from the bridge through
+// GET /v0/bands/now and the 15-minute cron behind it (decision
+// 155). The cron reads the quarter's capture rows from the bridge through
 // captureList and captureGet only, and keeps everything in the bucket under bands/:
 // quarter tallies for 26 hours, window figures for KEEP_DAYS days and an hour, and
 // now.json. The request reads now.json and is kept at the edge until the next is due.
@@ -95,7 +95,7 @@ export async function refreshBands(at: number, d: { bucket: Bucket; capture: Cap
   if (d.model.features.join() !== FEATURES.join()) throw new Error("bands: the model's features are not this code's");
   const now = Math.floor(at / QUARTER_MS) * QUARTER_MS;
   const quarters: Quarter[] = [];
-  for (const end of [now - 3 * QUARTER_MS, now - 2 * QUARTER_MS, now - QUARTER_MS, now]) {
+  for (const end of [now - 4 * QUARTER_MS, now - 3 * QUARTER_MS, now - 2 * QUARTER_MS, now - QUARTER_MS, now]) {
     const kept = end === now ? null : await d.bucket.get(qKey(end));
     let q: Quarter;
     if (kept) q = quarterFromJson(await kept.json<QuarterJson>());
@@ -109,6 +109,9 @@ export async function refreshBands(at: number, d: { bucket: Bucket; capture: Cap
   }
   const window = windowOf(now, quarters);
   await d.bucket.put(wKey(now), JSON.stringify(windowToJson(window)));
+  // The last run's window was stored from its newest quarter, before that quarter's late rows
+  // came: stored again from the whole quarter, so the hour-old windows read count them.
+  await d.bucket.put(wKey(now - QUARTER_MS), JSON.stringify(windowToJson(windowOf(now - QUARTER_MS, quarters))));
 
   const windows = new Map<number, Window>([[now, window]]);
   await Promise.all(

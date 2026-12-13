@@ -59,10 +59,10 @@ const nowS = () => Math.floor(Date.now() / 1000);
 let n = 0;
 const record = (over: Record<string, unknown> = {}) => ({
   v: 1, kind: "call", call: "W9XYZ", app: "nexus/1.2.3", t: nowS() - 60 - (++n % 1000), band: "20m", mode: "FT8",
-  me: "EN52", dx: "JA1XYZ", snr: -14, snrAge: 30, ntx: 4, init: "me", p: null, shown: null, ok: true, logged: true, ...over,
+  me: "EN52", dx: "QA1XYZ", snr: -14, snrAge: 30, ntx: 4, init: "me", p: null, shown: null, ok: true, logged: true, ...over,
 });
 const station = (over: Record<string, unknown> = {}) => ({ v: 1, call: "W9XYZ", powerW: 100, antenna: null, grid: "EN52", ...over });
-const ask = (over: Record<string, unknown> = {}) => ({ v: 1, call: "W9XYZ", grid: "EN52", band: "20m", mode: "FT8", targets: ["JA1XYZ"], keep: true, ...over });
+const ask = (over: Record<string, unknown> = {}) => ({ v: 1, call: "W9XYZ", grid: "EN52", band: "20m", mode: "FT8", targets: ["QA1XYZ"], keep: true, ...over });
 
 function send(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
   return worker.fetch(
@@ -149,7 +149,7 @@ describe("counting by program", () => {
   });
 
   it("counts every name not on the list under other, with version -", async () => {
-    for (const app of ["k1abc/1", "kd9taw-/1", "logger/3.1", "w1aw.k1abc/2", `${"a".repeat(25)}/1`]) await post("/v0/score", ask({ app }));
+    for (const app of ["k1abc/1", "kd9taw-/1", "logger/3.1", "q1aw.k1abc/2", `${"a".repeat(25)}/1`]) await post("/v0/score", ask({ app }));
     await post("/v0/score", ask(), "some.client/1.0");
     expect(counted().map((c) => [c.program, c.version, c.n])).toEqual([["other", "-", 6]]);
   });
@@ -364,9 +364,9 @@ describe("GET /v0/programs", () => {
   });
 
   it("never lists a punctuated or run-on name, in any case", async () => {
-    for (const name of ["kd9taw-", "kd9taw-en52", "w1aw.k1abc", "kd9tawen52wa"]) await accepted(`${name}/1`, 21);
+    for (const name of ["kd9taw-", "kd9taw-en52", "q1aw.k1abc", "kd9tawen52wa"]) await accepted(`${name}/1`, 21);
     const text = (await (await send("GET", "/v0/programs")).text()).toUpperCase();
-    for (const s of ["KD9TAW", "EN52", "W1AW", "K1ABC"]) expect(text).not.toContain(s);
+    for (const s of ["KD9TAW", "EN52", "Q1AW", "K1ABC"]) expect(text).not.toContain(s);
   });
 });
 

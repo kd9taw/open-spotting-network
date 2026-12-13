@@ -162,7 +162,7 @@ async function publicChain() {
 /** `ops` operators each ask once and make `each` calls to K1ABC within the copy's window, from their own address. */
 async function busyDay(ops: number, each: number, from = 0) {
   for (let i = from; i < from + ops; i++) {
-    const op = `K${i}OP`.replace(/^K(\d)(\d)OP$/, "K$1A$2B");
+    const op = `Q${i}OP`.replace(/^Q(\d)(\d)OP$/, "Q$1A$2B");
     const ip = `198.51.100.${i + 1}`;
     await score(op, ["K1ABC"], ip);
     const t0 = nowS();
@@ -172,7 +172,7 @@ async function busyDay(ops: number, each: number, from = 0) {
 
 describe("promise 1: every kept copy carries its version", () => {
   it("stamps version 0 on every entry of a copy before any version starts", async () => {
-    await score("W9XYZ", ["K1ABC", { call: "JA1XYZ", snr: -12 }]);
+    await score("W9XYZ", ["K1ABC", { call: "QA1XYZ", snr: -12 }]);
     const [n] = notes();
     expect(n.scores.map((s: { version: unknown }) => s.version)).toEqual([0, 0]);
     // Version 0 is today's learning: nothing is scored or shown.
@@ -248,7 +248,7 @@ describe("promise 3: the switch at the start instant", () => {
     expect(before.scores[0]).toEqual({ call: "K1ABC", p: null, show: false });
     expect(asked.at(-1)!.curves).toBeUndefined(); // the bridge's own curves: version 0's
     at(S1);
-    const after = await score("W9XYZ", ["K1ABC", { call: "JA1XYZ", snr: -10 }]);
+    const after = await score("W9XYZ", ["K1ABC", { call: "QA1XYZ", snr: -10 }]);
     expect(asked.at(-1)!.curves).toEqual(PARAMS.hearsYou);
     const [own, withDb] = after.scores;
     expect(own!.p).toBeCloseTo(logistic(0.2 + 0.9 * logit(0.3)), 12);
@@ -312,8 +312,8 @@ describe("promise 4: the hashed row names the copy's version", () => {
     await score("W9XYZ", ["K1ABC"]); // version 0
     await send([record("W9XYZ", "K1ABC", nowS() + 90)]); // made after the start, graded by the version-0 copy
     at(S1 + 30 * 60_000);
-    await score("K9AAA", ["K1ABC"]);
-    await send([record("K9AAA", "K1ABC", nowS() + 10)]);
+    await score("Q9AAA", ["K1ABC"]);
+    await send([record("Q9AAA", "K1ABC", nowS() + 10)]);
     await alarmsUntil(S1 + 3 * HOUR);
     const rows = pubs();
     const copies = notes();
@@ -325,10 +325,10 @@ describe("promise 4: the hashed row names the copy's version", () => {
   it("gives K1ABC and K1ABC/P one operator number in a version (decision 116)", async () => {
     await announce(1, S1);
     at(S1 + 30 * 60_000);
-    await score("W9XYZ/P", ["K1ABC", "JA1XYZ"]);
-    await send([record("W9XYZ", "K1ABC", nowS() + 10), record("W9XYZ/P", "JA1XYZ", nowS() + 20)]);
-    await score("K9AAA", ["K1ABC"]);
-    await send([record("K9AAA", "K1ABC", nowS() + 30)]);
+    await score("W9XYZ/P", ["K1ABC", "QA1XYZ"]);
+    await send([record("W9XYZ", "K1ABC", nowS() + 10), record("W9XYZ/P", "QA1XYZ", nowS() + 20)]);
+    await score("Q9AAA", ["K1ABC"]);
+    await send([record("Q9AAA", "K1ABC", nowS() + 30)]);
     await alarmsUntil(S1 + 3 * HOUR);
     const rows = pubs();
     expect(rows.map((p) => p.version)).toEqual([1, 1, 1]);
@@ -345,8 +345,8 @@ describe("promises 5 and 6: the read", { timeout: 240_000 }, () => {
     await alarmsUntil(S1 - 20 * 60_000, 20 * HOUR);
     // A call made before the start, its copy version 0, its record sent after the start.
     at(S1 - 10 * 60_000);
-    await score("K0ABC", ["ZL3CC"], "192.0.2.9");
-    const early = record("K0ABC", "ZL3CC", nowS() + 30);
+    await score("Q0ABC", ["QL3CC"], "192.0.2.9");
+    const early = record("Q0ABC", "QL3CC", nowS() + 30);
     at(S1 + 40 * 60_000);
     await send([early], "192.0.2.9");
     // 150 operators, 20 calls each, all graded by version-1 copies (decision 151's size).
@@ -379,7 +379,7 @@ describe("promises 5 and 6: the read", { timeout: 240_000 }, () => {
     const rows = read.graded.flatMap((h) => h.rows.map((s) => JSON.parse(s).pub as { version: number; called: string }));
     expect(rows).toHaveLength(3000);
     expect(rows.every((p) => p.version === 1)).toBe(true);
-    expect(rows.some((p) => p.called === "ZL3CC")).toBe(false); // the version-0 call is not shown...
+    expect(rows.some((p) => p.called === "QL3CC")).toBe(false); // the version-0 call is not shown...
     expect(read.graded[0]!.others).toEqual([{ version: 0, row: expect.stringMatching(/^[0-9a-f]{64}$/) }]); // ...only its hash
     // The salts given are the hours' own; the blind salt goes to the owner alone (D3).
     for (const h of read.graded) {
@@ -439,14 +439,14 @@ describe("promises 5 and 6: the read", { timeout: 240_000 }, () => {
     // Stored a minute before the start, made two minutes after it (within intake's 600 s
     // ahead), graded by a version-1 copy made after the start.
     at(S1 - 60_000);
-    await send([record("K0ABC", "ZL3CC", S1 / 1000 + 120)], "192.0.2.9");
+    await send([record("Q0ABC", "QL3CC", S1 / 1000 + 120)], "192.0.2.9");
     at(S1 + 10_000);
-    await score("K0ABC", ["ZL3CC"], "192.0.2.9");
-    // 149 operators with 20 calls, and K0ABC's 19 more: 3,000 from 150 only with that record.
+    await score("Q0ABC", ["QL3CC"], "192.0.2.9");
+    // 149 operators with 20 calls, and Q0ABC's 19 more: 3,000 from 150 only with that record.
     at(S1 + 5 * HOUR);
     await busyDay(149, 20);
-    await score("K0ABC", ["K1ABC"], "192.0.2.9");
-    await send(Array.from({ length: 19 }, (_, k) => record("K0ABC", "K1ABC", nowS() + 5 + k)), "192.0.2.9");
+    await score("Q0ABC", ["K1ABC"], "192.0.2.9");
+    await send(Array.from({ length: 19 }, (_, k) => record("Q0ABC", "K1ABC", nowS() + 5 + k)), "192.0.2.9");
     at(S1 + 14 * DAY + 2 * HOUR);
     await outcomes.alarm();
     expect((await listed()).versions[0]!.read).toBeNull();
@@ -527,10 +527,10 @@ describe("promises 5 and 6: the read", { timeout: 240_000 }, () => {
     fresh(JSON.stringify({ own: [0, 1], area: [0, 1] })); // version 0 scores too, so its calls would count if let in
     await announce(1, S1);
     at(S1 - 60_000);
-    await score("K9EDG", ["K1ABC"], "192.0.2.50"); // version 0, and within the window of calls after the start
+    await score("Q9EDG", ["K1ABC"], "192.0.2.50"); // version 0, and within the window of calls after the start
     expect(notes()[0].scores[0]).toMatchObject({ version: 0, p: expect.any(Number) });
     at(S1 + 60_000);
-    await send(Array.from({ length: 40 }, (_, k) => record("K9EDG", "K1ABC", S1 / 1000 + k)), "192.0.2.50");
+    await send(Array.from({ length: 40 }, (_, k) => record("Q9EDG", "K1ABC", S1 / 1000 + k)), "192.0.2.50");
     at(S1 + 5 * HOUR);
     await busyDay(149, 20); // 2,980 version-1 calls from 149 operators
     at(S1 + 14 * DAY + 2 * HOUR);

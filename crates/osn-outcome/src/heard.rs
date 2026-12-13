@@ -1,8 +1,7 @@
 //! The `heard` record: every FT8 and FT4 message a station's radio decoded, sent in one
-//! batch per band, dial and mode once a minute (design `tasks/heard-design.md`, section 1,
-//! and the owner's decisions of 2026-12-12). Like the rest of this crate it touches no
-//! radio, network, file or clock: a client reports what was decoded, transmitted or seen
-//! decoding, and collects batches from [`HeardBuilder::tick`].
+//! batch per band, dial and mode once a minute (decisions 160 and 167).
+//! Like the rest of this crate it touches no radio, network, file or clock: a client reports
+//! what was decoded, transmitted or seen decoding, and collects batches from [`HeardBuilder::tick`].
 //!
 //! A slot is sent only once it has closed, and only once. An empty slot is claimed only with
 //! evidence: the program seen decoding it over UDP (`"dec":[]`), or, with no UDP evidence,

@@ -51,7 +51,7 @@ beforeEach(() => {
 const t = () => Math.floor(Date.now() / 1000) - 700;
 const call = (n: number) => ({
   v: 1, kind: "call", call: "W9XYZ", app: "nexus/1.2.3", t: t() - n, band: "20m", mode: "FT8",
-  me: "EN52", dx: "JA1XYZ", snr: -14, snrAge: 30, ntx: 4, init: "me", p: 0.31, shown: false, ok: true, logged: true,
+  me: "EN52", dx: "QA1XYZ", snr: -14, snrAge: 30, ntx: 4, init: "me", p: 0.31, shown: false, ok: true, logged: true,
 });
 const station = { v: 1, call: "KD9TAW", powerW: 100, antenna: { kind: "dipole", note: "inverted V", heightM: 12, direction: "fixed", gainDbi: 2.1 }, grid: "EN52" };
 const ask = { v: 1, call: "W9XYZ", grid: "EN52", band: "20m", mode: "FT8", targets: [], keep: false };

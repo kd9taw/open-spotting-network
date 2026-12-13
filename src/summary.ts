@@ -2,8 +2,8 @@
 // pair of Maidenhead fields (the two-letter squares, EN to JO), counts and SNR spreads only.
 // No callsign or locator is kept in a row, and a cell made by fewer than FLOOR senders or
 // FLOOR receivers, or where one station made most of the reports, is withheld, since its
-// figures would be close to one station's own (decision 125). The fields are explained in
-// tasks/summary-fields-2026-12-08.md (private).
+// figures would be close to one station's own (decision 125). The fields are decision 124's,
+// as the owner settled them on 2026-12-08.
 
 import type { Spot } from "./spot";
 import { DOMINANCE, FLOOR, bandName, bandOrder, station } from "./stats";

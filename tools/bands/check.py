@@ -1,4 +1,4 @@
-# check.py: the held-out check of tasks/spot-window-design.md section 4, at every quarter end.
+# check.py: the held-out check of bands now (decision 155), at every quarter end.
 # Rows from features.mjs (the server's own code). Fit on decisions whose target window ends
 # at or before the cut; judge on decisions at or after it, separately at each quarter phase
 # (decision at :00, :15, :30, :45). Baselines as in the study (t1_openings.py).

@@ -93,11 +93,11 @@ function generate(seed: number, operators: number) {
   const call = (at: number, sender: string, r: CallOutcome) => {
     if (putCall.all(at, sender, canonical(r)).length) perSecond.set(r.t, (perSecond.get(r.t) ?? 0) + 1);
   };
-  const dxs = ["JA1XYZ", "JA1XYZ/P", "DL1AB", "VK2CD", "PY2EF", "Q0TEST"];
+  const dxs = ["QA1XYZ", "QA1XYZ/P", "QL1AB", "QK2CD", "QY2EF", "Q0TEST"];
   const startS = START / 1000;
   const burstT = startS + 15 * 86400 + 3600; // many operators in one second
   for (let i = 0; i < operators; i++) {
-    const b = `K${i}AB`;
+    const b = `Q${i}AB`;
     const forms = i % 37 === 0 ? ["Q0TEST", "Q0TEST/P", "W1/Q0TEST"] : [b, b, b, `${b}/P`, `VE3/${b}`];
     const n = i % 23 === 0 ? 140 + Math.floor(rnd() * 40) : 15 + Math.floor(rnd() * 55);
     for (let k = 0; k < n; k++) {
@@ -121,17 +121,17 @@ function generate(seed: number, operators: number) {
         const p = rnd() < 0.05 ? null : rnd();
         const scores = [
           { call: rnd() < 0.5 ? r.dx : base(r.dx), p, show: rnd() < 0.5, ...(version === undefined ? {} : { version }) },
-          { call: "ZL1ZZ", p: 0.5, show: false, ...(version === undefined ? {} : { version }) },
+          { call: "QL1ZZ", p: 0.5, show: false, ...(version === undefined ? {} : { version }) },
         ];
         putNote.all(t * 1000 - Math.floor(rnd() * 200_000), JSON.stringify({ call: callsign, band: r.band, mode: r.mode, scores }));
       }
     }
   }
   // Removal requests: two callsigns wholly, one only for what it held before the start.
-  for (const [c, at] of [["K5AB", Date.now()], ["K8AB/P", Date.now()], ["K11AB", START]] as const) {
+  for (const [c, at] of [["Q5AB", Date.now()], ["Q8AB/P", Date.now()], ["Q11AB", START]] as const) {
     db.prepare("INSERT INTO set_aside (call, at) VALUES (?, ?)").all(c, at);
   }
-  db.prepare("INSERT INTO station_rows (at, record) VALUES (?, ?)").all(START, canonical({ v: 1, call: "K1AB", powerW: 100, antenna: null, grid: "EN52" }));
+  db.prepare("INSERT INTO station_rows (at, record) VALUES (?, ?)").all(START, canonical({ v: 1, call: "Q1AB", powerW: 100, antenna: null, grid: "EN52" }));
   return Math.max(...perSecond.values());
 }
 
@@ -349,12 +349,12 @@ describe("notesFor: the copies a page can be matched to are read in slices", () 
     const put = db.prepare("INSERT INTO outcome_rows (at, sender, record) VALUES (?, ?, ?)");
     const note = db.prepare("INSERT INTO score_rows (at, note) VALUES (?, ?)");
     const startS = START / 1000;
-    for (const [call, t] of [["K1AB", startS + 3600], ["K2AB", startS + 8 * 86400 + 3600]] as const) {
-      put.all(t * 1000 + 1000, "m1", canonical({ v: 1, kind: "call", call, app: "osn-companion/0.2.3", t, band: "20m", mode: "FT8", me: "EN52", dx: "JA1XYZ", snr: -10, snrAge: 30, ntx: 3, init: "me", p: null, shown: null, ok: true, logged: true } as CallOutcome));
-      note.all(t * 1000 - 30_000, JSON.stringify({ call, band: "20m", mode: "FT8", scores: [{ call: "JA1XYZ", p: 0.4, show: true, version: 0 }] }));
+    for (const [call, t] of [["Q1AB", startS + 3600], ["Q2AB", startS + 8 * 86400 + 3600]] as const) {
+      put.all(t * 1000 + 1000, "m1", canonical({ v: 1, kind: "call", call, app: "osn-companion/0.2.3", t, band: "20m", mode: "FT8", me: "EN52", dx: "QA1XYZ", snr: -10, snrAge: 30, ntx: 3, init: "me", p: null, shown: null, ok: true, logged: true } as CallOutcome));
+      note.all(t * 1000 - 30_000, JSON.stringify({ call, band: "20m", mode: "FT8", scores: [{ call: "QA1XYZ", p: 0.4, show: true, version: 0 }] }));
     }
     for (let ms = START; ms < START + 8 * DAY + 2 * 3_600_000; ms += 60_000) {
-      for (let k = 0; k < 2; k++) note.all(ms + k, JSON.stringify({ call: `W${k}XX`, band: "20m", mode: "FT8", scores: [{ call: "JA1XYZ", p: 0.4, show: true }] }));
+      for (let k = 0; k < 2; k++) note.all(ms + k, JSON.stringify({ call: `Q${k}XX`, band: "20m", mode: "FT8", scores: [{ call: "QA1XYZ", p: 0.4, show: true }] }));
     }
     outcomes.copiesPerPage = 300;
     const want = oldBuildStats();

@@ -7,7 +7,7 @@ const T0 = 1_780_000_000;
 
 function call(over: Partial<CallOutcome> = {}): CallOutcome {
   return {
-    v: 1, kind: "call", call: "W9XYZ", app: "test", t: T0, band: "20m", mode: "FT8", me: "EN52", dx: "JA1XYZ",
+    v: 1, kind: "call", call: "W9XYZ", app: "test", t: T0, band: "20m", mode: "FT8", me: "EN52", dx: "QA1XYZ",
     snr: -10, snrAge: 5, ntx: 3, init: "me", p: 0.5, shown: false, ok: true, logged: true, ...over,
   };
 }
@@ -25,7 +25,7 @@ describe("the feed check", () => {
 
   it("does not confirm when the caller was not heard, or heard elsewhere or at another time", () => {
     const got = feedCheck([stored(call())], [
-      spot("JA1XYZ", T0 + 15),
+      spot("QA1XYZ", T0 + 15),
       spot("W9XYZ", T0 + 15, { band: "40m" }),
       spot("W9XYZ", T0 + 15, { mode: "FT4" }),
       spot("W9XYZ", T0 - 61),
@@ -44,21 +44,21 @@ describe("the feed check", () => {
 
   it("matches callsigns ignoring case and portable parts, as the rest of the code takes them", () => {
     const got = feedCheck(
-      [stored(call({ call: "W9XYZ/P", dx: "JA1XYZ" }), 1), stored(call({ call: "K1ABC", dx: "VP2V/JA2ABC" }), 2)],
-      [spot("w9xyz", T0 + 30), spot("K1ABC/M", T0 + 30), spot("JA2ABC/9", T0 + 30), spot("ja1xyz/p", T0 + 30)],
+      [stored(call({ call: "W9XYZ/P", dx: "QA1XYZ" }), 1), stored(call({ call: "K1ABC", dx: "QP2V/QA2ABC" }), 2)],
+      [spot("w9xyz", T0 + 30), spot("K1ABC/M", T0 + 30), spot("QA2ABC/9", T0 + 30), spot("qa1xyz/p", T0 + 30)],
     );
     expect(got.confirmedCount).toBe(2);
     expect(got.dxHeard).toBe(2);
   });
 
   it("counts the station called as heard only on the same band, mode and window", () => {
-    const got = feedCheck([stored(call())], [spot("JA1XYZ", T0 + 30, { band: "15m" }), spot("JA1XYZ", T0 + 700)]);
+    const got = feedCheck([stored(call())], [spot("QA1XYZ", T0 + 30, { band: "15m" }), spot("QA1XYZ", T0 + 700)]);
     expect(got.dxHeard).toBe(0);
   });
 
   it("checks only calls, and each attempt once however many spots match", () => {
     const qsy: QsyOutcome = { ...call(), kind: "qsy", surface: "list", rule: "a", decoded: true };
-    const got = feedCheck([stored(call(), 1), stored(qsy, 2)], [spot("W9XYZ", T0 + 15), spot("W9XYZ", T0 + 30), spot("JA1XYZ", T0), spot("JA1XYZ", T0 + 5)]);
+    const got = feedCheck([stored(call(), 1), stored(qsy, 2)], [spot("W9XYZ", T0 + 15), spot("W9XYZ", T0 + 30), spot("QA1XYZ", T0), spot("QA1XYZ", T0 + 5)]);
     expect(got).toMatchObject({ checked: 1, confirmedCount: 1, dxHeard: 1 });
   });
 });

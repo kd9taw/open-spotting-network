@@ -1,4 +1,4 @@
-// S3 of the heard design (tasks/heard-design.md, sections 1 and 6): the server's one parser
+// The heard record (decisions 160 and 167), step 3: the server's one parser
 // of a heard decode's message. Promise 1: each FT8/FT4 message form parses to the right
 // fields; text that fits no form is kept as free text, whole, and nothing is guessed from it.
 // The clients take WSJT-X's a-priori and "?" marks out into `ap` and `lowq`, so messages here

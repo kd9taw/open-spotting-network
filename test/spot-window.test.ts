@@ -1,4 +1,4 @@
-// The 30-minute spot window (tasks/spot-window-design.md, train 1) and the score inputs it
+// The 30-minute spot window (decision 154) and the score inputs it
 // gives (the frozen test's SPEC.md, inputs 5 to 11 and the dx's place). Callsigns here are
 // made up, all under the Q0 prefix.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -505,6 +505,24 @@ describe("after a restart (promise 3)", () => {
         spy.mockRestore();
       }
       expect(readAtBuild).toBe(rows.rows.filter((r) => r.at >= ringFrom).length);
+    });
+
+    it("keeps a place last seen exactly two hours before the restart, as the full reload does", async () => {
+      const saved = new FakeSnapshot();
+      const s = await warm({ snapshot: saved });
+      await at(s, T0 - 7200, [spot("Q0EDGE", "Q0RA", { senderGrid: "PM95" })]);
+      await at(s, T0 - 600, [spot("Q0OP", "Q0RB")]);
+      // The cut is now - 7,200 s to the millisecond: the edge row's own time.
+      now = T0 * 1000;
+      events = [];
+      const fresh = make({ snapshot: saved });
+      await fresh.load();
+      const placesOf = (st: BandStore) => (st as unknown as { places: Map<string, unknown> }).places;
+      expect(events).not.toContain("full-reload");
+      expect(placesOf(fresh).has("Q0EDGE")).toBe(true);
+      const whole = make();
+      await whole.load();
+      expect(placesOf(fresh)).toEqual(placesOf(whole));
     });
 
     it("keeps adding when the snapshot cannot be saved, and says so", async () => {

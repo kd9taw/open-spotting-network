@@ -6,12 +6,12 @@ const enc = (o: unknown) => new TextEncoder().encode(typeof o === "string" ? o :
 describe("parseSpot", () => {
   it("renames the feed's fields and invents nothing", () => {
     const raw = { sq: 30142870791, f: 14075239, md: "FT8", rp: -12, t: 1796342400, t_tx: 1796342385,
-      sc: "K1ABC", sl: "FN42", rc: "JA1ZZZ", rl: "PM95", sa: 291, ra: 339, b: "20m" };
+      sc: "K1ABC", sl: "FN42", rc: "QA1ZZZ", rl: "PM95", sa: 291, ra: 339, b: "20m" };
     expect(parseSpot(enc(raw))).toEqual({
       sq: 30142870791, freqHz: 14075239, band: "20m", mode: "FT8", snrDb: -12,
       rxTime: 1796342400, txTime: 1796342385,
       senderCall: "K1ABC", senderGrid: "FN42", senderDxcc: 291,
-      receiverCall: "JA1ZZZ", receiverGrid: "PM95", receiverDxcc: 339,
+      receiverCall: "QA1ZZZ", receiverGrid: "PM95", receiverDxcc: 339,
     });
   });
 
@@ -30,11 +30,11 @@ describe("parseSpot", () => {
   it("keeps no more than six characters of a locator", () => {
     // The feed carries locators down to a few metres. Six characters is as fine as is kept.
     const text = (sl: string, rl: string) => new TextEncoder().encode(JSON.stringify(
-      { sq: 1, f: 14074000, md: "FT8", rp: -5, t: 1796400000, sc: "K1ABC", sl, sa: 291, rc: "JA1ZZZ", rl, ra: 339, b: "20m" }));
+      { sq: 1, f: 14074000, md: "FT8", rp: -5, t: 1796400000, sc: "K1ABC", sl, sa: 291, rc: "QA1ZZZ", rl, ra: 339, b: "20m" }));
     expect(parseSpot(text("FN42aa11bb", "PM95vq37"))).toMatchObject({ senderGrid: "FN42aa", receiverGrid: "PM95vq" });
     expect(parseSpot(text("FN42", "PM95vq"))).toMatchObject({ senderGrid: "FN42", receiverGrid: "PM95vq" });
     // The raw sample includes spots with no locator. They must not stop the reader.
-    const bare = new TextEncoder().encode(JSON.stringify({ sq: 1, f: 14074000, md: "FT8", rp: -5, t: 1796400000, sc: "K1ABC", rc: "JA1ZZZ", b: "20m" }));
+    const bare = new TextEncoder().encode(JSON.stringify({ sq: 1, f: 14074000, md: "FT8", rp: -5, t: 1796400000, sc: "K1ABC", rc: "QA1ZZZ", b: "20m" }));
     expect(() => parseSpot(bare)).not.toThrow();
   });
 });

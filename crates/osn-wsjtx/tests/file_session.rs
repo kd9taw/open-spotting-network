@@ -123,13 +123,13 @@ fn only_the_first_transmission_line_in_a_slot_counts() {
     let mut s = session();
     // A message changed mid-transmission writes a second line in the same slot.
     feed_line(&mut s, &tx_line(T0 + 15, "20m", "FT8", "K1ABC W9XYZ EN52"));
-    feed_line(&mut s, &tx_line(T0 + 21, "20m", "FT8", "DL1XY W9XYZ EN52"));
+    feed_line(&mut s, &tx_line(T0 + 21, "20m", "FT8", "QL1XY W9XYZ EN52"));
     feed_line(&mut s, &tx_line(T0 + 27, "20m", "FT8", "K1ABC W9XYZ EN52"));
     // Keyed a fraction early, stamped in the second before the slot.
     feed_line(&mut s, &tx_line(T0 + 44, "20m", "FT8", "K1ABC W9XYZ EN52"));
     let out = s.tick(T0 + 2000);
     let c = call_record(&out);
-    assert_eq!((c.dx.as_str(), c.t, c.ntx), ("K1ABC", T0 + 15, 2), "DL1XY was never a transmission of its own");
+    assert_eq!((c.dx.as_str(), c.t, c.ntx), ("K1ABC", T0 + 15, 2), "QL1XY was never a transmission of its own");
 }
 
 #[test]
@@ -160,9 +160,9 @@ fn lines_in_other_modes_or_off_the_bands_are_left_alone() {
 fn decodes_from_the_files_feed_the_list_sent_for_scoring() {
     let mut s = session();
     feed_line(&mut s, &rx(T0, "20m", "FT8", -12, "CQ K1ABC FN42"));
-    feed_line(&mut s, &rx(T0 + 15, "20m", "FT8", 3, "JA1ZZZ DL1XYZ JO62"));
-    assert_eq!(s.recent_decodes(T0 + 28), [("DL1XYZ".to_string(), 3), ("K1ABC".to_string(), -12)]);
-    assert_eq!(s.recent_calls(T0 + 13 + 301), ["DL1XYZ"], "each kept 300 s from its decode time, slot start + 13");
+    feed_line(&mut s, &rx(T0 + 15, "20m", "FT8", 3, "QA1ZZZ QL1XYZ JO62"));
+    assert_eq!(s.recent_decodes(T0 + 28), [("K1ABC".to_string(), -12), ("QL1XYZ".to_string(), 3)]);
+    assert_eq!(s.recent_calls(T0 + 13 + 301), ["QL1XYZ"], "each kept 300 s from its decode time, slot start + 13");
 }
 
 // The one clock, on UDP.
@@ -211,10 +211,10 @@ fn the_slot_clock_finds_the_right_day_across_midnight() {
     s.feed(midnight + 2, &udp_decode(midnight - 15, -12, "CQ K1ABC FN42"));
     // A decode from a WSJT-X whose clock runs ahead of this computer's, arriving before
     // midnight here: at most 2 s before its slot starts, or it is not live.
-    s.feed(midnight - 1, &udp_decode(midnight, -7, "CQ DL1XYZ JO62"));
-    assert_eq!(s.recent_decodes(midnight + 13), [("DL1XYZ".to_string(), -7), ("K1ABC".to_string(), -12)]);
-    // K1ABC is placed at midnight - 2, DL1XYZ at midnight + 13: each is kept 300 s.
-    assert_eq!(s.recent_calls(midnight + 299), ["DL1XYZ"]);
+    s.feed(midnight - 1, &udp_decode(midnight, -7, "CQ QL1XYZ JO62"));
+    assert_eq!(s.recent_decodes(midnight + 13), [("K1ABC".to_string(), -12), ("QL1XYZ".to_string(), -7)]);
+    // K1ABC is placed at midnight - 2, QL1XYZ at midnight + 13: each is kept 300 s.
+    assert_eq!(s.recent_calls(midnight + 299), ["QL1XYZ"]);
     assert_eq!(s.recent_calls(midnight + 314), Vec::<String>::new());
 }
 
@@ -227,17 +227,17 @@ enum Step {
 
 const EVENING: [(u64, Step); 12] = [
     (0, Step::Decode(-12, "CQ K1ABC FN42")),
-    (0, Step::Decode(-20, "CQ DL1XYZ JO62")),
+    (0, Step::Decode(-20, "CQ QL1XYZ JO62")),
     (15, Step::Tx("K1ABC W9XYZ EN52")),
     (30, Step::Decode(-9, "W9XYZ K1ABC -09")),
     (45, Step::Tx("K1ABC W9XYZ R-12")),
     (60, Step::Decode(-8, "W9XYZ K1ABC RR73")),
     (75, Step::Logged("K1ABC")),
     (120, Step::Tx("CQ W9XYZ EN52")),
-    (135, Step::Decode(-3, "W9XYZ JA1ZZZ PM95")),
-    (150, Step::Tx("JA1ZZZ W9XYZ -03")),
-    (180, Step::Tx("JA1ZZZ W9XYZ -03")),
-    (240, Step::Tx("DL1XYZ W9XYZ EN52")),
+    (135, Step::Decode(-3, "W9XYZ QA1ZZZ PM95")),
+    (150, Step::Tx("QA1ZZZ W9XYZ -03")),
+    (180, Step::Tx("QA1ZZZ W9XYZ -03")),
+    (240, Step::Tx("QL1XYZ W9XYZ EN52")),
 ];
 
 fn records_json(records: Vec<Record>) -> Vec<Value> {
@@ -253,7 +253,7 @@ fn evening_from_files(t0: u64) -> Vec<Value> {
             Step::Logged(call) => feed_adif(&mut s, &logged(t0 + dt, call, "20m", "FT8")),
         }
     }
-    feed_line(&mut s, &tx_line(t0 + 270, "20m", "FT8", "DL1XYZ W9XYZ EN52"));
+    feed_line(&mut s, &tx_line(t0 + 270, "20m", "FT8", "QL1XYZ W9XYZ EN52"));
     records_json(s.tick(t0 + 5000))
 }
 
@@ -271,7 +271,7 @@ fn evening_from_udp(t0: u64, arrival: u64) -> Vec<Value> {
             Step::Logged(call) => s.feed(t0 + dt + 1, &qso_logged(t0 + dt, call, 14_074_000, "FT8", "", t0 + 15)),
         }
     }
-    s.feed(t0 + 270, &tx_status(true, "DL1XYZ W9XYZ EN52"));
+    s.feed(t0 + 270, &tx_status(true, "QL1XYZ W9XYZ EN52"));
     records_json(s.tick(t0 + 5000))
 }
 
@@ -430,7 +430,7 @@ fn evening_from_jtdx(t0: u64, all_decodes: bool) -> Vec<Value> {
             Step::Logged(call) => feed_adif(&mut s, &logged(at, call, "20m", "FT8")),
         }
     }
-    feed(&mut s, tx(t0 + 270, "DL1XYZ W9XYZ EN52"), t0 + 271);
+    feed(&mut s, tx(t0 + 270, "QL1XYZ W9XYZ EN52"), t0 + 271);
     records_json(s.tick(t0 + 5000))
 }
 
@@ -553,7 +553,7 @@ fn a_datagram_noted_only_for_the_station_picked_feeds_no_rule() {
     for on in [true, false, true, false] {
         s.note_picked(&tx_status(on, "K1ABC W9XYZ EN52"));
     }
-    s.note_picked(&udp_decode(T0 + 15, -3, "CQ DL1XYZ JO62"));
+    s.note_picked(&udp_decode(T0 + 15, -3, "CQ QL1XYZ JO62"));
     s.note_picked(&qso_logged(T0 + 75, "K1ABC", 14_074_000, "FT8", "", T0 + 15));
     assert_eq!(s.recent_calls(T0 + 30), ["K1ABC"], "a UDP decode is not a decode here");
     assert!(s.tick(T0 + 2000).is_empty());
@@ -620,18 +620,18 @@ fn transmissions_under_a_call_unlike_the_settings_make_no_record_and_say_which()
     let t = T0 + 3600;
     feed_line(&mut s, &rx(t, "20m", "FT8", -12, "CQ K1ABC FN42"));
     for dt in [15, 45] {
-        feed_line(&mut s, &tx_line(t + dt, "20m", "FT8", "K1ABC N0CALL EN52"));
+        feed_line(&mut s, &tx_line(t + dt, "20m", "FT8", "K1ABC Q0CALL EN52"));
     }
-    assert_eq!(s.other_call(), Some("N0CALL".to_string()));
+    assert_eq!(s.other_call(), Some("Q0CALL".to_string()));
     assert!(s.tick(t + 2000).is_empty(), "no record under the settings' call");
     // The settings are put right: records again.
-    s.set_my_station("N0CALL", "EN52");
+    s.set_my_station("Q0CALL", "EN52");
     for dt in [2015, 2045] {
-        feed_line(&mut s, &tx_line(t + dt, "20m", "FT8", "K1ABC N0CALL EN52"));
+        feed_line(&mut s, &tx_line(t + dt, "20m", "FT8", "K1ABC Q0CALL EN52"));
     }
     assert_eq!(s.other_call(), None);
     let out = s.tick(t + 4000);
-    assert_eq!((call_record(&out).call.as_str(), call_record(&out).ntx), ("N0CALL", 2));
+    assert_eq!((call_record(&out).call.as_str(), call_record(&out).ntx), ("Q0CALL", 2));
 }
 
 #[test]
@@ -643,8 +643,8 @@ fn an_attempt_under_my_call_that_ends_after_a_transmission_under_another_gives_n
         feed_line(&mut s, &tx_line(t + dt, "20m", "FT8", "K1ABC W9XYZ EN52"));
     }
     // Before the attempt ends, a transmission under another call.
-    feed_line(&mut s, &tx_line(t + 75, "20m", "FT8", "DL1XYZ N0CALL EN52"));
-    assert_eq!(s.other_call(), Some("N0CALL".to_string()));
+    feed_line(&mut s, &tx_line(t + 75, "20m", "FT8", "QL1XYZ Q0CALL EN52"));
+    assert_eq!(s.other_call(), Some("Q0CALL".to_string()));
     assert!(s.tick(t + 2000).is_empty(), "the attempt under W9XYZ ended while the call was in doubt");
 }
 

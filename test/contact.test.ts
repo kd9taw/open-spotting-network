@@ -9,14 +9,14 @@ type Entry = StoredNote["note"]["scores"][number];
 
 function call(over: Partial<CallOutcome> = {}): CallOutcome {
   return {
-    v: 1, kind: "call", call: "W9XYZ", app: "test", t: T0, band: "20m", mode: "FT8", me: "EN52", dx: "JA1XYZ",
+    v: 1, kind: "call", call: "W9XYZ", app: "test", t: T0, band: "20m", mode: "FT8", me: "EN52", dx: "QA1XYZ",
     snr: -10, snrAge: 5, ntx: 3, init: "me", p: null, shown: false, ok: true, logged: true, ...over,
   };
 }
 const stored = (record: CallOutcome, id = 1): StoredOutcome => ({ id, at: record.t * 1000, from: "aa", record });
 const note = (atS: number, scores: Entry[], over: Partial<StoredNote["note"]> = {}, id = 1): StoredNote =>
   ({ id, at: atS * 1000, note: { call: "W9XYZ", band: "20m", mode: "FT8", scores, ...over } });
-const entry = (over: Partial<Entry> = {}): Entry => ({ call: "JA1XYZ", p: null, show: false, h: 0.5, basis: "own", ...over });
+const entry = (over: Partial<Entry> = {}): Entry => ({ call: "QA1XYZ", p: null, show: false, h: 0.5, basis: "own", ...over });
 
 const sigmoid = (z: number) => 1 / (1 + Math.exp(-z));
 const logit = (p: number) => Math.log(p / (1 - p));
@@ -41,8 +41,8 @@ function trial(o: { users: number; per: number; seed: number; own: [number, numb
       const ok = rnd() < sigmoid(a + b * logit(h));
       const t = T0 + i * 900;
       id++;
-      outcomes.push(stored(call({ call: `K${u}ABC`, t, dx: `JA${i}XYZ`, ok, logged: ok }), id));
-      notes.push(note(t - 30, [entry({ call: `JA${i}XYZ`, h, basis })], { call: `K${u}ABC` }, id));
+      outcomes.push(stored(call({ call: `Q${u}ABC`, t, dx: `QA${i}XYZ`, ok, logged: ok }), id));
+      notes.push(note(t - 30, [entry({ call: `QA${i}XYZ`, h, basis })], { call: `Q${u}ABC` }, id));
     }
   return { outcomes, notes };
 }
@@ -86,8 +86,8 @@ describe("the fit", () => {
 
   it("clamps h at 1e-6 before the logit, as scoreReply applies it and fit-version fits it (D7)", () => {
     const hs = [1e-5, 2e-4, 0.3, 0.6, 1 - 1e-5, 1e-4];
-    const outcomes = hs.map((_, i) => stored(call({ t: T0 + i * 600, dx: `JA${i}XYZ`, ok: i % 2 === 0, logged: i % 2 === 0 }), i + 1));
-    const notes = hs.map((h, i) => note(T0 + i * 600, [entry({ call: `JA${i}XYZ`, h })], {}, i + 1));
+    const outcomes = hs.map((_, i) => stored(call({ t: T0 + i * 600, dx: `QA${i}XYZ`, ok: i % 2 === 0, logged: i % 2 === 0 }), i + 1));
+    const notes = hs.map((h, i) => note(T0 + i * 600, [entry({ call: `QA${i}XYZ`, h })], {}, i + 1));
     const r = fitContact(outcomes, notes);
     const x = hs.map((h) => {
       const c = Math.min(1 - 1e-6, Math.max(1e-6, h));
@@ -129,8 +129,8 @@ describe("the fit with the dB", () => {
         const t = T0 + i * 900;
         id++;
         // The record's own dB is not what the step is fitted on: the request's is.
-        outcomes.push(stored(call({ call: `K${u}ABC`, t, dx: `JA${i}XYZ`, snr: 0, ok, logged: ok }), id));
-        notes.push(note(t - 30, [entry({ call: `JA${i}XYZ`, h, ...(sent && { snr: db }) })], { call: `K${u}ABC` }, id));
+        outcomes.push(stored(call({ call: `Q${u}ABC`, t, dx: `QA${i}XYZ`, snr: 0, ok, logged: ok }), id));
+        notes.push(note(t - 30, [entry({ call: `QA${i}XYZ`, h, ...(sent && { snr: db }) })], { call: `Q${u}ABC` }, id));
       }
     return { outcomes, notes };
   }
@@ -168,8 +168,8 @@ describe("the fit with the dB", () => {
 
 describe("which calls it uses (Gate 0's matching)", () => {
   it("takes h and basis from the note's entry for the station called, by base callsign", () => {
-    const outcomes = [stored(call({ dx: "JA1XYZ/P" }))];
-    const notes = [note(T0 - 10, [entry({ call: "K1ABC", h: 0.9, basis: "area" }), entry({ call: "JA1XYZ", h: 0.3, basis: "area" })])];
+    const outcomes = [stored(call({ dx: "QA1XYZ/P" }))];
+    const notes = [note(T0 - 10, [entry({ call: "Q1ABC", h: 0.9, basis: "area" }), entry({ call: "QA1XYZ", h: 0.3, basis: "area" })])];
     const r = fitContact(outcomes, notes);
     expect(r.calls).toBe(1);
     expect(r.areaCalls).toBe(1);

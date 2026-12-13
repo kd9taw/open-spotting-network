@@ -32,7 +32,7 @@ describe("summarise", () => {
   });
   it("gives a station its own record, or the overall rate if it has none", () => {
     expect(s.heardBy("W1")).toBeCloseTo((2 + 20 * s.rate) / (2 + 20));
-    expect(s.heardBy("K9NEW")).toBeCloseTo(s.rate);
+    expect(s.heardBy("Q9NEW")).toBeCloseTo(s.rate);
     expect(s.hears("DL1")).toBeCloseTo((3 + 20 * s.rate) / (3 + 20));
     expect(s.hears("W1")).toBeCloseTo(s.rate);
   });
@@ -47,7 +47,7 @@ describe("summarise without the list of pairs", () => {
     expect([...lean.senders]).toEqual([...full.senders]);
     expect([...lean.receivers]).toEqual([...full.receivers]);
     for (const [a, b] of [["EN00", "JO00"], ["JO00", "EN00"], ["JO00", "JO00"], ["ZZ00", "EN00"]] as const) expect(lean.path(a, b)).toBe(full.path(a, b));
-    for (const c of ["W1", "W2", "DL9", "DL1", "DL2", "K9NEW"]) {
+    for (const c of ["W1", "W2", "DL9", "DL1", "DL2", "Q9NEW"]) {
       expect(lean.heardBy(c)).toBe(full.heardBy(c));
       expect(lean.hears(c)).toBe(full.hears(c));
     }
@@ -83,7 +83,7 @@ describe("hearsYou", () => {
     expect(hearsYou(s, curves, { call: "W1", cell: "EN00" }, "DL1")?.x).toEqual(inputs(s, "W1", "EN00", "DL1", "JO00"));
   });
   it("has nothing to say about a station nobody has reported", () => {
-    expect(hearsYou(s, curves, { call: "W1", cell: "EN00" }, "ZZ9ZZ")).toBeNull();
+    expect(hearsYou(s, curves, { call: "W1", cell: "EN00" }, "QZ9ZZ")).toBeNull();
   });
   it("takes callsigns in any case", () => {
     expect(hearsYou(s, curves, { call: "w1", cell: "EN00" }, "dl1")?.basis).toBe("own");

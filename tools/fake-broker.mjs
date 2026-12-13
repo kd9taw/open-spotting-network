@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 
 const port = Number(process.argv[2] ?? 18830);
 const perSecond = Number(process.argv[3] ?? 5);
-const calls = ["K1ABC", "W9XYZ", "JA1ZZZ", "DL1XYZ", "VK2DEF", "PY2GHI"];
+const calls = ["K1ABC", "W9XYZ", "QA1ZZZ", "QL1XYZ", "QK2DEF", "QY2GHI"];
 let sq = 1;
 
 function publish(topic, payload) {

@@ -1,4 +1,4 @@
-// The server's one parser of a heard decode's message (tasks/heard-design.md, section 1: the
+// The server's one parser of a heard decode's message (decision 167: the
 // whole message is sent as decoded and parsed here, in one place, so a better parser can be
 // re-run over old records). Pure; nothing reads its output live yet.
 //

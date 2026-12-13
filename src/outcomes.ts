@@ -212,7 +212,7 @@ export class Outcomes extends DurableObject<Env> {
         ),
     };
     this.contact = parseContact(env.CONTACT_CURVE);
-    this.intake = new Intake({ now: Date.now, rows, contact: this.contact });
+    this.intake = new Intake({ now: () => Date.now(), rows, contact: this.contact });
     // Requests alone would leave the last hour's counts and the last day's salt in place
     // for as long as nobody sends anything, so an alarm clears them on every hour.
     ctx.blockConcurrencyWhile(async () => {

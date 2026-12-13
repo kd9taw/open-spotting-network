@@ -1,5 +1,5 @@
-// Feed confirmation of heard receivers (tasks/heard-design.md, section 2, "Fake data"; the
-// owner's rule of 2026-12-12: a receiver counts in live products only once confirmed).
+// Feed confirmation of heard receivers (decision 167, the owner's rule of 2026-12-12: a
+// receiver's decodes are used in live products only once it is confirmed against the feed).
 // Offline: reads the stored heard minute objects (heard/v1/live/<day>/*.gz, as
 // src/heard-object.ts writes them) and the PSK Reporter capture (data/capture/*.gz), and
 // says for each receiver callsign whether its decodes match what the feed reports under
@@ -56,9 +56,13 @@
 // not prove that its decodes beyond the feed's are real.
 //
 // What this does not prove either: someone reading the public feed for a callsign could send
-// decodes copied from it. The design accepts that ("a faker would have to fake PSK Reporter
-// too"); receivers that do not upload to PSK Reporter stay undecided here (design, step 3,
-// the neighbour check, is not built).
+// decodes copied from it. That is accepted (a faker would have to fake PSK Reporter too);
+// receivers that do not upload to PSK Reporter stay undecided here (a check against
+// neighbouring receivers is not built).
+//
+// One edge is open: a receiver that does not upload to PSK Reporter itself, while a second
+// station under the same base call does and reports the same senders in the same slots more
+// than SNR_DB from its decodes, can be refused.
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";

@@ -48,7 +48,7 @@ describe("reload after a restart", () => {
     const before = store(sqlOver(db).sql);
     // 20 minutes of batches, each split across rows; every spot in a minute shares one rxTime.
     for (let m = 0; m < 20; m++) {
-      await before.add(Array.from({ length: 120 }, (_, i) => spot(`K${m}AB`, `R${i % 7}X`)));
+      await before.add(Array.from({ length: 120 }, (_, i) => spot(`Q${m}AB`, `Q${i % 7}X`)));
       now += 60_000;
     }
     const rowCount = (db.prepare("SELECT COUNT(*) AS n FROM capture").get() as { n: number }).n;
@@ -61,7 +61,7 @@ describe("reload after a restart", () => {
     expect(Math.max(...log.map((q) => q.dataRows))).toBeLessThanOrEqual(1);
     expect(after.stats().hotSpots).toBe(before.stats().hotSpots);
     expect(after.stats().hotOldest).toBe(before.stats().hotOldest);
-    for (const call of ["K0AB", "K7AB", "K19AB", "R3X"]) expect(after.heard(call, 30)).toEqual(before.heard(call, 30));
+    for (const call of ["Q0AB", "Q7AB", "Q19AB", "Q3X"]) expect(after.heard(call, 30)).toEqual(before.heard(call, 30));
   });
 });
 
@@ -69,37 +69,37 @@ describe("the capture's rows", () => {
   it("never writes over a row: a batch on a taken millisecond goes to the next free one", async () => {
     const s = store(sqlOver(db).sql);
     // 120 spots split into rows at now, now+1, now+2; the next two batches land on taken milliseconds.
-    await s.add(Array.from({ length: 120 }, (_, i) => spot("K1ABC", `R${i}X`)));
-    await s.add([spot("K2ABC", "JA1ZZZ")]);
+    await s.add(Array.from({ length: 120 }, (_, i) => spot("K1ABC", `Q${i}X`)));
+    await s.add([spot("Q2ABC", "QA1ZZZ")]);
     now += 1;
-    await s.add([spot("K3ABC", "JA1ZZZ")]);
+    await s.add([spot("Q3ABC", "QA1ZZZ")]);
     const rows = db.prepare("SELECT at, spots, data FROM capture ORDER BY at").all() as { at: number; spots: number; data: Uint8Array }[];
     const start = rows[0]!.at;
     expect(rows.map((r) => [r.at - start, r.spots])).toEqual([[0, 50], [1, 50], [2, 20], [3, 1], [4, 1]]);
     const calls = (await Promise.all(rows.map((r) => gunzipSpots(r.data)))).flat().map((x) => x.senderCall);
     expect(calls.filter((c) => c === "K1ABC")).toHaveLength(120);
-    expect(calls.slice(-2)).toEqual(["K2ABC", "K3ABC"]);
+    expect(calls.slice(-2)).toEqual(["Q2ABC", "Q3ABC"]);
     // The archive is keyed the same way, so it loses nothing either.
     expect(archived.map((a) => a.at)).toEqual(rows.map((r) => r.at));
   });
 
   it("keeps its size exact through inserts, taken milliseconds, the size cap and old rows", async () => {
     const s = store(sqlOver(db).sql);
-    await s.add([spot("K1ABC", "JA1ZZZ")]);
+    await s.add([spot("K1ABC", "QA1ZZZ")]);
     const one = realTotal();
-    await s.add([spot("K1ABC", "JA1ZZZ"), spot("K1ABC", "DL1XYZ")]);
+    await s.add([spot("K1ABC", "QA1ZZZ"), spot("K1ABC", "QL1XYZ")]);
     expect(s.stats().captureBytes).toBe(realTotal());
 
     const capped = store(sqlOver(db).sql, one * 4);
     expect(capped.stats().captureBytes).toBe(realTotal());
     for (let i = 0; i < 8; i++) {
       now += 60_000;
-      await capped.add([spot("K1ABC", "JA1ZZZ")]);
+      await capped.add([spot("K1ABC", "QA1ZZZ")]);
       expect(capped.stats().captureBytes).toBe(realTotal());
       expect(realTotal()).toBeLessThanOrEqual(one * 4);
     }
     now += 8 * 24 * 3600_000;
-    await capped.add([spot("K1ABC", "JA1ZZZ")]);
+    await capped.add([spot("K1ABC", "QA1ZZZ")]);
     expect(capped.stats().captureBytes).toBe(realTotal());
     expect(store(sqlOver(db).sql).stats().captureBytes).toBe(realTotal());
   });

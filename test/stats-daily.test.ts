@@ -55,7 +55,7 @@ const midnight = () => Math.floor(Date.now() / DAY) * DAY;
 const put = (call: string, tMs: number, storedMs = tMs + 1000, over: Partial<CallOutcome> = {}) =>
   db.prepare("INSERT INTO outcome_rows (at, sender, record) VALUES (?, ?, ?)").all(storedMs, "m1", canonical({
     v: 1, kind: "call", call, app: "osn-companion/0.2.3", t: Math.floor(tMs / 1000), band: "20m", mode: "FT8", me: "EN52",
-    dx: "JA1XYZ", snr: -10, snrAge: 30, ntx: 3, init: "me", p: null, shown: null, ok: true, logged: true, ...over,
+    dx: "QA1XYZ", snr: -10, snrAge: 30, ntx: 3, init: "me", p: null, shown: null, ok: true, logged: true, ...over,
   } as CallOutcome));
 
 /** Calls from `n` operators on each of the three days before today, a copy before each, and station descriptions. */
@@ -64,10 +64,10 @@ function history(n = 8) {
   for (let i = 0; i < n; i++) {
     for (let d = 1; d <= 3; d++) {
       const t = m - d * DAY + (i + 1) * HOUR;
-      put(`K${i}AB`, t, t + 1000, { ok: i % 2 === 0 });
-      db.prepare("INSERT INTO score_rows (at, note) VALUES (?, ?)").all(t - 30_000, JSON.stringify({ call: `K${i}AB`, band: "20m", mode: "FT8", scores: [{ call: "JA1XYZ", p: 0.4, show: true, version: 0 }] }));
+      put(`Q${i}AB`, t, t + 1000, { ok: i % 2 === 0 });
+      db.prepare("INSERT INTO score_rows (at, note) VALUES (?, ?)").all(t - 30_000, JSON.stringify({ call: `Q${i}AB`, band: "20m", mode: "FT8", scores: [{ call: "QA1XYZ", p: 0.4, show: true, version: 0 }] }));
     }
-    db.prepare("INSERT INTO station_rows (at, record) VALUES (?, ?)").all(m - DAY, canonical({ v: 1, call: `K${i}AB`, powerW: 100, antenna: null, grid: "EN52" }));
+    db.prepare("INSERT INTO station_rows (at, record) VALUES (?, ?)").all(m - DAY, canonical({ v: 1, call: `Q${i}AB`, powerW: 100, antenna: null, grid: "EN52" }));
   }
 }
 
@@ -112,7 +112,7 @@ describe("GET /v0/stats: built once a UTC day and at a removal, served from stor
     outcomes.stats();
     expect(builds).toHaveBeenCalledTimes(1);
     // Yesterday's figures are what the next day's build counts; one call more.
-    put("K0AB", Date.UTC(2027, 1, 10, 23, 10));
+    put("Q0AB", Date.UTC(2027, 1, 10, 23, 10));
     for (let h = 0; h < 24; h++) {
       at(Date.UTC(2027, 1, 11, h));
       await outcomes.alarm();
@@ -166,7 +166,7 @@ describe("GET /v0/stats: built once a UTC day and at a removal, served from stor
     expect(before.gate.operators).toBe(5);
     builds.mockClear();
     at(Date.now() + MINUTE);
-    outcomes.setAside("K0AB");
+    outcomes.setAside("Q0AB");
     expect(builds).toHaveBeenCalledTimes(1);
     // Within the hold the reply is the one held, as it was before this change.
     expect(outcomes.stats()).toEqual(before);
@@ -180,7 +180,7 @@ describe("GET /v0/stats: built once a UTC day and at a removal, served from stor
     restart();
     expect(outcomes.stats().records).toEqual(removed.records);
     expect(builds).not.toHaveBeenCalled();
-    outcomes.undoSetAside("K0AB");
+    outcomes.undoSetAside("Q0AB");
     expect(builds).toHaveBeenCalledTimes(1);
     at(Date.now() + HELD);
     const back = outcomes.stats();
@@ -200,10 +200,10 @@ describe("GET /v0/stats: a build that fails", () => {
     expect(storedRows()).toBe(1);
     builds.mockClear();
     fail();
-    expect(outcomes.setAside("K0AB")).toEqual({ outcomes: 3, stations: 1, scores: 3 });
+    expect(outcomes.setAside("Q0AB")).toEqual({ outcomes: 3, stations: 1, scores: 3 });
     expect(builds).toHaveBeenCalledTimes(1);
     expect(console.error).toHaveBeenCalled();
-    expect(db.prepare("SELECT call FROM set_aside").all()).toEqual([{ call: "K0AB" }]);
+    expect(db.prepare("SELECT call FROM set_aside").all()).toEqual([{ call: "Q0AB" }]);
     // The pre-removal figures are not kept for the rest of the day.
     expect(storedRows()).toBe(0);
     at(Date.now() + HELD);
@@ -212,7 +212,7 @@ describe("GET /v0/stats: a build that fails", () => {
     expect(removed.records.calls).toBeNull();
     expect(storedRows()).toBe(1);
     fail();
-    expect(outcomes.undoSetAside("K0AB")).toEqual({ outcomes: 3, stations: 1, scores: 3 });
+    expect(outcomes.undoSetAside("Q0AB")).toEqual({ outcomes: 3, stations: 1, scores: 3 });
     expect(db.prepare("SELECT call FROM set_aside").all()).toEqual([]);
     expect(storedRows()).toBe(0);
     at(Date.now() + HELD);

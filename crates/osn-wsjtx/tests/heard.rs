@@ -1,5 +1,5 @@
 //! What the radio decoded, read from ALL.TXT or WSJT-X's UDP messages into `heard` batches
-//! (design `tasks/heard-design.md`, sections 1 and 3).
+//! (decisions 160 and 167).
 
 mod common;
 use common::*;

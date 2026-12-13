@@ -72,10 +72,10 @@ const scores = async () => json(await call("GET", "/v0/scores"));
 
 /** A score request as `K1ABC/P`, then the record a client makes of the call that followed: under the base callsign. */
 async function portableCall() {
-  const reply = await json(await call("POST", "/v0/score", { v: 1, call: "K1ABC/P", grid: "EN52", band: "20m", mode: "FT8", targets: ["JA1XYZ", "DL1AA"], keep: true }, false));
+  const reply = await json(await call("POST", "/v0/score", { v: 1, call: "K1ABC/P", grid: "EN52", band: "20m", mode: "FT8", targets: ["QA1XYZ", "QL1AA"], keep: true }, false));
   const record = {
     v: 1, kind: "call", call: "K1ABC", app: "tool/1", t: nowS() + 30, band: "20m", mode: "FT8",
-    me: "EN52", dx: "JA1XYZ", snr: -14, snrAge: 30, ntx: 4, init: "me", p: null, shown: null, ok: true, logged: true,
+    me: "EN52", dx: "QA1XYZ", snr: -14, snrAge: 30, ntx: 4, init: "me", p: null, shown: null, ok: true, logged: true,
   };
   expect((await json(await call("POST", "/v0/outcome", { records: [record] }, false))).accepted).toBe(1);
   return reply;
@@ -84,7 +84,7 @@ async function portableCall() {
 describe("a score request under a portable callsign", () => {
   it("is answered as before: the reply does not change", async () => {
     const reply = await portableCall();
-    expect(reply.scores).toEqual([{ call: "JA1XYZ", p: null, show: false }, { call: "DL1AA", p: null, show: false }]);
+    expect(reply.scores).toEqual([{ call: "QA1XYZ", p: null, show: false }, { call: "QL1AA", p: null, show: false }]);
   });
 
   it("has its copy found by the record of the call, as the Gate 0 analysis matches them", async () => {
@@ -101,7 +101,7 @@ describe("a score request under a portable callsign", () => {
     const kept = await scores();
     expect(kept).toHaveLength(1);
     expect(kept[0].note).toMatchObject({ call: "K1ABC", cut: true });
-    expect(kept[0].note.scores.map((s: any) => s.call)).toEqual(["JA1XYZ"]);
+    expect(kept[0].note.scores.map((s: any) => s.call)).toEqual(["QA1XYZ"]);
   });
 
   it("has its copy covered by removal of the base callsign", async () => {
@@ -112,10 +112,10 @@ describe("a score request under a portable callsign", () => {
 });
 
 describe("a client that sends a portable callsign everywhere", () => {
-  const ask = { v: 1, call: "K1ABC/P", grid: "EN52", band: "20m", mode: "FT8", targets: ["JA1XYZ", "DL1AA"], keep: true };
+  const ask = { v: 1, call: "K1ABC/P", grid: "EN52", band: "20m", mode: "FT8", targets: ["QA1XYZ", "QL1AA"], keep: true };
   const rec = (over: Record<string, unknown> = {}) => ({
     v: 1, kind: "call", call: "K1ABC/P", app: "tool/1", t: nowS() + 30, band: "20m", mode: "FT8",
-    me: "EN52", dx: "JA1XYZ/P", snr: -14, snrAge: 30, ntx: 4, init: "me", p: null, shown: null, ok: true, logged: true, ...over,
+    me: "EN52", dx: "QA1XYZ/P", snr: -14, snrAge: 30, ntx: 4, init: "me", p: null, shown: null, ok: true, logged: true, ...over,
   });
   async function sendAll() {
     await json(await call("POST", "/v0/score", ask, false));
@@ -126,7 +126,7 @@ describe("a client that sends a portable callsign everywhere", () => {
   it("has its records and station stored under the base callsign, the station called left as sent", async () => {
     await sendAll();
     const [stored] = await json(await call("GET", "/v0/outcomes"));
-    expect([stored.record.call, stored.record.dx]).toEqual(["K1ABC", "JA1XYZ/P"]);
+    expect([stored.record.call, stored.record.dx]).toEqual(["K1ABC", "QA1XYZ/P"]);
     expect((await json(await call("GET", "/v0/stations")))[0].record.call).toBe("K1ABC");
   });
 
@@ -138,7 +138,7 @@ describe("a client that sends a portable callsign everywhere", () => {
     await outcomes.alarm();
     const kept = await scores();
     expect(kept).toHaveLength(1);
-    expect(kept[0].note.scores.map((s: any) => s.call)).toEqual(["JA1XYZ"]);
+    expect(kept[0].note.scores.map((s: any) => s.call)).toEqual(["QA1XYZ"]);
   });
 
   it("has records, station and copy all covered by removal of the base callsign", async () => {

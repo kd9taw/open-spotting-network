@@ -125,7 +125,7 @@ async function verified(from: number, to: number) {
 }
 
 /** A kept copy for `op` now, scoring each target. */
-async function copy(op: string, targets = ["JA1XYZ", "K1ABC"], scale = 0.1) {
+async function copy(op: string, targets = ["QA1XYZ", "K1ABC"], scale = 0.1) {
   const { request } = await outcomes.admitScore({ v: 1, call: op, grid: "EN52", band: "20m", mode: "FT8", targets, keep: true }, "203.0.113.7");
   await outcomes.answerScore(request!, targets.map((_, i) => ({ h: scale * (i + 1), basis: i % 2 ? "area" : "own", x: [i, -i] })));
 }
@@ -151,7 +151,7 @@ describe("the hourly fingerprint chain", () => {
     await outcomes.alarm();
     expect((await chain()).hours.map((h) => h.hour)).toEqual([hourName(START - HOUR)]);
     later(3 * HOUR); // 12:10, two alarms missed: the next one fills every hour in between
-    await called("W9XYZ", "JA1XYZ");
+    await called("W9XYZ", "QA1XYZ");
     await outcomes.alarm();
     const { genesis, hours, more } = await chain();
     expect(genesis).toBe(GENESIS);
@@ -184,8 +184,8 @@ describe("the hourly fingerprint chain", () => {
   it("publishes per row only the owner's fields, the operator as a number, the rest blinded", async () => {
     await copy("W9XYZ");
     const a = await called("W9XYZ", "K1ABC");
-    await called("W9XYZ/P", "ZL3CC", 40); // the same operator by base callsign; a station the copy did not score
-    await called("K9AAA", "K1ABC", 50);
+    await called("W9XYZ/P", "QL3CC", 40); // the same operator by base callsign; a station the copy did not score
+    await called("Q9AAA", "K1ABC", 50);
     await alarmsUntil(START + 2 * HOUR + 60_000);
     const { read, result } = await verified(START, START + HOUR);
     expect(result).toMatchObject({ hours: 1, rows: 3, removed: 0 });
@@ -196,10 +196,10 @@ describe("the hourly fingerprint chain", () => {
       expect(r.blind).toMatch(/^[0-9a-f]{64}$/);
     }
     const byCalled = (dx: string, op: number) => rows.find((r) => r.pub.called === dx && r.pub.op === op)!.pub;
-    const [w9, k9] = [num("W9XYZ"), num("K9AAA")];
+    const [w9, k9] = [num("W9XYZ"), num("Q9AAA")];
     expect(w9).not.toBe(k9);
     expect(byCalled("K1ABC", w9)).toEqual({ band: "20m", called: "K1ABC", contact: true, db: -14, hour: hourName(START), mode: "FT8", op: w9, p: null, version: 0 });
-    expect(byCalled("ZL3CC", w9)).toBeDefined();
+    expect(byCalled("QL3CC", w9)).toBeDefined();
     expect(byCalled("K1ABC", k9)).toBeDefined();
     // The blind is the salted hash of the whole record, its copy entry and the address marker
     // it came with (decision 119): not guessable without the salt.
@@ -210,29 +210,29 @@ describe("the hourly fingerprint chain", () => {
     expect(mine.blind).not.toBe(await sha256(`\n${canonicalJson({ copy: entry, marker: sender(a), record: a })}`));
     // Nothing private in the read: no caller's callsign, locator or exact time, no blind salt.
     const text = JSON.stringify(read);
-    for (const s of ["W9XYZ", "K9AAA", "EN52", String(a.t), "osn-companion", column("blind", START)]) expect(text).not.toContain(s);
+    for (const s of ["W9XYZ", "Q9AAA", "EN52", String(a.t), "osn-companion", column("blind", START)]) expect(text).not.toContain(s);
   });
 
   it("numbers operators within the version and keeps the number through the version", async () => {
-    await called("K9AAA", "K1ABC");
+    await called("Q9AAA", "K1ABC");
     await called("W9XYZ", "K1ABC", 40);
     await alarmsUntil(START + 2 * HOUR + 60_000);
-    await called("W9XYZ", "JA1XYZ");
+    await called("W9XYZ", "QA1XYZ");
     await alarmsUntil(START + 4 * HOUR + 60_000);
     const { read } = await verified(START, START + 3 * HOUR);
     const ops = read.graded.flatMap((h: { rows: string[] }) => h.rows.map((s) => JSON.parse(s).pub as { op: number; called: string }));
-    expect(ops.find((o: { called: string }) => o.called === "JA1XYZ")!.op).toBe(num("W9XYZ")); // the same number an hour later
-    expect(new Set(ops.map((o: { op: number }) => o.op))).toEqual(new Set([num("K9AAA"), num("W9XYZ")]));
+    expect(ops.find((o: { called: string }) => o.called === "QA1XYZ")!.op).toBe(num("W9XYZ")); // the same number an hour later
+    expect(new Set(ops.map((o: { op: number }) => o.op))).toEqual(new Set([num("Q9AAA"), num("W9XYZ")]));
   });
 
   it("gives numbers in a random order, so a number shows neither who called first nor lines up across versions", async () => {
     const firsts = new Set<number>();
     for (let i = 0; i < 20; i++) {
       fresh();
-      await called("K9AAA", "K1ABC");
+      await called("Q9AAA", "K1ABC");
       await called("W9XYZ", "K1ABC", 40);
       await alarmsUntil(START + 2 * HOUR + 60_000);
-      const [a, b] = [num("K9AAA"), num("W9XYZ")];
+      const [a, b] = [num("Q9AAA"), num("W9XYZ")];
       expect(a).not.toBe(b);
       for (const n of [a, b]) expect(Number.isInteger(n) && n >= 1).toBe(true);
       firsts.add(a);
@@ -271,9 +271,9 @@ describe("the hourly fingerprint chain", () => {
     await outcomes.alarm(); // the chain starts at 06:00
     await called("W9XYZ", "K1ABC"); // 08:00
     at(START + HOUR + 10 * 60_000);
-    await called("K9AAA", "K1ABC"); // 09:00
+    await called("Q9AAA", "K1ABC"); // 09:00
     at(START + 2 * HOUR + 10 * 60_000);
-    await called("N0ZZZ", "K1ABC"); // 10:00
+    await called("Q0ZZZ", "K1ABC"); // 10:00
     at(START + 5 * HOUR + 60_000); // 13:01: 07:00 to 11:00 to add
     let n = 0;
     fault = (q) => {
@@ -313,7 +313,7 @@ describe("the hourly fingerprint chain", () => {
   it("commits to the rows: an edited, added or dropped row fails the verifier", async () => {
     await copy("W9XYZ");
     await called("W9XYZ", "K1ABC");
-    await called("K9AAA", "K1ABC", 40);
+    await called("Q9AAA", "K1ABC", 40);
     await alarmsUntil(START + 2 * HOUR + 60_000);
     const { read } = await verified(START, START + HOUR);
     const hours = (await chain()).hours;
@@ -337,7 +337,7 @@ describe("the hourly fingerprint chain", () => {
   it("keeps a read verifiable after a removal of an hashed hour, without showing the removed row", async () => {
     await copy("W9XYZ");
     await called("W9XYZ", "K1ABC");
-    await called("K9AAA", "JA1XYZ", 40);
+    await called("Q9AAA", "QA1XYZ", 40);
     await alarmsUntil(START + 2 * HOUR + 60_000); // 08:00 hashed
     const before = (await verified(START, START + HOUR)).read.graded[0]!;
     const leaf = await rowLeaf(0, before.rows.find((s: string) => s.includes('"called":"K1ABC"'))!);
@@ -409,13 +409,13 @@ describe("the hourly fingerprint chain", () => {
   it("a removal committed after the graded hours is shown by the hours after, without their rows", async () => {
     await called("W9XYZ", "K1ABC");
     await alarmsUntil(START + 2 * HOUR + 60_000);
-    await called("K9AAA", "JA1XYZ"); // a row in a later, ungraded hour
+    await called("Q9AAA", "QA1XYZ"); // a row in a later, ungraded hour
     at(START + 5 * HOUR);
     await outcomes.setAside("W9XYZ");
     await alarmsUntil(START + 6 * HOUR + 60_000);
     const { read, result } = await verified(START, START + HOUR);
     expect(result).toMatchObject({ rows: 0, removed: 1 });
-    expect(JSON.stringify(read.after)).not.toContain("JA1XYZ");
+    expect(JSON.stringify(read.after)).not.toContain("QA1XYZ");
     for (const h of read.after) expect(Object.keys(h).sort()).toEqual(["hour", "line_salt", "lines", "rows_part"]);
   });
 
@@ -451,7 +451,7 @@ describe("the hourly fingerprint chain", () => {
       for (const s of [...secrets(), ...rows.map((r) => JSON.parse(r).blind)]) expect(text, path).not.toContain(s);
     }
     const text = JSON.stringify(await chain());
-    for (const c of ["W9XYZ", "K1ABC", "JA1XYZ"]) expect(text).not.toContain(c);
+    for (const c of ["W9XYZ", "K1ABC", "QA1XYZ"]) expect(text).not.toContain(c);
     for (const path of ["/v0/outcomes", "/v0/scores", "/v0/removals"]) {
       const owner = await (await get(path, true)).text();
       for (const s of [...secrets(), ...rows.map((r) => JSON.parse(r).blind)]) expect(owner, path).not.toContain(s);
