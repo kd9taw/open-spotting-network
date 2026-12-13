@@ -10,8 +10,9 @@
 // heard/v1/history/<callsign>/<day>.gz (<day>.<k>of<n>.gz for a split day), a slash in the
 // callsign written as "_". The same part again is answered "have it"; a longer version of a
 // part replaces it, and a shorter one is not taken. A day stored split into a different number
-// of parts than before keeps its earlier parts until the new split's parts add up to more bytes
-// unzipped; then they are deleted. While a day is held split more than one way, a reader takes
+// of parts than before keeps its earlier parts until the new split has all its parts and they add
+// up to more bytes unzipped; then they are deleted. One request at a time stores a callsign's
+// day: another for the same day meanwhile is answered 503, to be sent again. While a day is held split more than one way, a reader takes
 // the split with the most bytes unzipped (on a tie, the one in fewer parts) and no other.
 //
 // Checked here, with no platform in reach (test/core-portable.test.ts); the route, the limits

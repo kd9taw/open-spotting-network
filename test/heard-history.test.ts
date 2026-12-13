@@ -151,6 +151,97 @@ describe("a part is stored once per callsign and day", () => {
       await post(part(lines(2)), "?part=3&of=3");
       expectDay([".1of3", ".2of3", ".3of3"]);
     });
+
+    it("a split not yet complete does not replace a complete day, even when it holds more bytes", async () => {
+      await post(part(lines(2)));
+      expect((await post(part(lines(4)), "?part=1&of=3")).body.result).toBe("stored");
+      expectDay(["", ".1of3"]);
+      expect((await unzip(`heard/v1/history/Q0TEST/${DAY}.gz`)).split("\n").filter(Boolean)).toHaveLength(2);
+      await post(part(lines(1)), "?part=2&of=3");
+      expectDay(["", ".1of3", ".2of3"]);
+      // Complete, and more bytes: now the plain day goes.
+      await post(part(lines(1)), "?part=3&of=3");
+      expectDay([".1of3", ".2of3", ".3of3"]);
+    });
+  });
+
+  describe("one callsign's day is stored by one request at a time", () => {
+    const BUSY = { status: 503, body: { why: "heard: another part of this callsign's day is being stored; send again in a few seconds" }, retryAfter: "5" };
+    const held = () => db.prepare("SELECT key, hash FROM history ORDER BY key").all() as { key: string; hash: string }[];
+    const sha = async (key: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(await unzip(key))))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const five = () => [batch(), batch({ band: "40m", dial: 7_074_000 }), batch({ band: "15m", dial: 21_074_000 }), batch({ band: "10m", dial: 28_074_000 }), batch({ band: "17m", dial: 18_100_000 })];
+    /** Holds the bucket's `put` or `delete` until `open()`; `entered` resolves once it is called. */
+    const hold = (name: "put" | "delete") => {
+      const bucket = env.ARCHIVE as Record<string, (...a: unknown[]) => Promise<void>>;
+      const real = bucket[name]!;
+      let open!: () => void;
+      let entered!: () => void;
+      const gate = new Promise<void>((r) => (open = r));
+      const called = new Promise<void>((r) => (entered = r));
+      bucket[name] = async (...a) => {
+        bucket[name] = real;
+        entered();
+        await gate;
+        return real(...a);
+      };
+      return { open, called };
+    };
+    const counts = () => ({
+      call: (db.prepare("SELECT n FROM history_count").all() as { n: number }[]).map((r) => r.n),
+      addr: db.prepare("SELECT n, gz FROM history_addr").all() as { n: number; gz: number }[],
+    });
+
+    it("a day posted while another split's earlier parts are being deleted is answered 503: the day is never lost", async () => {
+      await post(part(five().slice(0, 2)));
+      await post(part(five().slice(0, 1)), "?part=1&of=2");
+      const del = hold("delete");
+      const second = post(part(five().slice(1, 3)), "?part=2&of=2");
+      await del.called;
+      expect(await post(part(five()))).toMatchObject(BUSY);
+      del.open();
+      expect((await second).body.result).toBe("stored");
+      const want = [`heard/v1/history/Q0TEST/${DAY}.1of2.gz`, `heard/v1/history/Q0TEST/${DAY}.2of2.gz`];
+      expect({ bucket: [...objects.keys()].sort(), held: held().map((r) => r.key) }).toEqual({ bucket: want, held: want });
+      // Sent again, as the 503 asks, it is taken.
+      expect((await post(part(five()))).body.result).toBe("stored");
+      expect({ bucket: [...objects.keys()], held: held().map((r) => r.key) }).toEqual({ bucket: [`heard/v1/history/Q0TEST/${DAY}.gz`], held: [`heard/v1/history/Q0TEST/${DAY}.gz`] });
+    });
+
+    it("the same part twice at once is stored and charged once; the second is 503 and counted nowhere", async () => {
+      const put = hold("put");
+      const first = post(part([batch()]));
+      await put.called;
+      expect(await post(part([batch()]))).toMatchObject(BUSY);
+      put.open();
+      expect((await first).body.result).toBe("stored");
+      expect(counts()).toEqual({ call: [1], addr: [{ n: 1, gz: part([batch()]).length }] });
+      // Freed once answered: sent again it is "have it".
+      expect((await post(part([batch()]))).body.result).toBe("have it");
+    });
+
+    it("two versions of a part at once cannot leave the bucket and the table with different copies", async () => {
+      const put = hold("put");
+      const first = post(part(five().slice(0, 1)));
+      await put.called;
+      expect(await post(part(five().slice(0, 2)))).toMatchObject(BUSY);
+      put.open();
+      await first;
+      const key = `heard/v1/history/Q0TEST/${DAY}.gz`;
+      expect(held()).toEqual([{ key, hash: await sha(key) }]);
+    });
+
+    it("another day, or another callsign, is not held up; a write that fails frees the day", async () => {
+      const put = hold("put");
+      const first = post(part([batch()]));
+      await put.called;
+      expect((await post(part([batch({ call: "Q0ABC" })]))).status).toBe(200);
+      expect((await post(part([batch({ slots: [{ t: DAY_S + 86_400, dec: [] }] })]))).status).toBe(200);
+      put.open();
+      await first;
+      (env.ARCHIVE as { put: unknown }).put = async () => { throw new Error("bucket down"); };
+      expect((await post(part(five().slice(0, 2)))).status).toBe(503);
+      expect((await post(part(five().slice(0, 2)))).body.why).toBe("heard: the store could not be written; send again later");
+    });
   });
 
   it("a callsign with a slash is stored under a name without one", async () => {

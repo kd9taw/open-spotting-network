@@ -75,6 +75,8 @@ export class Heard extends DurableObject<Env> {
   private repeats = new Map<string, number>();
   private held = 0;
   private salt?: { day: number; salt: string };
+  /** History days being stored, by key prefix (`<callsign>/<day>.`): one request a day at a time. */
+  private storing = new Set<string>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -183,7 +185,6 @@ export class Heard extends DurableObject<Env> {
    */
   async addHistory(part: HistoryPart): Promise<HistoryAnswer> {
     if (!isOn(this.env)) return { status: 503, why: HEARD_OFF_WHY };
-    const sql = this.ctx.storage.sql;
     const now = Date.now();
     const today = new Date(now).toISOString().slice(0, 10);
     const call = base(part.call);
@@ -191,6 +192,22 @@ export class Heard extends DurableObject<Env> {
     // first; from here to the counts' insert nothing does, so two requests cannot both pass a
     // count.
     const from = await markerFor(this.#todaysSalt(now), part.ip ?? "unknown");
+    // One request at a time for a callsign's day, whichever part or split: another waits for
+    // nothing and is asked to send again, before anything is counted. Each request awaits the
+    // bucket between reading the day's rows and changing them, and two at once could lose the
+    // day, or leave the bucket and the table holding different copies.
+    const { prefix, of } = splitOf(part.key);
+    if (this.storing.has(prefix)) return { status: 503, why: "heard: another part of this callsign's day is being stored; send again in a few seconds", retryAfter: 5 };
+    this.storing.add(prefix);
+    try {
+      return await this.#storeHistory(part, call, from, now, today, prefix, of);
+    } finally {
+      this.storing.delete(prefix);
+    }
+  }
+
+  async #storeHistory(part: HistoryPart, call: string, from: string, now: number, today: string, prefix: string, of: number): Promise<HistoryAnswer> {
+    const sql = this.ctx.storage.sql;
     const count = sql.exec<{ n: number }>("SELECT n FROM history_count WHERE call = ? AND day = ?", call, today).toArray()[0]?.n ?? 0;
     if (count >= HISTORY_PARTS_A_DAY) return { status: 429, why: `limit: ${HISTORY_PARTS_A_DAY} history parts a day for one callsign`, retryAfter: toNextDay(now) };
     const addr = sql.exec<{ n: number; gz: number }>("SELECT n, gz FROM history_addr WHERE marker = ? AND day = ?", from, today).toArray()[0] ?? { n: 0, gz: 0 };
@@ -220,10 +237,10 @@ export class Heard extends DurableObject<Env> {
       "INSERT INTO history (key, call, hash, raw, gz) VALUES (?, ?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET hash = excluded.hash, raw = excluded.raw, gz = excluded.gz",
       part.key, call, part.hash, part.raw, part.gz.length,
     );
-    // The same day held split another way stays until this split's parts add up to more bytes
-    // unzipped; then its parts go. A shorter upload, or one stopped part way, never takes the
-    // place of a longer one. Readers take the split with the most bytes (src/heard-history.ts).
-    const { prefix, of } = splitOf(part.key);
+    // The same day held split another way stays until this split has all its parts and they
+    // add up to more bytes unzipped; then its parts go. A shorter upload, or one stopped part
+    // way, never takes the place of a longer one. Readers take the split with the most bytes
+    // (src/heard-history.ts).
     const splits = new Map<number, { keys: string[]; raw: number }>();
     for (const r of sql.exec<{ key: string; raw: number }>("SELECT key, raw FROM history WHERE call = ? AND substr(key, 1, ?) = ?", call, prefix.length, prefix)) {
       const s = splitOf(r.key);
@@ -233,8 +250,8 @@ export class Heard extends DurableObject<Env> {
       split.raw += r.raw;
       splits.set(s.of, split);
     }
-    const mine = splits.get(of)!.raw;
-    const stale = [...splits].filter(([n, split]) => n !== of && split.raw < mine).flatMap(([, split]) => split.keys);
+    const mine = splits.get(of)!;
+    const stale = mine.keys.length < of ? [] : [...splits].filter(([n, split]) => n !== of && split.raw < mine.raw).flatMap(([, split]) => split.keys);
     if (stale.length) {
       try {
         await this.env.ARCHIVE.delete(stale);

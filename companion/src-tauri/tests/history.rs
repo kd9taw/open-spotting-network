@@ -412,6 +412,30 @@ fn a_server_refusal_other_than_for_the_part_pauses_with_its_reason() {
     }
 }
 
+/// "Another part of this day is being stored" (another program or computer sending the same
+/// day): the run pauses with the reason, and the part is not noted as answered, so it goes again.
+#[test]
+fn a_day_busy_on_the_server_pauses_and_is_sent_again_when_pressed() {
+    let s = Station::new();
+    let why = "heard: another part of this callsign's day is being stored; send again in a few seconds";
+    let http = Fake::default().body(503, &format!(r#"{{"why":"{why}"}}"#));
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    let busy = http.gz_requests();
+    assert_eq!(busy.len(), 1);
+    let v = s.view();
+    assert_eq!(v.phase, "paused");
+    assert!(v.note.contains(why), "{}", v.note);
+
+    let http = Fake::default().body(200, r#"{"result":"stored"}"#).body(200, r#"{"result":"stored"}"#);
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    let again = http.gz_requests();
+    assert_eq!(again.len(), 2);
+    assert_eq!(again[0], busy[0], "the same part, sent again");
+    assert_eq!(s.view().phase, "done");
+}
+
 #[test]
 fn a_part_refused_for_what_it_holds_is_counted_and_not_sent_again() {
     let s = Station::new();
