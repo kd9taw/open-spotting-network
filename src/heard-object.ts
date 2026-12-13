@@ -1,4 +1,4 @@
-// The Heard object and POST /v0/heard (tasks/heard-design.md, section 2). Batches are
+// The Heard object and POST /v0/heard (decisions 160 and 167). Batches are
 // checked, limited, held in this object's storage before the reply, so nothing acknowledged
 // is lost to a restart, and written once a minute as one gzipped object of JSON lines in the
 // osn-capture bucket. Nothing here is read back: no live product uses these records, and

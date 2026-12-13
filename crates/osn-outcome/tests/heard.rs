@@ -1,5 +1,5 @@
 //! The `heard` record: what a station's radio decoded, batched once a minute per band and
-//! mode (design `tasks/heard-design.md`, section 1; owner's decisions of 2026-12-12).
+//! mode (decisions 160 and 167, of 2026-12-12).
 
 use osn_outcome::heard::{HeardBatch, HeardBuilder, HeardDecode};
 use serde_json::{json, Value};

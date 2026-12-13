@@ -1,4 +1,4 @@
-// The `heard` record (tasks/heard-design.md, section 1, with the owner's answers of
+// The `heard` record (decisions 160 and 167, the owner's answers of
 // 2026-12-12): what a receiver decoded, one batch a minute for one program, band and mode.
 // The whole message as decoded; the operator's own transmissions as a flag per slot only;
 // FT8 and FT4 only; a four-character locator only. Checked field by field and rebuilt from

@@ -1,4 +1,4 @@
-// S2 of the heard design (tasks/heard-design.md, section 2): the Heard object, POST
+// The heard record (decisions 160 and 167), step 2: the Heard object, POST
 // /v0/heard, one gzipped object a minute in the osn-capture bucket, the limits and the off
 // switch. The object runs here on node:sqlite in place of its Durable Object storage.
 import { readFileSync, readdirSync } from "node:fs";

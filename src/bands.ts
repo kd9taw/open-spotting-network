@@ -1,4 +1,4 @@
-// Bands now (tasks/spot-window-design.md, section 4): which bands are open between two
+// Bands now (decision 155): which bands are open between two
 // Maidenhead fields over the last 60 minutes, the chance each is open in the next 60, and
 // how often it was open at this time on earlier days. Built from capture rows only, every
 // 15 minutes. Open is decision 129's floor: FLOOR senders, FLOOR receivers, no station over
