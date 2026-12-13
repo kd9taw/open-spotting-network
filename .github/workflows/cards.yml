@@ -35,7 +35,10 @@ jobs:
   build:
     if: github.repository == 'kd9taw/open-spotting-network' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Measured on a desktop with a real day (34 M capture rows): 15 minutes and 3.5 GB at
+    # peak. A hosted runner (4 cores, 16 GB, 14 GB of disk) is slower; the run moves about
+    # 1.5 GB in and 0.1 GB out.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
