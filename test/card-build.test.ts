@@ -2,7 +2,7 @@
 // the daily run's fit, with decision 170's minimums and daily checks applied, stored in shards.
 // Every callsign here is made up (Q prefix), and every world is made up.
 import { describe, expect, it } from "vitest";
-import { GATES, bandCard, buildCards, fitAtHisEnd, judgeAtHisEnd, wsprHearingCheck, type BandInput, type CardChecks, type WsprRow } from "../src/card-build";
+import { GATES, bandCard, buildCards, fitAtOtherEnd, judgeAtOtherEnd, wsprHearingCheck, type BandInput, type CardChecks, type WsprRow } from "../src/card-build";
 import { CREDIT, SHARDS, WHY, shardOf, type BandCard } from "../src/cards";
 import { HourBuilder, fit, type HourTable, type Hours, type SpotRow } from "../src/station-model";
 
@@ -27,8 +27,11 @@ const FULL: BandInput = {
   reach: { receivers: 41, far: 12 },
   areaReach: { receivers: 30, far: 9 },
   middleHalf: { sending: [-1.8, 1.9], hearing: [-1.2, 1.4] },
-  weekly: [{ to: 100, sending: 1, hearing: -1 }, { to: 200, sending: 4.2, hearing: -1 }],
+  asOf: 200,
+  weekly: [{ to: 100, sending: -2, hearing: -1 }],
 };
+/** FULL's series with this run's point: its shown figures. */
+const SERIES = [{ to: 100, sending: -2, hearing: -1 }, { to: 200, sending: 2, hearing: -1 }];
 const PARTS = ["sending", "hearing", "balance", "direction", "pattern", "dayNight", "worstHours", "reach", "middleHalf", "weekly"] as const;
 const shown = (c: BandCard) => PARTS.filter((p) => c[p] !== null);
 
@@ -46,7 +49,7 @@ describe("promise 1: a card shows exactly the parts whose checks passed; each wi
     expect(c.worstHours).toEqual({ worst: 3, swing: 7 });
     expect(c.reach).toEqual({ receivers: 41, far: 12, area: { receivers: 30, far: 9 } });
     expect(c.middleHalf).toEqual({ sending: [-1.8, 1.9], hearing: [-1.2, 1.4] });
-    expect(c.weekly).toEqual({ weeks: FULL.weekly, changed: { sending: true, hearing: false } });
+    expect(c.weekly).toEqual({ weeks: SERIES, changed: { sending: true, hearing: false } });
   });
 
   it("names which daily check holds back which parts", () => {
@@ -82,6 +85,30 @@ describe("promise 1: a card shows exactly the parts whose checks passed; each wi
   });
 });
 
+describe("the weekly series is held back exactly as the card's figures are", () => {
+  // This run's sending is far from last week's: ungated, the series would say "changed".
+  const moved: BandInput = { ...FULL, sending: { value: 4.2, n: 120 } };
+
+  it("sending's ± coverage failed: no sending point in any week, no sending change; hearing's column kept", () => {
+    const c = bandCard(moved, { ...CHECKS, coverage: { ...CHECKS.coverage, sending: { ...CHECKS.coverage.sending, figure: 0.6, pass: false } } });
+    expect(c.sending).toBeNull();
+    expect(c.weekly).toEqual({ weeks: [{ to: 100, sending: null, hearing: -1 }, { to: 200, sending: null, hearing: -1 }], changed: { sending: false, hearing: false } });
+  });
+
+  it("no ± measured for this run's pair-hours: this run's sending point is null too, and nothing has changed", () => {
+    const c = bandCard(moved, { ...CHECKS, coverage: { ...CHECKS.coverage, sending: { ...CHECKS.coverage.sending, plusMinus: { ...pm, "100+": null } } } });
+    expect(c.sending).toBeNull();
+    expect(c.why.sending).toBe(WHY.noPlusMinus);
+    expect(c.weekly).toEqual({ weeks: [{ to: 100, sending: -2, hearing: -1 }, { to: 200, sending: null, hearing: -1 }], changed: { sending: false, hearing: false } });
+  });
+
+  it("a column held back leaves too few weeks: the series is not enough data", () => {
+    const c = bandCard({ ...FULL, weekly: [{ to: 100, sending: -2, hearing: null }], hearing: { value: -1, n: 40 } }, { ...CHECKS, coverage: { ...CHECKS.coverage, sending: { ...CHECKS.coverage.sending, pass: false } } });
+    expect(c.weekly).toBeNull();
+    expect(c.why.weekly).toBe(NOT);
+  });
+});
+
 describe("promise 2: below section 1's minimums, not enough data, not a guess", () => {
   it("every part one below its minimum is null, the reason not enough data", () => {
     const c = bandCard({
@@ -91,7 +118,7 @@ describe("promise 2: below section 1's minimums, not enough data, not a guess", 
       night: { sum: 0, n: 99 },
       hours: FULL.hours.map((h, i) => (i === 11 ? { sum: 0, n: 19 } : h)),
       areaStations: 4,
-      weekly: [FULL.weekly[1]!],
+      weekly: [],
     }, CHECKS);
     expect(shown(c)).toEqual([]);
     expect(c.why).toEqual(Object.fromEntries(PARTS.map((p) => [p, NOT])));
@@ -143,7 +170,7 @@ const source = (ts: HourTable[]): Hours => (visit) => ts.forEach(visit);
 const W = world();
 const ASOF = H0 + 86400;
 const run = (o: { withheld?: string[]; tables?: HourTable[]; checks?: CardChecks | null } = {}) =>
-  buildCards([{ mode: "FT8", hours: source(o.tables ?? W), checks: o.checks === undefined ? CHECKS : o.checks, atHisEnd: null, history: [] }], { asOf: ASOF, withheld: o.withheld ?? [] });
+  buildCards([{ mode: "FT8", hours: source(o.tables ?? W), checks: o.checks === undefined ? CHECKS : o.checks, atOtherEnd: null, history: [] }], { asOf: ASOF, withheld: o.withheld ?? [] });
 
 describe("cards from a fitted world", () => {
   const built = run();
@@ -173,10 +200,28 @@ describe("cards from a fitted world", () => {
     expect(built.areas[0]).toMatchObject({ mode: "FT8", band: "40m", field: expect.stringMatching(/^[A-R]{2}$/), sending: { stations: 9 }, hearing: { stations: 9 } });
   });
 
-  it("each shard records the run's end and the at-his-end line per mode", () => {
+  it("each shard records the run's end and the at-other-end line per mode", () => {
     const s = built.shards.get(shardOf(CALLS[0]!))!;
-    expect(s).toMatchObject({ v: 1, asOf: ASOF, shard: shardOf(CALLS[0]!), models: { FT8: { atHisEnd: null, why: WHY.notMeasured } } });
+    expect(s).toMatchObject({ v: 1, asOf: ASOF, shard: shardOf(CALLS[0]!), models: { FT8: { atOtherEnd: null, why: WHY.notMeasured } } });
   });
+});
+
+describe("status from the minimums alone, before the checks", () => {
+  it.each([
+    ["the next-day cut failed", { ...CHECKS, nextDay: { figure: 0.05, n: 2000, pass: false } }, WHY.failed],
+    ["sending's coverage failed", { ...CHECKS, coverage: { ...CHECKS.coverage, sending: { ...CHECKS.coverage.sending, pass: false }, hearing: { ...CHECKS.coverage.hearing, pass: false } } }, WHY.failed],
+    ["no checks yet", null, WHY.unchecked],
+  ] as const)("%s: a station above the minimums is full, its withheld figures carrying the reason", (_, checks, why) => {
+    const built = run({ checks: checks as CardChecks | null });
+    for (const call of CALLS) {
+      const st = built.shards.get(shardOf(call))!.stations[call]!;
+      expect(st.status).toBe("full");
+      const c = st.modes!.FT8!["20m"]!;
+      expect(c.sending).toBeNull();
+      expect(c.why.sending).toBe(why);
+    }
+    expect(built.counts).toMatchObject({ full: CALLS.length, thin: 0 });
+  }, 30_000);
 });
 
 describe("promise 2 in a run: a station under every minimum", () => {
@@ -270,22 +315,41 @@ describe("the weekly series", () => {
     const call = CALLS[0]!;
     const now = run().shards.get(shardOf(call))!.stations[call]!.modes!.FT8!["20m"]!;
     const history = [
-      { asOf: ASOF - 7 * 86400, figures: { [call]: { "20m": [now.sending!.db - 4, null] as [number, null] } } },
-      { asOf: ASOF - 14 * 86400, figures: { [call]: { "20m": [now.sending!.db, null] as [number, null] } } },
+      { asOf: ASOF - 7 * 86400, figures: {}, shown: { [call]: { "20m": [now.sending!.db - 4, null] as [number, null] } } },
+      { asOf: ASOF - 14 * 86400, figures: {}, shown: { [call]: { "20m": [now.sending!.db, null] as [number, null] } } },
     ];
-    const c = buildCards([{ mode: "FT8", hours: source(W), checks: CHECKS, atHisEnd: null, history }], { asOf: ASOF, withheld: [] }).shards.get(shardOf(call))!.stations[call]!.modes!.FT8!["20m"]!;
+    const c = buildCards([{ mode: "FT8", hours: source(W), checks: CHECKS, atOtherEnd: null, history }], { asOf: ASOF, withheld: [] }).shards.get(shardOf(call))!.stations[call]!.modes!.FT8!["20m"]!;
     expect(c.weekly!.weeks.map((w) => w.to)).toEqual([ASOF - 14 * 86400, ASOF - 7 * 86400, ASOF]);
     expect(c.weekly!.weeks.at(-1)).toEqual({ to: ASOF, sending: now.sending!.db, hearing: now.hearing!.db });
     expect(c.weekly!.changed.sending).toBe(true);
   }, 30_000);
+
+  it("takes each earlier run's figures as its card showed them, never the figures it held back", () => {
+    const call = CALLS[0]!;
+    const now = run().shards.get(shardOf(call))!.stations[call]!.modes!.FT8!["20m"]!;
+    // A week ago the figure passed its minimum but its check failed: kept, not shown.
+    const history = [{ asOf: ASOF - 7 * 86400, figures: { [call]: { "20m": [now.sending!.db - 4, now.hearing!.db] as [number, number] } }, shown: { [call]: { "20m": [null, now.hearing!.db] as [null, number] } } }];
+    const c = buildCards([{ mode: "FT8", hours: source(W), checks: CHECKS, atOtherEnd: null, history }], { asOf: ASOF, withheld: [] }).shards.get(shardOf(call))!.stations[call]!.modes!.FT8!["20m"]!;
+    expect(c.weekly!.weeks[0]).toEqual({ to: ASOF - 7 * 86400, sending: null, hearing: now.hearing!.db });
+    expect(c.weekly!.changed.sending).toBe(false);
+  }, 30_000);
+
+  it("records this run's shown figures for later runs: a figure held back by its check is null there, kept in the raw figures", () => {
+    const failing = { ...CHECKS, coverage: { ...CHECKS.coverage, sending: { ...CHECKS.coverage.sending, pass: false } } };
+    const f = run({ checks: failing }).figures.FT8!;
+    const call = CALLS[0]!;
+    expect(f.figures[call]!["20m"]![0]).not.toBeNull();
+    expect(f.shown[call]!["20m"]![0]).toBeNull();
+    expect(f.shown[call]!["20m"]![1]).not.toBeNull();
+  }, 30_000);
 });
 
-describe("the at-his-end line", () => {
+describe("the at-other-end line", () => {
   it("fitted on one day and judged on the next, beats taking the report heard as the report there", () => {
     const m = fit(source(W.slice(0, 12)));
-    const line = fitAtHisEnd(source(W.slice(0, 12)), m)!;
+    const line = fitAtOtherEnd(source(W.slice(0, 12)), m)!;
     expect(line).not.toBeNull();
-    const { line: judged, check } = judgeAtHisEnd(source(W.slice(12)), m, line);
+    const { line: judged, check } = judgeAtOtherEnd(source(W.slice(12)), m, line);
     expect(check.n).toBeGreaterThanOrEqual(100);
     expect(check.after!).toBeLessThan(check.before!);
     expect(check.pass).toBe(true);
@@ -297,7 +361,7 @@ describe("the at-his-end line", () => {
     const m = fit(source(W.slice(0, 12)));
     const one = W[12]!;
     const few: HourTable = { ...one, band: one.band.subarray(0, 50), sender: one.sender.subarray(0, 50), receiver: one.receiver.subarray(0, 50), snrSum: one.snrSum.subarray(0, 50), count: one.count.subarray(0, 50), senderGrid: one.senderGrid.subarray(0, 50), receiverGrid: one.receiverGrid.subarray(0, 50) };
-    const { check } = judgeAtHisEnd(source([few]), m, fitAtHisEnd(source(W.slice(0, 12)), m)!);
+    const { check } = judgeAtOtherEnd(source([few]), m, fitAtOtherEnd(source(W.slice(0, 12)), m)!);
     expect(check).toMatchObject({ pass: false, why: WHY.tooFew });
   }, 30_000);
 });

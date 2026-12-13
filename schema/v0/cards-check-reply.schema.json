@@ -98,7 +98,7 @@
                   "description": "Of the 3 dB day-night differences, the share that held; floor 80%.",
                   "$ref": "#/$defs/check"
                 },
-                "atHisEnd": {
+                "atOtherEnd": {
                   "description": "The expected-report line against taking the report heard as the report there: the share of error cut; it must beat it.",
                   "$ref": "#/$defs/check"
                 }
@@ -202,7 +202,7 @@
                   "description": "Of the 3 dB day-night differences, the share that held; floor 80%.",
                   "$ref": "#/$defs/check"
                 },
-                "atHisEnd": {
+                "atOtherEnd": {
                   "description": "The expected-report line against taking the report heard as the report there: the share of error cut; it must beat it.",
                   "$ref": "#/$defs/check"
                 }

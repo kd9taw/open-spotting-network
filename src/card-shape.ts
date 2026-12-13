@@ -77,7 +77,7 @@ export interface StoredStation {
   modes?: Record<string, Record<string, BandCard>>;
 }
 /** The expected report at the other station: dB = c + snr x snr + sending x (sending gap) [+ hearing x (hearing gap)]. */
-export interface AtHisEnd {
+export interface AtOtherEnd {
   full: { c: number; snr: number; sending: number; hearing: number; error: number };
   plain: { c: number; snr: number; sending: number; error: number };
 }
@@ -86,6 +86,6 @@ export interface Shard {
   /** The end of the last full UTC day the run covers, Unix seconds. */
   asOf: number;
   shard: string;
-  models: Record<string, { atHisEnd: AtHisEnd | null; why?: string }>;
+  models: Record<string, { atOtherEnd: AtOtherEnd | null; why?: string }>;
   stations: Record<string, StoredStation>;
 }

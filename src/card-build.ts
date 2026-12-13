@@ -6,7 +6,7 @@
 // field's middle station, decision 170 (2)), and lays the cards out in shards. A station
 // withheld on request keeps counting in its area's figures (decision 170 (6)).
 // The area tables carry no callsign (the open dataset holds only those, decision 170 (7)).
-import { SECTORS, SHARDS, TEXT, shardOf, type AtHisEnd, type BandCard, type Shard, type StoredStation } from "./card-shape";
+import { SECTORS, SHARDS, TEXT, shardOf, type AtOtherEnd, type BandCard, type Shard, type StoredStation } from "./card-shape";
 import { station } from "./stats";
 import { BANDS, MINIMUMS, PM_CLASSES, Paths, cardParts, centre, fit, pathMeans, profiles, type Hours, type StationModel } from "./station-model";
 
@@ -71,7 +71,9 @@ export interface BandInput {
   reach: { receivers: number; far: number };
   areaReach: { receivers: number; far: number };
   middleHalf: { sending: [number, number] | null; hearing: [number, number] | null };
-  /** Up to 26 weekly figures, oldest first, this run's last. */
+  /** This run's end: its point in the weekly series. */
+  asOf: number;
+  /** Up to 25 earlier runs' figures as their cards showed them, a week apart, oldest first. */
   weekly: { to: number; sending: number | null; hearing: number | null }[];
 }
 
@@ -82,22 +84,33 @@ function plusMinus(c: Coverage | undefined, n: number): number | null {
   return k === null ? null : (c?.plusMinus[k] ?? null);
 }
 
-/** One station-band's card: decision 170's minimums, then the daily checks, each withheld part with its reason. */
+/**
+ * One station-band's card: decision 170's minimums, then the daily checks, each withheld part
+ * with its reason. The weekly series holds only figures a card showed: this run's point is this
+ * card's sending and hearing as shown, earlier points are as their own runs showed them, and a
+ * column whose figure this run's checks hold back is held back in every week.
+ */
 export function bandCard(x: BandInput, checks: CardChecks | null): BandCard {
-  const weeks = x.weekly.filter((w) => w.sending !== null || w.hearing !== null);
-  const p = cardParts({ ...x, weeks: weeks.map((w) => w.sending ?? w.hearing!) });
-  const why: Record<string, string> = { ...p.why };
-  const figure = (v: number | null, which: "sending" | "hearing") => {
-    if (v === null) return null;
-    const pm = plusMinus(checks?.coverage[which], x[which].n);
-    if (pm === null) return (why[which] = TEXT.noPlusMinus), null;
-    return { db: r1(v), pm, pairHours: x[which].n };
+  const noPm: Record<string, string> = {};
+  const figure = (which: "sending" | "hearing") => {
+    const { value, n } = x[which];
+    if (n < MINIMUMS[which]) return null;
+    const pm = plusMinus(checks?.coverage[which], n);
+    if (pm === null) return (noPm[which] = TEXT.noPlusMinus), null;
+    return gateWhy(which, checks) ? null : { db: r1(value), pm, pairHours: n };
   };
+  const sending = figure("sending"), hearing = figure("hearing");
+  const column = (k: "sending" | "hearing", v: number | null) => (gateWhy(k, checks) ? null : v);
+  const weeks = [...x.weekly, { to: x.asOf, sending: sending?.db ?? null, hearing: hearing?.db ?? null }]
+    .map((w) => ({ to: w.to, sending: column("sending", w.sending), hearing: column("hearing", w.hearing) }))
+    .filter((w) => w.sending !== null || w.hearing !== null);
+  const p = cardParts({ ...x, weeks: weeks.map((w) => w.sending ?? w.hearing!) });
+  const why: Record<string, string> = { ...p.why, ...noPm };
   const last = weeks.at(-1), before = weeks.at(-2);
   const changed = (k: "sending" | "hearing") => last?.[k] != null && before?.[k] != null && Math.abs(last[k]! - before[k]!) >= 3;
   const card: BandCard = {
-    sending: figure(p.sending, "sending"),
-    hearing: figure(p.hearing, "hearing"),
+    sending,
+    hearing,
     balance: p.balance === null ? null : { db: r1(p.balance) },
     direction: p.direction === null ? null : { db: p.direction.map((v) => (v === null ? null : r1(v))) },
     pattern: p.pattern === null || p.pattern === "no clear pattern" ? p.pattern : { best: SECTORS[p.pattern.best]!, worst: SECTORS[p.pattern.worst]!, spread: r1(p.pattern.spread) },
@@ -223,10 +236,13 @@ interface Area {
 }
 const range = (v: number[]): [number, number] => [r1(at(v, 0.25) - middleOf(v)), r1(at(v, 0.75) - middleOf(v))];
 
-/** A run's figures per station-band, in dB against the area's middle station (null under 50 pair-hours): the weekly series' history. */
+/** A run's sending and hearing per station-band, in dB against the area's middle station. */
 export interface WeekFigures {
   asOf: number;
+  /** Every figure over its minimum (null under it), whatever the checks said: the WSPR check's input. */
   figures: Record<string, Record<string, [number | null, number | null]>>;
+  /** The figures as the cards showed them (null where held back): the weekly series' history. */
+  shown: Record<string, Record<string, [number | null, number | null]>>;
 }
 export interface ModeInput {
   mode: string;
@@ -235,9 +251,9 @@ export interface ModeInput {
   /** The fit of those hours, when the caller has it already. */
   model?: StationModel;
   checks: CardChecks | null;
-  atHisEnd: AtHisEnd | null;
-  /** Why there is no at-his-end line, when there is none. */
-  atHisEndWhy?: string;
+  atOtherEnd: AtOtherEnd | null;
+  /** Why there is no at-other-end line, when there is none. */
+  atOtherEndWhy?: string;
   /** Earlier runs' figures, a week apart, newest first. */
   history: WeekFigures[];
 }
@@ -280,7 +296,7 @@ export function buildCards(modes: ModeInput[], o: { asOf: number; withheld: Iter
       });
     }
 
-    const week: WeekFigures = { asOf: o.asOf, figures: {} };
+    const week: WeekFigures = { asOf: o.asOf, figures: {}, shown: {} };
     const order = m.calls.map((_, i) => i).sort((x, y) => (m.calls[x]! < m.calls[y]! ? -1 : 1));
     for (const i of order) {
       const call = m.calls[i]!;
@@ -294,9 +310,9 @@ export function buildCards(modes: ModeInput[], o: { asOf: number; withheld: Iter
         const hearing = { value: rel(m.hearing[k]!, a?.hearing), n: m.hearingN[k]! };
         const s = sending.n >= MINIMUMS.sending ? r1(sending.value) : null, h = hearing.n >= MINIMUMS.hearing ? r1(hearing.value) : null;
         if (s !== null || h !== null) (week.figures[call] ??= {})[BANDS[b]!] = [s, h];
-        const past = mi.history.slice(0, 25).reverse().map((w) => ({ to: w.asOf, sending: w.figures[call]?.[BANDS[b]!]?.[0] ?? null, hearing: w.figures[call]?.[BANDS[b]!]?.[1] ?? null }));
+        const past = mi.history.slice(0, 25).reverse().map((w) => ({ to: w.asOf, sending: w.shown?.[call]?.[BANDS[b]!]?.[0] ?? null, hearing: w.shown?.[call]?.[BANDS[b]!]?.[1] ?? null }));
         const slot = pass.hourly.slot[k]!;
-        cards[BANDS[b]!] = bandCard(
+        const card = (cards[BANDS[b]!] = bandCard(
           {
             sending,
             hearing,
@@ -311,12 +327,16 @@ export function buildCards(modes: ModeInput[], o: { asOf: number; withheld: Iter
               sending: a && a.sending.length >= MINIMUMS.middleHalfArea ? range(a.sending) : null,
               hearing: a && a.hearing.length >= MINIMUMS.middleHalfArea ? range(a.hearing) : null,
             },
-            weekly: [...past, { to: o.asOf, sending: s, hearing: h }].filter((w) => w.sending !== null || w.hearing !== null),
+            asOf: o.asOf,
+            weekly: past,
           },
           mi.checks,
-        );
+        ));
+        if (card.sending || card.hearing) (week.shown[call] ??= {})[BANDS[b]!] = [card.sending?.db ?? null, card.hearing?.db ?? null];
       }
+      // Full or thin by the minimums alone: a failing check holds figures back, it does not make a station thin.
       const st = stations.get(call) ?? { status: "thin" as const, modes: {} };
+      if (week.figures[call]) st.status = "full";
       st.modes![mi.mode] = cards;
       stations.set(call, st);
     }
@@ -324,7 +344,7 @@ export function buildCards(modes: ModeInput[], o: { asOf: number; withheld: Iter
   }
 
   const shards = new Map<string, Shard>();
-  const models = Object.fromEntries(modes.map((mi) => [mi.mode, mi.atHisEnd ? { atHisEnd: mi.atHisEnd } : { atHisEnd: null, why: mi.atHisEndWhy ?? TEXT.notMeasured }]));
+  const models = Object.fromEntries(modes.map((mi) => [mi.mode, mi.atOtherEnd ? { atOtherEnd: mi.atOtherEnd } : { atOtherEnd: null, why: mi.atOtherEndWhy ?? TEXT.notMeasured }]));
   for (let i = 0; i < SHARDS; i++) {
     const shard = i.toString(16).padStart(3, "0");
     shards.set(shard, { v: 1, asOf: o.asOf, shard, models, stations: {} });
@@ -333,10 +353,6 @@ export function buildCards(modes: ModeInput[], o: { asOf: number; withheld: Iter
   for (const call of [...stations.keys()].sort()) {
     let st = stations.get(call)!;
     if (withheld.has(call)) st = { status: "withheld" };
-    else {
-      const any = Object.values(st.modes!).some((bands) => Object.values(bands).some((c) => c.sending !== null || c.hearing !== null));
-      st = { status: any ? "full" : "thin", modes: st.modes };
-    }
     counts.stations++;
     counts[st.status]++;
     shards.get(shardOf(call))!.stations[call] = st;
@@ -344,13 +360,13 @@ export function buildCards(modes: ModeInput[], o: { asOf: number; withheld: Iter
   return { shards, figures, areas, counts };
 }
 
-/** Pair-hours a station-band needs for its part in the at-his-end line. */
+/** Pair-hours a station-band needs for its part in the at-other-end line. */
 const LINE_MIN = MINIMUMS.sending;
-/** Judged pairs the at-his-end check needs, as the direction check does. */
-export const AT_HIS_END_MIN = 100;
+/** Judged pairs the at-other-end check needs, as the direction check does. */
+export const AT_OTHER_END_MIN = 100;
 /**
  * Every pair of stations that heard each other in the same hour on a band, as rows for the
- * at-his-end line: the report at the other end (y), the report here (snr), the sending gap
+ * at-other-end line: the report at the other end (y), the report here (snr), the sending gap
  * and, where both have a hearing figure, the hearing gap.
  */
 function eachPair(hours: Hours, m: StationModel, visit: (y: number, snr: number, sg: number, hg: number | null) => void) {
@@ -388,11 +404,11 @@ function solve(xtx: number[][], xty: number[]): number[] | null {
   return a.map((row, i) => row[n]! / row[i]!);
 }
 /**
- * The at-his-end line (the design's section 3), fitted on the fit window's pairs with the
+ * The at-other-end line (the design's section 3), fitted on the fit window's pairs with the
  * window's own offsets: the full line on pairs where both have a hearing figure, the plain
- * line (without hearing) on every pair. Errors are filled in by judgeAtHisEnd.
+ * line (without hearing) on every pair. Errors are filled in by judgeAtOtherEnd.
  */
-export function fitAtHisEnd(hours: Hours, m: StationModel): AtHisEnd | null {
+export function fitAtOtherEnd(hours: Hours, m: StationModel): AtOtherEnd | null {
   const full = { xtx: [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]], xty: [0, 0, 0, 0] };
   const plain = { xtx: [[0, 0, 0], [0, 0, 0], [0, 0, 0]], xty: [0, 0, 0] };
   const add = (acc: { xtx: number[][]; xty: number[] }, x: number[], y: number) => {
@@ -414,11 +430,11 @@ export function fitAtHisEnd(hours: Hours, m: StationModel): AtHisEnd | null {
   };
 }
 /**
- * Judges the line on later hours with the same offsets: its mean error against "the same as I
- * hear him" (the report here taken as the report there). The check passes when the full line
+ * Judges the line on later hours with the same offsets: its mean error against "the same
+ * report both ways" (the report here taken as the report there). The check passes when the full line
  * beats it on 100+ pairs. Returns the line with its judged errors.
  */
-export function judgeAtHisEnd(hours: Hours, m: StationModel, line: AtHisEnd): { line: AtHisEnd; check: CheckResult & { before: number | null; after: number | null } } {
+export function judgeAtOtherEnd(hours: Hours, m: StationModel, line: AtOtherEnd): { line: AtOtherEnd; check: CheckResult & { before: number | null; after: number | null } } {
   let n = 0, before = 0, after = 0, np = 0, plainErr = 0;
   const { full: f, plain: p } = line;
   eachPair(hours, m, (y, snr, sg, hg) => {
@@ -430,7 +446,7 @@ export function judgeAtHisEnd(hours: Hours, m: StationModel, line: AtHisEnd): { 
     after += Math.abs(y - (f.c + f.snr * snr + f.sending * sg + f.hearing * hg));
   });
   const figure = n && before ? r3((before - after) / before) : null;
-  const check = { figure, n, pass: n >= AT_HIS_END_MIN && after < before, before: n ? r3(before / n) : null, after: n ? r3(after / n) : null, ...(n < AT_HIS_END_MIN && { why: TEXT.tooFew }) };
+  const check = { figure, n, pass: n >= AT_OTHER_END_MIN && after < before, before: n ? r3(before / n) : null, after: n ? r3(after / n) : null, ...(n < AT_OTHER_END_MIN && { why: TEXT.tooFew }) };
   return { line: { full: { ...f, error: n ? r1(after / n) : 0 }, plain: { ...p, error: np ? r1(plainErr / np) : 0 } }, check };
 }
 

@@ -144,10 +144,10 @@ async function atReply(call: string, other: string, band: string, snr: number, m
   const mine = me?.modes?.[mode]?.[band], theirs = them?.modes?.[mode]?.[band];
   let out: { expected: number | null; error: number | null; line: "full" | "plain" | null; why: string | null } = { expected: null, error: null, line: null, why: null };
   if (me?.status === "withheld" || them?.status === "withheld") out.why = TEXT.withheld;
-  else if (!line?.atHisEnd) out.why = line?.why ?? TEXT.notMeasured;
+  else if (!line?.atOtherEnd) out.why = line?.why ?? TEXT.notMeasured;
   else if (!mine?.sending || !theirs?.sending) out.why = TEXT.notEnough;
   else {
-    const { full, plain } = line.atHisEnd;
+    const { full, plain } = line.atOtherEnd;
     const gap = mine.sending.db - theirs.sending.db;
     out = mine.hearing && theirs.hearing
       ? { expected: r1(full.c + full.snr * snr + full.sending * gap + full.hearing * (theirs.hearing.db - mine.hearing.db)), error: full.error, line: "full", why: null }

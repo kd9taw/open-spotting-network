@@ -45,7 +45,7 @@ const thinBand = (): BandCard => ({
   sending: null, hearing: null, balance: null, direction: null, pattern: null, dayNight: null, worstHours: null, reach: null, middleHalf: null, weekly: null,
   why: { sending: NOT, hearing: NOT, balance: NOT, direction: NOT, pattern: NOT, dayNight: NOT, worstHours: NOT, reach: NOT, middleHalf: NOT, weekly: NOT },
 });
-const atHisEnd = { full: { c: -1, snr: 0.5, sending: 0.79, hearing: 0.72, error: 5.8 }, plain: { c: -2, snr: 0.55, sending: 0.8, error: 6.6 } };
+const atOtherEnd = { full: { c: -1, snr: 0.5, sending: 0.79, hearing: 0.72, error: 5.8 }, plain: { c: -2, snr: 0.55, sending: 0.8, error: 6.6 } };
 
 /** Each fixture station goes in the shard its call names, as the daily run puts it. */
 const STATIONS: Record<string, StoredStation> = {
@@ -91,7 +91,7 @@ function shardFiles(stations: Record<string, StoredStation>, asOf = AS_OF) {
   for (let i = 0; i < C.SHARDS; i++) {
     const shard = i.toString(16).padStart(3, "0");
     const st = Object.fromEntries(Object.keys(stations).sort().filter((c) => C.shardOf(c) === shard).map((c) => [c, stations[c]!]));
-    const doc: Shard = { v: 1, asOf, shard, models: { FT8: { atHisEnd }, FT4: { atHisEnd: null } }, stations: st };
+    const doc: Shard = { v: 1, asOf, shard, models: { FT8: { atOtherEnd }, FT4: { atOtherEnd: null } }, stations: st };
     files.set(C.shardKey(shard), gzipSync(JSON.stringify(doc)));
   }
   return files;
@@ -108,7 +108,7 @@ const meta = {
         coverage: { sending: { plusMinus: { "50+": 2.5, "100+": 2.1, "200+": 1.6, "500+": 1.1 }, figure: 0.8, n: 900, pass: true, held: 720, runs: 1 }, hearing: { plusMinus: { "50+": 2.4, "100+": 2, "200+": 1.5, "500+": 1 }, figure: 0.79, n: 800, pass: true, held: 632, runs: 1 } },
         direction: { figure: 0.91, n: 400, pass: true, held: 364, runs: 1 },
         dayNight: { figure: 0.86, n: 150, pass: true, held: 129, runs: 3 },
-        atHisEnd: { figure: 0.266, n: 600, pass: true, before: 7.9, after: 5.8 },
+        atOtherEnd: { figure: 0.266, n: 600, pass: true, before: 7.9, after: 5.8 },
       },
       floors: { nextDayCut: 0.1, coverage: [0.75, 0.85], direction: 0.8, dayNight: 0.8 },
     },
@@ -279,6 +279,13 @@ describe("promise 3: the three GETs answer per their schemas, with credit, CORS 
     for (const s of [cardSchema, atSchema, checkSchema]) expect((s as { title: string }).title).toMatch(/^DRAFT /);
   });
 
+  it("no key or text in a schema or example assumes the other station's gender: the line is atOtherEnd", () => {
+    const text = JSON.stringify([cardSchema, atSchema, checkSchema, cardExample, bandExample, atExample, checkExample]);
+    expect(text).not.toMatch(/\b(he|she|his|her|him|hers)\b/i);
+    expect(text).not.toMatch(/[a-z](His|Her|Him)[A-Z]/);
+    expect(JSON.stringify(checkExample)).toContain('"atOtherEnd"');
+  });
+
   it("the schemas refuse what the replies must not carry: a rank, a second station, a headline part on a band card", () => {
     expect(valid(cardSchema, { ...cardExample, rank: 1 })).toBe(false);
     expect(valid(cardSchema, { ...cardExample, bands: [{ ...cardExample.bands[0], call: "Q2DX" }] })).toBe(false);
@@ -293,7 +300,7 @@ describe("promise 4: no route returns more than one station's card", () => {
   it("a card names only the station asked for, though its shard holds others", async () => {
     // Every fixture call in one shard, so the shard read holds them all.
     for (const k of [...bucket.held.keys()]) if (k.startsWith("cards/v1/") && k !== C.META_KEY && k !== C.WSPR_KEY) bucket.held.delete(k);
-    const doc: Shard = { v: 1, asOf: AS_OF, shard: C.shardOf("Q1DX"), models: { FT8: { atHisEnd }, FT4: { atHisEnd: null } }, stations: STATIONS };
+    const doc: Shard = { v: 1, asOf: AS_OF, shard: C.shardOf("Q1DX"), models: { FT8: { atOtherEnd }, FT4: { atOtherEnd: null } }, stations: STATIONS };
     bucket.held.set(C.shardKey(C.shardOf("Q1DX")), gzipSync(JSON.stringify(doc)));
     for (const q of ["", "?band=20m", "?band=40m"]) {
       const text = await (await get(`/v0/stations/Q1DX/card${q}`)).text();

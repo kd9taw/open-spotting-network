@@ -27,8 +27,8 @@
 //   168 hours that end with the day, each part withheld where its check failed. Every shard,
 //   <bucket>/cards/v1/<3 hex>.json.gz, all 4,096 of them, and <bucket>/cards/v1/meta.json (the
 //   checks, no callsign); the area tables, <bucket>/areas/v1/<day>.json (no callsign); and the
-//   day's figures by station, <pairs>/figures/<mode>/<day>.json.gz (private: the weekly series'
-//   history). --withheld names a file of callsigns removed on request, one a line: their cards
+//   day's figures by station, <pairs>/figures/<mode>/<day>.json.gz (private: those over their
+//   minimums for the WSPR check, and those the cards showed for the weekly series' history). --withheld names a file of callsigns removed on request, one a line: their cards
 //   are withheld and their figures still count in their areas (decision 170 (6)).
 //   node tools/build-cards.mjs day <YYYY-MM-DD> [capture dir] [pairs dir] [bucket dir=data/bucket] [--withheld <file>]
 //   node tools/build-cards.mjs wspr-check <YYYY-MM-DD> [wspr dir=data/wspr] [pairs dir=data/pairs] [bucket dir=data/bucket]
@@ -246,15 +246,15 @@ export function check(mode, fitFrom, fitTo, judgeFrom, judgeTo, pairsDir = "data
     const pm = M.measurePlusMinus(fa, fb);
     coverage[which] = { plusMinus: Object.fromEntries(M.PM_CLASSES.map((cl, i) => [`${cl}+`, pm[i] === null ? null : Number(pm[i].toFixed(2))])), ...round(alone(M.checkCoverage(fb, fc, pm), "coverage")) };
   }
-  // The at-his-end line: fitted on the fit window, judged on the day after (the design's section 3).
-  const fittedLine = B.fitAtHisEnd(hoursOf(pairsDir, mode, fitFrom, fitTo), fitted);
-  const line = fittedLine && B.judgeAtHisEnd(later, fitted, fittedLine);
-  const atHisEnd = line ? line.check : { figure: null, n: 0, pass: false, before: null, after: null, why: S.TEXT.tooFew };
+  // The at-other-end line: fitted on the fit window, judged on the day after (the design's section 3).
+  const fittedLine = B.fitAtOtherEnd(hoursOf(pairsDir, mode, fitFrom, fitTo), fitted);
+  const line = fittedLine && B.judgeAtOtherEnd(later, fitted, fittedLine);
+  const atOtherEnd = line ? line.check : { figure: null, n: 0, pass: false, before: null, after: null, why: S.TEXT.tooFew };
   return {
     ...rest,
-    checks: { nextDay, coverage, direction: round(alone(M.checkDirection(fitP.sector, judgeP.sector), "direction")), dayNight: round(alone(M.checkDayNight(fitP.dayNight, judgeP.dayNight), "dayNight")), atHisEnd },
+    checks: { nextDay, coverage, direction: round(alone(M.checkDirection(fitP.sector, judgeP.sector), "direction")), dayNight: round(alone(M.checkDayNight(fitP.dayNight, judgeP.dayNight), "dayNight")), atOtherEnd },
     floors: M.FLOORS,
-    atHisEndLine: line ? line.line : null,
+    atOtherEndLine: line ? line.line : null,
     run: stamp(),
   };
 }
@@ -290,13 +290,13 @@ export function cardsRun(day, { pairsDir = "data/pairs", bucketDir = "data/bucke
   const modes = M.MODES.map((mode) => {
     const d = daily.find((x) => x.mode === mode);
     const c = d?.checks;
-    const at = c?.atHisEnd;
+    const at = c?.atOtherEnd;
     return {
       mode,
       hours: hoursOf(pairsDir, mode, end - 168 * 3600, end),
       checks: c ? { nextDay: c.nextDay, coverage: c.coverage, direction: c.direction, dayNight: c.dayNight } : null,
-      atHisEnd: at?.pass ? d.atHisEndLine : null,
-      atHisEndWhy: !at ? S.TEXT.unchecked : at.pass ? undefined : at.why === S.TEXT.tooFew ? S.TEXT.tooFew : S.TEXT.failed,
+      atOtherEnd: at?.pass ? d.atOtherEndLine : null,
+      atOtherEndWhy: !at ? S.TEXT.unchecked : at.pass ? undefined : at.why === S.TEXT.tooFew ? S.TEXT.tooFew : S.TEXT.failed,
       // A week apart, newest first, up to 25 earlier weeks.
       history: Array.from({ length: 25 }, (_, k) => readFigures(pairsDir, mode, daysBefore(day, 7 * (k + 1)))).filter((f) => f !== null),
     };
@@ -371,8 +371,8 @@ if (cmd === "pairs") {
   const built = buildPairs(day, capture, pairs);
   const checks = M.MODES.map((m) => dailyCheck(m, day, pairs));
   const cards = cardsRun(day, { pairsDir: pairs, bucketDir: bucket, withheld, daily: checks });
-  // The at-his-end line's coefficients are in the shards; printed are the checks alone.
-  const out = { built, size: daySize(pairs, day), checks: checks.map(({ atHisEndLine, ...c }) => c), cards };
+  // The at-other-end line's coefficients are in the shards; printed are the checks alone.
+  const out = { built, size: daySize(pairs, day), checks: checks.map(({ atOtherEndLine, ...c }) => c), cards };
   console.log(JSON.stringify({ ...out, run: stamp() }));
 } else if (cmd === "wspr-check") {
   const [day, wspr, pairs, bucket] = args;

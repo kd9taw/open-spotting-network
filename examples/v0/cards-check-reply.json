@@ -60,7 +60,7 @@
           "held": 129,
           "runs": 3
         },
-        "atHisEnd": {
+        "atOtherEnd": {
           "figure": 0.266,
           "n": 600,
           "pass": true,
