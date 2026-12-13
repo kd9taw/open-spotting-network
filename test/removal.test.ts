@@ -43,6 +43,8 @@ beforeEach(() => {
   env = {
     OUTCOMES: { getByName: () => outcomes },
     BRIDGE: { getByName: () => ({ hearsYou: async () => [] }) },
+    // A removal also writes the report cards' withheld list (test/cards-withheld.test.ts).
+    ARCHIVE: { put: async () => {} },
     QUERY_TOKEN: TOKEN,
   } as unknown as Env;
 });

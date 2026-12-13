@@ -141,10 +141,11 @@ describe("the daily run's cards and the WSPR hearing check, as files", () => {
     const printed = JSON.parse(out);
     expect(printed.cards).toMatchObject({ shards: 4096, stations: 30, withheld: 1 });
     const v1 = join(cwd, "data", "bucket", "cards", "v1");
-    const shard = (c: string) => JSON.parse(gunzipSync(readFileSync(join(v1, `${shardOf(c)}.json.gz`))).toString());
+    // The run's shards go under its own folder, named by its asOf; the meta file names it.
+    const shard = (c: string) => JSON.parse(gunzipSync(readFileSync(join(v1, String(START + 86400), `${shardOf(c)}.json.gz`))).toString());
     expect(shard(calls[0]!).stations[calls[0]!].status).toMatch(/^(full|thin)$/);
     expect(shard(calls[4]!).stations[calls[4]!]).toEqual({ status: "withheld" });
-    expect(existsSync(join(v1, "fff.json.gz")) && existsSync(join(v1, "000.json.gz"))).toBe(true);
+    expect(existsSync(join(v1, String(START + 86400), "fff.json.gz")) && existsSync(join(v1, String(START + 86400), "000.json.gz"))).toBe(true);
     const meta = readFileSync(join(v1, "meta.json"), "utf8");
     expect(meta).not.toMatch(CALL);
     expect(JSON.parse(meta)).toMatchObject({ v: 1, asOf: START + 86400, modes: { FT8: { checks: { nextDay: expect.any(Object) } } } });
@@ -169,6 +170,6 @@ describe("the daily run's cards and the WSPR hearing check, as files", () => {
     expect(file).not.toMatch(CALL);
     expect(JSON.parse(file)).toMatchObject({ v: 1, licence: "CC BY-NC 4.0", mode: "FT8", days: ["2026-11-29", DAY] });
     expect(readFileSync(join(v1, "meta.json"), "utf8")).toBe(before);
-    expect(gunzipSync(readFileSync(join(v1, `${shardOf(calls[0]!)}.json.gz`))).toString()).not.toMatch(/wspr|CC BY-NC/i);
+    expect(gunzipSync(readFileSync(join(v1, String(START + 86400), `${shardOf(calls[0]!)}.json.gz`))).toString()).not.toMatch(/wspr|CC BY-NC/i);
   }, 60_000);
 });

@@ -1,0 +1,61 @@
+# The station report card's daily run (decision 170 (1)): builds yesterday's cards from the
+# bucket and puts them in force (tools/cards-daily.mjs), then checks that the cards served
+# are not stale. Meant for the public repository, the only place it runs.
+#
+# The bucket key is three secrets: CARDS_R2_ENDPOINT, CARDS_R2_ACCESS_KEY_ID and
+# CARDS_R2_SECRET_ACCESS_KEY. Without them the run does nothing, says so and succeeds. The
+# run prints counts and times only, never a callsign or a secret.
+name: Report cards
+
+on:
+  schedule:
+    # The capture's last hour closes at 00:10Z. GitHub runs schedules late and drops some;
+    # the second is a fallback, and finds the day already built when the first ran.
+    - cron: "25 0 * * *"
+    - cron: "25 5 * * *"
+  workflow_dispatch:
+    inputs:
+      day:
+        description: "UTC day to build, YYYY-MM-DD (empty: yesterday)"
+        required: false
+        default: ""
+      force:
+        description: "Build again though the day's cards are in force"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cards
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'kd9taw/open-spotting-network' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Build the day's cards
+        env:
+          CARDS_R2_ENDPOINT: ${{ secrets.CARDS_R2_ENDPOINT }}
+          CARDS_R2_ACCESS_KEY_ID: ${{ secrets.CARDS_R2_ACCESS_KEY_ID }}
+          CARDS_R2_SECRET_ACCESS_KEY: ${{ secrets.CARDS_R2_SECRET_ACCESS_KEY }}
+          CARDS_R2_BUCKET: osn-capture
+          CARDS_DAY: ${{ inputs.day }}
+          CARDS_FORCE: ${{ inputs.force && '1' || '' }}
+          CARDS_WORK: ${{ runner.temp }}/cards
+        run: node tools/cards-daily.mjs
+      # The stale alarm: fails the run when the cards served are over 36 hours old, whether or
+      # not this run built any. No cards served yet is not a failure.
+      - name: Stale alarm
+        if: always()
+        run: node tools/cards-daily.mjs fresh https://api.openspotting.org

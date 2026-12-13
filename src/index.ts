@@ -4,7 +4,7 @@ import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, 
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
 import { heardHistoryRoute, heardRoute } from "./heard-object";
-import { cardRoute, isCardPath } from "./cards";
+import { cardRoute, isCardPath, keepCardsWithheld } from "./cards";
 import { timingId, timingRecord } from "./timing";
 
 export { FeedBridge } from "./feed-bridge";
@@ -40,8 +40,13 @@ export default {
 
   /** Every 15 minutes: the bands document from the quarter's capture rows (src/bands-now.ts). */
   // Awaited, not handed to waitUntil, so a failed run is an exception in the cron's outcomes.
+  // The quarter after 00:00Z also writes the report cards' withheld list, before the daily run.
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
-    await refreshBands(controller.scheduledTime, { bucket: env.ARCHIVE, capture: env.BRIDGE.getByName("feed"), model: bandsModel as Model });
+    const at = controller.scheduledTime;
+    await Promise.all([
+      refreshBands(at, { bucket: env.ARCHIVE, capture: env.BRIDGE.getByName("feed"), model: bandsModel as Model }),
+      at % 86_400_000 < 15 * 60_000 && (async () => keepCardsWithheld(env.ARCHIVE, await env.OUTCOMES.getByName("log").cardsWithheld(), at))(),
+    ]);
   },
 } satisfies ExportedHandler<Env>;
 
@@ -214,7 +219,9 @@ async function removal(request: Request, env: Env, url: URL): Promise<Response> 
   const call = typeof given === "string" ? given.trim().toUpperCase() : "";
   if (!isCall(call)) return refuse({ status: 400, why: "call: must be a callsign, at most 11 characters" });
   if (url.pathname === "/v0/export") return Response.json(await outcomes.exportCall(call));
-  return Response.json(await (request.method === "POST" ? outcomes.setAside(call) : outcomes.undoSetAside(call)));
+  const done = await (request.method === "POST" ? outcomes.setAside(call) : outcomes.undoSetAside(call));
+  await keepCardsWithheld(env.ARCHIVE, await outcomes.cardsWithheld(), Date.now());
+  return Response.json(done);
 }
 
 /**

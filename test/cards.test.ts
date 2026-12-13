@@ -92,7 +92,7 @@ function shardFiles(stations: Record<string, StoredStation>, asOf = AS_OF) {
     const shard = i.toString(16).padStart(3, "0");
     const st = Object.fromEntries(Object.keys(stations).sort().filter((c) => C.shardOf(c) === shard).map((c) => [c, stations[c]!]));
     const doc: Shard = { v: 1, asOf, shard, models: { FT8: { atOtherEnd }, FT4: { atOtherEnd: null } }, stations: st };
-    files.set(C.shardKey(shard), gzipSync(JSON.stringify(doc)));
+    files.set(C.shardKey(asOf, shard), gzipSync(JSON.stringify(doc)));
   }
   return files;
 }
@@ -301,7 +301,7 @@ describe("promise 4: no route returns more than one station's card", () => {
     // Every fixture call in one shard, so the shard read holds them all.
     for (const k of [...bucket.held.keys()]) if (k.startsWith("cards/v1/") && k !== C.META_KEY && k !== C.WSPR_KEY) bucket.held.delete(k);
     const doc: Shard = { v: 1, asOf: AS_OF, shard: C.shardOf("Q1DX"), models: { FT8: { atOtherEnd }, FT4: { atOtherEnd: null } }, stations: STATIONS };
-    bucket.held.set(C.shardKey(C.shardOf("Q1DX")), gzipSync(JSON.stringify(doc)));
+    bucket.held.set(C.shardKey(AS_OF, C.shardOf("Q1DX")), gzipSync(JSON.stringify(doc)));
     for (const q of ["", "?band=20m", "?band=40m"]) {
       const text = await (await get(`/v0/stations/Q1DX/card${q}`)).text();
       for (const other of ["Q2DX", "Q3THIN", "Q4GONE"]) expect(text).not.toContain(other);
@@ -335,18 +335,20 @@ describe("promise 5: a reader finds any station with one shard read", () => {
       expect(C.shardOf(call)).toMatch(/^[0-9a-f]{3}$/);
       expect(C.shardOf(call)).toBe(C.shardOf(call));
     }
-    expect(C.shardKey("0a1")).toBe("cards/v1/0a1.json.gz");
+    expect(C.shardKey(AS_OF, "0a1")).toBe(`cards/v1/${AS_OF}/0a1.json.gz`);
     // Spread over the shards: 4,096 made-up calls land in well over half of them.
     const seen = new Set(Array.from({ length: 4096 }, (_, i) => C.shardOf(`Q${i % 10}${String.fromCharCode(65 + (i % 26))}${i}`)));
     expect(seen.size).toBeGreaterThan(2000);
   });
 
-  it("a card is one read: its own shard", async () => {
+  // Since train 3 the meta file names the run in force (promise 7 there), so a card is its
+  // own shard of that run, after the meta file: never a second shard, never a listing.
+  it("a card is one shard read, after the meta file that names the run", async () => {
     await get("/v0/stations/Q1DX/card?band=20m");
-    expect(bucket.reads).toEqual([C.shardKey(C.shardOf("Q1DX"))]);
+    expect(bucket.reads).toEqual([C.META_KEY, C.shardKey(AS_OF, C.shardOf("Q1DX"))]);
     bucket.reads.length = 0;
     await get("/v0/stations/Q9ZZ/card");
-    expect(bucket.reads).toEqual([C.shardKey(C.shardOf("Q9ZZ"))]);
+    expect(bucket.reads).toEqual([C.META_KEY, C.shardKey(AS_OF, C.shardOf("Q9ZZ"))]);
   });
 
   it("the second request for a card is the edge's copy", async () => {
@@ -374,5 +376,44 @@ describe("promise 8: input names are checked before any lookup", () => {
 
   it("takes small letters as capitals", async () => {
     expect((await json("/v0/stations/q1dx/card")).body.call).toBe("Q1DX");
+  });
+});
+
+describe("train 3, promise 7: the meta file, written last, names the run in force", () => {
+  const OLD = AS_OF - 86400;
+  const oldStations: Record<string, StoredStation> = { ...STATIONS, Q1DX: { status: "full", modes: { FT8: { "20m": band({ sending: part(-3.3) }) } } } };
+
+  it("a later run's shards, half written, are not seen while the meta file names the earlier run", async () => {
+    for (const k of [...bucket.held.keys()]) bucket.held.delete(k);
+    for (const [k, v] of shardFiles(oldStations, OLD)) bucket.held.set(k, v);
+    bucket.held.set(C.META_KEY, JSON.stringify({ ...meta, asOf: OLD }));
+    // The later run stopped part way: some of its shards, Q1DX's among them, and no meta file.
+    for (const [k, v] of shardFiles(STATIONS, AS_OF)) if (k.includes(C.shardOf("Q1DX"))) bucket.held.set(k, v);
+    const { body } = await json("/v0/stations/Q1DX/card?band=20m");
+    expect(body).toMatchObject({ asOf: OLD, status: "full" });
+    expect((body.bands as { sending: unknown }[])[0]!.sending).toEqual(part(-3.3));
+    expect((await json("/v0/cards/check")).body).toMatchObject({ asOf: OLD });
+    expect((await json("/v0/stations/Q1DX/at/Q2DX?band=20m&snr=-10")).body).toMatchObject({ asOf: OLD });
+  });
+
+  it("once the meta file names the later run, its cards are served", async () => {
+    for (const [k, v] of shardFiles(oldStations, OLD)) bucket.held.set(k, v);
+    const { body } = await json("/v0/stations/Q1DX/card?band=20m");
+    expect(body).toMatchObject({ asOf: AS_OF });
+    expect((body.bands as { sending: unknown }[])[0]!.sending).toEqual(part(2.1));
+  });
+});
+
+describe("train 3, promise 5: past the stale limit (36 hours after the run's asOf) every reply says stale", () => {
+  it("the limit is 36 hours", () => expect(C.STALE_S).toBe(36 * 3600));
+
+  it("at the limit not yet stale; one second past it the card, the expected report and the daily proof all are", async () => {
+    vi.setSystemTime((AS_OF + C.STALE_S) * 1000);
+    expect((await json("/v0/stations/Q1DX/card")).body.stale).toBe(false);
+    cache.held.clear();
+    vi.setSystemTime((AS_OF + C.STALE_S + 1) * 1000);
+    expect((await json("/v0/stations/Q1DX/card")).body.stale).toBe(true);
+    expect((await json("/v0/stations/Q1DX/at/Q2DX?band=20m&snr=-10")).body.stale).toBe(true);
+    expect((await json("/v0/cards/check")).body.stale).toBe(true);
   });
 });

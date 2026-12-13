@@ -132,6 +132,11 @@ export class Outcomes extends DurableObject<Env> {
     // `at`, is set aside and deleted 30 days later. A request may come twice, so a callsign
     // may have more than one line.
     sql.exec("CREATE TABLE IF NOT EXISTS set_aside (call TEXT, at INTEGER, PRIMARY KEY (call, at))");
+    // Cards withheld at a callsign's request (decision 170 (6)): kept until the removal is
+    // undone, past the 30 days after which its set-aside records are deleted. Every set-aside
+    // callsign is on it, those from before the list existed included.
+    sql.exec("CREATE TABLE IF NOT EXISTS cards_withheld (call TEXT PRIMARY KEY)");
+    sql.exec("INSERT OR IGNORE INTO cards_withheld (call) SELECT DISTINCT call FROM set_aside");
     // Calls counted by the program that says it sent them, for the public list of programs.
     // No callsign, locator or address: `test` only says the callsign was Q0TEST.
     sql.exec("CREATE TABLE IF NOT EXISTS program_days (day TEXT, program TEXT, version TEXT, kind TEXT, result TEXT, test INTEGER, n INTEGER, PRIMARY KEY (day, program, version, kind, result, test))");
@@ -627,6 +632,7 @@ export class Outcomes extends DurableObject<Env> {
   /** Sets aside everything now held under `call`. What is sent in later is not touched. */
   setAside(call: string) {
     this.ctx.storage.sql.exec("INSERT OR IGNORE INTO set_aside (call, at) VALUES (?, ?)", call, Date.now());
+    this.ctx.storage.sql.exec("INSERT OR IGNORE INTO cards_withheld (call) VALUES (?)", call);
     this.markChainRows(call, false);
     this.tryStoreStats("removal", () => this.storeStats());
     return this.setAsideCounts(call);
@@ -637,6 +643,7 @@ export class Outcomes extends DurableObject<Env> {
     const back = this.setAsideCounts(call);
     this.markChainRows(call, true);
     this.ctx.storage.sql.exec("DELETE FROM set_aside WHERE call = ?", call);
+    this.ctx.storage.sql.exec("DELETE FROM cards_withheld WHERE call = ?", call);
     this.tryStoreStats("undo", () => this.storeStats());
     return back;
   }
@@ -647,6 +654,11 @@ export class Outcomes extends DurableObject<Env> {
       .exec<{ call: string; at: string }>("SELECT call, json_group_array(at) AS at FROM (SELECT call, at FROM set_aside ORDER BY at) GROUP BY call ORDER BY call")
       .toArray();
     return calls.map((r) => ({ call: r.call, at: JSON.parse(r.at) as number[], ...this.setAsideCounts(r.call) }));
+  }
+
+  /** The callsigns whose cards are withheld, as stored (decision 170 (6)). */
+  cardsWithheld(): string[] {
+    return this.ctx.storage.sql.exec<{ call: string }>("SELECT call FROM cards_withheld ORDER BY call").toArray().map((r) => r.call);
   }
 
   /** A copy of everything held under `call` and not set aside, for sending to the operator. */

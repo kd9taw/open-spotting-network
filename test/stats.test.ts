@@ -78,6 +78,8 @@ function setUp(curve = "") {
   env = {
     OUTCOMES: { getByName: () => outcomes },
     BRIDGE: { getByName: () => bridge },
+    // A removal also writes the report cards' withheld list (test/cards-withheld.test.ts).
+    ARCHIVE: { put: async () => {} },
     QUERY_TOKEN: TOKEN,
     CONTACT_CURVE: curve,
   } as unknown as Env;
