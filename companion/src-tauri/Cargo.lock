@@ -2483,6 +2483,7 @@ dependencies = [
 name = "osn-companion"
 version = "0.3.1"
 dependencies = [
+ "flate2",
  "osn-outcome",
  "osn-wsjtx",
  "serde",

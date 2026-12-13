@@ -10,6 +10,8 @@ class El {
   textContent = "";
   hidden = false;
   checked = false;
+  disabled = false;
+  type = "";
   value: unknown = "";
   title = "";
   className = "";
@@ -36,6 +38,7 @@ class El {
   appendChild(child: El) {
     return child;
   }
+  append() {}
   add() {}
   replaceChildren() {}
   setAttribute() {}
@@ -52,7 +55,12 @@ function newInstall(): Saved {
   return { first_run_seen: false, send_outcomes: true, show_scores: true, send_heard: null, take_part: null, antenna_height_m: null, height_unit: "", antenna_kind: "", antenna_direction: "", antenna_mount: "", udp_addr: "", udp_port: 2237, server: "" };
 }
 
+type Group = { group: string; label: string; ticked: boolean };
+let calls: string[] = [];
+let history: { phase: string; groups: Group[] } = { phase: "idle", groups: [] };
+
 async function openWindow(saved: Saved) {
+  calls = [];
   const els = new Map<string, El>();
   const $ = (id: string) => {
     if (!els.has(id)) els.set(id, new El());
@@ -86,8 +94,13 @@ async function openWindow(saved: Saved) {
       note: "",
       words: {},
     },
+    history: { available: saved.first_run_seen && saved.take_part !== false && saved.send_heard === true, phase: history.phase, line: "", note: "", groups: history.groups, unreadable: 0, refused: 0, words: {} },
   });
-  const invoke = async (cmd: string, args: { settings?: Saved; stop?: boolean; heard?: boolean }) => {
+  const invoke = async (cmd: string, args: { settings?: Saved; stop?: boolean; heard?: boolean; group?: string; on?: boolean }) => {
+    calls.push(cmd === "history_tick" ? `${cmd} ${args.group} ${args.on}` : cmd);
+    if (cmd === "history_send") history.phase = "sending";
+    if (cmd === "history_pause") history.phase = "paused";
+    if (cmd === "history_tick") history.groups = history.groups.map((g) => (g.group === args.group ? { ...g, ticked: Boolean(args.on) } : g));
     if (cmd === "save_settings") Object.assign(saved, args.settings);
     if (cmd === "answer_first_run") Object.assign(saved, { first_run_seen: true, take_part: !args.stop, send_heard: args.heard });
     return view();
@@ -124,5 +137,32 @@ describe("the switch \"Send what my radio decodes\" under \"Choose what to send\
     await $("send-heard").fire("change");
     expect(saved.send_heard).toBe(true);
     expect($("send-heard").checked).toBe(true);
+  });
+});
+
+describe("the history button (decisions 165 and 167 e)", () => {
+  const answered = (on: boolean): Saved => ({ ...newInstall(), first_run_seen: true, take_part: true, send_heard: on });
+
+  it("cannot be used while \"Send what my radio decodes\" or \"Take part in OSN\" is off", async () => {
+    history = { phase: "idle", groups: [] };
+    for (const saved of [answered(false), { ...answered(true), take_part: false }]) {
+      const $ = await openWindow(saved);
+      expect($("history-send").disabled).toBe(true);
+    }
+    const $ = await openWindow(answered(true));
+    expect($("history-send").disabled).toBe(false);
+  });
+
+  it("sends only when pressed, offers Pause while running, and ticks a callsign's days", async () => {
+    history = { phase: "idle", groups: [{ group: "Q0OLD", label: "Q0OLD: 1 day(s), 2026-11-06 to 2026-11-06", ticked: false }] };
+    const $ = await openWindow(answered(true));
+    expect(calls).toEqual(["state"]);
+    expect($("history-pause").hidden).toBe(true);
+    await $("history-send").fire("click");
+    expect(calls).toEqual(["state", "history_send"]);
+    expect([$("history-send").disabled, $("history-pause").hidden]).toEqual([true, false]);
+    await $("history-pause").fire("click");
+    expect(calls.at(-1)).toBe("history_pause");
+    expect($("history-send").disabled).toBe(false);
   });
 });

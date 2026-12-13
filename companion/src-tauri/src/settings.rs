@@ -70,6 +70,10 @@ pub struct Settings {
     /// until the first screen is answered: "Carry on" turns it on, "Stop sending" off. An
     /// install from before it is turned on when it opens if any of the three is on.
     pub take_part: Option<bool>,
+    /// When sending what the radio decodes first began, less a minute: the history upload
+    /// stops there, so live and history never hold the same period (decision 167 e). Set by
+    /// the program once, never by the window.
+    pub heard_from: Option<u64>,
 }
 
 impl Default for Settings {
@@ -96,6 +100,7 @@ impl Default for Settings {
             send_heard: None,
             heard_notice: None,
             take_part: None,
+            heard_from: None,
         }
     }
 }

@@ -14,7 +14,8 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { base } from "./gate0";
-import { HEARD_BANDS_AT_ONCE, HEARD_CALL_PER_HOUR, HEARD_IP_PER_HOUR, HEARD_MAX_BATCHES, checkHeard, type HeardBatch, type HeardSlot } from "./heard";
+import { HEARD_BANDS_AT_ONCE, HEARD_CALL_PER_HOUR, HEARD_IP_PER_HOUR, HEARD_MAX_BATCHES, HEARD_OFF_WHY, checkHeard, type HeardBatch, type HeardSlot } from "./heard";
+import { HISTORY_MAX_BYTES_A_CALL, HISTORY_PARTS_A_DAY, checkHistoryPart, toNextDay, type HistoryAnswer, type HistoryPart } from "./heard-history";
 import { MAX_BODY_BYTES, markerFor, readCapped } from "./intake";
 
 const MINUTE = 60_000;
@@ -29,7 +30,7 @@ const OBJECT_MAX_CHARS = 8_000_000;
 /** Past this much held and not yet written (the bucket failing), new batches are refused. */
 const HELD_MAX_CHARS = 1_000_000_000;
 
-export const HEARD_OFF_WHY = "heard: not being collected now; keep the batches and send them later";
+export { HEARD_OFF_WHY };
 
 export interface HeardResult {
   accepted: number;
@@ -53,6 +54,18 @@ export async function heardRoute(request: Request, env: Env): Promise<Response> 
   return Response.json(error ? { accepted, refused, why: error.why } : { accepted, refused }, { status: error?.status ?? 200, headers });
 }
 
+/** POST /v0/heard/history: one part of the history upload (src/heard-history.ts). */
+export async function heardHistoryRoute(request: Request, env: Env): Promise<Response> {
+  if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { allow: "POST" } });
+  if (!isOn(env)) return Response.json({ why: HEARD_OFF_WHY }, { status: 503 });
+  const got = await checkHistoryPart(request, Math.floor(Date.now() / 1000));
+  if (!got.ok) return Response.json({ why: got.why }, { status: got.status });
+  const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
+  const answer = await env.HEARD.getByName("history").addHistory({ ...got.part, ip });
+  if (answer.why) return Response.json({ why: answer.why }, { status: answer.status, headers: answer.retryAfter === undefined ? undefined : { "retry-after": String(answer.retryAfter) } });
+  return Response.json({ result: answer.result, call: got.part.call, day: got.day });
+}
+
 export class Heard extends DurableObject<Env> {
   /** Requests this hour, by `c:<callsign> <marker>` and `i:<marker>`. In memory: a restart forgives. */
   private counts = { hour: 0, n: new Map<string, number>() };
@@ -70,6 +83,10 @@ export class Heard extends DurableObject<Env> {
     sql.exec("CREATE TABLE IF NOT EXISTS pending (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, lines TEXT NOT NULL, keys TEXT NOT NULL)");
     // A random salt a day for the address marker, deleted the next day.
     sql.exec("CREATE TABLE IF NOT EXISTS salts (day INTEGER PRIMARY KEY, salt TEXT NOT NULL)");
+    // The history upload (src/heard-history.ts): every part held, and parts a day by base callsign.
+    sql.exec("CREATE TABLE IF NOT EXISTS history (key TEXT PRIMARY KEY, call TEXT NOT NULL, hash TEXT NOT NULL, raw INTEGER NOT NULL, gz INTEGER NOT NULL)");
+    sql.exec("CREATE INDEX IF NOT EXISTS history_call ON history (call)");
+    sql.exec("CREATE TABLE IF NOT EXISTS history_count (call TEXT NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (call, day))");
     // The held size is summed in SQLite, and only keys still inside the repeat window come
     // back into memory: after a long bucket outage the store may hold far more than the
     // object's memory, and a constructor that failed would keep the alarm from draining it.
@@ -156,6 +173,41 @@ export class Heard extends DurableObject<Env> {
       if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(nextMinute(now));
     }
     return out;
+  }
+
+  /**
+   * One part of the history upload, checked by the route: the limits, "have it" for the same
+   * part, a longer version replacing a shorter, then the write. It says only what became of it.
+   */
+  async addHistory(part: HistoryPart): Promise<HistoryAnswer> {
+    if (!isOn(this.env)) return { status: 503, why: HEARD_OFF_WHY };
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    const today = new Date(now).toISOString().slice(0, 10);
+    const call = base(part.call);
+    const count = sql.exec<{ n: number }>("SELECT n FROM history_count WHERE call = ? AND day = ?", call, today).toArray()[0]?.n ?? 0;
+    if (count >= HISTORY_PARTS_A_DAY) return { status: 429, why: `limit: ${HISTORY_PARTS_A_DAY} history parts a day for one callsign`, retryAfter: toNextDay(now) };
+    sql.exec("DELETE FROM history_count WHERE day < ?", today);
+    sql.exec("INSERT INTO history_count (call, day, n) VALUES (?, ?, 1) ON CONFLICT (call, day) DO UPDATE SET n = n + 1", call, today);
+
+    const held = sql.exec<{ hash: string; raw: number; gz: number }>("SELECT hash, raw, gz FROM history WHERE key = ?", part.key).toArray()[0];
+    if (held?.hash === part.hash) return { status: 200, result: "have it" };
+    if (held && held.raw >= part.raw) return { status: 200, result: "longer held" };
+    const total = sql.exec<{ n: number | null }>("SELECT SUM(gz) AS n FROM history WHERE call = ?", call).one().n ?? 0;
+    if (total - (held?.gz ?? 0) + part.gz.length > HISTORY_MAX_BYTES_A_CALL) return { status: 403, why: "limit: 2 GB of history for one callsign, until it is looked at" };
+    // The address is never stored: only the day's marker of it.
+    const from = await markerFor(this.#todaysSalt(now), part.ip ?? "unknown");
+    try {
+      await this.env.ARCHIVE.put(part.key, part.gz, { customMetadata: { sha256: part.hash, at: String(now), from } });
+    } catch (e) {
+      console.error("heard history: writing to the bucket failed:", e instanceof Error ? e.message : String(e));
+      return { status: 503, why: "heard: the store could not be written; send again later" };
+    }
+    sql.exec(
+      "INSERT INTO history (key, call, hash, raw, gz) VALUES (?, ?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET hash = excluded.hash, raw = excluded.raw, gz = excluded.gz",
+      part.key, call, part.hash, part.raw, part.gz.length,
+    );
+    return { status: 200, result: held ? "replaced" : "stored" };
   }
 
   /** Once a minute: everything held goes to the bucket as one gzipped object, then is deleted here. */

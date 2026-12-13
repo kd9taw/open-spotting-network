@@ -1,0 +1,434 @@
+//! The history upload (decisions 165 and 167 e): the ALL.TXT files WSJT-X or JTDX kept,
+//! converted on this computer into one gzipped part of `heard` batches per callsign and UTC
+//! day, and sent one request every two seconds, only after the operator presses the button.
+
+mod support;
+
+use std::cell::Cell;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use osn_companion::core::{self, Core};
+use osn_companion::files::{Program, Reader};
+use osn_companion::history;
+use osn_companion::history_words as words;
+use osn_companion::http::Reply;
+use osn_companion::settings::Settings;
+use osn_wsjtx::ProgramSettings;
+use support::{Dir, Fake, T0};
+
+const DAY: u64 = 86_400;
+/// Midnight of the first day of history, 30 days before T0.
+const D1: u64 = (T0 / DAY - 30) * DAY;
+
+/// `yyMMdd_hhmmss`, as WSJT-X stamps a line of ALL.TXT.
+fn stamp(t: u64) -> String {
+    let days = (t / DAY) as i64;
+    let s = t % DAY;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{:02}{m:02}{d:02}_{:02}{:02}{:02}", y % 100, s / 3600, s % 3600 / 60, s % 60)
+}
+
+fn rx(t: u64, message: &str) -> String {
+    format!("{}    14.074 Rx FT8    -12  0.1 1234 {message}\n", stamp(t))
+}
+
+fn tx(t: u64, message: &str) -> String {
+    format!("{}    14.074 Tx FT8      0  0.0 1500 {message}\n", stamp(t))
+}
+
+fn append(path: &Path, text: &str) {
+    OpenOptions::new().create(true).append(true).open(path).unwrap().write_all(text.as_bytes()).unwrap();
+}
+
+fn ok(result: &str) -> Result<Reply, String> {
+    Ok(Reply { status: 200, body: format!(r#"{{"result":"{result}"}}"#), retry_after: None })
+}
+
+fn gunzip(gz: &[u8]) -> String {
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(gz).read_to_string(&mut text).unwrap();
+    text
+}
+
+/// Three days of history under today's callsign, one with a transmission, and a day under an
+/// earlier callsign.
+fn history_file(folder: &Path) {
+    let mut text = String::new();
+    text += &rx(D1 + 3600, "CQ Q0XYZ FN42");
+    text += &tx(D1 + 3615, "Q0XYZ Q0RX EN52");
+    text += &rx(D1 + 3630, "Q0RX Q0XYZ -05");
+    text += &rx(D1 + DAY + 7200, "CQ Q0BBB JO22");
+    text += &rx(D1 + 2 * DAY + 600, "CQ Q0CCC FN31");
+    text += &tx(D1 + 2 * DAY + 615, "Q0CCC Q0OLD EM12");
+    append(&folder.join("ALL.TXT"), &text);
+}
+
+struct Station {
+    _dir: Dir,
+    dir: PathBuf,
+    core: Mutex<Core>,
+    folder: PathBuf,
+}
+
+impl Station {
+    /// Passed the first screen, both switches on, with WSJT-X's folder holding history.
+    fn new() -> Station {
+        let dir = Dir::new("history");
+        let path = dir.path().to_path_buf();
+        let folder = path.join("WSJT-X");
+        fs::create_dir_all(&folder).unwrap();
+        history_file(&folder);
+        let s = Station { _dir: dir, dir: path.clone(), core: Mutex::new(Core::open(&path.join("config"), &path.join("data")).unwrap()), folder };
+        s.setup();
+        s.core().answer_first_run_heard(false, true).unwrap();
+        s
+    }
+
+    fn setup(&self) {
+        let mut core = self.core();
+        let settings = Settings { server: "https://osn.example".into(), ..core.settings().clone() };
+        core.save_settings(settings).unwrap();
+        core.program_settings("WSJT-X", Some(ProgramSettings { my_call: Some("Q0RX".into()), my_grid: Some("EN52wa".into()), ..Default::default() }));
+    }
+
+    fn core(&self) -> std::sync::MutexGuard<'_, Core> {
+        self.core.lock().unwrap()
+    }
+
+    /// The program opened again on the same folders.
+    fn reopen(&mut self) {
+        self.core = Mutex::new(Core::open(&self.dir.join("config"), &self.dir.join("data")).unwrap());
+        self.setup();
+    }
+
+    fn found(&self) -> Vec<(Program, PathBuf)> {
+        vec![(Program::Wsjtx, self.folder.clone())]
+    }
+
+    /// One pass of the history thread, waiting only in `waits`.
+    fn pass(&self, http: &Fake, waits: &mut Vec<u64>) {
+        let found = || self.found();
+        core::history_pass(&self.core, http, T0, &found, &mut |s| waits.push(s));
+    }
+
+    fn set(&self, edit: impl FnOnce(&mut Settings)) {
+        let mut core = self.core();
+        let mut s = core.settings().clone();
+        edit(&mut s);
+        core.save_settings(s).unwrap();
+    }
+
+    fn view(&self) -> osn_companion::core::HistoryView {
+        self.core().view(T0).history
+    }
+}
+
+/// The days each request carried, as (url, day of its first slot).
+fn requests(http: &Fake) -> Vec<(String, Vec<serde_json::Value>)> {
+    http.gz_requests().into_iter().map(|(url, gz)| (url, gunzip(&gz).lines().map(|l| serde_json::from_str(l).unwrap()).collect())).collect()
+}
+
+fn day_of(lines: &[serde_json::Value]) -> u64 {
+    lines[0]["slots"][0]["t"].as_u64().unwrap() / DAY
+}
+
+// Promise 1: nothing is read or sent until the button is pressed.
+#[test]
+fn nothing_is_read_or_sent_until_the_button_is_pressed() {
+    let s = Station::new();
+    let http = Fake::default();
+    let looked = Cell::new(false);
+    let found = || {
+        looked.set(true);
+        s.found()
+    };
+    for t in 0..5 {
+        core::history_pass(&s.core, &http, T0 + t, &found, &mut |_| {});
+    }
+    assert!(!looked.get(), "the files were looked for before the button was pressed");
+    assert!(http.requests().is_empty() && http.gz_requests().is_empty());
+    assert_eq!(s.view().phase, "idle");
+}
+
+#[test]
+fn the_button_cannot_be_pressed_before_the_first_screen_is_passed() {
+    let dir = Dir::new("history-first");
+    let mut core = Core::open(&dir.path().join("config"), &dir.path().join("data")).unwrap();
+    assert!(!core.view(T0).history.available);
+    assert_eq!(core.history_press(), Err(words::UNAVAILABLE.to_string()));
+}
+
+// Promise 2: with either switch off the button cannot be used, and turning one off pauses a run.
+#[test]
+fn either_switch_off_and_the_button_cannot_be_used() {
+    for off in [|s: &mut Settings| s.take_part = Some(false), |s: &mut Settings| s.send_heard = Some(false)] {
+        let s = Station::new();
+        s.set(off);
+        assert!(!s.view().available);
+        assert_eq!(s.core().history_press(), Err(words::UNAVAILABLE.to_string()));
+        let http = Fake::default();
+        s.pass(&http, &mut Vec::new());
+        assert!(http.gz_requests().is_empty());
+    }
+}
+
+#[test]
+fn turning_a_switch_off_mid_run_sends_nothing_more_and_pauses_until_pressed_again() {
+    for off in [|s: &mut Settings| s.take_part = Some(false), |s: &mut Settings| s.send_heard = Some(false)] {
+        let s = Station::new();
+        let http = Fake::default().body(200, r#"{"result":"stored"}"#).body(200, r#"{"result":"stored"}"#).body(200, r#"{"result":"stored"}"#);
+        s.core().history_press().unwrap();
+        let found = || s.found();
+        // Switched off during the wait before the second request.
+        core::history_pass(&s.core, &http, T0, &found, &mut |_| s.set(off));
+        assert_eq!(http.gz_requests().len(), 1);
+        assert_eq!((s.view().phase.as_str(), s.view().note.as_str()), ("paused", words::NOTE_SWITCHED_OFF));
+        // On again: still paused, nothing sent, until the button is pressed.
+        s.set(|x| {
+            x.take_part = Some(true);
+            x.send_heard = Some(true);
+        });
+        s.pass(&http, &mut Vec::new());
+        assert_eq!(http.gz_requests().len(), 1);
+        assert_eq!(s.view().phase, "paused");
+    }
+}
+
+#[test]
+fn pause_stops_the_run_before_the_next_request() {
+    let s = Station::new();
+    let http = Fake::default().body(200, r#"{"result":"stored"}"#);
+    s.core().history_press().unwrap();
+    let found = || s.found();
+    core::history_pass(&s.core, &http, T0, &found, &mut |_| s.core().history_pause());
+    assert_eq!(http.gz_requests().len(), 1);
+    assert_eq!(s.view().phase, "paused");
+}
+
+// Promise 3: one deterministic gzipped part per UTC day, one request every two seconds.
+#[test]
+fn each_request_is_one_gzipped_utc_day_two_seconds_apart_and_the_same_files_make_the_same_bytes() {
+    let run = || {
+        let s = Station::new();
+        let http = Fake::default().body(200, r#"{"result":"stored"}"#).body(200, r#"{"result":"stored"}"#);
+        s.core().history_press().unwrap();
+        let mut waits = Vec::new();
+        s.pass(&http, &mut waits);
+        (http.gz_requests(), waits, s.view())
+    };
+    let (a, waits, view) = run();
+    let (b, ..) = run();
+    assert_eq!(a, b, "the same files made different parts");
+    assert_eq!(a.len(), 2, "two days under today's callsign; the earlier callsign's day is skipped");
+    assert_eq!(waits, vec![history::PACE_S]);
+    assert_eq!(history::PACE_S, 2);
+    for (url, gz) in &a {
+        assert_eq!(url, "https://osn.example/v0/heard/history?part=1&of=1");
+        assert_eq!(&gz[..2], &[0x1f, 0x8b], "gzip");
+        assert!(gz.len() <= history::MAX_PART_GZ);
+    }
+    let days: Vec<u64> = requests_of(&a).iter().map(|l| day_of(l)).collect();
+    assert_eq!(days, vec![D1 / DAY, D1 / DAY + 1]);
+    for lines in requests_of(&a) {
+        assert!(lines.iter().flat_map(|l| l["slots"].as_array().unwrap()).all(|s| s["t"].as_u64().unwrap() / DAY == day_of(&lines)));
+    }
+    assert_eq!(view.phase, "done");
+}
+
+fn requests_of(raw: &[(String, Vec<u8>)]) -> Vec<Vec<serde_json::Value>> {
+    raw.iter().map(|(_, gz)| gunzip(gz).lines().map(|l| serde_json::from_str(l).unwrap()).collect()).collect()
+}
+
+#[test]
+fn a_day_too_large_for_one_part_is_split_by_the_stated_rule() {
+    // Many batches, in order; a cap that one part cannot meet.
+    let lines: Vec<String> = (0..400).map(|i| format!(r#"{{"v":1,"n":{i},"pad":"{}"}}"#, "x".repeat(i % 37))).collect();
+    let whole = history::pack(&lines, usize::MAX).unwrap();
+    assert_eq!(whole.len(), 1);
+    let cap = whole[0].gz.len() / 3;
+    let pieces = history::pack(&lines, cap).unwrap();
+    assert!(pieces.len() >= 3, "{}", pieces.len());
+    assert!(pieces.iter().all(|p| p.gz.len() <= cap));
+    // In order, contiguous, nothing lost or repeated; numbered 1 to n of n.
+    let back: Vec<String> = pieces.iter().flat_map(|p| gunzip(&p.gz).lines().map(str::to_string).collect::<Vec<_>>()).collect();
+    assert_eq!(back, lines);
+    assert_eq!(pieces.iter().map(|p| (p.part, p.of)).collect::<Vec<_>>(), (1..=pieces.len() as u32).map(|k| (k, pieces.len() as u32)).collect::<Vec<_>>());
+    // The rule: the fewest equal runs of batches whose every part fits.
+    let fewer = history::pack(&lines, cap);
+    assert_eq!(fewer.unwrap(), pieces, "deterministic");
+    // A single batch that cannot fit is not sent.
+    assert!(history::pack(&lines[..1], 10).is_none());
+}
+
+// Promise 4: the ledger resumes after a restart, no day sent twice; "have it" counts as done.
+#[test]
+fn the_ledger_resumes_after_a_restart_and_no_day_is_sent_twice() {
+    let mut s = Station::new();
+    let http = Fake::default().body(200, r#"{"result":"stored"}"#).unreachable();
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    assert_eq!(s.view().phase, "paused");
+    let first = requests(&http);
+    assert_eq!(first.len(), 2);
+
+    s.reopen();
+    // Opened again, it does not run by itself.
+    let http = Fake::default().body(200, r#"{"result":"have it"}"#);
+    s.pass(&http, &mut Vec::new());
+    assert!(http.gz_requests().is_empty());
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    let second = requests(&http);
+    assert_eq!(second.len(), 1, "only the day not taken");
+    assert_eq!(day_of(&second[0].1), day_of(&first[1].1));
+    assert_eq!(s.view().phase, "done");
+
+    // Pressed again with nothing new: nothing is sent.
+    let http = Fake::default();
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    assert!(http.gz_requests().is_empty());
+}
+
+// Promise 5: history stops where live heard began.
+#[test]
+fn history_stops_where_live_heard_began() {
+    let s = Station::new();
+    // Live sending begins: its reader is made once a new line of ALL.TXT is read.
+    let live = D1 + DAY + 3600;
+    let mut reader = Reader::new(&s.dir.join("data"));
+    s.core().poll_files(&mut reader, live, &s.found());
+    append(&s.folder.join("ALL.TXT"), &rx(live, "CQ Q0LIV FN42"));
+    s.core().poll_files(&mut reader, live + 14, &s.found());
+    s.core().tick(live + 60);
+    let http = Fake::default().body(200, r#"{"result":"stored"}"#).body(200, r#"{"result":"stored"}"#);
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    let sent = requests(&http);
+    let slots: Vec<u64> = sent.iter().flat_map(|(_, l)| l.iter().flat_map(|b| b["slots"].as_array().unwrap().iter().map(|x| x["t"].as_u64().unwrap()))).collect();
+    assert!(!slots.is_empty());
+    assert!(slots.iter().all(|&t| t < live - 60), "{slots:?}");
+    assert_eq!(sent.len(), 1, "the day after live began is not sent");
+}
+
+// Promise 6: other-callsign days skipped unless ticked; days with no transmission marked.
+#[test]
+fn days_under_another_callsign_are_listed_skipped_and_sent_once_ticked() {
+    let s = Station::new();
+    let http = Fake::default().body(200, r#"{"result":"stored"}"#).body(200, r#"{"result":"stored"}"#);
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    let calls: Vec<String> = requests(&http).iter().flat_map(|(_, l)| l.iter().map(|b| b["call"].as_str().unwrap().to_string())).collect();
+    assert!(calls.iter().all(|c| c == "Q0RX"), "{calls:?}");
+    let groups = s.view().groups;
+    assert_eq!(groups.len(), 1);
+    assert_eq!((groups[0].group.as_str(), groups[0].ticked), ("Q0OLD", false));
+    assert_eq!(groups[0].label, words::group("Q0OLD", 1, &history::date(D1 / DAY + 2), &history::date(D1 / DAY + 2)));
+
+    s.core().history_tick("Q0OLD", true).unwrap();
+    let http = Fake::default().body(200, r#"{"result":"stored"}"#);
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    let sent = requests(&http);
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0].1[0]["call"].as_str(), sent[0].1[0]["me"].as_str()), (Some("Q0OLD"), Some("EM12")));
+    assert!(s.view().groups[0].ticked);
+}
+
+#[test]
+fn a_day_with_no_transmission_goes_with_todays_settings_and_is_marked() {
+    let s = Station::new();
+    let http = Fake::default().body(200, r#"{"result":"stored"}"#).body(200, r#"{"result":"stored"}"#);
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    let sent = requests(&http);
+    let (with_tx, without) = (&sent[0].1[0], &sent[1].1[0]);
+    assert_eq!((with_tx["me"].as_str(), with_tx.get("settings")), (Some("EN52"), None));
+    assert_eq!((without["call"].as_str(), without["me"].as_str(), without["settings"].as_bool()), (Some("Q0RX"), Some("EN52"), Some(true)));
+}
+
+// Promise 8: malformed lines are skipped and counted, never guessed.
+#[test]
+fn malformed_lines_are_skipped_and_counted() {
+    let s = Station::new();
+    append(&s.folder.join("ALL.TXT"), &format!("{}    14.074 Rx FT8    -1x  0.1 1234 CQ Q0BAD FN42\n", stamp(D1 + 3645)));
+    append(&s.folder.join("ALL.TXT"), "garbage line\n");
+    let http = Fake::default().body(200, r#"{"result":"stored"}"#).body(200, r#"{"result":"stored"}"#);
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    let all: String = http.gz_requests().iter().map(|(_, gz)| gunzip(gz)).collect();
+    assert!(!all.contains("Q0BAD"));
+    assert_eq!(s.view().unreadable, 2);
+}
+
+// Promise 9: the raw file text is never in any request, only heard batches.
+#[test]
+fn no_request_carries_the_files_text_only_heard_batches() {
+    let s = Station::new();
+    let http = Fake::default().body(200, r#"{"result":"stored"}"#).body(200, r#"{"result":"stored"}"#);
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    let raw = fs::read_to_string(s.folder.join("ALL.TXT")).unwrap();
+    assert!(http.requests().is_empty(), "only the history route was used");
+    for (_, gz) in http.gz_requests() {
+        let text = gunzip(&gz);
+        for line in raw.lines() {
+            assert!(!text.contains(line), "a raw line was sent: {line}");
+            assert!(!text.contains(&line[..13]), "a raw stamp was sent: {line}");
+        }
+        // The text of my own transmissions is never sent.
+        assert!(!text.contains("Q0XYZ Q0RX EN52") && !text.contains("Q0CCC Q0OLD EM12"));
+        for l in text.lines() {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            assert_eq!((v["kind"].as_str(), v["hist"].as_bool()), (Some("heard"), Some(true)));
+        }
+    }
+}
+
+#[test]
+fn a_server_refusal_other_than_for_the_part_pauses_with_its_reason() {
+    for (status, body) in [(503, r#"{"why":"heard: not being collected now; keep the batches and send them later"}"#), (429, r#"{"why":"limit: 2000 history parts a day for one callsign"}"#), (403, r#"{"why":"limit: 2 GB"}"#)] {
+        let s = Station::new();
+        let http = Fake::default().body(status, body);
+        s.core().history_press().unwrap();
+        s.pass(&http, &mut Vec::new());
+        assert_eq!(http.gz_requests().len(), 1);
+        let v = s.view();
+        assert_eq!(v.phase, "paused");
+        assert!(v.note.contains(&format!("{status}")), "{}", v.note);
+    }
+}
+
+#[test]
+fn a_part_refused_for_what_it_holds_is_counted_and_not_sent_again() {
+    let s = Station::new();
+    let http = Fake::default().body(400, r#"{"why":"line 1: me: must be a four-character locator"}"#).body(200, r#"{"result":"stored"}"#);
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    assert_eq!((http.gz_requests().len(), s.view().refused, s.view().phase.as_str()), (2, 1, "done"));
+    let http = Fake::default();
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    assert!(http.gz_requests().is_empty());
+    let _ = ok;
+}
+
+/// Where history stops is set by the program when live sending first begins, never by the window.
+#[test]
+fn the_window_cannot_set_where_history_stops() {
+    let s = Station::new();
+    let edited = Settings { heard_from: Some(1), ..s.core().settings().clone() };
+    s.core().save_settings(edited).unwrap();
+    assert_eq!(s.core().settings().heard_from, None);
+}

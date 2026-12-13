@@ -14,6 +14,9 @@ use osn_wsjtx::HeardReader;
 use osn_wsjtx::{Message, ProgramSettings, Session};
 use serde::Serialize;
 
+use crate::history::{self, Group, Ledger};
+use crate::history_words as history_words;
+
 use crate::files::{Event, FileState, Program, Reader};
 use crate::heard_outbox::{HeardOutbox, Kept, Settled};
 use crate::heard_words as words;
@@ -107,6 +110,82 @@ pub struct View {
     pub upgrade_notice: bool,
     /// What the radio decodes: its switch, notice, words and counts.
     pub heard: HeardView,
+    /// The history upload: its button, progress and the callsigns to tick.
+    pub history: HistoryView,
+}
+
+/// What the window shows of the history upload.
+#[derive(Clone, Debug, Serialize)]
+pub struct HistoryView {
+    /// The button can be used: the first screen passed, "Take part in OSN" and "Send what my
+    /// radio decodes" on.
+    pub available: bool,
+    /// `idle`, `reading`, `sending`, `paused` or `done`.
+    pub phase: String,
+    /// What the run has done, in one line. Empty before the first press.
+    pub line: String,
+    pub note: String,
+    pub groups: Vec<HistoryGroup>,
+    pub unreadable: u64,
+    pub refused: u64,
+    pub words: history_words::Words,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct HistoryGroup {
+    pub group: String,
+    pub label: String,
+    pub ticked: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Phase {
+    #[default]
+    Idle,
+    Reading,
+    Sending,
+    Paused,
+    Done,
+}
+
+/// The history upload's state. Held in memory but for the ledger: a run never starts by
+/// itself, not even after a restart.
+#[derive(Default)]
+struct HistoryRun {
+    phase: Phase,
+    /// A pass is under way on the history thread.
+    busy: bool,
+    note: String,
+    ledger: Ledger,
+    groups: Vec<Group>,
+    files: u64,
+    bytes: u64,
+    from: String,
+    sent: u64,
+    held: u64,
+    skipped: u64,
+    settings: u64,
+    refused: u64,
+    unreadable: u64,
+}
+
+/// What a history pass needs from the core when it starts.
+pub struct HistoryJob {
+    pub url: String,
+    pub call: String,
+    pub grid: String,
+    /// Nothing stamped at or after this is sent: live `heard` holds it.
+    pub before: u64,
+}
+
+/// What became of one request of the history upload.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HistoryOutcome {
+    Stored,
+    Held,
+    Refused,
+    /// The run stopped: off, a limit, or no reply. The note says why.
+    Stop,
 }
 
 /// What the window shows of the `heard` record.
@@ -220,6 +299,7 @@ pub struct Core {
     heard_wait: u64,
     /// `heard_outbox.clears()` when the last batch was taken for sending.
     heard_taken_at: u64,
+    history: HistoryRun,
 }
 
 /// My callsign, my four-character locator, the decoding program, and whether its decodes come
@@ -320,6 +400,7 @@ impl Core {
             next_heard_at: 0,
             heard_taken_at: 0,
             heard_wait: 0,
+            history: HistoryRun { ledger: Ledger::load(data_dir), ..HistoryRun::default() },
         })
     }
 
@@ -338,6 +419,7 @@ impl Core {
         new.files_from = self.settings.files_from;
         new.upgrade_notice = self.settings.upgrade_notice;
         new.heard_notice = self.settings.heard_notice;
+        new.heard_from = self.settings.heard_from;
         new.validate()?;
         new.save(&self.settings_path).map_err(|e| format!("The settings could not be saved: {e}"))?;
         if !new.shows_scores() {
@@ -357,6 +439,11 @@ impl Core {
         let moved = (new.udp_addr.as_str(), new.udp_port) != (self.settings.udp_addr.as_str(), self.settings.udp_port);
         self.settings = new;
         if !self.settings.sends_heard() {
+            // Either switch off pauses a history run: nothing more is sent until it is pressed again.
+            if matches!(self.history.phase, Phase::Reading | Phase::Sending) {
+                self.history.phase = Phase::Paused;
+                self.history.note = history_words::NOTE_SWITCHED_OFF.to_string();
+            }
             // While it is off nothing is kept, nor anything waiting sent.
             self.let_heard_go();
             if let Err(e) = self.heard_outbox.clear() {
@@ -403,7 +490,7 @@ impl Core {
     /// decodes come from ALL.TXT once the files have given a line, and from UDP before that or
     /// without the files; either way from what the Companion already reads, never a port of
     /// its own.
-    fn heard_reader(&mut self) -> Option<&mut HeardReader> {
+    fn heard_reader(&mut self, now: u64) -> Option<&mut HeardReader> {
         if !self.heard_on() {
             self.let_heard_go();
             return None;
@@ -414,6 +501,12 @@ impl Core {
         let key: HeardKey = (call, grid.chars().take(4).collect::<String>().to_ascii_uppercase(), files.map_or(Program::Wsjtx, |f| f.program).name(), files.is_none());
         let program = files.and_then(|f| self.programs.get(&f.name)).cloned();
         if self.heard.as_ref().is_none_or(|(k, _)| *k != key) {
+            // The first reader marks where history stops: a minute back, as a line read now
+            // may be stamped up to then. Kept once; if it cannot be, history stops here anyway.
+            if self.settings.heard_from.is_none() {
+                self.settings.heard_from = Some((now / 60 * 60).saturating_sub(60));
+                let _ = self.settings.save(&self.settings_path);
+            }
             self.let_heard_go();
             let builder = HeardBuilder::new(&key.0, &key.1, APP, key.2);
             let reader = if key.3 { HeardReader::from_udp(builder) } else { HeardReader::new(builder) };
@@ -523,6 +616,186 @@ impl Core {
         }
     }
 
+    /// Whether "Send history" can be used: the first screen passed, and both "Take part in
+    /// OSN" and "Send what my radio decodes" on.
+    pub fn history_available(&self) -> bool {
+        self.heard_on()
+    }
+
+    /// The operator pressed "Send history": a run starts, or goes on from the ledger. The
+    /// files are first read on the history thread, never before this.
+    pub fn history_press(&mut self) -> Result<(), String> {
+        if !self.history_available() {
+            return Err(history_words::UNAVAILABLE.to_string());
+        }
+        if !matches!(self.history.phase, Phase::Reading | Phase::Sending) {
+            self.history.phase = Phase::Reading;
+            self.history.note.clear();
+        }
+        Ok(())
+    }
+
+    /// The operator pressed "Pause": nothing more is sent until "Send history" is pressed.
+    pub fn history_pause(&mut self) {
+        if matches!(self.history.phase, Phase::Reading | Phase::Sending) {
+            self.history.phase = Phase::Paused;
+            self.history.note = history_words::NOTE_PAUSED.to_string();
+        }
+    }
+
+    /// The operator ticked or unticked the days under callsign `group`.
+    pub fn history_tick(&mut self, group: &str, on: bool) -> Result<(), String> {
+        let mut ledger = self.history.ledger.clone();
+        if on {
+            ledger.ticked.insert(group.to_string());
+        } else {
+            ledger.ticked.remove(group);
+        }
+        ledger.save(&self.data_dir).map_err(|e| format!("The choice could not be saved: {e}"))?;
+        self.history.ledger = ledger;
+        Ok(())
+    }
+
+    /// A pass to make now, if the button was pressed and none is under way: where to post,
+    /// today's station, and where live sending began.
+    pub fn history_job(&mut self, now: u64) -> Option<HistoryJob> {
+        if self.history.phase != Phase::Reading || self.history.busy {
+            return None;
+        }
+        if !self.history_available() {
+            self.history.phase = Phase::Paused;
+            self.history.note = history_words::NOTE_SWITCHED_OFF.to_string();
+            return None;
+        }
+        let station = self.read_from().and_then(|f| self.identity(f)).or_else(|| {
+            let mut named: Vec<(&String, &ProgramSettings)> = self.programs.iter().collect();
+            named.sort_by_key(|(name, _)| *name);
+            named.into_iter().find_map(|(_, p)| p.my_call.clone().zip(p.my_grid.clone()))
+        });
+        let station = station.or_else(|| self.session.station().map(|(call, grid, ..)| (call, grid)));
+        let Some((call, grid)) = station.filter(|(call, grid)| osn_outcome::is_amateur_call(call) && grid.len() >= 4) else {
+            self.history.phase = Phase::Paused;
+            self.history.note = history_words::NOTE_NO_STATION.to_string();
+            return None;
+        };
+        let ledger = std::mem::take(&mut self.history.ledger);
+        self.history = HistoryRun { phase: Phase::Reading, busy: true, ledger, ..HistoryRun::default() };
+        Some(HistoryJob { url: url(&self.settings.server, "/v0/heard/history"), call, grid: grid.chars().take(4).collect(), before: self.settings.heard_from.unwrap_or(now) })
+    }
+
+    /// The first reading is done.
+    pub fn history_scanned(&mut self, scan: &history::Scan) {
+        let h = &mut self.history;
+        (h.files, h.bytes, h.from, h.groups) = (scan.files, scan.bytes, scan.from.clone(), scan.groups.clone());
+        if h.phase == Phase::Reading {
+            h.phase = Phase::Sending;
+        }
+    }
+
+    pub fn history_ticked(&self, group: &str) -> bool {
+        self.history.ledger.ticked.contains(group)
+    }
+
+    /// The part `key` with this content was answered for before.
+    pub fn history_has(&self, key: &str, hash: &str) -> bool {
+        self.history.ledger.has(key, hash)
+    }
+
+    /// Whether the next request may go: the run is sending and both switches are on.
+    pub fn history_may_send(&self) -> bool {
+        self.history.phase == Phase::Sending && self.history_available()
+    }
+
+    /// The server's answer for part `key`. A part taken, held already, or refused for what
+    /// it holds is listed in the ledger and never sent again; anything else stops the run.
+    pub fn history_result(&mut self, key: &str, hash: &str, result: Result<Reply, String>) -> HistoryOutcome {
+        let (outcome, kept) = match result {
+            Ok(r) if r.ok() => {
+                let held = serde_json::from_str::<serde_json::Value>(&r.body).ok().and_then(|v| v["result"].as_str().map(|s| s != "stored" && s != "replaced")).unwrap_or(false);
+                (if held { HistoryOutcome::Held } else { HistoryOutcome::Stored }, hash.to_string())
+            }
+            Ok(r) if r.status == 400 || r.status == 413 => (HistoryOutcome::Refused, format!("refused:{hash}")),
+            Ok(r) => return self.history_stop(&r.refusal()),
+            Err(e) => return self.history_stop(&format!("the server could not be reached ({e})")),
+        };
+        let mut ledger = self.history.ledger.clone();
+        ledger.done.insert(key.to_string(), kept);
+        if let Err(e) = ledger.save(&self.data_dir) {
+            return self.history_stop(&format!("what was sent could not be noted on this computer ({e})"));
+        }
+        self.history.ledger = ledger;
+        outcome
+    }
+
+    fn history_stop(&mut self, why: &str) -> HistoryOutcome {
+        self.history.phase = Phase::Paused;
+        self.history.note = history_words::note_stopped(why);
+        HistoryOutcome::Stop
+    }
+
+    /// One callsign's day, settled: `outcome` for it as a whole.
+    pub fn history_counted(&mut self, outcome: HistoryOutcome, settings: bool) {
+        let h = &mut self.history;
+        match outcome {
+            HistoryOutcome::Stored => {
+                h.sent += 1;
+                h.settings += u64::from(settings);
+            }
+            HistoryOutcome::Held => h.held += 1,
+            HistoryOutcome::Refused => h.refused += 1,
+            HistoryOutcome::Stop => h.skipped += 1,
+        }
+    }
+
+    /// The pass ended: `done` when every file was read to its end, with `unreadable` lines.
+    pub fn history_end(&mut self, done: bool, unreadable: u64, note: Option<String>) {
+        let h = &mut self.history;
+        h.busy = false;
+        h.unreadable = unreadable;
+        if let Some(note) = note {
+            h.phase = Phase::Paused;
+            h.note = note;
+        } else if done && h.phase == Phase::Sending {
+            h.phase = Phase::Done;
+        }
+    }
+
+    fn history_view(&self) -> HistoryView {
+        let h = &self.history;
+        let line = match h.phase {
+            Phase::Idle => String::new(),
+            Phase::Reading if h.files == 0 => history_words::READING.to_string(),
+            _ => history_words::progress(&history_words::Counts {
+                files: h.files,
+                megabytes: h.bytes.div_ceil(1 << 20),
+                from: &h.from,
+                sent: h.sent,
+                held: h.held,
+                skipped: h.skipped,
+                settings: h.settings,
+                refused: h.refused,
+                unreadable: h.unreadable,
+            }),
+        };
+        HistoryView {
+            available: self.history_available(),
+            phase: match h.phase {
+                Phase::Idle => "idle",
+                Phase::Reading => "reading",
+                Phase::Sending => "sending",
+                Phase::Paused => "paused",
+                Phase::Done => "done",
+            }
+            .to_string(),
+            line,
+            note: h.note.clone(),
+            groups: h.groups.iter().map(|g| HistoryGroup { group: g.group.clone(), label: history_words::group(&g.group, g.days, &g.from, &g.to), ticked: h.ledger.ticked.contains(&g.group) }).collect(),
+            unreadable: h.unreadable,
+            refused: h.refused,
+            words: history_words::WORDS,
+        }
+    }
+
     /// Where each WSJT-X and JTDX settings file that can be read says the program sends
     /// (`wsjtx_ini::senders`).
     pub fn senders(&mut self, senders: Vec<Sender>) {
@@ -625,7 +898,7 @@ impl Core {
         } else {
             self.session.feed(now, bytes);
         }
-        if let Some(heard) = self.heard_reader() {
+        if let Some(heard) = self.heard_reader(now) {
             heard.feed(now, bytes);
         }
     }
@@ -686,7 +959,7 @@ impl Core {
                 }
             }
         }
-        if let Some(heard) = self.heard_reader().filter(|_| !lines.is_empty()) {
+        if let Some(heard) = self.heard_reader(now).filter(|_| !lines.is_empty()) {
             for line in &lines {
                 heard.feed_line(line);
             }
@@ -750,7 +1023,7 @@ impl Core {
         if !records.is_empty() {
             self.trim_outbox(now);
         }
-        let batches = self.heard_reader().map(|heard| heard.tick(now)).unwrap_or_default();
+        let batches = self.heard_reader(now).map(|heard| heard.tick(now)).unwrap_or_default();
         if let Err(e) = self.heard_outbox.add(&batches) {
             self.heard_note = words::note_unwritten(&e.to_string());
         }
@@ -1072,6 +1345,7 @@ impl Core {
             update: self.update.clone(),
             upgrade_notice: self.settings.upgrade_notice == Some(true),
             heard: self.heard_view(),
+            history: self.history_view(),
         }
     }
 
@@ -1220,4 +1494,72 @@ pub fn save_station(core: &Mutex<Core>, http: &dyn Http, settings: Settings, now
         }
         Err(e) => not_sent(&format!("The server could not be reached ({e})."), false),
     }
+}
+
+/// One pass of the history thread (decisions 165 and 167 e). Does nothing unless "Send
+/// history" was pressed; then reads the files in `found`, sends every day not yet answered for,
+/// one request each `history::PACE_S` seconds (`wait` is how it waits), and stops at once
+/// when paused or switched off. The core is never held while a file is read or a request is
+/// on its way.
+pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn Fn() -> Vec<(Program, PathBuf)>, wait: &mut dyn FnMut(u64)) {
+    let Some(job) = core.lock().unwrap().history_job(now) else { return };
+    let end = |done: bool, unreadable: u64, note: Option<String>| core.lock().unwrap().history_end(done, unreadable, note);
+    let files = history::all_txt_files(&found());
+    if files.is_empty() {
+        return end(false, 0, Some(history_words::NOTE_NO_FILES.to_string()));
+    }
+    let scan = match history::scan(&files, &job.call, job.before) {
+        Ok(scan) => scan,
+        Err(e) => return end(false, 0, Some(history_words::note_unreadable_file(&e.to_string()))),
+    };
+    core.lock().unwrap().history_scanned(&scan);
+    let mut days = match history::Days::open(&files, &job.call) {
+        Ok(days) => days,
+        Err(e) => return end(false, 0, Some(history_words::note_unreadable_file(&e.to_string()))),
+    };
+    let today = osn_wsjtx::Today { call: &job.call, grid: &job.grid };
+    let mut sent_one = false;
+    loop {
+        let day = match days.next_day() {
+            Ok(Some(day)) => day,
+            Ok(None) => break,
+            Err(e) => return end(false, days.unreadable(), Some(history_words::note_unreadable_file(&e.to_string()))),
+        };
+        for part in osn_wsjtx::day_parts(&day, &scan.book, today, APP, job.before) {
+            if part.other_call && !core.lock().unwrap().history_ticked(&part.group) {
+                core.lock().unwrap().history_counted(HistoryOutcome::Stop, false);
+                continue;
+            }
+            let lines: Vec<String> = part.batches.iter().map(|b| serde_json::to_string(b).expect("batches are plain data")).collect();
+            let Some(pieces) = history::pack(&lines, history::MAX_PART_GZ) else {
+                core.lock().unwrap().history_counted(HistoryOutcome::Refused, false);
+                continue;
+            };
+            let mut outcome = HistoryOutcome::Held;
+            for piece in pieces {
+                let key = format!("{}/{}.{}of{}", part.call, part.date, piece.part, piece.of);
+                if core.lock().unwrap().history_has(&key, &piece.hash) {
+                    continue;
+                }
+                if sent_one {
+                    wait(history::PACE_S);
+                }
+                if !core.lock().unwrap().history_may_send() {
+                    return end(false, days.unreadable(), None);
+                }
+                sent_one = true;
+                let result = http.post_gzip(&format!("{}?part={}&of={}", job.url, piece.part, piece.of), &piece.gz);
+                // Bound first: a guard in the match itself would still be held in `end`.
+                let answered = core.lock().unwrap().history_result(&key, &piece.hash, result);
+                match answered {
+                    HistoryOutcome::Stop => return end(false, days.unreadable(), None),
+                    HistoryOutcome::Refused => outcome = HistoryOutcome::Refused,
+                    HistoryOutcome::Stored if outcome == HistoryOutcome::Held => outcome = HistoryOutcome::Stored,
+                    _ => {}
+                }
+            }
+            core.lock().unwrap().history_counted(outcome, part.settings);
+        }
+    }
+    end(true, days.unreadable(), None);
 }

@@ -207,6 +207,51 @@ function show(view) {
     return [dt, dd];
   }));
   $("heard-note").textContent = heard.note;
+
+  // The history upload. Every word of it comes from the program (src/history_words.rs).
+  const hist = view.history;
+  const hw = hist.words;
+  if (first) {
+    $("history-title").textContent = hw.title;
+    $("history-text").textContent = hw.text;
+    $("history-send").textContent = hw.button;
+    $("history-pause").textContent = hw.pause;
+    $("history-groups-head").textContent = hw.groups_heading;
+  }
+  const running = hist.phase === "reading" || hist.phase === "sending";
+  // Usable only while the main switch and the decodes switch are both on.
+  $("history-send").disabled = !hist.available || running;
+  $("history-pause").hidden = !running;
+  $("history-unavailable").textContent = hist.available ? "" : hw.unavailable;
+  $("history-line").textContent = hist.line;
+  $("history-note").textContent = hist.note;
+  $("history-groups-head").hidden = hist.groups.length === 0;
+  // Built again only when the list changes, so a box is not replaced while it is clicked.
+  const groups = JSON.stringify(hist.groups);
+  if ($("history-groups").dataset.groups !== groups) {
+    $("history-groups").dataset.groups = groups;
+    $("history-groups").replaceChildren(...hist.groups.map((g) => {
+      const li = document.createElement("li");
+      const label = li.appendChild(document.createElement("label"));
+      const box = label.appendChild(document.createElement("input"));
+      box.type = "checkbox";
+      box.checked = g.ticked;
+      box.addEventListener("change", () => act("history_tick", { group: g.group, on: box.checked }));
+      label.append(` ${g.label}`);
+      return li;
+    }));
+  }
+}
+
+// A command whose answer is the new view; a failure is told where it was started from.
+async function act(cmd, args = {}) {
+  const where = here();
+  try {
+    show(await invoke(cmd, args));
+  } catch (e) {
+    note(where, String(e));
+    await refresh();
+  }
 }
 
 // A failed refresh is told on the section open, and cleared by the next one that works.
@@ -294,6 +339,9 @@ $("heard-ok").addEventListener("click", async () => {
     note(here(), String(e));
   }
 });
+
+$("history-send").addEventListener("click", () => act("history_send"));
+$("history-pause").addEventListener("click", () => act("history_pause"));
 
 $("delete-unsent").addEventListener("click", async () => {
   const where = here();

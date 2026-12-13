@@ -92,6 +92,7 @@ pub struct HistoryTx {
     pub band: &'static str,
     pub mode: &'static str,
     pub message: String,
+    pub layout: Layout,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -225,7 +226,7 @@ impl HistoryReader {
         let Some(t) = yymmdd_time(&s[..13]) else { return Got::Unreadable };
         let Some((dial_hz, mode, message)) = transmission(&s[13 + "  Transmitting ".len()..]) else { return Got::Unreadable };
         self.old = Clock { date: Some(t - t % DAY), dial_hz: Some(dial_hz), last: Some(t) };
-        tx(t, dial_hz, &mode, message)
+        tx(t, dial_hz, &mode, message, Layout::WsjtxOld)
     }
 
     /// The decoder's line: `hhmmss`, report, offset, audio Hz, ` ~  `, the message.
@@ -342,7 +343,7 @@ impl HistoryReader {
         };
         let Some((dial_hz, mode, message)) = transmission(text) else { return Got::Unreadable };
         self.jtdx = Clock { date: Some(t - t % DAY), dial_hz: Some(dial_hz), last: Some(t) };
-        tx(t, dial_hz, &mode, message)
+        tx(t, dial_hz, &mode, message, Layout::Jtdx)
     }
 }
 
@@ -371,7 +372,7 @@ fn wsjtx_line(s: &str) -> Got {
     let Some((snr, dt, df)) = numbers(&s[33..37], &s[37..42], &s[42..47]) else { return Got::Unreadable };
     if direction == "Tx" {
         let message = s[48..].to_string();
-        return if is_message(&message) { tx(t, dial_hz, mode, message) } else { Got::Unreadable };
+        return if is_message(&message) { tx(t, dial_hz, mode, message, Layout::Wsjtx) } else { Got::Unreadable };
     }
     let Some((message, ap, lowq)) = decoder_marks(&s[48..], 37) else { return Got::Unreadable };
     decode(HistoryDecode { slot_start: t, dial_hz, band: "", mode, snr, dt, df, message, ap, lowq, layout: Layout::Wsjtx, dial_unsure: false })
@@ -391,14 +392,14 @@ fn decode(mut d: HistoryDecode) -> Got {
     }
 }
 
-fn tx(t: u64, dial_hz: u64, mode: &str, message: String) -> Got {
+fn tx(t: u64, dial_hz: u64, mode: &str, message: String, layout: Layout) -> Got {
     let mode = match mode {
         "FT8" => "FT8",
         "FT4" => "FT4",
         _ => return Got::OtherMode,
     };
     match band_of(dial_hz) {
-        Some(band) => Got::Line(HistoryLine::Tx(HistoryTx { t, dial_hz, band, mode, message })),
+        Some(band) => Got::Line(HistoryLine::Tx(HistoryTx { t, dial_hz, band, mode, message, layout })),
         None => Got::OutsideBands,
     }
 }
@@ -583,7 +584,7 @@ fn station(tx: &[HistoryTx]) -> DayStation {
 
 /// Who sent a message: the call after `CQ` (and its modifier, if any), else the second word.
 /// In a DXpedition message, the part after the last `;`.
-fn sender(message: &str) -> Option<String> {
+pub(crate) fn sender(message: &str) -> Option<String> {
     let part = message.rsplit(';').next()?;
     let words: Vec<&str> = part.split_whitespace().collect();
     let call = match words.as_slice() {
@@ -597,7 +598,7 @@ fn sender(message: &str) -> Option<String> {
 }
 
 /// A locator as the message's last word, when it is one.
-fn own_grid(message: &str) -> Option<String> {
+pub(crate) fn own_grid(message: &str) -> Option<String> {
     let last = message.rsplit(';').next()?.split_whitespace().last()?;
     (is_grid(last) && last != "RR73").then(|| last.to_string())
 }
@@ -617,7 +618,7 @@ fn is_grid(w: &str) -> bool {
 }
 
 /// Days since 1970 as `yyyy-MM-dd` (Howard Hinnant's civil_from_days).
-fn civil_date(day: u64) -> String {
+pub fn civil_date(day: u64) -> String {
     let z = day as i64 + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;

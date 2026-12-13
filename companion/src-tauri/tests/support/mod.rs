@@ -40,6 +40,8 @@ impl Drop for Dir {
 pub struct Fake {
     replies: Mutex<VecDeque<Result<Reply, String>>>,
     pub seen: Mutex<Vec<(String, String)>>,
+    /// Gzip bodies, as sent.
+    pub seen_gz: Mutex<Vec<(String, Vec<u8>)>>,
 }
 
 impl Fake {
@@ -62,11 +64,18 @@ impl Fake {
     pub fn requests(&self) -> Vec<(String, String)> {
         self.seen.lock().unwrap().clone()
     }
+    pub fn gz_requests(&self) -> Vec<(String, Vec<u8>)> {
+        self.seen_gz.lock().unwrap().clone()
+    }
 }
 
 impl Http for Fake {
     fn post_json(&self, url: &str, body: &str) -> Result<Reply, String> {
         self.seen.lock().unwrap().push((url.to_string(), body.to_string()));
+        self.replies.lock().unwrap().pop_front().expect("a request the test did not expect")
+    }
+    fn post_gzip(&self, url: &str, body: &[u8]) -> Result<Reply, String> {
+        self.seen_gz.lock().unwrap().push((url.to_string(), body.to_vec()));
         self.replies.lock().unwrap().pop_front().expect("a request the test did not expect")
     }
 }

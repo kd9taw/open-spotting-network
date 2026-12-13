@@ -160,6 +160,17 @@
           <dl id="heard-panel"></dl>
           <p id="heard-note" class="note"></p>
         </div>
+        <!-- The history upload: its words come from the program (src/history_words.rs). DRAFT. -->
+        <div class="history">
+          <h2 id="history-title"></h2>
+          <p id="history-text" class="consent"></p>
+          <p class="row"><button type="button" id="history-send"></button> <button type="button" id="history-pause" hidden></button></p>
+          <p id="history-unavailable" class="note"></p>
+          <p id="history-line" class="note" role="status"></p>
+          <p id="history-note" class="note"></p>
+          <h3 id="history-groups-head" hidden></h3>
+          <ul id="history-groups" class="history-groups"></ul>
+        </div>
         </details>
         <p class="consent">About once a day this program also asks GitHub whether a newer version
           exists, whatever these switches say. GitHub sees your internet address; nothing else is
@@ -184,7 +195,7 @@
         <h1 id="h-details">Station details</h1>
         <p class="consent">These are what you declare about your own station. Nobody checks them, and they
           are stored as unverified. They are kept on this computer when you save. When you save while
-          "Send contact outcomes" is on, they are also sent to the server and stored with your
+          "Take part in OSN" and "Send contact outcomes" are on, they are also sent to the server and stored with your
           callsign. Leave anything blank to not give it.</p>
         <div class="fields">
           <div class="col">

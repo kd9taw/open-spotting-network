@@ -1,0 +1,286 @@
+//! The history upload (decisions 165 and 167 e): the ALL.TXT files WSJT-X or JTDX kept on
+//! this computer, read only after the operator presses "Send history", converted here into
+//! one gzipped part of `heard` batches per callsign and UTC day, and posted to
+//! `POST /v0/heard/history` one request every [`PACE_S`] seconds. The files' own text never
+//! leaves the computer: only the batches built from them.
+//!
+//! - **Two readings.** The first reads every file for the operator's transmissions, which
+//!   give each day's callsign and locator, and for the days and callsigns the window lists.
+//!   The second reads the files side by side, a day at a time, so only one day is held in
+//!   memory however large the files are. A line of a day already passed (a clock set back) is
+//!   counted with the unreadable ones and not used.
+//! - **The split rule.** A part is one callsign's UTC day. When its gzip is over
+//!   [`MAX_PART_GZ`] (or its text over [`MAX_PART_RAW`]), its batches, in order, are cut into
+//!   the fewest runs of equal count (the k-th run starts at batch k·len/n) whose every gzip
+//!   fits, numbered 1 to n of n. The same batches always make the same parts.
+//! - **The ledger.** `history.json` beside the outbox lists each part the server answered for,
+//!   with its length and checksum, and the callsigns the operator ticked. A part listed with the
+//!   same checksum is never sent again; a part that grew is sent again and the server keeps the
+//!   longer.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+
+use flate2::write::GzEncoder;
+use flate2::{Compression, Crc};
+use osn_wsjtx::{DayStation, GridBook, HistoryCounts, HistoryDay, HistoryDays, HistoryLine, HistoryReader};
+use serde::{Deserialize, Serialize};
+
+use crate::files::Program;
+
+/// One request every this many seconds.
+pub const PACE_S: u64 = 2;
+/// The server's limits on one part (`src/heard-history.ts`): gzipped, unzipped, and parts of a day.
+pub const MAX_PART_GZ: usize = 4 * 1024 * 1024;
+pub const MAX_PART_RAW: usize = 32 * 1024 * 1024;
+pub const MAX_PARTS: usize = 64;
+
+const DAY: u64 = 86_400;
+
+/// Days since 1970 as `yyyy-MM-dd`.
+pub fn date(day: u64) -> String {
+    osn_wsjtx::civil_date(day)
+}
+
+/// The ALL.TXT files in each program folder in `found`, in path order.
+pub fn all_txt_files(found: &[(Program, PathBuf)]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = found
+        .iter()
+        .flat_map(|(program, dir)| {
+            std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_name().to_str().is_some_and(|n| program.writes_all_txt(n)) && e.path().is_file())
+                .map(|e| e.path())
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// One callsign whose days are skipped unless ticked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    /// The callsign, or empty for days whose transmissions show none.
+    pub group: String,
+    pub days: u64,
+    pub from: String,
+    pub to: String,
+}
+
+/// What the first reading found.
+pub struct Scan {
+    pub files: u64,
+    pub bytes: u64,
+    /// The first day with anything on it, `yyyy-MM-dd`; empty for none.
+    pub from: String,
+    pub book: GridBook,
+    pub groups: Vec<Group>,
+}
+
+/// The first reading: every transmission in `files`, before `before`, for the callsigns and
+/// locators, and the days under a callsign other than `my_call`.
+pub fn scan(files: &[PathBuf], my_call: &str, before: u64) -> io::Result<Scan> {
+    let mut book = GridBook::new();
+    let mut tx_days = HistoryDays::new();
+    let mut first: Option<u64> = None;
+    let mut bytes = 0;
+    for path in files {
+        bytes += std::fs::metadata(path)?.len();
+        let mut cursor = Cursor::open(path)?;
+        while let Some(line) = cursor.take()? {
+            let t = time_of(&line);
+            if t >= before {
+                continue;
+            }
+            first = Some(first.map_or(t / DAY, |f| f.min(t / DAY)));
+            if let HistoryLine::Tx(x) = &line {
+                book.add(x);
+                tx_days.add(line);
+            }
+        }
+    }
+    let mine = osn_outcome::base_call(my_call);
+    let mut groups: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
+    for day in tx_days.finish(my_call) {
+        let others: Vec<String> = match day.station {
+            DayStation::Call { call, .. } => vec![call],
+            DayStation::Mixed(calls) => calls,
+            DayStation::Unknown => vec![String::new()],
+            DayStation::NoTransmissions => Vec::new(),
+        };
+        for g in others.into_iter().filter(|c| *c != mine) {
+            let e = groups.entry(g).or_insert((0, day.day, day.day));
+            *e = (e.0 + 1, e.1.min(day.day), e.2.max(day.day));
+        }
+    }
+    let groups = groups.into_iter().map(|(group, (days, from, to))| Group { group, days, from: date(from), to: date(to) }).collect();
+    Ok(Scan { files: files.len() as u64, bytes, from: first.map(date).unwrap_or_default(), book, groups })
+}
+
+fn time_of(line: &HistoryLine) -> u64 {
+    match line {
+        HistoryLine::Decode(d) => d.slot_start,
+        HistoryLine::Tx(x) => x.t,
+    }
+}
+
+/// One file, read a line at a time.
+struct Cursor {
+    file: BufReader<File>,
+    reader: HistoryReader,
+    buf: Vec<u8>,
+    next: Option<HistoryLine>,
+}
+
+impl Cursor {
+    fn open(path: &Path) -> io::Result<Cursor> {
+        let mut c = Cursor { file: BufReader::new(File::open(path)?), reader: HistoryReader::new(), buf: Vec::new(), next: None };
+        c.advance()?;
+        Ok(c)
+    }
+
+    /// Reads up to the next line that is a decode or a transmission.
+    fn advance(&mut self) -> io::Result<()> {
+        self.next = None;
+        loop {
+            self.buf.clear();
+            if self.file.read_until(b'\n', &mut self.buf)? == 0 {
+                return Ok(());
+            }
+            if let Some(line) = self.reader.read(&self.buf) {
+                self.next = Some(line);
+                return Ok(());
+            }
+        }
+    }
+
+    fn take(&mut self) -> io::Result<Option<HistoryLine>> {
+        let line = self.next.take();
+        if line.is_some() {
+            self.advance()?;
+        }
+        Ok(line)
+    }
+
+    fn day(&self) -> Option<u64> {
+        self.next.as_ref().map(|l| time_of(l) / DAY)
+    }
+}
+
+/// The second reading: the files side by side, one UTC day at a time.
+pub struct Days {
+    cursors: Vec<Cursor>,
+    my_call: String,
+    last: Option<u64>,
+    late: u64,
+}
+
+impl Days {
+    pub fn open(files: &[PathBuf], my_call: &str) -> io::Result<Days> {
+        Ok(Days { cursors: files.iter().map(|p| Cursor::open(p)).collect::<io::Result<_>>()?, my_call: my_call.to_string(), last: None, late: 0 })
+    }
+
+    /// The next day, every file's lines of it together, or `None` at the end of them all.
+    pub fn next_day(&mut self) -> io::Result<Option<HistoryDay>> {
+        for c in &mut self.cursors {
+            while c.day().is_some_and(|d| self.last.is_some_and(|last| d <= last)) {
+                c.take()?;
+                self.late += 1;
+            }
+        }
+        let Some(day) = self.cursors.iter().filter_map(Cursor::day).min() else { return Ok(None) };
+        let mut days = HistoryDays::new();
+        for c in &mut self.cursors {
+            while c.day() == Some(day) {
+                days.add(c.take()?.expect("a line is waiting"));
+            }
+        }
+        self.last = Some(day);
+        Ok(days.finish(&self.my_call).pop())
+    }
+
+    /// Lines read that were not used: not shaped as any writer writes them, or without the
+    /// date, dial or slot they need, or of a day already passed.
+    pub fn unreadable(&self) -> u64 {
+        let sum = |c: &HistoryCounts| c.unreadable + c.no_context + c.ambiguous_date + c.off_grid;
+        self.cursors.iter().map(|c| sum(&c.reader.counts())).sum::<u64>() + self.late
+    }
+}
+
+/// One request's body: part `part` of `of` of a day, gzipped.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Piece {
+    pub part: u32,
+    pub of: u32,
+    pub gz: Vec<u8>,
+    /// Its text's length and checksum, as the ledger keeps it.
+    pub hash: String,
+}
+
+/// `lines` as gzipped parts by the split rule (module notes), each gzip at most `max_gz`;
+/// `None` when not even one batch to a part fits.
+pub fn pack(lines: &[String], max_gz: usize) -> Option<Vec<Piece>> {
+    for n in 1..=lines.len().min(MAX_PARTS) {
+        let runs = (0..n).map(|k| &lines[k * lines.len() / n..(k + 1) * lines.len() / n]);
+        let pieces: Vec<Piece> = runs
+            .enumerate()
+            .map(|(k, run)| {
+                let text: String = run.iter().flat_map(|l| [l.as_str(), "\n"]).collect();
+                let mut crc = Crc::new();
+                crc.update(text.as_bytes());
+                (k, text.len(), gzip(text.as_bytes()), crc.sum())
+            })
+            .take_while(|(_, raw, gz, _)| gz.len() <= max_gz && *raw <= MAX_PART_RAW)
+            .map(|(k, raw, gz, crc)| Piece { part: k as u32 + 1, of: n as u32, gz, hash: format!("{raw}:{crc:08x}") })
+            .collect();
+        if pieces.len() == n {
+            return Some(pieces);
+        }
+    }
+    None
+}
+
+fn gzip(bytes: &[u8]) -> Vec<u8> {
+    // The default header has no name and a zero time, so the same text makes the same bytes.
+    let mut e = GzEncoder::new(Vec::new(), Compression::default());
+    e.write_all(bytes).expect("writing to memory");
+    e.finish().expect("writing to memory")
+}
+
+/// What has been sent, and which callsigns are ticked: `history.json` in the data folder.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ledger {
+    /// By `<callsign>/<day>.<part>of<of>`: the part's hash, after `refused:` when the server
+    /// refused it for what it holds.
+    pub done: BTreeMap<String, String>,
+    pub ticked: BTreeSet<String>,
+}
+
+impl Ledger {
+    fn path(dir: &Path) -> PathBuf {
+        dir.join("history.json")
+    }
+
+    /// The ledger kept in `dir`, or an empty one. Reading it reads nothing of WSJT-X's.
+    pub fn load(dir: &Path) -> Ledger {
+        std::fs::read_to_string(Self::path(dir)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    /// Written whole to a new file and moved into place, so a stop part-way leaves the old one.
+    pub fn save(&self, dir: &Path) -> io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let tmp = dir.join("history.json.new");
+        std::fs::write(&tmp, serde_json::to_string(self).expect("the ledger is plain data"))?;
+        std::fs::rename(tmp, Self::path(dir))
+    }
+
+    /// The part was answered for with this content: sent, held already, or refused.
+    pub fn has(&self, key: &str, hash: &str) -> bool {
+        self.done.get(key).is_some_and(|h| h == hash || h.strip_prefix("refused:") == Some(hash))
+    }
+}

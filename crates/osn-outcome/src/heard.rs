@@ -118,6 +118,19 @@ pub struct HeardBatch {
     pub slots: Vec<HeardSlot>,
 }
 
+/// A batch of the history upload (decisions 165 and 167 e): the live record's batch, marked
+/// `hist`, and `settings` when its callsign and locator are today's settings rather than what
+/// that day's own transmissions showed.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HistoryBatch {
+    #[serde(flatten)]
+    pub batch: HeardBatch,
+    /// Always true.
+    pub hist: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub settings: bool,
+}
+
 /// Band, mode, dial.
 type Key = (String, String, u64);
 
