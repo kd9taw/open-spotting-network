@@ -346,7 +346,9 @@ describe("GET /v0/programs", () => {
     }
     expect(first).toBeGreaterThan(0);
     expect(totalRows()).toBe(first);
-  });
+    // 40 simulated days of alarms: about 1.6 s on a desktop, over 5 s on a busy CI runner. Cut off
+    // at the default 5 s, its loop kept moving the shared clock and broke the next test's hour.
+  }, 30_000);
 
   it("holds no callsign, locator or address", async () => {
     const odd = { call: "ZD8ODDCALL", dx: "VP8WEIRDDX", me: "IO91" };
