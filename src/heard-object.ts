@@ -206,24 +206,35 @@ export class Heard extends DurableObject<Env> {
     if (held && held.raw >= part.raw) return { status: 200, result: "longer held" };
     const total = sql.exec<{ n: number | null }>("SELECT SUM(gz) AS n FROM history WHERE call = ?", call).one().n ?? 0;
     if (total - (held?.gz ?? 0) + part.gz.length > HISTORY_MAX_BYTES_A_CALL) return { status: 403, why: "limit: 2 GB of history for one callsign, until it is looked at" };
+    // The bytes are counted before the write, still with nothing awaited since the check, so
+    // parts sent at once cannot pass the limit together; a failed write gives them back.
+    sql.exec("UPDATE history_addr SET gz = gz + ? WHERE marker = ? AND day = ?", part.gz.length, from, today);
     try {
       await this.env.ARCHIVE.put(part.key, part.gz, { customMetadata: { sha256: part.hash, at: String(now), from } });
     } catch (e) {
       console.error("heard history: writing to the bucket failed:", e instanceof Error ? e.message : String(e));
+      sql.exec("UPDATE history_addr SET gz = gz - ? WHERE marker = ? AND day = ?", part.gz.length, from, today);
       return { status: 503, why: "heard: the store could not be written; send again later" };
     }
     sql.exec(
       "INSERT INTO history (key, call, hash, raw, gz) VALUES (?, ?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET hash = excluded.hash, raw = excluded.raw, gz = excluded.gz",
       part.key, call, part.hash, part.raw, part.gz.length,
     );
-    sql.exec("UPDATE history_addr SET gz = gz + ? WHERE marker = ? AND day = ?", part.gz.length, from, today);
-    // The same day held split another way: its parts go, so only this split remains.
+    // The same day held split another way stays until this split's parts add up to more bytes
+    // unzipped; then its parts go. A shorter upload, or one stopped part way, never takes the
+    // place of a longer one. Readers take the split with the most bytes (src/heard-history.ts).
     const { prefix, of } = splitOf(part.key);
-    const stale = sql
-      .exec<{ key: string }>("SELECT key FROM history WHERE call = ? AND substr(key, 1, ?) = ?", call, prefix.length, prefix)
-      .toArray()
-      .map((r) => r.key)
-      .filter((k) => splitOf(k).prefix === prefix && splitOf(k).of !== of);
+    const splits = new Map<number, { keys: string[]; raw: number }>();
+    for (const r of sql.exec<{ key: string; raw: number }>("SELECT key, raw FROM history WHERE call = ? AND substr(key, 1, ?) = ?", call, prefix.length, prefix)) {
+      const s = splitOf(r.key);
+      if (s.prefix !== prefix) continue;
+      const split = splits.get(s.of) ?? { keys: [], raw: 0 };
+      split.keys.push(r.key);
+      split.raw += r.raw;
+      splits.set(s.of, split);
+    }
+    const mine = splits.get(of)!.raw;
+    const stale = [...splits].filter(([n, split]) => n !== of && split.raw < mine).flatMap(([, split]) => split.keys);
     if (stale.length) {
       try {
         await this.env.ARCHIVE.delete(stale);

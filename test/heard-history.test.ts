@@ -102,27 +102,55 @@ describe("a part is stored once per callsign and day", () => {
     for (const q of ["?part=0&of=3", "?part=4&of=3", "?part=1&of=65", "?part=x&of=2"]) expect((await post(part([batch()]), q)).status, q).toBe(400);
   });
 
-  it("a day stored again split another way leaves only the new parts", async () => {
-    const two = [batch(), batch({ band: "40m", dial: 7_074_000 })];
-    expect((await post(part([batch()]))).body.result).toBe("stored");
-    // Another day and another callsign are not touched.
-    await post(part([batch({ slots: [{ t: DAY_S + 86_400, dec: [] }] })]));
-    await post(part([batch({ call: "Q0ABC" })]), "?part=1&of=2");
-    const others = [`heard/v1/history/Q0ABC/${DAY}.1of2.gz`, "heard/v1/history/Q0TEST/2022-03-02.gz"];
+  describe("a day stored again split another way", () => {
     const keys = () => ({ bucket: [...objects.keys()].sort(), held: (db.prepare("SELECT key FROM history ORDER BY key").all() as { key: string }[]).map((r) => r.key) });
-    const expectKeys = (day: string[]) => {
-      const want = [...others, ...day.map((d) => `heard/v1/history/Q0TEST/${DAY}${d}.gz`)].sort();
+    const expectDay = (splits: string[], others: string[] = []) => {
+      const want = [...others, ...splits.map((d) => `heard/v1/history/Q0TEST/${DAY}${d}.gz`)].sort();
       expect(keys()).toEqual({ bucket: want, held: want });
     };
-    expect((await post(part(two), "?part=1&of=2")).body.result).toBe("stored");
-    expectKeys([".1of2"]);
-    expect((await post(part(two), "?part=2&of=2")).body.result).toBe("stored");
-    expectKeys([".1of2", ".2of2"]);
-    expect((await post(part(two), "?part=3&of=3")).body.result).toBe("stored");
-    expectKeys([".3of3"]);
-    // Back to one part: the plain <day>.gz.
-    expect((await post(part([...two, batch({ band: "15m", dial: 21_074_000 })]))).body.result).toBe("stored");
-    expectKeys([""]);
+    const lines = (n: number) => [batch(), batch({ band: "40m", dial: 7_074_000 }), batch({ band: "15m", dial: 21_074_000 }), batch({ band: "10m", dial: 28_074_000 })].slice(0, n);
+
+    it("a shorter new split keeps the longer day held: nothing is lost to a part of another split", async () => {
+      expect((await post(part(lines(3)))).body.result).toBe("stored");
+      expect((await post(part(lines(1)), "?part=1&of=2")).body.result).toBe("stored");
+      expectDay(["", ".1of2"]);
+      expect((await unzip(`heard/v1/history/Q0TEST/${DAY}.gz`)).split("\n").filter(Boolean)).toHaveLength(3);
+      // Complete but still shorter: the longer day stays.
+      expect((await post(part(lines(1)), "?part=2&of=2")).body.result).toBe("stored");
+      expectDay(["", ".1of2", ".2of2"]);
+    });
+
+    it("once the new split holds more than the earlier one, the earlier parts go, bucket and table; others are not touched", async () => {
+      // Another day and another callsign are not touched.
+      await post(part([batch({ slots: [{ t: DAY_S + 86_400, dec: [] }] })]));
+      await post(part([batch({ call: "Q0ABC" })]), "?part=1&of=2");
+      const others = [`heard/v1/history/Q0ABC/${DAY}.1of2.gz`, "heard/v1/history/Q0TEST/2022-03-02.gz"];
+      await post(part(lines(3)));
+      expect((await post(part(lines(2)), "?part=1&of=2")).body.result).toBe("stored");
+      expectDay(["", ".1of2"], others);
+      expect((await post(part(lines(2)), "?part=2&of=2")).body.result).toBe("stored");
+      expectDay([".1of2", ".2of2"], others);
+      // Back to one part, longer than both parts together: the plain <day>.gz.
+      expect((await post(part([...lines(4), batch({ band: "17m", dial: 18_100_000 })]))).body.result).toBe("stored");
+      expectDay([""], others);
+    });
+
+    it("held split two ways, the day is one answer for a reader: the split with the most bytes unzipped", async () => {
+      await post(part(lines(3)));
+      await post(part(lines(1)), "?part=1&of=3");
+      await post(part(lines(1)), "?part=2&of=3");
+      const raw = new Map<number, number>();
+      for (const k of [...objects.keys()]) {
+        const of = Number(/\.\d+of(\d+)\.gz$/.exec(k)?.[1] ?? 1);
+        raw.set(of, (raw.get(of) ?? 0) + new TextEncoder().encode(await unzip(k)).length);
+      }
+      const read = [...raw].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]![0];
+      expect(read).toBe(1);
+      expect((await unzip(`heard/v1/history/Q0TEST/${DAY}.gz`)).split("\n").filter(Boolean)).toHaveLength(3);
+      // The third part takes the new split past the plain day's bytes: then only it is held.
+      await post(part(lines(2)), "?part=3&of=3");
+      expectDay([".1of3", ".2of3", ".3of3"]);
+    });
   });
 
   it("a callsign with a slash is stored under a name without one", async () => {
@@ -228,6 +256,33 @@ describe("the limits by internet address, kept only as the day's marker of it", 
     expect(over).toMatchObject({ status: 429, body: { why: "limit: 2 GB of history a day from one address" } });
     expect(over.retryAfter).toBe(String((Date.UTC(2026, 11, 14) - NOW) / 1000));
     expect((await post(part([batch({ call: "Q0ABC" })]), "", from("192.0.2.8"))).status).toBe(200);
+  });
+
+  it("bytes are counted before the write, so parts sent at once cannot pass 2 GB together", async () => {
+    await post(part([batch()]), "", from("192.0.2.7"));
+    const size = part([batch({ call: "Q0ABC" })]).length;
+    db.prepare("UPDATE history_addr SET gz = ?").all(HISTORY_BYTES_A_DAY_AN_ADDRESS - size - size / 2);
+    const bucket = env.ARCHIVE as { put: (k: string, d: Uint8Array) => Promise<void> };
+    const put = bucket.put;
+    let open!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    bucket.put = async (k, d) => { await gate; return put(k, d); };
+    let settled = 0;
+    const both = Promise.all(["Q0ABC", "Q0DEF"].map((call) => post(part([batch({ call })]), "", from("192.0.2.7")).finally(() => settled++)));
+    // One request is held at the write while the other is answered; without the count taken
+    // before the write, neither is answered until the write is let through.
+    await vi.waitFor(() => expect(settled).toBe(1), { timeout: 300 }).catch(() => undefined);
+    open();
+    expect((await both).map((r) => r.status).sort()).toEqual([200, 429]);
+    expect(rows()[0]!.gz).toBe(HISTORY_BYTES_A_DAY_AN_ADDRESS - size / 2);
+  });
+
+  it("a write that fails gives its bytes back", async () => {
+    await post(part([batch()]), "", from("192.0.2.7"));
+    const before = rows()[0]!.gz;
+    (env.ARCHIVE as { put: unknown }).put = async () => { throw new Error("bucket down"); };
+    expect((await post(part([batch({ call: "Q0ABC" })]), "", from("192.0.2.7"))).status).toBe(503);
+    expect(rows()[0]!.gz).toBe(before);
   });
 });
 
