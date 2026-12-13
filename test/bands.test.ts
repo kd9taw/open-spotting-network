@@ -1,4 +1,4 @@
-// Bands now (tasks/spot-window-design.md, section 4): the 15-minute cron that builds the
+// Bands now (decision 155): the 15-minute cron that builds the
 // bands document from capture rows only, and GET /v0/bands/now?field=XX. Every callsign
 // here is made up (Q0 prefix).
 import { readFileSync } from "node:fs";
@@ -132,7 +132,7 @@ describe("the 15-minute cron (promise 1)", () => {
     // Every row of the hour was read, from the bridge's capture and nowhere else.
     expect(bridge.got.length).toBe(captureOf(hourSpots()).length);
     expect([...bucket.held.keys()].sort()).toEqual([
-      ...[3, 2, 1].map((k) => `bands/q/${END - k * Q}.json`), "bands/now.json", `bands/w/${END}.json`,
+      ...[3, 2, 1].map((k) => `bands/q/${END - k * Q}.json`), "bands/now.json", `bands/w/${END}.json`, `bands/w/${END - Q}.json`,
     ].sort());
     const stored = JSON.parse(bucket.held.get("bands/now.json")!) as BandsDoc;
     expect(stored).toEqual(doc);
@@ -161,6 +161,18 @@ describe("the 15-minute cron (promise 1)", () => {
     // A row stamped in the last quarter reaches the capture after that run.
     const doc = await N.refreshBands(END + Q + 1_000, { bucket, capture: fakeBridge([...rows, late]), model: tiny() });
     expect(doc.cells.map((x) => x[0])).toContain(B.cellOf(band("10m"), EN, JO));
+  });
+
+  it("rewrites the hour window ending at the last run's quarter, rows that arrived late included", async () => {
+    const late = { at: END - 30_000, data: gzipSync(grid("10m", "EN52", "JO22", calls("D", 5), calls("E", 5)).map((x) => JSON.stringify(x)).join("\n")) };
+    const rows = captureOf(hourSpots());
+    const C10 = B.cellOf(band("10m"), EN, JO);
+    const cellsOf = (key: string) => (JSON.parse(bucket.held.get(key)!) as { cells: number[] }).cells.filter((_, i) => i % 4 === 0);
+    await N.refreshBands(END + 1_000, { bucket, capture: fakeBridge(rows), model: tiny() });
+    expect(cellsOf(`bands/w/${END}.json`)).not.toContain(C10);
+    await N.refreshBands(END + Q + 1_000, { bucket, capture: fakeBridge([...rows, late]), model: tiny() });
+    // The window an hour later reads as its hour-old one is the whole hour, the late row in it.
+    expect(cellsOf(`bands/w/${END}.json`)).toContain(C10);
   });
 
   it("leaves a newer stored document alone when an older run finishes after it", async () => {
