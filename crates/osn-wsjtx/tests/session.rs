@@ -59,7 +59,7 @@ fn a_73_they_send_to_someone_else_is_not_my_contact() {
     s.feed(T0 + 28, &tx("K1ABC W9XYZ EN52", false));
     s.feed(T0 + 45, &tx("K1ABC W9XYZ EN52", true));
     s.feed(T0 + 58, &tx("K1ABC W9XYZ EN52", false));
-    s.feed(T0 + 74, &decode(0, -5, "K9ZZZ K1ABC RR73"));
+    s.feed(T0 + 74, &decode(0, -5, "Q9ZZZ K1ABC RR73"));
     assert!(!call_record(&s.tick(T0 + 1000)).ok);
 }
 
@@ -123,9 +123,9 @@ fn it_lists_the_stations_lately_decoded_for_scoring() {
     let mut s = Session::new("companion/0.1");
     s.feed(T0, &status(StatusFields::default()));
     s.feed(T0 + 1, &decode(0, -12, "CQ K1ABC FN42"));
-    s.feed(T0 + 2, &decode(0, -3, "JA1ZZZ DL1XYZ JO62"));
+    s.feed(T0 + 2, &decode(0, -3, "QA1ZZZ QL1XYZ JO62"));
     s.feed(T0 + 3, &decode(0, -3, "CQ K1ABC FN42"));
-    assert_eq!(s.recent_calls(T0 + 10), ["DL1XYZ", "K1ABC"]);
+    assert_eq!(s.recent_calls(T0 + 10), ["QL1XYZ", "K1ABC"]);
     assert_eq!(s.recent_calls(T0 + 400), Vec::<String>::new());
     assert_eq!(s.station(), Some(("W9XYZ".to_string(), "EN52".to_string(), "20m", "FT8".to_string())));
 }
@@ -135,13 +135,13 @@ fn each_listed_station_carries_the_db_of_its_latest_decode_at_most_300_seconds_o
     let mut s = Session::new("companion/0.1");
     s.feed(T0, &status(StatusFields::default()));
     s.feed(T0, &decode(0, -12, "CQ K1ABC FN42"));
-    s.feed(T0 + 30, &decode(0, -3, "K9ZZZ K1ABC/P R-05"));
-    s.feed(T0 + 60, &decode(0, 7, "JA1ZZZ DL1XYZ JO62"));
-    assert_eq!(s.recent_decodes(T0 + 61), [("DL1XYZ".to_string(), 7), ("K1ABC".to_string(), -3)]);
-    assert_eq!(s.recent_decodes(T0 + 330), [("DL1XYZ".to_string(), 7), ("K1ABC".to_string(), -3)], "300 seconds old");
-    assert_eq!(s.recent_decodes(T0 + 331), [("DL1XYZ".to_string(), 7)], "301 seconds old");
+    s.feed(T0 + 30, &decode(0, -3, "Q9ZZZ K1ABC/P R-05"));
+    s.feed(T0 + 60, &decode(0, 7, "QA1ZZZ QL1XYZ JO62"));
+    assert_eq!(s.recent_decodes(T0 + 61), [("QL1XYZ".to_string(), 7), ("K1ABC".to_string(), -3)]);
+    assert_eq!(s.recent_decodes(T0 + 330), [("QL1XYZ".to_string(), 7), ("K1ABC".to_string(), -3)], "300 seconds old");
+    assert_eq!(s.recent_decodes(T0 + 331), [("QL1XYZ".to_string(), 7)], "301 seconds old");
     s.tick(T0 + 331);
-    assert_eq!(s.recent_calls(T0 + 331), ["DL1XYZ"]);
+    assert_eq!(s.recent_calls(T0 + 331), ["QL1XYZ"]);
 }
 
 #[test]
@@ -151,9 +151,9 @@ fn a_band_or_mode_change_lists_only_stations_decoded_on_the_new_band_and_mode() 
     s.feed(T0 + 1, &decode(0, -12, "CQ K1ABC FN42"));
     s.feed(T0 + 10, &status(StatusFields { dial_hz: 7_074_000, ..Default::default() }));
     assert_eq!(s.recent_decodes(T0 + 11), [], "nothing heard on 40 m yet");
-    s.feed(T0 + 20, &decode(0, -20, "CQ DL1XYZ JO62"));
+    s.feed(T0 + 20, &decode(0, -20, "CQ QL1XYZ JO62"));
     s.feed(T0 + 20, &decode(0, -21, "CQ K1ABC FN42"));
-    assert_eq!(s.recent_decodes(T0 + 21), [("DL1XYZ".to_string(), -20), ("K1ABC".to_string(), -21)]);
+    assert_eq!(s.recent_decodes(T0 + 21), [("QL1XYZ".to_string(), -20), ("K1ABC".to_string(), -21)]);
     s.feed(T0 + 30, &status(StatusFields { mode: "FT4", dial_hz: 7_047_500, ..Default::default() }));
     assert_eq!(s.recent_calls(T0 + 31), Vec::<String>::new(), "nothing heard on 40 m FT4 yet");
     s.feed(T0 + 40, &status(StatusFields::default()));
@@ -169,9 +169,9 @@ fn the_station_being_called_is_the_one_the_transmit_message_is_addressed_to() {
     assert_eq!(s.calling().as_deref(), Some("K1ABC"));
     s.feed(T0 + 2, &status(StatusFields { dx_call: "K1ABC", tx_enabled: true, tx_message: Some("CQ W9XYZ EN52"), ..Default::default() }));
     assert_eq!(s.calling(), None, "calling CQ with an old DX call still set");
-    s.feed(T0 + 3, &status(StatusFields { dx_call: "DL1XYZ", tx_message: None, ..Default::default() }));
-    assert_eq!(s.calling().as_deref(), Some("DL1XYZ"), "a WSJT-X too old to say: the DX call");
-    s.feed(T0 + 4, &status(StatusFields { mode: "WSPR", dx_call: "DL1XYZ", tx_message: Some("DL1XYZ W9XYZ EN52"), ..Default::default() }));
+    s.feed(T0 + 3, &status(StatusFields { dx_call: "QL1XYZ", tx_message: None, ..Default::default() }));
+    assert_eq!(s.calling().as_deref(), Some("QL1XYZ"), "a WSJT-X too old to say: the DX call");
+    s.feed(T0 + 4, &status(StatusFields { mode: "WSPR", dx_call: "QL1XYZ", tx_message: Some("QL1XYZ W9XYZ EN52"), ..Default::default() }));
     assert_eq!(s.calling(), None);
 }
 

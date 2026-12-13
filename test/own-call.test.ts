@@ -59,10 +59,10 @@ const nowS = () => Math.floor(Date.now() / 1000);
 let n = 0;
 const record = (over: Record<string, unknown> = {}) => ({
   v: 1, kind: "call", call: "W9XYZ", app: "nexus/1.2.3", t: nowS() - 60 - (++n % 1000), band: "20m", mode: "FT8",
-  me: "EN52", dx: "JA1XYZ", snr: -14, snrAge: 30, ntx: 4, init: "me", p: null, shown: null, ok: true, logged: true, ...over,
+  me: "EN52", dx: "QA1XYZ", snr: -14, snrAge: 30, ntx: 4, init: "me", p: null, shown: null, ok: true, logged: true, ...over,
 });
 const station = (over: Record<string, unknown> = {}) => ({ v: 1, call: "W9XYZ", powerW: 100, antenna: null, grid: "EN52", ...over });
-const ask = (over: Record<string, unknown> = {}) => ({ v: 1, call: "W9XYZ", grid: "EN52", band: "20m", mode: "FT8", targets: ["JA1XYZ"], keep: true, ...over });
+const ask = (over: Record<string, unknown> = {}) => ({ v: 1, call: "W9XYZ", grid: "EN52", band: "20m", mode: "FT8", targets: ["QA1XYZ"], keep: true, ...over });
 
 function send(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
   return worker.fetch(

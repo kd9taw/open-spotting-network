@@ -6,7 +6,7 @@ const T0 = 1_780_000_000;
 
 function call(over: Partial<CallOutcome> = {}): CallOutcome {
   return {
-    v: 1, kind: "call", call: "W9XYZ", app: "osn-companion/0.2.3", t: T0, band: "20m", mode: "FT8", me: "EN52", dx: "JA1XYZ",
+    v: 1, kind: "call", call: "W9XYZ", app: "osn-companion/0.2.3", t: T0, band: "20m", mode: "FT8", me: "EN52", dx: "QA1XYZ",
     snr: -10, snrAge: 5, ntx: 3, init: "me", p: 0.5, shown: false, ok: true, logged: true, ...over,
   };
 }
@@ -33,7 +33,7 @@ function trial(o: { users: number; per: number; seed: number; score: (z: number,
   const notes: StoredNote[] = [];
   let id = 0;
   for (let u = 0; u < o.users; u++) {
-    const user = `K${u}ABC`;
+    const user = `Q${u}ABC`;
     for (let i = 0; i < o.per; i++) {
       const z = gauss() * 1.5;
       const ok = rnd() < 1 / (1 + Math.exp(-z));
@@ -42,8 +42,8 @@ function trial(o: { users: number; per: number; seed: number; score: (z: number,
       const show = o.show?.(i) ?? false;
       const snr = Math.max(-30, Math.min(20, Math.round(-12 + 3 * (z + gauss() * 1.5))));
       id++;
-      outcomes.push(stored(call({ call: user, t, dx: `JA${i}XYZ`, snr, p, shown: show, ok, logged: ok }), id));
-      notes.push(note(t - 30, [{ call: `JA${i}XYZ`, p, show }], { call: user }, id));
+      outcomes.push(stored(call({ call: user, t, dx: `QA${i}XYZ`, snr, p, shown: show, ok, logged: ok }), id));
+      notes.push(note(t - 30, [{ call: `QA${i}XYZ`, p, show }], { call: user }, id));
     }
   }
   return { outcomes, notes };
@@ -60,7 +60,7 @@ const SMALL = { attempts: 1000, users: 25 };
  * 40 calls per operator, half contacts, no dB, so both baselines say 0.5 (Brier 0.25); each
  * operator's score is set to gain `gains[u]` in Brier over it. `who` names operator u.
  */
-function byGain(gains: number[], who = (u: number) => `K${u}ABC`) {
+function byGain(gains: number[], who = (u: number) => `Q${u}ABC`) {
   const outcomes: StoredOutcome[] = [];
   const notes: StoredNote[] = [];
   let id = 0;
@@ -71,8 +71,8 @@ function byGain(gains: number[], who = (u: number) => `K${u}ABC`) {
       const p = ok ? 0.5 + d : 0.5 - d;
       const t = T0 + i * 900 + u;
       id++;
-      outcomes.push(stored(call({ call: who(u), t, dx: `JA${i}XYZ`, snr: null, p, ok, logged: ok }), id, `m-${who(u)}`));
-      notes.push(note(t, [{ call: `JA${i}XYZ`, p, show: false }], { call: who(u) }, id));
+      outcomes.push(stored(call({ call: who(u), t, dx: `QA${i}XYZ`, snr: null, p, ok, logged: ok }), id, `m-${who(u)}`));
+      notes.push(note(t, [{ call: `QA${i}XYZ`, p, show: false }], { call: who(u) }, id));
     }
   });
   return analyse(outcomes, notes, { size: SMALL });
@@ -140,10 +140,10 @@ describe("the verdict", () => {
     const r = byGain([0.2, ...Array.from({ length: 24 }, (_, k) => 0.0113 + (k % 2 ? 0.038 : -0.038))]);
     expect(r.gate.pass).toBe(true);
     expect(r.leaveOneOut.pass).toBe(false);
-    expect(r.leaveOneOut.worst?.user).toBe("K0ABC");
+    expect(r.leaveOneOut.worst?.user).toBe("Q0ABC");
     expect(r.leaveOneOut.worst?.lower).toBeLessThanOrEqual(0);
     expect(r.verdict).toBe("fail");
-    expect(r.reasons).toContain("it does not pass with K0ABC removed");
+    expect(r.reasons).toContain("it does not pass with Q0ABC removed");
   });
 
   it("says too few below the size: decision 151's 3,000 attempts from 150 users unless given another", () => {
@@ -165,7 +165,7 @@ describe("the verdict", () => {
 
   it("reports success as logged only beside success as recorded", () => {
     const outcomes = [stored(call({ ok: true, logged: false }))];
-    const notes = [note(T0, [{ call: "JA1XYZ", p: 0.5, show: false }])];
+    const notes = [note(T0, [{ call: "QA1XYZ", p: 0.5, show: false }])];
     const r = analyse(outcomes, notes);
     expect(r.gate.okRate).toBe(1);
     expect(r.gateLogged.okRate).toBe(0);
@@ -175,7 +175,7 @@ describe("the verdict", () => {
 describe("which records count", () => {
   it("leaves out calls answering the user's own CQ and single transmissions", () => {
     const outcomes = [stored(call({ init: "cq" }), 1), stored(call({ ntx: 1, t: T0 + 1 }), 2), stored(call({ init: "tail", t: T0 + 2 }), 3)];
-    const notes = [note(T0 + 2, [{ call: "JA1XYZ", p: 0.5, show: false }])];
+    const notes = [note(T0 + 2, [{ call: "QA1XYZ", p: 0.5, show: false }])];
     const r = analyse(outcomes, notes);
     expect(r.notCounted).toBe(2);
     expect(r.gate.attempts).toBe(1);
@@ -186,7 +186,7 @@ describe("which records count", () => {
       stored(call({ ok: true }), 1), stored(call({ ok: false, logged: false }), 2),
       stored(call({ t: T0 + 60 }), 3),
     ];
-    const notes = [note(T0 + 60, [{ call: "JA1XYZ", p: 0.5, show: false }])];
+    const notes = [note(T0 + 60, [{ call: "QA1XYZ", p: 0.5, show: false }])];
     const r = analyse(outcomes, notes);
     expect(r.conflicting).toBe(2);
     expect(r.gate.attempts).toBe(1);
@@ -194,7 +194,7 @@ describe("which records count", () => {
 
   it("caps each user at their earliest 100 attempts", () => {
     const outcomes = Array.from({ length: 120 }, (_, i) => stored(call({ t: T0 + (119 - i) * 600, ok: i % 2 === 0 }), i + 1));
-    const notes = outcomes.map((s, i) => note(s.record.t, [{ call: "JA1XYZ", p: 0.5, show: false }], {}, i + 1));
+    const notes = outcomes.map((s, i) => note(s.record.t, [{ call: "QA1XYZ", p: 0.5, show: false }], {}, i + 1));
     const r = analyse(outcomes, notes);
     expect(r.gate.attempts).toBe(100);
     expect(r.capped).toBe(20);
@@ -204,8 +204,8 @@ describe("which records count", () => {
 
   // Decision 44: every call counts towards the gate; the two halves are reported beside it.
   it("gates on hidden and shown scores together and reports each half beside", () => {
-    const outcomes = [stored(call(), 1), stored(call({ dx: "K1ABC", t: T0 + 1 }), 2), stored(call({ dx: "JA2XYZ", t: T0 + 2 }), 3)];
-    const notes = [note(T0, [{ call: "JA1XYZ", p: 0.4, show: false }, { call: "K1ABC", p: 0.6, show: true }, { call: "JA2XYZ", p: 0.2, show: true }])];
+    const outcomes = [stored(call(), 1), stored(call({ dx: "Q1ABC", t: T0 + 1 }), 2), stored(call({ dx: "QA2XYZ", t: T0 + 2 }), 3)];
+    const notes = [note(T0, [{ call: "QA1XYZ", p: 0.4, show: false }, { call: "Q1ABC", p: 0.6, show: true }, { call: "QA2XYZ", p: 0.2, show: true }])];
     const r = analyse(outcomes, notes);
     expect(r.gate.attempts).toBe(3);
     expect(r.hidden.attempts).toBe(1);
@@ -214,23 +214,23 @@ describe("which records count", () => {
 
   it("leaves out the deploy check's test callsign", () => {
     const outcomes = [stored(call(), 1), stored(call({ call: "Q0TEST", dx: "Q0DX" }), 2)];
-    const notes = [note(T0, [{ call: "JA1XYZ", p: 0.5, show: false }]), note(T0, [{ call: "Q0DX", p: 0.5, show: false }], { call: "Q0TEST" }, 2)];
+    const notes = [note(T0, [{ call: "QA1XYZ", p: 0.5, show: false }]), note(T0, [{ call: "Q0DX", p: 0.5, show: false }], { call: "Q0TEST" }, 2)];
     expect(analyse(outcomes, notes).gate.attempts).toBe(1);
   });
 
   it("leaves out the test callsign in any form", () => {
     const forms = ["Q0TEST/P", "VE3/Q0TEST", "Q0TEST/QRP"];
     const outcomes = [stored(call(), 1), ...forms.map((c, i) => stored(call({ call: c, dx: "Q0DX" }), i + 2))];
-    const notes = [note(T0, [{ call: "JA1XYZ", p: 0.5, show: false }]), ...forms.map((c, i) => note(T0, [{ call: "Q0DX", p: 0.5, show: false }], { call: c }, i + 2))];
+    const notes = [note(T0, [{ call: "QA1XYZ", p: 0.5, show: false }]), ...forms.map((c, i) => note(T0, [{ call: "Q0DX", p: 0.5, show: false }], { call: c }, i + 2))];
     const r = analyse(outcomes, notes);
     expect(r.gate.attempts).toBe(1);
     expect(r.gate.users).toBe(1);
   });
 
   // Decision 116: one operator is one base callsign, whatever suffix or prefix they send.
-  it("counts K1ABC, K1ABC/P and VE3/K1ABC as one user", () => {
+  it("counts Q1ABC, Q1ABC/P and VE3/Q1ABC as one user", () => {
     const { outcomes, notes } = trial({ users: 30, per: 40, seed: 3, score: (z, g) => sigmoid(z + g() * 0.3) });
-    const rename: Record<string, string> = { K1ABC: "K0ABC/P", K2ABC: "VE3/K0ABC" };
+    const rename: Record<string, string> = { Q1ABC: "Q0ABC/P", Q2ABC: "VE3/Q0ABC" };
     for (const s of outcomes) s.record = { ...s.record, call: rename[s.record.call] ?? s.record.call };
     for (const n of notes) n.note = { ...n.note, call: rename[n.note.call] ?? n.note.call };
     const r = analyse(outcomes, notes);
@@ -242,8 +242,8 @@ describe("which records count", () => {
 
   it(`says too few when ${25} callsigns are only 24 operators`, () => {
     const { outcomes, notes } = trial({ users: 25, per: 50, seed: 3, score: (z, g) => sigmoid(z + g() * 0.3) });
-    for (const s of outcomes) if (s.record.call === "K1ABC") s.record = { ...s.record, call: "K0ABC/P" };
-    for (const n of notes) if (n.note.call === "K1ABC") n.note = { ...n.note, call: "K0ABC/P" };
+    for (const s of outcomes) if (s.record.call === "Q1ABC") s.record = { ...s.record, call: "Q0ABC/P" };
+    for (const n of notes) if (n.note.call === "Q1ABC") n.note = { ...n.note, call: "Q0ABC/P" };
     const r = analyse(outcomes, notes, { size: SMALL });
     expect(r.gate.users).toBe(24);
     expect(r.verdict).toBe("too few");
@@ -252,15 +252,15 @@ describe("which records count", () => {
   it("leaves out an operator's every form together, in leave-one-out", () => {
     // As "fails when one user carries the result", with the strong user's calls split over two forms.
     const gains = [0.2, 0.2, ...Array.from({ length: 24 }, (_, k) => 0.0113 + (k % 2 ? 0.038 : -0.038))];
-    const r = byGain(gains, (u) => (u === 1 ? "K0ABC/P" : `K${u}ABC`));
+    const r = byGain(gains, (u) => (u === 1 ? "Q0ABC/P" : `Q${u}ABC`));
     expect(r.gate.users).toBe(25);
-    expect(r.leaveOneOut.worst?.user).toBe("K0ABC");
+    expect(r.leaveOneOut.worst?.user).toBe("Q0ABC");
     expect(r.leaveOneOut.pass).toBe(false);
   });
 
   it("keeps only the attempts after the freeze when given one", () => {
     const outcomes = [stored(call(), 1), stored(call({ t: T0 + 600 }), 2)];
-    const notes = [note(T0, [{ call: "JA1XYZ", p: 0.5, show: false }]), note(T0 + 600, [{ call: "JA1XYZ", p: 0.5, show: false }])];
+    const notes = [note(T0, [{ call: "QA1XYZ", p: 0.5, show: false }]), note(T0 + 600, [{ call: "QA1XYZ", p: 0.5, show: false }])];
     expect(analyse(outcomes, notes, { since: T0 + 1 }).gate.attempts).toBe(1);
   });
 });
@@ -275,8 +275,8 @@ describe("the marker cap (decision 118, built 2026-12-07)", () => {
       for (let i = 0; i < per; i++) {
         const t = day + i * 60 + u;
         const id = idFrom + outcomes.length + 1;
-        outcomes.push(stored(call({ call: `K${u}ABC`, t, dx: `JA${i}XYZ`, ok: (i + u) % 3 === 0, p: 0.4 }), id, marker(u)));
-        notes.push(note(t - 30, [{ call: `JA${i}XYZ`, p: 0.4, show: false }], { call: `K${u}ABC` }, id));
+        outcomes.push(stored(call({ call: `Q${u}ABC`, t, dx: `QA${i}XYZ`, ok: (i + u) % 3 === 0, p: 0.4 }), id, marker(u)));
+        notes.push(note(t - 30, [{ call: `QA${i}XYZ`, p: 0.4, show: false }], { call: `Q${u}ABC` }, id));
       }
     return { outcomes, notes };
   }
@@ -333,12 +333,12 @@ describe("the marker cap (decision 118, built 2026-12-07)", () => {
 describe("the server's copy of the score", () => {
   it("takes the latest note at or before the call, within 180 seconds, by base callsign", () => {
     const r = analyse(
-      [stored(call({ dx: "JA1XYZ/P", p: 0.9 }))],
+      [stored(call({ dx: "QA1XYZ/P", p: 0.9 }))],
       [
-        note(T0 - 100, [{ call: "JA1XYZ", p: 0.2, show: false }], {}, 1),
-        note(T0 - 10, [{ call: "JA1XYZ", p: 0.3, show: false }], {}, 2),
-        note(T0 - 5, [{ call: "K1ABC", p: 0.7, show: false }], {}, 3),
-        note(T0 + 5, [{ call: "JA1XYZ", p: 0.8, show: false }], {}, 4),
+        note(T0 - 100, [{ call: "QA1XYZ", p: 0.2, show: false }], {}, 1),
+        note(T0 - 10, [{ call: "QA1XYZ", p: 0.3, show: false }], {}, 2),
+        note(T0 - 5, [{ call: "Q1ABC", p: 0.7, show: false }], {}, 3),
+        note(T0 + 5, [{ call: "QA1XYZ", p: 0.8, show: false }], {}, 4),
       ],
     );
     expect(r.gate.attempts).toBe(1);
@@ -354,10 +354,10 @@ describe("the server's copy of the score", () => {
       stored(call({ t: T0 + 3000 }), 4),
     ];
     const notes = [
-      note(T0 - 181, [{ call: "JA1XYZ", p: 0.5, show: false }], {}, 1),
-      note(T0 + 1000, [{ call: "JA1XYZ", p: 0.5, show: false }], { band: "40m" }, 2),
-      note(T0 + 2000, [{ call: "JA1XYZ", p: 0.5, show: false }], { call: "K1ABC" }, 3),
-      note(T0 + 3000, [{ call: "JA1XYZ", p: null, show: false }], {}, 4),
+      note(T0 - 181, [{ call: "QA1XYZ", p: 0.5, show: false }], {}, 1),
+      note(T0 + 1000, [{ call: "QA1XYZ", p: 0.5, show: false }], { band: "40m" }, 2),
+      note(T0 + 2000, [{ call: "QA1XYZ", p: 0.5, show: false }], { call: "Q1ABC" }, 3),
+      note(T0 + 3000, [{ call: "QA1XYZ", p: null, show: false }], {}, 4),
     ];
     const r = analyse(outcomes, notes);
     expect(r.noNote).toBe(3);
@@ -379,7 +379,7 @@ describe("the server's copy of the score", () => {
 describe("the reports beside the verdict", () => {
   it("gives the result on confirmed attempts only, when told which are", () => {
     const outcomes = [stored(call(), 1), stored(call({ t: T0 + 600 }), 2)];
-    const notes = [note(T0, [{ call: "JA1XYZ", p: 0.5, show: false }]), note(T0 + 600, [{ call: "JA1XYZ", p: 0.5, show: false }])];
+    const notes = [note(T0, [{ call: "QA1XYZ", p: 0.5, show: false }]), note(T0 + 600, [{ call: "QA1XYZ", p: 0.5, show: false }])];
     const r = analyse(outcomes, notes, { confirmed: new Set([attemptKey(outcomes[0]!.record)]) });
     expect(r.gate.attempts).toBe(2);
     expect(r.confirmed?.attempts).toBe(1);
@@ -388,14 +388,14 @@ describe("the reports beside the verdict", () => {
 
   it("breaks the result down by band", () => {
     const outcomes = [stored(call(), 1), stored(call({ band: "40m", ok: false, logged: false }), 2)];
-    const notes = [note(T0, [{ call: "JA1XYZ", p: 0.5, show: false }]), note(T0, [{ call: "JA1XYZ", p: 0.5, show: false }], { band: "40m" })];
+    const notes = [note(T0, [{ call: "QA1XYZ", p: 0.5, show: false }]), note(T0, [{ call: "QA1XYZ", p: 0.5, show: false }], { band: "40m" })];
     const r = analyse(outcomes, notes);
     expect(r.bands.map((b) => [b.band, b.attempts, b.okRate])).toEqual([["20m", 1, 1], ["40m", 1, 0]]);
   });
 
   it("lists callsigns sending from more than three places in one day, and drops nothing", () => {
     const outcomes = ["a", "b", "c", "d"].map((from, i) => stored(call({ t: T0 + i * 600 }), i + 1, from));
-    const notes = outcomes.map((s, i) => note(s.record.t, [{ call: "JA1XYZ", p: 0.5, show: false }], {}, i + 1));
+    const notes = outcomes.map((s, i) => note(s.record.t, [{ call: "QA1XYZ", p: 0.5, show: false }], {}, i + 1));
     const r = analyse(outcomes, notes);
     expect(r.manyPlaces).toEqual([{ call: "W9XYZ", day: new Date(T0 * 1000).toISOString().slice(0, 10), places: 4 }]);
     expect(r.gate.attempts).toBe(4);
@@ -404,7 +404,7 @@ describe("the reports beside the verdict", () => {
 
   it("reports band changes (test B) apart from calls", () => {
     const qsy = (over: Partial<QsyOutcome>): QsyOutcome => ({
-      v: 1, kind: "qsy", call: "W9XYZ", app: "test", t: T0, band: "17m", mode: "FT8", me: "EN52", dx: "JA1XYZ",
+      v: 1, kind: "qsy", call: "W9XYZ", app: "test", t: T0, band: "17m", mode: "FT8", me: "EN52", dx: "QA1XYZ",
       surface: "needed", rule: "near", p: null, shown: null, ok: false, logged: false, decoded: true, ...over,
     });
     const r = analyse([stored(qsy({ ok: true, logged: true }), 1), stored(qsy({ t: T0 + 60, rule: "continent", decoded: false }), 2)], []);
@@ -418,12 +418,12 @@ describe("the reports beside the verdict", () => {
 
 describe("the basis of the score", () => {
   it("reports attempts scored on the station's own reports and on its area's beside the verdict", () => {
-    const outcomes = [1, 2, 3, 4].map((i) => stored(call({ dx: `JA${i}XYZ`, t: T0 + i }), i));
+    const outcomes = [1, 2, 3, 4].map((i) => stored(call({ dx: `QA${i}XYZ`, t: T0 + i }), i));
     const notes = [note(T0, [
-      { call: "JA1XYZ", p: 0.4, show: false, h: 0.3, basis: "own" },
-      { call: "JA2XYZ", p: 0.6, show: true, h: 0.5, basis: "own" },
-      { call: "JA3XYZ", p: 0.2, show: false, h: 0.1, basis: "area" },
-      { call: "JA4XYZ", p: 0.2, show: false },
+      { call: "QA1XYZ", p: 0.4, show: false, h: 0.3, basis: "own" },
+      { call: "QA2XYZ", p: 0.6, show: true, h: 0.5, basis: "own" },
+      { call: "QA3XYZ", p: 0.2, show: false, h: 0.1, basis: "area" },
+      { call: "QA4XYZ", p: 0.2, show: false },
     ])];
     const r = analyse(outcomes, notes);
     expect(r.gate.attempts).toBe(4);
@@ -436,12 +436,12 @@ describe("the basis of the score", () => {
 // report shows the two kinds side by side, as it does hidden and shown.
 describe("the dB the score request carried", () => {
   it("reports calls scored with and without a dB beside the verdict, and gates on both", () => {
-    const outcomes = [1, 2, 3, 4].map((i) => stored(call({ dx: `JA${i}XYZ`, t: T0 + i }), i));
+    const outcomes = [1, 2, 3, 4].map((i) => stored(call({ dx: `QA${i}XYZ`, t: T0 + i }), i));
     const notes = [note(T0, [
-      { call: "JA1XYZ", p: 0.4, show: false, h: 0.3, basis: "own", snr: -12 },
-      { call: "JA2XYZ", p: 0.6, show: true, h: 0.5, basis: "own", snr: 0 },
-      { call: "JA3XYZ", p: 0.2, show: false, h: 0.1, basis: "area", snr: -20 },
-      { call: "JA4XYZ", p: 0.2, show: false, h: 0.1, basis: "area" },
+      { call: "QA1XYZ", p: 0.4, show: false, h: 0.3, basis: "own", snr: -12 },
+      { call: "QA2XYZ", p: 0.6, show: true, h: 0.5, basis: "own", snr: 0 },
+      { call: "QA3XYZ", p: 0.2, show: false, h: 0.1, basis: "area", snr: -20 },
+      { call: "QA4XYZ", p: 0.2, show: false, h: 0.1, basis: "area" },
     ])];
     const r = analyse(outcomes, notes);
     expect(r.gate.attempts).toBe(4);
@@ -511,7 +511,7 @@ describe("the init rule each record was made under", () => {
   it("is too few when only old-rule records would make it pass", () => {
     const { outcomes, notes } = trial({ users: 30, per: 40, seed: 3, score: good });
     // Six of thirty operators run Nexus 1.26.0; without their records 24 remain.
-    const r = analyse(withApp(outcomes, (s) => (/^K[0-5]ABC$/.test(s.record.call) ? "nexus/1.26.0" : "osn-companion/0.2.3")), notes, { size: SMALL });
+    const r = analyse(withApp(outcomes, (s) => (/^Q[0-5]ABC$/.test(s.record.call) ? "nexus/1.26.0" : "osn-companion/0.2.3")), notes, { size: SMALL });
     expect(r.rules).toEqual({ first: 240, latest5: 960, unknown: 0 });
     expect(r.readings.asSent.verdict).toBe("pass");
     expect(r.gate.users).toBe(24);
@@ -542,10 +542,10 @@ describe("the init rule each record was made under", () => {
         const snr = Math.max(-30, Math.min(20, Math.round(-12 + 3 * (z + gauss() * 1.5))));
         const id = outcomes.length + 1;
         outcomes.push(stored(call({
-          call: `K${u}ABC`, app: kind === "new" ? "osn-companion/0.2.3" : "nexus/1.26.0", t, dx: `JA${i}XYZ`, snr,
+          call: `Q${u}ABC`, app: kind === "new" ? "osn-companion/0.2.3" : "nexus/1.26.0", t, dx: `QA${i}XYZ`, snr,
           init: kind === "old cq" ? "cq" : "me", p, ok, logged: ok,
         }), id));
-        notes.push(note(t - 30, [{ call: `JA${i}XYZ`, p, show: false }], { call: `K${u}ABC` }, id));
+        notes.push(note(t - 30, [{ call: `QA${i}XYZ`, p, show: false }], { call: `Q${u}ABC` }, id));
       }
     const r = analyse(outcomes, notes, { size: SMALL });
     const isNew = (s: StoredOutcome) => s.record.app === "osn-companion/0.2.3";
@@ -570,7 +570,7 @@ describe("the init rule each record was made under", () => {
       stored(call({ app: "osn-companion/0.2.3", init: "cq", t: T0 + 2 }), 3),
       stored(call({ app: "osn-companion/0.2.3", init: "tail", t: T0 + 3 }), 4),
     ];
-    const notes = [note(T0 - 1, [{ call: "JA1XYZ", p: 0.5, show: false }])];
+    const notes = [note(T0 - 1, [{ call: "QA1XYZ", p: 0.5, show: false }])];
     const r = analyse(recs, notes);
     expect(r.gate.attempts).toBe(1);
     expect(r.readings.asSent.gate.attempts).toBe(2);
@@ -580,7 +580,7 @@ describe("the init rule each record was made under", () => {
   it("never counts unknown-rule records toward the verdict", () => {
     const { outcomes, notes } = trial({ users: 30, per: 40, seed: 3, score: good });
     const apps = ["wsjt-x/2.7.0", "junk", "osn-companion/0.2.3"];
-    const r = analyse(withApp(outcomes, (s) => (/^K[0-5]ABC$/.test(s.record.call) ? apps[+s.record.call[1]! % 2]! : apps[2]!)), notes, { size: SMALL });
+    const r = analyse(withApp(outcomes, (s) => (/^Q[0-5]ABC$/.test(s.record.call) ? apps[+s.record.call[1]! % 2]! : apps[2]!)), notes, { size: SMALL });
     expect(r.rules).toEqual({ first: 0, latest5: 960, unknown: 240 });
     expect(r.readings.asSent.gate.users).toBe(30);
     expect(r.gate.users).toBe(24);

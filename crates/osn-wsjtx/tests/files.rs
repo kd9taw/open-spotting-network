@@ -198,7 +198,7 @@ fn a_whole_record_missing_what_is_needed_cannot_be_read() {
         "<call:5>K1ABC <mode:3>FT8 <qso_date_off:8>20261209 <time_off:6>146115 <band:3>20m <eor>",
         "<call:5>K1ABC <mode:3>FT8 <qso_date_off:8>20261209 <time_off:5>14311 <band:3>20m <eor>",
         "<call:5>K1ABC <mode:3>FT8 <qso_date_off:8>20261209 <time_off:6>143115 <freq:6>14,075 <eor>",
-        "<call:5>K1ABC <call:5>K2ABC <mode:3>FT8 <qso_date_off:8>20261209 <time_off:6>143115 <band:3>20m <eor>",
+        "<call:5>K1ABC <call:5>Q2ABC <mode:3>FT8 <qso_date_off:8>20261209 <time_off:6>143115 <band:3>20m <eor>",
         "<call:5>K1ABC stray <mode:3>FT8 <qso_date_off:8>20261209 <time_off:6>143115 <band:3>20m <eor>",
         "<call:x>K1ABC <mode:3>FT8 <qso_date_off:8>20261209 <time_off:6>143115 <band:3>20m <eor>",
         "<call:5 <mode:3>FT8 <qso_date_off:8>20261209 <time_off:6>143115 <band:3>20m <eor>",
@@ -210,7 +210,7 @@ fn a_whole_record_missing_what_is_needed_cannot_be_read() {
 
 #[test]
 fn reads_one_record_at_a_time_and_steps_past_one_it_cannot_read() {
-    let text = format!("<call:5 junk <eor>\r\n{}{}", ft8_record(), ft8_record().replace("K1ABC", "DL1XY"));
+    let text = format!("<call:5 junk <eor>\r\n{}{}", ft8_record(), ft8_record().replace("K1ABC", "QL1XY"));
     let (used, got) = adif(&text);
     assert_eq!(got, Err(FileError::CannotRead));
     let rest = &text[used..];
@@ -218,7 +218,7 @@ fn reads_one_record_at_a_time_and_steps_past_one_it_cannot_read() {
     assert_eq!(got.unwrap().call, "K1ABC");
     let rest = &rest[used..];
     let (used, got) = adif(rest);
-    assert_eq!(got.unwrap().call, "DL1XY");
+    assert_eq!(got.unwrap().call, "QL1XY");
     assert_eq!(adif(&rest[used..]), (0, Err(FileError::Incomplete)));
 }
 
@@ -241,10 +241,10 @@ fn a_name_in_latin_1_does_not_stop_the_record_being_read() {
 #[test]
 fn a_length_counted_in_characters_rather_than_bytes_is_followed() {
     // WSJT-X counts a value's length in Qt characters: "Jürgen" is 6 of them and 7 bytes.
-    let text = "<call:5>K1ABC <name:6>Jürgen <mode:3>FT8 <qso_date_off:8>20261209 <time_off:6>143115 <band:3>20m <eor>\n<call:5>DL1XY <mode:3>FT8 <qso_date_off:8>20261209 <time_off:6>143215 <band:3>20m <eor>";
+    let text = "<call:5>K1ABC <name:6>Jürgen <mode:3>FT8 <qso_date_off:8>20261209 <time_off:6>143115 <band:3>20m <eor>\n<call:5>QL1XY <mode:3>FT8 <qso_date_off:8>20261209 <time_off:6>143215 <band:3>20m <eor>";
     let (used, got) = adif(text);
     assert_eq!(got.unwrap().call, "K1ABC");
-    assert_eq!(adif(&text[used..]).1.unwrap().call, "DL1XY", "and the next record is read in step");
+    assert_eq!(adif(&text[used..]).1.unwrap().call, "QL1XY", "and the next record is read in step");
     // Counted in bytes, as the ADIF standard says, it is read the same.
     let bytes = "<call:5>K1ABC <name:7>Jürgen <mode:3>FT8 <qso_date_off:8>20261209 <time_off:6>143115 <band:3>20m <eor>";
     assert_eq!(adif(bytes).1.unwrap().call, "K1ABC");

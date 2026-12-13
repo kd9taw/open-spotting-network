@@ -58,11 +58,11 @@ const nowS = () => Math.floor(now / 1000);
 
 const call = (extra: Record<string, unknown> = {}) => ({
   v: 1, kind: "call", call: "W9XYZ", app: "nexus/1.2.3", t: nowS() - 700, band: "20m", mode: "FT8",
-  me: "EN52", dx: "JA1XYZ", snr: -14, snrAge: 30, ntx: 4, init: "me", p: 0.31, shown: false, ok: true, logged: true, ...extra,
+  me: "EN52", dx: "QA1XYZ", snr: -14, snrAge: 30, ntx: 4, init: "me", p: 0.31, shown: false, ok: true, logged: true, ...extra,
 });
 const qsy = (extra: Record<string, unknown> = {}) => ({
   v: 1, kind: "qsy", call: "W9XYZ", app: "nexus/1.2.3", t: nowS() - 900, band: "17m", mode: "FT8",
-  me: "EN52", dx: "JA1XYZ", surface: "needed", rule: "nearRx", p: 0.4, shown: true, decoded: true, ok: false, logged: false, ...extra,
+  me: "EN52", dx: "QA1XYZ", surface: "needed", rule: "nearRx", p: 0.4, shown: true, decoded: true, ok: false, logged: false, ...extra,
 });
 const station = (extra: Record<string, unknown> = {}) => ({
   v: 1, call: "KD9TAW", powerW: 100, antenna: { kind: "dipole", note: "inverted V", heightM: 12, direction: "fixed", gainDbi: 2.1 }, grid: "EN52", ...extra,
@@ -108,8 +108,8 @@ describe("one outcome record", () => {
     ["mode", { mode: "CW" }],
     ["me", { me: "EN52td" }],
     ["me", { me: "SS52" }],
-    ["dx", { dx: "JA1XYZ/QRP/P" }],
-    ["dx", { dx: "ja1xyz" }],
+    ["dx", { dx: "QA1XYZ/QRP/P" }],
+    ["dx", { dx: "qa1xyz" }],
     ["dx", { dx: "HELLO" }],
     ["dx", { dx: "K1 ABC" }],
     ["snr", { snr: -41 }],
@@ -140,7 +140,7 @@ describe("one outcome record", () => {
   it("accepts the edges of each range", () => {
     for (const extra of [
       { t: nowS() - 7 * 86400 }, { t: nowS() + 600 }, { snr: -40 }, { snr: 60 }, { snrAge: 0 }, { snrAge: 600 },
-      { ntx: 2 }, { ntx: 500 }, { p: 0 }, { p: 1 }, { init: "cq" }, { init: "tail" }, { mode: "FT4" }, { dx: "VP8/G4ABC/P" },
+      { ntx: 2 }, { ntx: 500 }, { p: 0 }, { p: 1 }, { init: "cq" }, { init: "tail" }, { mode: "FT4" }, { dx: "VP8/Q4ABC/P" },
     ]) expect(why(checkOutcome(call(extra), nowS()))).toBe("accepted");
   });
 
@@ -277,7 +277,7 @@ describe("taking outcome records in", () => {
     expect(intake.addOutcomes([call()], "1.2.3.4")).toEqual({ accepted: 1, refused: [], repeats: [0] });
     expect(rows.held).toHaveLength(1);
     // A difference in any field makes a different record.
-    intake.addOutcomes([call({ ntx: 9 }), call({ band: "40m" }), call({ call: "K9ZZZ" }), qsy({ t: call().t, band: "20m" })], "1.2.3.4");
+    intake.addOutcomes([call({ ntx: 9 }), call({ band: "40m" }), call({ call: "Q9ZZZ" }), qsy({ t: call().t, band: "20m" })], "1.2.3.4");
     expect(rows.held).toHaveLength(5);
   });
 
@@ -365,7 +365,7 @@ describe("taking outcome records in", () => {
     expect(first.last.error).toMatchObject({ status: 429, why: expect.stringContaining("200") });
     expect(first.last.refused).toHaveLength(10);
     // Another callsign behind the same address is not held back by it.
-    expect(send(10, "K9ZZZ", "1.2.3.4").accepted).toBe(10);
+    expect(send(10, "Q9ZZZ", "1.2.3.4").accepted).toBe(10);
 
     now += HOUR;
     expect(send(10, "W9XYZ", "1.2.3.4", 500)).toMatchObject({ accepted: 10, last: { refused: [] } });
@@ -374,13 +374,13 @@ describe("taking outcome records in", () => {
   // A 429 refuses only the records over a limit; the rest of the batch is judged on its own.
   it("on a 429, still takes the records in the same batch that are under their limits", () => {
     send(200, "W9XYZ", "1.2.3.4");
-    const mixed = [call({ call: "W9XYZ", t: nowS() - 5000 }), call({ call: "K9ZZZ", t: nowS() - 5001 })];
+    const mixed = [call({ call: "W9XYZ", t: nowS() - 5000 }), call({ call: "Q9ZZZ", t: nowS() - 5001 })];
     const got = intake.addOutcomes(mixed, "1.2.3.4");
     expect(got).toMatchObject({ accepted: 1, refused: [{ i: 0, why: expect.stringContaining("200") }], error: { status: 429 } });
   });
 
   it("stops one address at 600 records an hour whatever the callsigns, and starts again in the next hour", () => {
-    const calls = ["K1AAA", "K2AAA", "K3AAA", "K4AAA"];
+    const calls = ["Q1AAA", "Q2AAA", "Q3AAA", "Q4AAA"];
     let accepted = 0;
     for (const from of calls.slice(0, 3)) accepted += send(200, from, "1.2.3.4").accepted;
     expect(accepted).toBe(600);
@@ -420,7 +420,7 @@ describe("taking outcome records in", () => {
   });
 
   it("drops a score copy after eight days unless a call followed it within three minutes", () => {
-    const ask = (band: string) => intake.score({ v: 1, call: "W9XYZ", grid: "EN52", band, mode: "FT8", targets: ["JA1XYZ"], keep: true }, "1.2.3.4");
+    const ask = (band: string) => intake.score({ v: 1, call: "W9XYZ", grid: "EN52", band, mode: "FT8", targets: ["QA1XYZ"], keep: true }, "1.2.3.4");
     ask("20m"); // a call follows this one
     ask("15m"); // nothing follows this one
     const asked = now;
@@ -440,10 +440,10 @@ describe("taking outcome records in", () => {
   });
 
   it("reads records back in order, a page at a time", () => {
-    intake.addOutcomes([call(), call({ dx: "K1ABC" }), call({ dx: "DL1XYZ" })], "1.2.3.4");
+    intake.addOutcomes([call(), call({ dx: "K1ABC" }), call({ dx: "QL1XYZ" })], "1.2.3.4");
     const page = intake.listOutcomes(0, 2);
-    expect(page.map((r) => r.record.dx)).toEqual(["JA1XYZ", "K1ABC"]);
-    expect(intake.listOutcomes(page.at(-1)!.id, 2).map((r) => r.record.dx)).toEqual(["DL1XYZ"]);
+    expect(page.map((r) => r.record.dx)).toEqual(["QA1XYZ", "K1ABC"]);
+    expect(intake.listOutcomes(page.at(-1)!.id, 2).map((r) => r.record.dx)).toEqual(["QL1XYZ"]);
   });
 });
 
@@ -470,7 +470,7 @@ describe("taking a station's description in", () => {
 });
 
 describe("a score request", () => {
-  const ask = (extra: Record<string, unknown> = {}) => ({ v: 1, call: "KD9TAW", grid: "EN52", band: "20m", mode: "FT8", targets: ["K1ABC", "JA1XYZ"], keep: false, ...extra });
+  const ask = (extra: Record<string, unknown> = {}) => ({ v: 1, call: "KD9TAW", grid: "EN52", band: "20m", mode: "FT8", targets: ["K1ABC", "QA1XYZ"], keep: false, ...extra });
 
   it("is answered, while the score is being learned, with every station hidden and the credit line", () => {
     const r = checkScore(ask());
@@ -478,7 +478,7 @@ describe("a score request", () => {
     if (!r.ok) return;
     expect(scoreReply(r.request, 1_800_000_000, [{ h: 0.4, basis: "own" }, null]).reply).toEqual({
       v: 1, asOf: 1_800_000_000, ttl: 120, me: null,
-      scores: [{ call: "K1ABC", p: null, show: false }, { call: "JA1XYZ", p: null, show: false }],
+      scores: [{ call: "K1ABC", p: null, show: false }, { call: "QA1XYZ", p: null, show: false }],
       attribution: "Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE.",
     });
   });
@@ -491,7 +491,7 @@ describe("a score request", () => {
     const { reply, kept } = scoreReply(r.request, 1_800_000_000, [{ h: 0.4, basis: "own" }, { h: 0.5, basis: "area" }], contact);
     expect(reply.scores[0]).toEqual({ call: "K1ABC", p: expect.closeTo(0.4, 5), show: shows("KD9TAW", "K1ABC") });
     expect(reply.scores[1]!.p).toBeCloseTo(1 / (1 + Math.E), 5);
-    expect(kept[1]).toMatchObject({ call: "JA1XYZ", h: 0.5, basis: "area", show: shows("KD9TAW", "JA1XYZ") });
+    expect(kept[1]).toMatchObject({ call: "QA1XYZ", h: 0.5, basis: "area", show: shows("KD9TAW", "QA1XYZ") });
     // No estimate, no score, whatever the phase.
     expect(scoreReply(r.request, 1_800_000_000, [null, null], contact).reply.scores.map((x) => x.p)).toEqual([null, null]);
   });
@@ -504,7 +504,7 @@ describe("a score request", () => {
   // Decisions 21 and 32: the server, not the client, fixes which stations an operator is
   // not shown, and a station stays on its side for good.
   it("hides about half the stations from an operator, the same ones every time, and not the same ones from everyone", () => {
-    const stations = Array.from({ length: 2000 }, (_, i) => `K${i % 10}${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(65 + (Math.floor(i / 26) % 26))}${String.fromCharCode(65 + (Math.floor(i / 676) % 26))}`);
+    const stations = Array.from({ length: 2000 }, (_, i) => `Q${i % 10}${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(65 + (Math.floor(i / 26) % 26))}${String.fromCharCode(65 + (Math.floor(i / 676) % 26))}`);
     const mine = stations.map((s) => shows("KD9TAW", s));
     const shown = mine.filter(Boolean).length / stations.length;
     expect(shown).toBeGreaterThan(0.45);
@@ -524,7 +524,7 @@ describe("a score request", () => {
   });
 
   it("takes up to 100 targets and refuses more", () => {
-    const targets = Array.from({ length: 101 }, (_, i) => `K1A${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(65 + Math.floor(i / 26))}`);
+    const targets = Array.from({ length: 101 }, (_, i) => `Q1A${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(65 + Math.floor(i / 26))}`);
     expect(why(checkScore(ask({ targets: targets.slice(0, 100) })))).toBe("accepted");
     expect(why(checkScore(ask({ targets })))).toMatch(/^targets: .*100/);
     expect(why(checkScore(ask({ targets: [] })))).toBe("accepted");
@@ -549,17 +549,17 @@ describe("a score request", () => {
 
   // Decision 117: an item is a callsign, or {call, snr} with the operator's own decode strength.
   it("takes callsigns, {call, snr} objects, and the two mixed", () => {
-    const got = checkScore(ask({ targets: [{ call: "K1ABC", snr: -12 }, "JA1XYZ", { call: "DL1AA", snr: null }, { call: "VK2BB" }, { call: "ZL3CC", snr: 60 }, { call: "W1AW", snr: -40 }] }));
+    const got = checkScore(ask({ targets: [{ call: "K1ABC", snr: -12 }, "QA1XYZ", { call: "QL1AA", snr: null }, { call: "QK2BB" }, { call: "QL3CC", snr: 60 }, { call: "Q1AW", snr: -40 }] }));
     expect(got).toEqual({ ok: true, request: {
       v: 1, call: "KD9TAW", grid: "EN52", band: "20m", mode: "FT8", keep: false,
-      targets: ["K1ABC", "JA1XYZ", "DL1AA", "VK2BB", "ZL3CC", "W1AW"], snr: [-12, null, null, null, 60, -40],
+      targets: ["K1ABC", "QA1XYZ", "QL1AA", "QK2BB", "QL3CC", "Q1AW"], snr: [-12, null, null, null, 60, -40],
     } });
-    expect(checkScore(ask({ targets: [{ call: "K1ABC", snr: 3 }, { call: "JA1XYZ", snr: 0 }] }))).toMatchObject({ ok: true, request: { targets: ["K1ABC", "JA1XYZ"], snr: [3, 0] } });
+    expect(checkScore(ask({ targets: [{ call: "K1ABC", snr: 3 }, { call: "QA1XYZ", snr: 0 }] }))).toMatchObject({ ok: true, request: { targets: ["K1ABC", "QA1XYZ"], snr: [3, 0] } });
   });
 
   it("gives a request with no dB the same shape as before", () => {
     expect(checkScore(ask())).toEqual({ ok: true, request: ask() });
-    expect(checkScore(ask({ targets: [{ call: "K1ABC" }, { call: "JA1XYZ", snr: null }] }))).toEqual({ ok: true, request: ask() });
+    expect(checkScore(ask({ targets: [{ call: "K1ABC" }, { call: "QA1XYZ", snr: null }] }))).toEqual({ ok: true, request: ask() });
   });
 
   const BAD_ITEM = "targets: must be a list of at most 100 items, each a callsign in capitals or {call, snr} with snr a whole number from -40 to 60";
@@ -575,11 +575,11 @@ describe("a score request", () => {
     ["a list", ["K1ABC", -12]],
     ["null", null],
   ] as [string, unknown][])("refuses the whole request for one item with %s", (_, item) => {
-    expect(why(checkScore(ask({ targets: ["JA1XYZ", { call: "DL1AA", snr: -3 }, item] })))).toBe(BAD_ITEM);
+    expect(why(checkScore(ask({ targets: ["QA1XYZ", { call: "QL1AA", snr: -3 }, item] })))).toBe(BAD_ITEM);
   });
 
   it("takes up to 100 items as objects", () => {
-    const targets = Array.from({ length: 101 }, (_, i) => ({ call: `K1A${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(65 + Math.floor(i / 26))}`, snr: -24 + (i % 40) }));
+    const targets = Array.from({ length: 101 }, (_, i) => ({ call: `Q1A${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(65 + Math.floor(i / 26))}`, snr: -24 + (i % 40) }));
     expect(why(checkScore(ask({ targets: targets.slice(0, 100) })))).toBe("accepted");
     expect(why(checkScore(ask({ targets })))).toBe(BAD_ITEM);
   });
@@ -587,12 +587,12 @@ describe("a score request", () => {
   // contact = logistic(a + b * logit(h) + c * dB / 10) where the request carried a dB, and
   // today's form where it did not.
   it("uses the dB in the frozen step when the curve has a dB term and the request carried one", () => {
-    const r = checkScore(ask({ targets: [{ call: "K1ABC", snr: -10 }, "JA1XYZ"] }));
+    const r = checkScore(ask({ targets: [{ call: "K1ABC", snr: -10 }, "QA1XYZ"] }));
     if (!r.ok) throw new Error(r.why);
     const contact = { own: [0, 1], area: [0, 1], snr: { own: [0.5, 1, 2], area: [0, 1, 2] } };
     const est = [{ h: 0.5, basis: "own" as const }, { h: 0.5, basis: "own" as const }];
     const { reply } = scoreReply(r.request, 1_800_000_000, est, contact);
-    // logit(0.5) = 0: K1ABC is logistic(0.5 + 2 * -1), JA1XYZ (no dB) logistic(0).
+    // logit(0.5) = 0: K1ABC is logistic(0.5 + 2 * -1), QA1XYZ (no dB) logistic(0).
     expect(reply.scores[0]!.p).toBeCloseTo(1 / (1 + Math.exp(1.5)), 9);
     expect(reply.scores[1]!.p).toBeCloseTo(0.5, 9);
     // No dB term in the curve: today's form for everyone.
@@ -610,21 +610,21 @@ describe("a score request", () => {
 });
 
 describe("answering a score request", () => {
-  const ask = (extra: Record<string, unknown> = {}) => ({ v: 1, call: "KD9TAW", grid: "EN52", band: "20m", mode: "FT8", targets: ["K1ABC", "JA1XYZ"], keep: true, ...extra });
+  const ask = (extra: Record<string, unknown> = {}) => ({ v: 1, call: "KD9TAW", grid: "EN52", band: "20m", mode: "FT8", targets: ["K1ABC", "QA1XYZ"], keep: true, ...extra });
 
   // Decision 31: the test trusts this copy, not the score an outcome record claims.
   it("keeps its own copy of what it answered when asked to", () => {
     const { reply } = intake.score(ask(), "1.2.3.4");
-    expect(reply).toMatchObject({ asOf: nowS(), scores: [{ call: "K1ABC", p: null }, { call: "JA1XYZ", p: null }] });
+    expect(reply).toMatchObject({ asOf: nowS(), scores: [{ call: "K1ABC", p: null }, { call: "QA1XYZ", p: null }] });
     expect(intake.listScores(0, 10)).toEqual([{ id: 1, at: now, note: { call: "KD9TAW", band: "20m", mode: "FT8", scores: [
-      { call: "K1ABC", p: null, show: false, h: null, basis: null, version: 0 }, { call: "JA1XYZ", p: null, show: false, h: null, basis: null, version: 0 },
+      { call: "K1ABC", p: null, show: false, h: null, basis: null, version: 0 }, { call: "QA1XYZ", p: null, show: false, h: null, basis: null, version: 0 },
     ] } }]);
   });
 
   it("keeps, with its copy, how likely it thought each station was to hear the operator and on what basis", () => {
     intake.score(ask(), "1.2.3.4", [{ h: 0.31, basis: "own" }, { h: 0.12, basis: "area" }]);
     expect(intake.listScores(0, 10)[0]!.note.scores).toEqual([
-      { call: "K1ABC", p: null, show: false, h: 0.31, basis: "own", version: 0 }, { call: "JA1XYZ", p: null, show: false, h: 0.12, basis: "area", version: 0 },
+      { call: "K1ABC", p: null, show: false, h: 0.31, basis: "own", version: 0 }, { call: "QA1XYZ", p: null, show: false, h: 0.12, basis: "area", version: 0 },
     ]);
   });
 
@@ -648,11 +648,11 @@ describe("answering a score request", () => {
 
   // Decision 117: the dB is kept with its entry, and only where one was sent.
   it("keeps the dB sent with each station in its copy, and never puts it in the reply", () => {
-    const reply = intake.score(ask({ targets: [{ call: "K1ABC", snr: -17 }, "JA1XYZ", { call: "DL1AA", snr: null }] }), "1.2.3.4", [{ h: 0.31, basis: "own", x: [1, 2] }, null, null]).reply!;
+    const reply = intake.score(ask({ targets: [{ call: "K1ABC", snr: -17 }, "QA1XYZ", { call: "QL1AA", snr: null }] }), "1.2.3.4", [{ h: 0.31, basis: "own", x: [1, 2] }, null, null]).reply!;
     expect(intake.listScores(0, 10)[0]!.note.scores).toEqual([
       { call: "K1ABC", p: null, show: false, h: 0.31, basis: "own", x: [1, 2], snr: -17, version: 0 },
-      { call: "JA1XYZ", p: null, show: false, h: null, basis: null, version: 0 },
-      { call: "DL1AA", p: null, show: false, h: null, basis: null, version: 0 },
+      { call: "QA1XYZ", p: null, show: false, h: null, basis: null, version: 0 },
+      { call: "QL1AA", p: null, show: false, h: null, basis: null, version: 0 },
     ]);
     expect(JSON.stringify(reply)).not.toContain("-17");
   });
@@ -660,7 +660,7 @@ describe("answering a score request", () => {
   it("answers a request with a dB exactly as the same request without one", () => {
     const est = [{ h: 0.31, basis: "own" as const }, { h: 0.12, basis: "area" as const }];
     const plain = JSON.stringify(intake.score(ask(), "1.2.3.4", est).reply);
-    const withDb = JSON.stringify(intake.score(ask({ targets: [{ call: "K1ABC", snr: -12 }, { call: "JA1XYZ", snr: 3 }] }), "1.2.3.4", est).reply);
+    const withDb = JSON.stringify(intake.score(ask({ targets: [{ call: "K1ABC", snr: -12 }, { call: "QA1XYZ", snr: 3 }] }), "1.2.3.4", est).reply);
     expect(withDb).toBe(plain);
   });
 

@@ -97,7 +97,7 @@ const nowS = () => Math.floor(Date.now() / 1000);
 let n = 0;
 const record = (call: string, over: Record<string, unknown> = {}) => ({
   v: 1, kind: "call", call, app: "osn-companion/0.2.3", t: nowS() - 60 - (++n % 1000), band: "20m", mode: "FT8",
-  me: "EN52", dx: "JA1XYZ", snr: -14, snrAge: 30, ntx: 4, init: "me", p: null, shown: null, ok: true, logged: true, ...over,
+  me: "EN52", dx: "QA1XYJ", snr: -14, snrAge: 30, ntx: 4, init: "me", p: null, shown: null, ok: true, logged: true, ...over,
 });
 
 function send(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
@@ -130,12 +130,12 @@ const calls = (who: string[], over: Record<string, unknown> = {}) => sendRecords
 const stationsOf = async (who: string[]) => {
   for (const call of who) expect((await send("POST", "/v0/station", { v: 1, call, powerW: 100, antenna: null, grid: "EN52" })).status).toBe(204);
 };
-const ops = (k: number, prefix = "K") => Array.from({ length: k }, (_, i) => `${prefix}${i}ABC`);
+const ops = (k: number, prefix = "K") => Array.from({ length: k }, (_, i) => `Q${i}AB${prefix}`);
 
 describe("GET /v0/stats: records", () => {
   it("gives the totals", async () => {
     await calls(ops(5));
-    await calls(["K1ABC"], { ok: false, logged: false });
+    await calls(["Q1ABK"], { ok: false, logged: false });
     await stationsOf(ops(5));
     const r = (await tomorrow()).records;
     expect(r).toMatchObject({ operators: 5, calls: 6, contacts: 5, withScore: 0, stations: 5, firstDay: "2027-01-15" });
@@ -143,13 +143,13 @@ describe("GET /v0/stats: records", () => {
 
   it(`withholds stations while fewer than ${FLOOR} operators described their station, Q0TEST not counted`, async () => {
     await calls(ops(5));
-    await stationsOf([...ops(4), "Q0TEST", "K1ABC/P"]);
+    await stationsOf([...ops(4), "Q0TEST", "Q1ABK/P"]);
     expect((await tomorrow()).records).toMatchObject({ calls: 5, stations: null });
   });
 
   it(`withholds calls, contacts and withScore while fewer than ${FLOOR} operators sent records`, async () => {
     await calls(ops(4));
-    await send("POST", "/v0/station", { v: 1, call: "K2ABC", powerW: 100, antenna: null, grid: "EN52" });
+    await send("POST", "/v0/station", { v: 1, call: "Q2ABK", powerW: 100, antenna: null, grid: "EN52" });
     const s = await tomorrow();
     // firstDay too: with one operator it is that person's first day on the air.
     expect(s.records).toMatchObject({ operators: null, calls: null, contacts: null, withScore: null, stations: null, firstDay: null });
@@ -157,7 +157,7 @@ describe("GET /v0/stats: records", () => {
   });
 
   it("leaves Q0TEST out everywhere", async () => {
-    await calls(["Q0TEST", "Q0TEST/P", "K1ABC"]);
+    await calls(["Q0TEST", "Q0TEST/P", "Q1ABK"]);
     await send("POST", "/v0/station", { v: 1, call: "Q0TEST", powerW: 100, antenna: null, grid: "EN52" });
     const r = (await tomorrow()).records;
     expect(r).toMatchObject({ operators: null, calls: null, contacts: null, stations: null });
@@ -165,13 +165,13 @@ describe("GET /v0/stats: records", () => {
 
   it("counts a base callsign once across its /P forms", async () => {
     // Four operators, not six: the totals stay under the floor.
-    await calls([...ops(4), "K1ABC/P", "W9/K1ABC"]);
+    await calls([...ops(4), "Q1ABK/P", "W9/Q1ABK"]);
     expect((await tomorrow()).records).toMatchObject({ calls: null, contacts: null });
   });
 
   it("does not count a set-aside operator", async () => {
     await calls(ops(6));
-    const r = await send("POST", "/v0/removal", { call: "K1ABC" }, { authorization: `Bearer ${TOKEN}` });
+    const r = await send("POST", "/v0/removal", { call: "Q1ABK" }, { authorization: `Bearer ${TOKEN}` });
     expect(r.status).toBe(200);
     expect((await tomorrow()).records).toMatchObject({ operators: 5, calls: 5 });
   });
@@ -194,7 +194,7 @@ describe("GET /v0/stats: records", () => {
   it("puts bands in wavelength order and any unknown band name under other", async () => {
     await calls(ops(5), { band: "6m" });
     await calls(ops(5), { band: "160m" });
-    await calls(ops(5), { band: "K9ZZQ" });
+    await calls(ops(5), { band: "Q9ZZK" });
     await calls(ops(5), { band: "10m" });
     expect((await tomorrow()).records.byBand.map((b: { band: string }) => b.band)).toEqual(["160m", "10m", "6m", "other"]);
   });
@@ -216,7 +216,7 @@ describe("GET /v0/stats: records", () => {
   it("counts only calls made, and records stored, before the current UTC midnight", async () => {
     vi.setSystemTime(Date.UTC(2027, 0, 15, 23, 55));
     // A clock running fast: the call is dated after midnight, so it waits for the next day.
-    await calls(["W1ABC"], { t: nowS() + 500 });
+    await calls(["Q1ABW"], { t: nowS() + 500 });
     await calls(ops(5), { t: nowS() - 86400 });
     await calls(ops(5, "N"), { t: nowS() - 60 });
     await calls(ops(5, "N"), { t: nowS() - 120 });
@@ -253,15 +253,15 @@ describe("GET /v0/stats: records", () => {
   });
 
   it("names no one: no callsign, locator or address in the reply", async () => {
-    await calls(["K9ZZQ", "K9ZZQ/P"], { dx: "JA9QQZ", me: "FN31" });
-    await send("POST", "/v0/station", { v: 1, call: "K9ZZQ", powerW: 100, antenna: null, grid: "FN31pr" }, { "cf-connecting-ip": "198.51.100.77" });
+    await calls(["Q9ZZK", "Q9ZZK/P"], { dx: "QA9QQJ", me: "FN31" });
+    await send("POST", "/v0/station", { v: 1, call: "Q9ZZK", powerW: 100, antenna: null, grid: "FN31pr" }, { "cf-connecting-ip": "198.51.100.77" });
     nextDay();
     await (feed as any).storing;
     await (feed as any).store.add([
-      { sq: 1, freqHz: 14074000, band: "20m", mode: "FT8", snrDb: -10, rxTime: nowS(), senderCall: "DL9ZZZ", senderGrid: "JO62qm", senderDxcc: 230, receiverCall: "VK9QQQ", receiverGrid: "QF56", receiverDxcc: 150 },
+      { sq: 1, freqHz: 14074000, band: "20m", mode: "FT8", snrDb: -10, rxTime: nowS(), senderCall: "QL9ZZD", senderGrid: "JO62qm", senderDxcc: 230, receiverCall: "QK9QQV", receiverGrid: "QF56", receiverDxcc: 150 },
     ]);
     const body = await (await send("GET", "/v0/stats")).text();
-    for (const secret of ["K9ZZQ", "JA9QQZ", "FN31", "198.51.100", "DL9ZZZ", "VK9QQQ", "JO62", "QF56", "Q0TEST", "nexus"]) expect(body).not.toContain(secret);
+    for (const secret of ["Q9ZZK", "QA9QQJ", "FN31", "198.51.100", "QL9ZZD", "QK9QQV", "JO62", "QF56", "Q0TEST", "nexus"]) expect(body).not.toContain(secret);
     expect(JSON.parse(body).feed.bands).toEqual([{ band: "20m", reports: 1, senders: null, receivers: null }]);
   });
 });
@@ -321,7 +321,7 @@ describe("GET /v0/stats: today so far", () => {
     // Five addresses, four callsigns.
     setUp();
     vi.setSystemTime(Date.UTC(2027, 0, 15, 8));
-    await callsFrom(["K0ABC", "K1ABC", "K2ABC", "K3ABC", "K3ABC/P"], ["192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5"]);
+    await callsFrom(["Q0ABK", "Q1ABK", "Q2ABK", "Q3ABK", "Q3ABK/P"], ["192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5"]);
     later(HOUR);
     expect(await todayNow()).toEqual({ asOf: hourS(), calls: null, contacts: null });
     // Five of each.
@@ -353,8 +353,8 @@ describe("GET /v0/stats: today so far", () => {
     for (let i = 1; i <= 11; i++) {
       later(5 * MINUTE);
       await callsToday(5, 5);
-      await calls([`N${i}ABC`], { t: Math.floor(Date.UTC(2027, 0, 15, 8, 59) / 1000) });
-      await calls([`L${i}ABC`], { t: nowS() + 590 });
+      await calls([`Q${i}ABN`], { t: Math.floor(Date.UTC(2027, 0, 15, 8, 59) / 1000) });
+      await calls([`Q${i}ABL`], { t: nowS() + 590 });
       const s = await stats();
       expect({ records: s.records, gate: s.gate }).toEqual({ records: first.records, gate: first.gate });
     }
@@ -380,7 +380,7 @@ describe("GET /v0/stats: today so far", () => {
     expect(before.records).toMatchObject({ operators: 5, today: { calls: 10, contacts: 10 } });
     // The probe: a call under a new callsign, dated just after midnight.
     later(20 * MINUTE);
-    await calls(["K9PRB"], { t: Math.floor(Date.UTC(2027, 0, 15, 0, 0, 5) / 1000) });
+    await calls(["Q9PRK"], { t: Math.floor(Date.UTC(2027, 0, 15, 0, 0, 5) / 1000) });
     for (let i = 0; i < 7; i++) (later(5 * MINUTE), expect(await stats()).toMatchObject({ records: before.records, gate: before.gate }));
     vi.setSystemTime(Date.UTC(2027, 0, 15, 10, 0, 30));
     const after = (await stats()).records;
@@ -388,7 +388,7 @@ describe("GET /v0/stats: today so far", () => {
     const { today: t1, ...rest1 } = after;
     expect(rest1).toEqual(rest0);
     expect(Object.keys(t1).sort()).toEqual(["asOf", "calls", "contacts", "cumulative"]);
-    // Calls rise with any record, whoever sent it, so the rise says nothing about K9PRB.
+    // Calls rise with any record, whoever sent it, so the rise says nothing about Q9PRK.
     expect(t1).toMatchObject({ asOf: t0.asOf + 3600, calls: 20, contacts: 10 });
   });
 
@@ -396,16 +396,16 @@ describe("GET /v0/stats: today so far", () => {
     vi.setSystemTime(Date.UTC(2027, 0, 14, 8));
     await calls(ops(5, "W"));
     vi.setSystemTime(Date.UTC(2027, 0, 15, 8, 10));
-    await calls(["N0ABC", "N1ABC", "W0ABC"]);
+    await calls(["Q0ABN", "Q1ABN", "Q0ABW"]);
     // Yesterday's call sent today.
-    await calls(["L0ABC"], { t: Math.floor(Date.UTC(2027, 0, 14, 23) / 1000) });
+    await calls(["Q0ABL"], { t: Math.floor(Date.UTC(2027, 0, 14, 23) / 1000) });
     later(20 * MINUTE);
     // Operators, like calls, is as of midnight; the weekly figure, as of Monday the 11th, is null.
     expect((await stats()).records).toMatchObject({ operators: 5, calls: 5, today: { calls: null, contacts: null }, operatorsByWeek: [{ operators: null }] });
     vi.setSystemTime(Date.UTC(2027, 0, 15, 9, 0, 30));
     expect((await stats()).records).toMatchObject({ operators: 5, calls: 5, contacts: 5 });
     // Past the five-minute memo and the edge cache, after midnight: the new midnight count
-    // (W0ABC called on both days, so eight callsigns made nine calls).
+    // (Q0ABW called on both days, so eight callsigns made nine calls).
     vi.setSystemTime(Date.UTC(2027, 0, 16, 0, 5));
     expect((await stats()).records).toMatchObject({ operators: 8, calls: 9 });
     vi.setSystemTime(Date.UTC(2027, 0, 18, 0, 5));
@@ -420,7 +420,7 @@ describe("GET /v0/stats: today so far", () => {
     later(HOUR);
     // 13 calls: 10. With Q0TEST's two it would be 20.
     expect((await stats()).records.today).toMatchObject({ calls: 10 });
-    expect((await send("POST", "/v0/removal", { call: "K0ABC" }, { authorization: `Bearer ${TOKEN}` })).status).toBe(200);
+    expect((await send("POST", "/v0/removal", { call: "Q0ABK" }, { authorization: `Bearer ${TOKEN}` })).status).toBe(200);
     later(HOUR);
     expect((await stats()).records.today).toMatchObject({ calls: null, contacts: null });
   });
@@ -434,7 +434,7 @@ describe("GET /v0/stats: today so far", () => {
     expect(first.records.today).toMatchObject({ asOf: hourS(), calls: 10, contacts: 10 });
     // 09:20 a removal leaves four operators today; 09:40 the object restarts.
     vi.setSystemTime(Date.UTC(2027, 0, 15, 9, 20));
-    expect((await send("POST", "/v0/removal", { call: "K0ABC" }, { authorization: `Bearer ${TOKEN}` })).status).toBe(200);
+    expect((await send("POST", "/v0/removal", { call: "Q0ABK" }, { authorization: `Bearer ${TOKEN}` })).status).toBe(200);
     vi.setSystemTime(Date.UTC(2027, 0, 15, 9, 40));
     restartOn(db);
     expect((await stats()).records).toEqual(first.records);
@@ -444,7 +444,7 @@ describe("GET /v0/stats: today so far", () => {
     expect(held.records.today).toMatchObject({ asOf: hourS(), calls: null, contacts: null });
     // 10:20 the removal is undone; 10:40 a restart. The reply stays until 11:00.
     vi.setSystemTime(Date.UTC(2027, 0, 15, 10, 20));
-    expect((await send("DELETE", "/v0/removal", { call: "K0ABC" }, { authorization: `Bearer ${TOKEN}` })).status).toBe(200);
+    expect((await send("DELETE", "/v0/removal", { call: "Q0ABK" }, { authorization: `Bearer ${TOKEN}` })).status).toBe(200);
     vi.setSystemTime(Date.UTC(2027, 0, 15, 10, 40));
     restartOn(db);
     expect((await stats()).records).toEqual(held.records);
@@ -467,7 +467,7 @@ describe("GET /v0/stats: today so far", () => {
     await callsToday(10, 0);
     // A call made at 07:00, stored now: it counts only from the next hour.
     vi.setSystemTime(Date.UTC(2027, 0, 15, 9, 20));
-    await calls(["N1ABC"], { t: Date.UTC(2027, 0, 15, 7) / 1000 });
+    await calls(["Q1ABN"], { t: Date.UTC(2027, 0, 15, 7) / 1000 });
     vi.setSystemTime(Date.UTC(2027, 0, 15, 10, 0, 30));
     const r2 = await todayNow();
     expect(r2).toEqual({ asOf: hourS(), calls: 20, contacts: 10 });
@@ -483,7 +483,7 @@ describe("GET /v0/stats: today so far", () => {
     await callsFrom(ops(4), ["192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4"]);
     vi.setSystemTime(Date.UTC(2027, 0, 15, 9, 0, 30));
     await stats();
-    await callsFrom(["W9ABC"], ["192.0.2.5"]);
+    await callsFrom(["Q9ABW"], ["192.0.2.5"]);
     vi.setSystemTime(Date.UTC(2027, 0, 15, 10, 0, 30));
     expect((await stats()).records.today.cumulative).toEqual([
       { asOf: Date.UTC(2027, 0, 15, 9) / 1000, calls: null, contacts: null },
@@ -521,15 +521,15 @@ describe("GET /v0/stats: today so far", () => {
   });
 
   it("names no one: no callsign, locator, address or sender marker in the reply", async () => {
-    const who = ["K9ZZQ", "W9ZZQ", "N9ZZQ", "AA9ZZQ", "KB9ZZQ/P"];
-    for (const [i, c] of who.entries()) await send("POST", "/v0/outcome", { records: [record(c, { dx: "JA9QQZ", me: "FN31" })] }, { "cf-connecting-ip": `192.0.2.${i + 1}` });
+    const who = ["Q9ZZK", "Q9ZZW", "Q9ZZN", "QA9ZZA", "QB9ZZK/P"];
+    for (const [i, c] of who.entries()) await send("POST", "/v0/outcome", { records: [record(c, { dx: "QA9QQJ", me: "FN31" })] }, { "cf-connecting-ip": `192.0.2.${i + 1}` });
     // Held under the base callsign.
     const markers = who.map((c) => outcomes.exportCall(c.replace("/P", "")).outcomes[0]!.from);
     expect(new Set(markers).size).toBe(5);
     later(HOUR);
     const body = await (await send("GET", "/v0/stats")).text();
     expect(JSON.parse(body).records.today).toMatchObject({ calls: 10 });
-    for (const secret of ["ZZQ", "JA9QQZ", "FN31", "192.0.2", "nexus", ...markers]) expect(body).not.toContain(secret);
+    for (const secret of ["ZZQ", "QA9QQJ", "FN31", "192.0.2", "nexus", ...markers]) expect(body).not.toContain(secret);
   });
 
   it("serves the reply stored for the hour, even when a second build in it got there first", async () => {
@@ -565,7 +565,7 @@ describe("GET /v0/stats: today so far", () => {
 });
 
 describe("floored: small cells and the one-hidden rule", () => {
-  const cell = (calls: number, operators: number) => ({ calls, contacts: Math.floor(calls / 2), who: new Set(Array.from({ length: operators }, (_, i) => `K${i}A`)) });
+  const cell = (calls: number, operators: number) => ({ calls, contacts: Math.floor(calls / 2), who: new Set(Array.from({ length: operators }, (_, i) => `Q${i}K`)) });
   it("shows every cell when none is under the floor, and an empty one as zeros", () => {
     expect(floored([cell(10, 5), cell(7, 6), undefined])).toEqual([{ calls: 10, contacts: 5 }, { calls: 7, contacts: 3 }, { calls: 0, contacts: 0 }]);
   });
@@ -584,7 +584,7 @@ describe("floored: small cells and the one-hidden rule", () => {
 
 describe("GET /v0/stats: the gate and the score", () => {
   it("while learning: no call counts for the gate, and the phase says so", async () => {
-    await calls(["K1ABC"]);
+    await calls(["Q1ABK"]);
     const s = await tomorrow();
     expect(s.gate).toEqual({ callsNeeded: 3000, operatorsNeeded: 150, calls: null, operators: null, phase: "learning" });
     expect(s.score).toEqual({ state: "learning", bandsScored: ["160m", "80m", "40m", "30m", "20m", "17m", "15m", "12m", "10m"], modesScored: ["FT8"] });
@@ -592,20 +592,20 @@ describe("GET /v0/stats: the gate and the score", () => {
 
   async function testing(operators: string[], oldRule: string[] = []) {
     setUp(CURVE);
-    // No estimate for DL1ABC, so its copy carries no score.
-    bridge.hearsYou = async (q: { targets: string[] }) => q.targets.map((c) => (c === "DL1ABC" ? null : { h: 0.4, basis: "own" }));
+    // No estimate for QL1ABD, so its copy carries no score.
+    bridge.hearsYou = async (q: { targets: string[] }) => q.targets.map((c) => (c === "QL1ABD" ? null : { h: 0.4, basis: "own" }));
     for (const call of operators) {
-      const r = await send("POST", "/v0/score", { v: 1, call, grid: "EN52", band: "20m", mode: "FT8", targets: ["JA1XYZ", "DL1ABC"], keep: true });
+      const r = await send("POST", "/v0/score", { v: 1, call, grid: "EN52", band: "20m", mode: "FT8", targets: ["QA1XYJ", "QL1ABD"], keep: true });
       expect(r.status).toBe(200);
     }
     later(60_000);
     const t = nowS();
     await sendRecords(operators.map((c) => record(c, { t, app: oldRule.includes(c) ? "nexus/1.26.0" : "osn-companion/0.2.3" })));
     // Matched with no score; answering a CQ; no score copy before it; a disagreeing pair.
-    await sendRecords([record("K2ABC", { t, dx: "DL1ABC" })]);
-    await sendRecords([record("K2ABC", { t, init: "cq", dx: "OH1AAA" })]);
-    await sendRecords([record("K3ABC", { t, band: "40m" })]);
-    await sendRecords([record("K1ABC", { t, dx: "DL1ABC" }), record("K1ABC", { t, dx: "DL1ABC", ok: false, logged: false })]);
+    await sendRecords([record("Q2ABK", { t, dx: "QL1ABD" })]);
+    await sendRecords([record("Q2ABK", { t, init: "cq", dx: "QH1AAO" })]);
+    await sendRecords([record("Q3ABK", { t, band: "40m" })]);
+    await sendRecords([record("Q1ABK", { t, dx: "QL1ABD" }), record("Q1ABK", { t, dx: "QL1ABD", ok: false, logged: false })]);
     const owner = { authorization: `Bearer ${TOKEN}` };
     const held = await (await send("GET", "/v0/outcomes", undefined, owner)).json();
     const notes = await (await send("GET", "/v0/scores", undefined, owner)).json();
@@ -614,7 +614,7 @@ describe("GET /v0/stats: the gate and the score", () => {
   }
 
   it("counts only calls from programs on the new `init` rule, as the Gate 0 verdict does", async () => {
-    const { want, asSent, s } = await testing(["K1ABC", "K2ABC", "K3ABC", "K4ABC", "K5ABC", "K6ABC", "K7ABC"], ["K6ABC", "K7ABC"]);
+    const { want, asSent, s } = await testing(["Q1ABK", "Q2ABK", "Q3ABK", "Q4ABK", "Q5ABK", "Q6ABK", "Q7ABK"], ["Q6ABK", "Q7ABK"]);
     expect(asSent.attempts).toBe(7);
     expect(want.attempts).toBe(5);
     expect(s.gate).toEqual({ callsNeeded: 3000, operatorsNeeded: 150, calls: want.attempts, operators: want.users, phase: "testing" });
@@ -623,7 +623,7 @@ describe("GET /v0/stats: the gate and the score", () => {
   });
 
   it("while testing: counts calls and operators exactly as the Gate 0 analysis does", async () => {
-    const { want, s } = await testing(["K1ABC", "K2ABC", "K3ABC", "K4ABC", "K5ABC", "Q0TEST"]);
+    const { want, s } = await testing(["Q1ABK", "Q2ABK", "Q3ABK", "Q4ABK", "Q5ABK", "Q0TEST"]);
     expect(want.attempts).toBe(5);
     expect(s.gate).toEqual({ callsNeeded: 3000, operatorsNeeded: 150, calls: want.attempts, operators: want.users, phase: "testing" });
     expect(s.score.state).toBe("testing");
@@ -631,9 +631,9 @@ describe("GET /v0/stats: the gate and the score", () => {
   });
 
   it("counts the gate's operators by base callsign, every form of Q0TEST left out (decision 116)", async () => {
-    // Intake already stores K1ABC/P as K1ABC (the same record twice) and Q0TEST/P as Q0TEST;
+    // Intake already stores Q1ABK/P as Q1ABK (the same record twice) and Q0TEST/P as Q0TEST;
     // this holds the reply to that, as src/gate0.ts now counts so for records stored before.
-    const { want, s } = await testing(["K1ABC", "K1ABC/P", "VE3/K2ABC", "K3ABC", "K4ABC", "K5ABC", "Q0TEST/P"]);
+    const { want, s } = await testing(["Q1ABK", "Q1ABK/P", "VE3/Q2ABK", "Q3ABK", "Q4ABK", "Q5ABK", "Q0TEST/P"]);
     expect(want.users).toBe(5);
     expect(want.attempts).toBe(5);
     expect(s.gate).toMatchObject({ calls: 5, operators: 5 });
@@ -643,7 +643,7 @@ describe("GET /v0/stats: the gate and the score", () => {
     setUp(CURVE);
     bridge.hearsYou = async (q: { targets: string[] }) => q.targets.map(() => ({ h: 0.4, basis: "own" }));
     const who = ops(5);
-    for (const call of who) await send("POST", "/v0/score", { v: 1, call, grid: "EN52", band: "20m", mode: "FT8", targets: ["JA1XYZ"], keep: true });
+    for (const call of who) await send("POST", "/v0/score", { v: 1, call, grid: "EN52", band: "20m", mode: "FT8", targets: ["QA1XYJ"], keep: true });
     later(60_000);
     await sendRecords(who.map((c) => record(c, { t: nowS() })));
     expect((await stats()).gate).toMatchObject({ calls: null, operators: null });
@@ -653,7 +653,7 @@ describe("GET /v0/stats: the gate and the score", () => {
   async function paired(who: string[], others: string[], each = 1) {
     setUp(CURVE);
     bridge.hearsYou = async (q: { targets: string[] }) => q.targets.map(() => ({ h: 0.4, basis: "own" }));
-    for (const call of who) expect((await send("POST", "/v0/score", { v: 1, call, grid: "EN52", band: "20m", mode: "FT8", targets: ["JA1XYZ"], keep: true })).status).toBe(200);
+    for (const call of who) expect((await send("POST", "/v0/score", { v: 1, call, grid: "EN52", band: "20m", mode: "FT8", targets: ["QA1XYJ"], keep: true })).status).toBe(200);
     later(60_000);
     for (const call of who) await sendRecords(Array.from({ length: each }, (_, i) => record(call, { t: nowS() - i })));
     if (others.length) await calls(others);
@@ -666,7 +666,7 @@ describe("GET /v0/stats: the gate and the score", () => {
 
   it("leaves out a set-aside operator's paired calls and today's", async () => {
     await paired(ops(6), [], 2);
-    const r = await send("POST", "/v0/removal", { call: "K0ABC" }, { authorization: `Bearer ${TOKEN}` });
+    const r = await send("POST", "/v0/removal", { call: "Q0ABK" }, { authorization: `Bearer ${TOKEN}` });
     expect(r.status).toBe(200);
     expect((await stats()).records.withScore).toBeNull();
     expect((await tomorrow()).records).toMatchObject({ operators: 5, withScore: 10 });
@@ -679,7 +679,7 @@ describe("GET /v0/stats: the gate and the score", () => {
   });
 
   it(`withholds gate.calls and gate.operators while fewer than ${FLOOR} operators are counted`, async () => {
-    const { want, s } = await testing(["K1ABC", "K2ABC", "K3ABC", "K4ABC", "Q0TEST"]);
+    const { want, s } = await testing(["Q1ABK", "Q2ABK", "Q3ABK", "Q4ABK", "Q0TEST"]);
     expect([want.attempts, want.users]).toEqual([4, 4]);
     expect(s.gate).toMatchObject({ calls: null, operators: null });
     expect(s.records).toMatchObject({ operators: null, calls: null, withScore: null, firstDay: null });
@@ -696,7 +696,7 @@ describe("GET /v0/stats: the feed", () => {
     const at = (s: string, r: string, band: string, mode = "FT8") => ({
       sq: ++n, freqHz: 1, band, mode, snrDb: -10, rxTime: nowS(), senderCall: s, senderGrid: "FN42", senderDxcc: 1, receiverCall: r, receiverGrid: "PM95", receiverDxcc: 2,
     });
-    await (feed as any).store.add([at("A1A", "B1B", "20m"), at("A1A", "B2B", "20m"), at("A2A", "B1B", "20m", "FT4"), at("A1A", "B1B", "40m"), at("A1A", "B1B", "9m")]);
+    await (feed as any).store.add([at("Q1A", "Q1B", "20m"), at("Q1A", "Q2B", "20m"), at("Q2A", "Q1B", "20m", "FT4"), at("Q1A", "Q1B", "40m"), at("Q1A", "Q1B", "9m")]);
     later(10 * MINUTE);
     const f = (await stats()).feed;
     expect(f.connected).toBe(false);
@@ -718,17 +718,17 @@ describe("GET /v0/stats: the feed", () => {
   it(`gives a band's senders or receivers only when there are ${FLOOR} of them`, async () => {
     await (feed as any).storing;
     const at = (s: string) => ({
-      sq: ++n, freqHz: 1, band: "20m", mode: "FT8", snrDb: -10, rxTime: nowS(), senderCall: s, senderGrid: "FN42", senderDxcc: 1, receiverCall: "B1B", receiverGrid: "PM95", receiverDxcc: 2,
+      sq: ++n, freqHz: 1, band: "20m", mode: "FT8", snrDb: -10, rxTime: nowS(), senderCall: s, senderGrid: "FN42", senderDxcc: 1, receiverCall: "Q1B", receiverGrid: "PM95", receiverDxcc: 2,
     });
-    await (feed as any).store.add(["A1A", "A2A", "A3A", "A4A", "A5A"].map(at));
+    await (feed as any).store.add(["Q1A", "Q2A", "Q3A", "Q4A", "Q5A"].map(at));
     expect((await stats()).feed.bands).toEqual([{ band: "20m", reports: 5, senders: 5, receivers: null }]);
   });
 });
 
 describe("GET /v0/stats: the feed by hour", () => {
   const HOUR = 3_600_000;
-  const spot = (band: string, mode = "FT8", sender = `A${++n}A`) => ({
-    sq: ++n, freqHz: 1, band, mode, snrDb: -10, rxTime: nowS(), senderCall: sender, senderGrid: "FN42", senderDxcc: 1, receiverCall: "B1B", receiverGrid: "PM95", receiverDxcc: 2,
+  const spot = (band: string, mode = "FT8", sender = `Q${++n}A`) => ({
+    sq: ++n, freqHz: 1, band, mode, snrDb: -10, rxTime: nowS(), senderCall: sender, senderGrid: "FN42", senderDxcc: 1, receiverCall: "Q1B", receiverGrid: "PM95", receiverDxcc: 2,
   });
   /** One batch, as the bridge hands one on each tick. */
   const handOn = (spots: unknown[]) => (feed as any).handOn(spots);
@@ -848,7 +848,7 @@ describe("GET /v0/stats: the feed by hour", () => {
     at(9, 10);
     (feed as any).waiting = 4;
     const texts = Array.from({ length: 40 }, (_, i) => (i < 17 ? ["2200m", "630m", "160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m", "6m", "4m", "2m", "70cm", "23cm"][i]! : `x${i}`));
-    handOn(Array.from({ length: 100_000 }, (_, i) => spot(texts[i % 40]!, "FT8", `Z${i}Z`)));
+    handOn(Array.from({ length: 100_000 }, (_, i) => spot(texts[i % 40]!, "FT8", `Q${i}Z`)));
     expect((feed as any).hourly.counts.size).toBeLessThanOrEqual(18);
     const stored = JSON.parse(rows()[0]!.reports) as Record<string, number>;
     expect(Object.keys(stored).length).toBe(18);
@@ -859,11 +859,11 @@ describe("GET /v0/stats: the feed by hour", () => {
 
   it("names no one", async () => {
     at(9, 10);
-    handOn([{ ...spot("20m"), senderCall: "DL9ZZZ", senderGrid: "JO62qm", receiverCall: "VK9QQQ", receiverGrid: "QF56" }]);
+    handOn([{ ...spot("20m"), senderCall: "QL9ZZD", senderGrid: "JO62qm", receiverCall: "QK9QQV", receiverGrid: "QF56" }]);
     at(10, 5, 40);
     const body = await (await send("GET", "/v0/stats")).text();
     expect(JSON.parse(body).feed.perHour.bands).toHaveLength(1);
-    for (const secret of ["DL9ZZZ", "VK9QQQ", "JO62", "QF56", "14074"]) expect(body).not.toContain(secret);
+    for (const secret of ["QL9ZZD", "QK9QQV", "JO62", "QF56", "14074"]) expect(body).not.toContain(secret);
   });
 });
 
@@ -894,8 +894,8 @@ describe("GET /v0/stats: operators by week", () => {
     await calls(ops(5));
     at(19, 10);
     // Stored on Tuesday: one call made that day, one dated the Sunday before.
-    await calls(["W0ABC"]);
-    await calls(["W1ABC"], { t: Date.UTC(2027, 0, 17, 12) / 1000 });
+    await calls(["Q0ABW"]);
+    await calls(["Q1ABW"], { t: Date.UTC(2027, 0, 17, 12) / 1000 });
     at(20);
     const r = (await stats()).records;
     expect(r.operatorsByWeek).toEqual([{ week: "2027-01-18", operators: 5 }]);
@@ -909,16 +909,16 @@ describe("GET /v0/stats: operators by week", () => {
     const first = (await stats()).records;
     expect(first.operatorsByWeek).toEqual([{ week: "2027-01-18", operators: 6 }]);
     at(18, 10);
-    await calls(["W0ABC"], { t: Date.UTC(2027, 0, 17, 12) / 1000 });
-    expect((await removal("POST", "K0ABC")).status).toBe(200);
+    await calls(["Q0ABW"], { t: Date.UTC(2027, 0, 17, 12) / 1000 });
+    expect((await removal("POST", "Q0ABK")).status).toBe(200);
     at(19);
     expect((await stats()).records).toMatchObject({ operatorsByWeek: [{ week: "2027-01-18", operators: 6 }] });
-    expect((await removal("POST", "K1ABC")).status).toBe(200);
-    expect((await removal("DELETE", "K1ABC")).status).toBe(200);
+    expect((await removal("POST", "Q1ABK")).status).toBe(200);
+    expect((await removal("DELETE", "Q1ABK")).status).toBe(200);
     at(21);
     restart();
     expect((await stats()).records).toMatchObject({ operatorsByWeek: [{ week: "2027-01-18", operators: 6 }] });
-    // The next Monday counts W0ABC and leaves out the set-aside K0ABC.
+    // The next Monday counts Q0ABW and leaves out the set-aside Q0ABK.
     at(25);
     const r = (await stats()).records;
     expect(r.operatorsByWeek).toEqual([{ week: "2027-01-18", operators: 6 }, { week: "2027-01-25", operators: 6 }]);
@@ -926,15 +926,15 @@ describe("GET /v0/stats: operators by week", () => {
   });
 
   it(`is null under ${FLOOR}, counted by base callsign, without Q0TEST or a set-aside operator`, async () => {
-    await calls([...ops(4), "K0ABC/P", "W9/K1ABC", "Q0TEST"]);
+    await calls([...ops(4), "Q0ABK/P", "W9/Q1ABK", "Q0TEST"]);
     at(18);
     expect((await stats()).records).toMatchObject({ operators: null, operatorsByWeek: [{ week: "2027-01-18", operators: null }] });
     // The midnight count has the same floor.
     at(19, 0);
     expect((await stats()).records.operators).toBeNull();
     at(19);
-    await calls(["W5ABC", "N6ABC"]);
-    expect((await removal("POST", "N6ABC")).status).toBe(200);
+    await calls(["Q5ABW", "Q6ABN"]);
+    expect((await removal("POST", "Q6ABN")).status).toBe(200);
     at(25);
     expect((await stats()).records).toMatchObject({ operators: 5, operatorsByWeek: [{ week: "2027-01-18", operators: null }, { week: "2027-01-25", operators: 5 }] });
   });
@@ -996,7 +996,7 @@ describe("GET /v0/stats: serving", () => {
   });
 
   it("answers 200 with a null section when one object fails", async () => {
-    await calls(["K1ABC"]);
+    await calls(["Q1ABK"]);
     bridge.stats = () => { throw new Error("bridge down"); };
     const s = await tomorrow();
     expect(s.feed).toBeNull();
@@ -1022,10 +1022,10 @@ describe("GET /v0/stats: serving", () => {
   it("has exactly the keys of examples/v0/stats-reply.json, and is valid against its schema", async () => {
     await calls(ops(5));
     vi.setSystemTime(Date.UTC(2027, 0, 15, 9, 10));
-    (feed as any).handOn([{ sq: 2, freqHz: 1, band: "40m", mode: "FT8", snrDb: -1, rxTime: nowS(), senderCall: "A1A", senderGrid: "FN42", senderDxcc: 1, receiverCall: "B1B", receiverGrid: "PM95", receiverDxcc: 2 }]);
+    (feed as any).handOn([{ sq: 2, freqHz: 1, band: "40m", mode: "FT8", snrDb: -1, rxTime: nowS(), senderCall: "Q1A", senderGrid: "FN42", senderDxcc: 1, receiverCall: "Q1B", receiverGrid: "PM95", receiverDxcc: 2 }]);
     nextDay();
     await (feed as any).storing;
-    await (feed as any).store.add([{ sq: 1, freqHz: 1, band: "20m", mode: "FT8", snrDb: -1, rxTime: nowS(), senderCall: "A1A", senderGrid: "FN42", senderDxcc: 1, receiverCall: "B1B", receiverGrid: "PM95", receiverDxcc: 2 }]);
+    await (feed as any).store.add([{ sq: 1, freqHz: 1, band: "20m", mode: "FT8", snrDb: -1, rxTime: nowS(), senderCall: "Q1A", senderGrid: "FN42", senderDxcc: 1, receiverCall: "Q1B", receiverGrid: "PM95", receiverDxcc: 2 }]);
     const keys = (v: unknown, at = ""): string[] =>
       Array.isArray(v) ? [...new Set(v.flatMap((x) => keys(x, `${at}[]`)))]
       : v !== null && typeof v === "object" ? Object.entries(v).flatMap(([k, x]) => [`${at}.${k}`, ...keys(x, `${at}.${k}`)])

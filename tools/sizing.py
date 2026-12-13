@@ -30,8 +30,8 @@ SLOT_SECONDS = 15                       # FT8
 SCENARIOS = (1_000, 10_000, 30_000)     # receiver-bands listening
 SAMPLE_BUNDLES = 2_000                  # bundles averaged for the per-decode size
 
-CALLS = ["K1ABC", "W9XYZ", "JA1ZZZ", "DL1ABC", "G4XYZ", "VK2ABC",
-         "PY2ZZ", "EA4AA", "SM5XYZ", "ZS6ABC", "VE3AB", "F5ABC"]
+CALLS = ["K1ABC", "W9XYZ", "QA1ZZZ", "QL1ABC", "Q4XYZ", "QK2ABC",
+         "QY2ZZ", "QA4AA", "QM5XYZ", "QS6ABC", "QE3AB", "Q5ABC"]
 GRIDS = ["FN42", "EN61", "PM95", "JO62", "IO91", "QF56",
          "GG66", "IN80", "JO89", "KG33", "FN03", "JN18"]
 
