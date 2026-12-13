@@ -271,7 +271,21 @@ fn save_with_sending_off_only_stores_the_details_and_says_so() {
     hear(&f, T0, &[]);
     let fake = Fake::default();
     let saved = save_with(&f, &fake, |s| s.power_w = Some(100.0)).unwrap();
-    assert_eq!(saved.note, "Saved on this computer but not sent. Station details are sent only while \"Send contact outcomes\" is on.");
+    assert_eq!(saved.note, "Saved on this computer but not sent. Station details are sent only while \"Take part in OSN\" and \"Send contact outcomes\" are on.");
+    assert!(fake.requests().is_empty());
+    assert_eq!(on_disk(&f).power_w, Some(100.0));
+}
+
+#[test]
+fn save_with_the_main_switch_off_only_stores_the_details_and_says_why() {
+    let f = fixture(|s| {
+        s.send_outcomes = true;
+        s.take_part = Some(false);
+    });
+    hear(&f, T0, &[]);
+    let fake = Fake::default();
+    let saved = save_with(&f, &fake, |s| s.power_w = Some(100.0)).unwrap();
+    assert_eq!(saved.note, "Saved on this computer but not sent. Station details are sent only while \"Take part in OSN\" and \"Send contact outcomes\" are on.");
     assert!(fake.requests().is_empty());
     assert_eq!(on_disk(&f).power_w, Some(100.0));
 }

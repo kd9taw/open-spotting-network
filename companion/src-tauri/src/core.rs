@@ -900,7 +900,7 @@ impl Core {
             return Err("Nothing is sent until the first screen is answered.".into());
         }
         if !self.settings.sends_outcomes() {
-            return Err("Station details are sent only while \"Send contact outcomes\" is on.".into());
+            return Err("Station details are sent only while \"Take part in OSN\" and \"Send contact outcomes\" are on.".into());
         }
         let Some((call, grid, _, _)) = self.session.station().filter(|s| !s.0.is_empty() && !s.1.is_empty()) else {
             return Err("WSJT-X has not reported your callsign and locator yet. Start WSJT-X on FT8 or FT4 and try again.".into());

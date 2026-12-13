@@ -194,7 +194,8 @@ function show(view) {
     $("heard-panel-head").textContent = words.panel_heading;
   }
   $("heard-top").hidden = !heard.on;
-  setSwitch("send-heard", heard.on);
+  // The saved choice, like the other two: with "Take part in OSN" off it can still be changed.
+  setSwitch("send-heard", settings.send_heard === true);
   setSwitch("send-heard-top", heard.on);
   // Once, for an install the update turned on, until OK is pressed.
   $("heard-notice").hidden = !heard.notice;
