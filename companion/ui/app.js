@@ -115,20 +115,25 @@ function show(view) {
     $(id).querySelector(".dot").className = `dot ${dot}`;
     $(id).title = text;
   };
-  const heard = view.listener.ok && view.listener.text.startsWith("Hearing");
-  strip("strip-listener", heard ? "Hearing WSJT-X" : view.listener.ok ? "Waiting for WSJT-X" : "Not hearing WSJT-X", heard ? "ok" : view.listener.ok ? "off" : "");
+  const hearing = view.listener.ok && view.listener.text.startsWith("Hearing");
+  strip("strip-listener", hearing ? "Hearing WSJT-X" : view.listener.ok ? "Waiting for WSJT-X" : "Not hearing WSJT-X", hearing ? "ok" : view.listener.ok ? "off" : "");
   $("strip-listener").title = view.listener.text;
+  // What is really happening: "Take part in OSN" off stops all three switches.
+  const part = settings.take_part !== false;
+  const outcomes = part && settings.send_outcomes;
+  const scores = part && settings.show_scores;
   // Records off, scores still asked for: never shown as sending nothing.
-  const sendingText = settings.send_outcomes ? "Sending on" : settings.show_scores ? "Asking for scores only" : "Sending off";
-  strip("strip-sending", sendingText, settings.send_outcomes || settings.show_scores ? "ok" : "off");
+  const sendingText = outcomes ? "Sending on" : scores ? "Asking for scores only" : "Sending off";
+  strip("strip-sending", sendingText, outcomes || scores ? "ok" : "off");
   $("strip-last").textContent = view.last_sent === null ? "No records sent since opened" : `Records last sent ${hhmm(view.last_sent)} UTC`;
   $("listener-full").textContent = view.listener.text;
   const st = view.station;
   // Until the operator picks a unit, go by the callsign once WSJT-X has said it.
   if (settings.height_unit === "" && st?.call && !unitTouched) setUnit(feetCall(st.call) ? "ft" : "m");
-  $("sending-notice").hidden = !settings.send_outcomes;
+  $("sending-notice").hidden = !outcomes;
   $("station").textContent = st ? `WSJT-X reports ${st.call || "no callsign"} in ${st.grid || "no locator"}, ${st.band} ${st.mode}.` : "";
 
+  setSwitch("take-part", part);
   setSwitch("show-scores", settings.show_scores);
   setSwitch("send-outcomes", settings.send_outcomes);
   setSwitch("send-outcomes-top", settings.send_outcomes);
@@ -149,7 +154,7 @@ function show(view) {
   fitRows();
   // While records are being made, a failed score request means calls make no record, so
   // the operator is told at the top whether or not scores are shown.
-  const sending = settings.send_outcomes;
+  const sending = outcomes;
   $("reach-note").textContent = sending ? view.score_note : "";
   $("score-note").textContent = sending ? "" : view.score_note;
   $("attribution").textContent = view.attribution;
@@ -172,6 +177,36 @@ function show(view) {
   }
   // Once, for those who passed the first screen under 0.2.x, until OK is pressed.
   $("upgrade-notice").hidden = !view.upgrade_notice;
+
+  // What the radio decodes. Every word of it comes from the program (src/heard_words.rs).
+  const heard = view.heard;
+  const words = heard.words;
+  if (first) {
+    $("first-heard").checked = heard.first_run_ticked;
+    $("first-heard-label").textContent = words.first_run_box;
+    $("first-heard-text").textContent = words.first_run_text;
+    $("heard-top-head").textContent = words.notice_head;
+    $("heard-top-text").textContent = words.notice_text;
+    $("heard-top-lbl").textContent = words.switch;
+    $("heard-lbl").textContent = words.switch;
+    $("heard-what").textContent = words.what_is_sent;
+    $("heard-notice-text").textContent = words.new_notice;
+    $("heard-panel-head").textContent = words.panel_heading;
+  }
+  $("heard-top").hidden = !heard.on;
+  // The saved choice, like the other two: with "Take part in OSN" off it can still be changed.
+  setSwitch("send-heard", settings.send_heard === true);
+  setSwitch("send-heard-top", heard.on);
+  // Once, for an install the update turned on, until OK is pressed.
+  $("heard-notice").hidden = !heard.notice;
+  $("heard-panel").replaceChildren(...heard.panel.flatMap(([label, n]) => {
+    const dt = document.createElement("dt");
+    dt.textContent = label;
+    const dd = document.createElement("dd");
+    dd.textContent = String(n);
+    return [dt, dd];
+  }));
+  $("heard-note").textContent = heard.note;
 }
 
 // A failed refresh is told on the section open, and cleared by the next one that works.
@@ -200,15 +235,18 @@ async function save(changed, where) {
   }
 }
 
+$("take-part").addEventListener("change", (e) => save({ take_part: e.target.checked }, here()));
 $("show-scores").addEventListener("change", (e) => save({ show_scores: e.target.checked }, here()));
 $("send-outcomes").addEventListener("change", (e) => save({ send_outcomes: e.target.checked }, here()));
 
 $("send-outcomes-top").addEventListener("change", (e) => save({ send_outcomes: e.target.checked }, here()));
+$("send-heard").addEventListener("change", (e) => save({ send_heard: e.target.checked }, here()));
+$("send-heard-top").addEventListener("change", (e) => save({ send_heard: e.target.checked }, here()));
 
 for (const b of document.querySelectorAll(".side nav button")) b.addEventListener("click", () => showView(b.dataset.view));
 
 // The first-run screen: either answer closes it for this session and is remembered. The
-// program decides what each changes: "Stop sending" turns off both switches. If the answer
+// program decides what each changes: "Stop sending" turns off "Take part in OSN". If the answer
 // cannot be saved, the main window says why on "Stations", and its switches and strip show
 // what is really happening.
 async function answerFirstRun(stop) {
@@ -217,7 +255,7 @@ async function answerFirstRun(stop) {
   showView("stations");
   const where = here();
   try {
-    show(await invoke("answer_first_run", { stop }));
+    show(await invoke("answer_first_run", { stop, heard: $("first-heard").checked }));
   } catch (e) {
     note(where, String(e));
     await refresh();
@@ -244,6 +282,14 @@ $("update-install").addEventListener("click", async () => {
 $("upgrade-ok").addEventListener("click", async () => {
   try {
     show(await invoke("upgrade_notice_seen"));
+  } catch (e) {
+    note(here(), String(e));
+  }
+});
+
+$("heard-ok").addEventListener("click", async () => {
+  try {
+    show(await invoke("heard_notice_seen"));
   } catch (e) {
     note(here(), String(e));
   }

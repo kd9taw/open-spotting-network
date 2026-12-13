@@ -1,4 +1,4 @@
-//! The Tauri shell: a window, six commands, and the five background threads.
+//! The Tauri shell: a window, eight commands, and the six background threads.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -126,8 +126,8 @@ fn delete_unsent(shared: State<Shared>) -> Result<View, String> {
 }
 
 #[tauri::command]
-fn answer_first_run(shared: State<Shared>, stop: bool) -> Result<View, String> {
-    let moved = shared.core.lock().unwrap().answer_first_run(stop)?;
+fn answer_first_run(shared: State<Shared>, stop: bool, heard: bool) -> Result<View, String> {
+    let moved = shared.core.lock().unwrap().answer_first_run_heard(stop, heard)?;
     if moved {
         shared.start_listener();
     }
@@ -138,6 +138,13 @@ fn answer_first_run(shared: State<Shared>, stop: bool) -> Result<View, String> {
 fn upgrade_notice_seen(shared: State<Shared>) -> Result<View, String> {
     let mut core = shared.core.lock().unwrap();
     core.upgrade_notice_seen()?;
+    Ok(core.view(now()))
+}
+
+#[tauri::command]
+fn heard_notice_seen(shared: State<Shared>) -> Result<View, String> {
+    let mut core = shared.core.lock().unwrap();
+    core.heard_notice_seen()?;
     Ok(core.view(now()))
 }
 
@@ -214,6 +221,12 @@ pub fn run() {
                 core::network_pass(&core, &*http, now());
                 std::thread::sleep(Duration::from_secs(1));
             });
+            // What the radio decodes goes on its own thread: scores and outcomes never wait on it.
+            let (core, http) = (shared.core.clone(), shared.http.clone());
+            std::thread::spawn(move || loop {
+                core::heard_pass(&core, &*http, now());
+                std::thread::sleep(Duration::from_secs(1));
+            });
             let core = shared.core.clone();
             std::thread::spawn(move || follow_files(&core));
             let (core, handle) = (shared.core.clone(), app.handle().clone());
@@ -226,7 +239,7 @@ pub fn run() {
             std::thread::spawn(move || watch_wsjtx(&handle));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![state, save_settings, delete_unsent, answer_first_run, save_station, install_update, upgrade_notice_seen])
+        .invoke_handler(tauri::generate_handler![state, save_settings, delete_unsent, answer_first_run, save_station, install_update, upgrade_notice_seen, heard_notice_seen])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");
 }

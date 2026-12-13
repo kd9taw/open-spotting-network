@@ -23,9 +23,10 @@
 /// (the owner, 2026-12-05 and 2026-12-06). The notice's pointer to "What is sent" becomes
 /// the screen's way to stop, which names that section and where it is (Task F point 5; cut
 /// approved by the owner 2026-12-07; "to OSN" added by the owner 2026-12-08, when the update
-/// check, which the switches do not stop, was added).
+/// check, which the switches do not stop, was added). Since the main switch (the owner,
+/// 2026-12-13) it names that switch; DRAFT, the owner approves the wording before release.
 const FIRST_RUN_REPLACEMENTS: [(&str, &str); 2] = [
-    (r#"The full list is under "What is sent" in the side bar."#, r#"To stop everything it sends to OSN, press "Stop sending" now, or later turn off both switches under "What is sent", in the side bar of the main window: "Send contact outcomes" and "Show scores"."#),
+    (r#"The full list is under "What is sent" in the side bar."#, r#"To stop everything it sends to OSN, press "Stop sending" now, or later turn off "Take part in OSN" under "What is sent", in the side bar of the main window."#),
     ("This program is sending your contact outcomes.", "This program sends your contact outcomes."),
 ];
 
@@ -40,7 +41,7 @@ const FIRST_RUN_NEW_SENTENCES: [&str; 3] = [
 
 /// Words the rebuilt window adds that are not prose: the program's sub-title, section names,
 /// and labels for screen readers. Anything else new in the window's HTML fails.
-const NEW_UI: [&str; 12] = [
+const NEW_UI: [&str; 14] = [
     "for WSJT-X",
     // The first-run screen's other button (decision 87).
     "Carry on",
@@ -57,6 +58,10 @@ const NEW_UI: [&str; 12] = [
     // 2026-12-09, review M1).
     "0.3.0 reads the files WSJT-X or JTDX writes on this computer instead of holding its network port. What is sent is unchanged.",
     "OK",
+    // The main switch and the fold holding the three switches (the owner, 2026-12-13).
+    // DRAFT: the owner approves the wording before release.
+    "Take part in OSN",
+    "Choose what to send",
 ];
 
 /// Words the window's script adds: switch states and the status strip. `{}` stands for a
@@ -84,7 +89,8 @@ const NEW_JS: [&str; 13] = [
 /// The labels of the controls the decided text names. Each must read exactly so.
 /// Owner's request 2026-12-06: scores on by default / one Save. "Save" on "Station details"
 /// now also sends, so the separate button is gone: a count of 0 proves it absent.
-const LABELS: [(&str, usize); 6] = [
+const LABELS: [(&str, usize); 7] = [
+    ("Take part in OSN", 1),
     ("Send contact outcomes", 2),
     ("Show scores", 1),
     ("Stop sending", 1),
@@ -419,7 +425,7 @@ fn the_first_run_screen_states_the_seven_points_of_the_guide() {
         ("2. once a minute: the callsigns decoded, each with its dB, kept eight days", &["the callsigns your radio is decoding with how strongly it hears each", "with those signal reports, for eight days, then only the part for a station you called", "as long as that call's record"]),
         ("3. the internet address", &["The server sees your internet address, as any server does."]),
         ("4. not sent", &["No audio and no logbook are sent."]),
-        ("5. how to stop", &[r#"under "What is sent", in the side bar of the main window: "Send contact outcomes" and "Show scores"."#]),
+        ("5. how to stop", &[r#"turn off "Take part in OSN" under "What is sent", in the side bar of the main window."#]),
         ("6. the full detail", &["The full detail is at https://openspotting.org/your-data."]),
         ("7. removal", &["To have your records removed, write to hello@openspotting.org and name the callsign."]),
     ];
@@ -474,4 +480,22 @@ fn the_upgrade_notice_is_the_owners_sentence_in_a_banner_with_an_ok_button() {
     let banner = &banner[..banner.find("</div>").unwrap()];
     assert!(banner.contains(notice) && banner.contains(r#"<button type="button" id="upgrade-ok">OK</button>"#), "{banner}");
     assert!(banner.contains(r#"class="update""#) && banner.contains("hidden"), "the update banner's style, hidden until due");
+}
+
+/// The main switch (the owner, 2026-12-13): first under "What is sent", with the three
+/// switches and what each sends in a fold that starts closed.
+#[test]
+fn the_main_switch_comes_first_and_the_three_are_folded_away() {
+    let at = WINDOW.find("id=\"view-sent\"").expect("a What is sent view");
+    let sent = &WINDOW[at..];
+    let main = sent.find("id=\"take-part\"").expect("the main switch");
+    let fold = sent.find("<details").expect("a fold");
+    let end = sent.find("</details>").unwrap();
+    assert!(main < fold);
+    assert!(!sent[fold..sent[fold..].find('>').unwrap() + fold].contains(" open"), "the fold starts closed");
+    assert!(sent[fold..end].contains("<summary>Choose what to send</summary>"));
+    for id in ["send-outcomes\"", "show-scores\"", "send-heard\""] {
+        let i = sent.find(&format!("id=\"{id}")).unwrap_or_else(|| panic!("{id}"));
+        assert!(fold < i && i < end, "{id} is in the fold");
+    }
 }

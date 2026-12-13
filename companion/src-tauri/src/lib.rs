@@ -9,6 +9,8 @@
 
 pub mod core;
 pub mod files;
+pub mod heard_outbox;
+pub mod heard_words;
 pub mod http;
 pub mod listener;
 pub mod outbox;

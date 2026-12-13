@@ -42,7 +42,7 @@ const SNR_RANGE: std::ops::RangeInclusive<i32> = -40..=60;
 /// is a callsign with the dB of its latest decode on this band and mode, at most 300 seconds
 /// old, or none; a dB outside the server's range is left off and the callsign sent plain.
 pub fn request_body(settings: &Settings, station: Option<(String, String, &'static str, String)>, mut targets: Vec<(String, Option<i32>)>) -> Option<String> {
-    if !settings.show_scores && !settings.send_outcomes {
+    if !settings.shows_scores() && !settings.sends_outcomes() {
         return None;
     }
     let (call, grid, band, mode) = station?;
@@ -62,7 +62,7 @@ pub fn request_body(settings: &Settings, station: Option<(String, String, &'stat
             None => Target::Plain(call),
         })
         .collect();
-    Some(serde_json::to_string(&Request { v: 1, call: &call, grid: &grid, band, mode: &mode, targets: &targets, keep: settings.send_outcomes }).expect("a request is plain data"))
+    Some(serde_json::to_string(&Request { v: 1, call: &call, grid: &grid, band, mode: &mode, targets: &targets, keep: settings.sends_outcomes() }).expect("a request is plain data"))
 }
 
 /// The server's rule for a target: capitals, digits and `/`, 3 to 11 characters, with at

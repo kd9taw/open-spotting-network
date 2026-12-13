@@ -57,6 +57,19 @@ pub struct Settings {
     /// 2026-12-09): `Some(true)` while it is due, `Some(false)` once OK is pressed or for an
     /// install that passed 0.3.0's first screen. Set by the program, never by the window.
     pub upgrade_notice: Option<bool>,
+    /// Send what the radio decodes, the `heard` record (decisions 160 and 167). `None` until
+    /// answered: the first screen offers it ticked and saves what its box says; an install
+    /// that passed the first screen before is turned on when it opens, if it sends outcomes,
+    /// and told so once. A saved `Some(false)` stays off through every update.
+    pub send_heard: Option<bool>,
+    /// The one-time notice for an install the update turned `send_heard` on for: `Some(true)`
+    /// while it is due. Set by the program, never by the window.
+    pub heard_notice: Option<bool>,
+    /// The main switch, "Take part in OSN" (the owner, 2026-12-13). `Some(false)`: nothing
+    /// is sent or kept, whatever the three switches say; on, each of them applies. `None`
+    /// until the first screen is answered: "Carry on" turns it on, "Stop sending" off. An
+    /// install from before it is turned on when it opens if any of the three is on.
+    pub take_part: Option<bool>,
 }
 
 impl Default for Settings {
@@ -80,6 +93,9 @@ impl Default for Settings {
             first_run_seen: false,
             files_from: None,
             upgrade_notice: None,
+            send_heard: None,
+            heard_notice: None,
+            take_part: None,
         }
     }
 }
@@ -101,6 +117,27 @@ fn is_locator(s: &str) -> bool {
 }
 
 impl Settings {
+    /// "Take part in OSN" is not off. Before the first screen is answered nothing is sent
+    /// anyway (`first_run_seen`).
+    fn takes_part(&self) -> bool {
+        self.take_part != Some(false)
+    }
+
+    /// Contact-outcome records are kept and sent: the main switch and "Send contact outcomes".
+    pub fn sends_outcomes(&self) -> bool {
+        self.takes_part() && self.send_outcomes
+    }
+
+    /// Scores are displayed: the main switch and "Show scores".
+    pub fn shows_scores(&self) -> bool {
+        self.takes_part() && self.show_scores
+    }
+
+    /// What the radio decodes is kept and sent: the main switch and its own switch.
+    pub fn sends_heard(&self) -> bool {
+        self.takes_part() && self.send_heard == Some(true)
+    }
+
     /// The saved settings, or the defaults if there are none or the file cannot be read as
     /// settings.
     pub fn load(path: &Path) -> Settings {

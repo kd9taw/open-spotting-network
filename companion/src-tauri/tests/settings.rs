@@ -24,7 +24,7 @@ fn settings_come_back_as_they_were_saved() {
         show_scores: true, send_outcomes: true, server: "http://127.0.0.1:8787".into(), udp_addr: "224.0.0.1".into(), udp_port: 2240,
         power_w: Some(25.0), antenna_kind: "endfed".into(), antenna_note: "sloping, 8 m up".into(),
         antenna_height_m: Some(8.0), antenna_direction: "fixed".into(), antenna_gain_dbi: Some(2.0), antenna_mount: "raised".into(), antenna_radials: Some(4), height_unit: "ft".into(), grid_fine: Some("EN52wa".into()),
-        first_run_seen: true, files_from: Some(1_796_400_000), upgrade_notice: Some(true),
+        first_run_seen: true, files_from: Some(1_796_400_000), upgrade_notice: Some(true), send_heard: Some(false), heard_notice: Some(true), take_part: Some(false),
     };
     s.save(&path).unwrap();
     assert_eq!(Settings::load(&path), s);

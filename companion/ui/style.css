@@ -110,6 +110,7 @@ h2 { font-size: 18px; line-height: 1.2; }
 .sent .text { min-height: 0; padding-right: 10px; }
 .consent { font-size: 12.5px; margin: 6px 0 4px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .consent p + p { margin-top: 7px; }
+.fold summary { margin-top: 12px; font-size: 14px; cursor: pointer; }
 .outbox, .outbox .box { min-width: 0; }
 .outbox { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 8px; min-height: 0; }
 .outbox .box { border: 1px solid var(--line); border-radius: 4px; background: var(--panel); padding: 9px 10px; font-size: 12.5px; min-height: 0; display: flex; flex-direction: column; }
@@ -184,3 +185,10 @@ button[type=submit] { background: var(--action); color: var(--action-ink); borde
   .first h1 { font-size: 26px; }
   .first li { padding: 5px 0 5px 12px; font-size: 13px; }
 }
+
+/* What the radio decodes: the first screen's box, and the counts under "What is sent". */
+.first .heard-box { display: flex; gap: 8px; align-items: baseline; max-width: 620px; font-size: 13.5px; }
+.first .consent { margin: 0; max-width: 620px; border-bottom: 0; padding-bottom: 0; }
+.heard-panel { margin: 6px 0 12px; font-size: 12.5px; }
+.heard-panel dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; margin: 6px 0 0; }
+.heard-panel dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }

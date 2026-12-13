@@ -9,10 +9,14 @@ use std::sync::Mutex;
 
 pub use osn_outcome::{has_fresh_reply, REPLY_FRESH_S};
 use osn_outcome::{Score, RECOUNT_S};
+use osn_outcome::heard::{HeardBuilder, SEND_EVERY_S as HEARD_EVERY_S};
+use osn_wsjtx::HeardReader;
 use osn_wsjtx::{Message, ProgramSettings, Session};
 use serde::Serialize;
 
 use crate::files::{Event, FileState, Program, Reader};
+use crate::heard_outbox::{HeardOutbox, Kept, Settled};
+use crate::heard_words as words;
 use crate::http::{Http, Reply};
 use crate::listener::BindError;
 use crate::wsjtx_ini::Sender;
@@ -41,6 +45,10 @@ pub const NOTHING_S: u64 = 120;
 pub const LISTEN_TOO: &str = "If WSJT-X runs on another computer, set it and the programs that listen to it to a multicast address such as 224.0.0.73, or enter the address and port it is forwarded to, such as GridTracker's \"Forward UDP Messages\", under \"Settings\".";
 /// Whether a newer version exists is asked at start and then no more often than this.
 pub const UPDATE_EVERY_S: u64 = 24 * 60 * 60;
+/// After a failed `heard` request the next waits this long, doubling with each failure in a
+/// row up to `HEARD_LONGEST_WAIT_S`.
+pub const HEARD_FIRST_WAIT_S: u64 = 120;
+pub const HEARD_LONGEST_WAIT_S: u64 = 900;
 
 pub fn url(server: &str, path: &str) -> String {
     format!("{}{path}", server.trim_end_matches('/'))
@@ -97,6 +105,24 @@ pub struct View {
     pub update: Option<UpdateView>,
     /// Whether the one-time notice for those upgrading from 0.2.x is shown.
     pub upgrade_notice: bool,
+    /// What the radio decodes: its switch, notice, words and counts.
+    pub heard: HeardView,
+}
+
+/// What the window shows of the `heard` record.
+#[derive(Clone, Debug, Serialize)]
+pub struct HeardView {
+    /// Being sent: switched on, and the first screen passed.
+    pub on: bool,
+    /// How the box on the first screen starts: ticked unless a saved "off" says otherwise.
+    pub first_run_ticked: bool,
+    /// The one-time notice for an install the update turned on.
+    pub notice: bool,
+    pub words: crate::heard_words::Words,
+    /// Each count, after its label.
+    pub panel: Vec<(String, u64)>,
+    /// What went wrong with the last attempt to send. Empty when all is well.
+    pub note: String,
 }
 
 #[derive(Serialize)]
@@ -182,6 +208,35 @@ pub struct Core {
     programs: HashMap<String, ProgramSettings>,
     /// When a decode last came over UDP.
     last_udp_decode: Option<u64>,
+    heard_outbox: HeardOutbox,
+    /// Builds the `heard` batches while sending them is on, for one station, decoding
+    /// program and source at a time.
+    heard: Option<(HeardKey, HeardReader)>,
+    heard_counts: HeardCounts,
+    heard_note: String,
+    /// No `heard` request before this.
+    next_heard_at: u64,
+    /// The wait after the last failure in a row; 0 after a success.
+    heard_wait: u64,
+    /// `heard_outbox.clears()` when the last batch was taken for sending.
+    heard_taken_at: u64,
+}
+
+/// My callsign, my four-character locator, the decoding program, and whether its decodes come
+/// over UDP rather than from ALL.TXT.
+type HeardKey = (String, String, &'static str, bool);
+
+/// Counted since the program was opened.
+#[derive(Default)]
+struct HeardCounts {
+    slots: u64,
+    decodes: u64,
+    refused: u64,
+    dropped: u64,
+    /// The counts of readers already let go.
+    missing: u64,
+    unreadable: u64,
+    out_of_window: u64,
 }
 
 impl Core {
@@ -203,6 +258,20 @@ impl Core {
         // next save, the moment reading begins; until then each start decides the same.
         if settings.upgrade_notice.is_none() && settings.first_run_seen && settings.files_from.is_none() {
             settings.upgrade_notice = Some(true);
+        }
+        // Passed the first screen before the `heard` record existed: turned on, and told so
+        // once (decision 167), unless outcomes were stopped, which is a stop of everything.
+        // Kept at once; if it cannot be, the next start decides the same.
+        if settings.first_run_seen && settings.send_heard.is_none() {
+            settings.send_heard = Some(settings.send_outcomes);
+            settings.heard_notice = Some(settings.send_outcomes);
+            let _ = settings.save(&settings_path);
+        }
+        // Passed the first screen before the main switch (the owner, 2026-12-13): on if any of
+        // the three switches is, off otherwise; each of them keeps what it says. Kept at once.
+        if settings.first_run_seen && settings.take_part.is_none() {
+            settings.take_part = Some(settings.send_outcomes || settings.show_scores || settings.send_heard == Some(true));
+            let _ = settings.save(&settings_path);
         }
         Ok(Core {
             settings,
@@ -244,6 +313,13 @@ impl Core {
             chosen: None,
             programs: HashMap::new(),
             last_udp_decode: None,
+            heard_outbox: HeardOutbox::new(data_dir),
+            heard: None,
+            heard_counts: HeardCounts::default(),
+            heard_note: String::new(),
+            next_heard_at: 0,
+            heard_taken_at: 0,
+            heard_wait: 0,
         })
     }
 
@@ -261,9 +337,10 @@ impl Core {
         // The program sets these, never the window.
         new.files_from = self.settings.files_from;
         new.upgrade_notice = self.settings.upgrade_notice;
+        new.heard_notice = self.settings.heard_notice;
         new.validate()?;
         new.save(&self.settings_path).map_err(|e| format!("The settings could not be saved: {e}"))?;
-        if !new.show_scores {
+        if !new.shows_scores() {
             // The operator can no longer see any score, and the records must say so.
             for (call, p) in self.scores.drain() {
                 self.session.set_score(&call, Score { p, shown: false });
@@ -271,7 +348,7 @@ impl Core {
             self.visible.clear();
             self.attribution.clear();
         }
-        if !new.show_scores && !new.send_outcomes {
+        if !new.shows_scores() && !new.sends_outcomes() {
             // No more requests, so the next one, whenever it comes, starts afresh.
             self.score_note.clear();
             self.backoff.ok();
@@ -279,21 +356,171 @@ impl Core {
         }
         let moved = (new.udp_addr.as_str(), new.udp_port) != (self.settings.udp_addr.as_str(), self.settings.udp_port);
         self.settings = new;
+        if !self.settings.sends_heard() {
+            // While it is off nothing is kept, nor anything waiting sent.
+            self.let_heard_go();
+            if let Err(e) = self.heard_outbox.clear() {
+                self.heard_note = words::note_unwritten(&e.to_string());
+            }
+        }
         Ok(moved)
     }
 
     /// The operator's answer to the first-run screen (decision 87). "Stop sending" leaves
-    /// nothing being sent, so it turns off both switches: with either on, score requests
-    /// still go out. "Carry on" changes nothing. Says what `save_settings` says.
+    /// nothing being sent: it turns the main switch, "Take part in OSN", off. "Carry on" turns
+    /// it on. Says what `save_settings` says.
     pub fn answer_first_run(&mut self, stop: bool) -> Result<bool, String> {
-        // Passed on 0.3.0 or later: not an upgrader.
+        self.answer_first_run_heard(stop, true)
+    }
+
+    /// The same, with the first screen's box for what the radio decodes as the operator left
+    /// it: ticked unless unticked (decision 167). The three switches keep what they say, so
+    /// that turning the main switch on later takes part as "Carry on" would have.
+    pub fn answer_first_run_heard(&mut self, stop: bool, heard: bool) -> Result<bool, String> {
+        // Passed on 0.3.0 or later: not an upgrader, and the box was seen.
         self.settings.upgrade_notice.get_or_insert(false);
-        let mut s = Settings { first_run_seen: true, ..self.settings.clone() };
-        if stop {
-            s.send_outcomes = false;
-            s.show_scores = false;
-        }
+        self.settings.heard_notice = Some(false);
+        let s = Settings { first_run_seen: true, take_part: Some(!stop), send_heard: Some(heard), ..self.settings.clone() };
         self.save_settings(s)
+    }
+
+    /// The operator pressed OK on the notice that what the radio decodes is now sent: it is
+    /// never shown again.
+    pub fn heard_notice_seen(&mut self) -> Result<(), String> {
+        let s = Settings { heard_notice: Some(false), ..self.settings.clone() };
+        s.save(&self.settings_path).map_err(|e| format!("The settings could not be saved: {e}"))?;
+        self.settings = s;
+        Ok(())
+    }
+
+    /// Whether what the radio decodes is being sent: switched on, and the first screen passed.
+    pub fn heard_on(&self) -> bool {
+        self.settings.first_run_seen && self.settings.sends_heard()
+    }
+
+    /// The reader building `heard` batches, while sending them is on and my station is known.
+    /// One reader per station, decoding program and source: a change starts a new one. Its
+    /// decodes come from ALL.TXT once the files have given a line, and from UDP before that or
+    /// without the files; either way from what the Companion already reads, never a port of
+    /// its own.
+    fn heard_reader(&mut self) -> Option<&mut HeardReader> {
+        if !self.heard_on() {
+            self.let_heard_go();
+            return None;
+        }
+        let files = self.read_from().filter(|f| f.last_read.is_some());
+        let station = files.and_then(|f| self.identity(f)).or_else(|| self.session.station().map(|(call, grid, ..)| (call, grid)));
+        let (call, grid) = station.filter(|(call, grid)| callsign_note(call).is_none() && !call.is_empty() && grid.len() >= 4)?;
+        let key: HeardKey = (call, grid.chars().take(4).collect::<String>().to_ascii_uppercase(), files.map_or(Program::Wsjtx, |f| f.program).name(), files.is_none());
+        let program = files.and_then(|f| self.programs.get(&f.name)).cloned();
+        if self.heard.as_ref().is_none_or(|(k, _)| *k != key) {
+            self.let_heard_go();
+            let builder = HeardBuilder::new(&key.0, &key.1, APP, key.2);
+            let reader = if key.3 { HeardReader::from_udp(builder) } else { HeardReader::new(builder) };
+            self.heard = Some((key, reader));
+        }
+        let (_, reader) = self.heard.as_mut()?;
+        if let Some(p) = program {
+            reader.program_settings(&p);
+        }
+        Some(reader)
+    }
+
+    /// Lets the reader go, keeping its counts.
+    fn let_heard_go(&mut self) {
+        if let Some((_, r)) = self.heard.take() {
+            self.heard_counts.missing += r.missing_decodes();
+            self.heard_counts.unreadable += r.unreadable();
+            self.heard_counts.out_of_window += r.out_of_window();
+        }
+    }
+
+    /// The `heard` batches to send now, if sending them is on and a request is due: at most
+    /// once a minute, and later after a failure or while the server asked to wait. Batches
+    /// the server would refuse for their age are dropped first.
+    pub fn heard_request(&mut self, now: u64) -> Option<(String, Vec<String>)> {
+        if !self.heard_on() || now < self.next_heard_at {
+            return None;
+        }
+        self.trim_heard(now);
+        let batch = self.heard_outbox.batch();
+        if batch.is_empty() {
+            return None;
+        }
+        self.next_heard_at = now + HEARD_EVERY_S;
+        self.heard_taken_at = self.heard_outbox.clears();
+        Some((url(&self.settings.server, "/v0/heard"), batch))
+    }
+
+    /// Whether the batch `heard_request` last gave may still be posted: sending is on, and
+    /// it was not turned off since, which deleted the batch (and turning it on again does not
+    /// bring that back).
+    pub fn heard_may_send(&self) -> bool {
+        self.heard_on() && self.heard_outbox.clears() == self.heard_taken_at
+    }
+
+    fn trim_heard(&mut self, now: u64) {
+        match self.heard_outbox.trim(now) {
+            Ok(n) => self.heard_counts.dropped += n,
+            Err(e) => self.heard_note = words::note_unwritten(&e.to_string()),
+        }
+    }
+
+    /// The answer to the `heard` request made at `now` for `batch`.
+    pub fn heard_done(&mut self, now: u64, batch: &[String], result: Result<Reply, String>) {
+        let count = |c: &mut HeardCounts, s: &Settled| {
+            c.slots += s.slots;
+            c.decodes += s.decodes;
+            c.refused += s.refused;
+        };
+        match self.heard_outbox.finish(batch, result) {
+            Ok(settled) => {
+                count(&mut self.heard_counts, &settled);
+                self.heard_wait = 0;
+                self.next_heard_at = now + HEARD_EVERY_S;
+                self.heard_note = settled.status.map(|status| words::note_refused(settled.refused as usize, status)).unwrap_or_default();
+            }
+            Err((settled, kept)) => {
+                count(&mut self.heard_counts, &settled);
+                let wait = match &kept {
+                    Kept::Limited(after, _) => after.unwrap_or(HEARD_EVERY_S).max(HEARD_EVERY_S),
+                    Kept::Off | Kept::Failed(_) => {
+                        self.heard_wait = if self.heard_wait == 0 { HEARD_FIRST_WAIT_S } else { (self.heard_wait * 2).min(HEARD_LONGEST_WAIT_S) };
+                        self.heard_wait
+                    }
+                };
+                self.next_heard_at = now + wait;
+                let minutes = wait.div_ceil(60);
+                self.heard_note = match kept {
+                    Kept::Off => words::note_off(minutes),
+                    Kept::Limited(_, why) | Kept::Failed(why) => words::note_failed(&why, minutes),
+                };
+            }
+        }
+    }
+
+    fn heard_view(&self) -> HeardView {
+        let c = &self.heard_counts;
+        let r = self.heard.as_ref().map(|(_, r)| (r.missing_decodes(), r.unreadable(), r.out_of_window())).unwrap_or_default();
+        let panel = [
+            (words::PANEL_SLOTS, c.slots),
+            (words::PANEL_DECODES, c.decodes),
+            (words::PANEL_WAITING, self.heard_outbox.waiting_slots()),
+            (words::PANEL_MISSING, c.missing + r.0),
+            (words::PANEL_UNREADABLE, c.unreadable + r.1),
+            (words::PANEL_OUT_OF_WINDOW, c.out_of_window + r.2),
+            (words::PANEL_REFUSED, c.refused),
+            (words::PANEL_DROPPED, c.dropped),
+        ];
+        HeardView {
+            on: self.heard_on(),
+            first_run_ticked: self.settings.send_heard != Some(false),
+            // It says decodes are being sent: not while they are not.
+            notice: self.settings.heard_notice == Some(true) && self.heard_on(),
+            words: words::WORDS,
+            panel: panel.into_iter().map(|(label, n)| (label.to_string(), n)).collect(),
+            note: self.heard_note.clone(),
+        }
     }
 
     /// Where each WSJT-X and JTDX settings file that can be read says the program sends
@@ -398,6 +625,9 @@ impl Core {
         } else {
             self.session.feed(now, bytes);
         }
+        if let Some(heard) = self.heard_reader() {
+            heard.feed(now, bytes);
+        }
     }
 
     /// What the settings file of the instance named `name` ("WSJT-X", "JTDX", "WSJT-X -
@@ -444,12 +674,21 @@ impl Core {
         }
         self.forget_expired(now);
         let Some(name) = self.read_from().map(|f| f.name.clone()) else { return };
+        let mut lines = Vec::new();
         for (_, events) in polled.into_iter().filter(|(state, _)| state.name == name) {
             for event in events {
                 match event {
-                    Event::Line(line) => self.session.feed_line(&line),
+                    Event::Line(line) => {
+                        self.session.feed_line(&line);
+                        lines.push(line);
+                    }
                     Event::Logged(qso) => self.session.feed_logged(&qso),
                 }
+            }
+        }
+        if let Some(heard) = self.heard_reader().filter(|_| !lines.is_empty()) {
+            for line in &lines {
+                heard.feed_line(line);
             }
         }
     }
@@ -505,11 +744,15 @@ impl Core {
         records.retain(|r| has_fresh_reply(r, &self.replies));
         // An attempt settles within RECOUNT_S of its first call, so older replies cannot matter.
         self.replies.retain(|&r| now < r + RECOUNT_S + REPLY_FRESH_S);
-        if let Err(e) = self.outbox.add(&records, self.settings.send_outcomes) {
+        if let Err(e) = self.outbox.add(&records, self.settings.sends_outcomes()) {
             self.upload_note = format!("A record could not be written to the outbox: {e}");
         }
         if !records.is_empty() {
             self.trim_outbox(now);
+        }
+        let batches = self.heard_reader().map(|heard| heard.tick(now)).unwrap_or_default();
+        if let Err(e) = self.heard_outbox.add(&batches) {
+            self.heard_note = words::note_unwritten(&e.to_string());
         }
     }
 
@@ -578,7 +821,7 @@ impl Core {
     /// With "Show scores" off the reply is still used, so records carry their scores, and
     /// nothing is displayed.
     pub fn score_done(&mut self, sent_at: u64, result: Result<Reply, String>) {
-        let (show, sending) = (self.settings.show_scores, self.settings.send_outcomes);
+        let (show, sending) = (self.settings.shows_scores(), self.settings.sends_outcomes());
         // After a 429, no score request until Retry-After has passed (decision 109).
         let held = result.as_ref().ok().and_then(Reply::wait_s).unwrap_or(0);
         if !show && !sending {
@@ -624,7 +867,7 @@ impl Core {
 
     /// The outcome records to send now, if sending is on and a batch is due.
     pub fn upload_request(&mut self, now: u64) -> Option<(String, Vec<String>)> {
-        if !self.settings.first_run_seen || !self.settings.send_outcomes || now < self.next_upload_at {
+        if !self.settings.first_run_seen || !self.settings.sends_outcomes() || now < self.next_upload_at {
             return None;
         }
         self.trim_outbox(now);
@@ -656,8 +899,8 @@ impl Core {
         if !self.settings.first_run_seen {
             return Err("Nothing is sent until the first screen is answered.".into());
         }
-        if !self.settings.send_outcomes {
-            return Err("Station details are sent only while \"Send contact outcomes\" is on.".into());
+        if !self.settings.sends_outcomes() {
+            return Err("Station details are sent only while \"Take part in OSN\" and \"Send contact outcomes\" are on.".into());
         }
         let Some((call, grid, _, _)) = self.session.station().filter(|s| !s.0.is_empty() && !s.1.is_empty()) else {
             return Err("WSJT-X has not reported your callsign and locator yet. Start WSJT-X on FT8 or FT4 and try again.".into());
@@ -819,7 +1062,7 @@ impl Core {
             station: self.session.station().map(|(call, grid, band, mode)| StationView { call, grid, band: band.to_string(), mode }),
             rows: self.session.recent_calls(now).into_iter().map(|call| Row { p: self.shown_score(&call, now), call }).collect(),
             attribution: self.attribution.clone(),
-            score_note: self.session.station().and_then(|(call, ..)| callsign_note(&call)).filter(|_| self.settings.show_scores || self.settings.send_outcomes).unwrap_or_else(|| self.score_note.clone()),
+            score_note: self.session.station().and_then(|(call, ..)| callsign_note(&call)).filter(|_| self.settings.shows_scores() || self.settings.sends_outcomes()).unwrap_or_else(|| self.score_note.clone()),
             outbox: crate::outbox::on_screen(&self.outbox.text()),
             upload_note: match self.dropped {
                 0 => self.upload_note.clone(),
@@ -828,6 +1071,7 @@ impl Core {
             last_sent: self.last_sent,
             update: self.update.clone(),
             upgrade_notice: self.settings.upgrade_notice == Some(true),
+            heard: self.heard_view(),
         }
     }
 
@@ -922,6 +1166,25 @@ pub fn network_pass(core: &Mutex<Core>, http: &dyn Http, now: u64) {
         let result = http.post_json(&url, &crate::outbox::body(&batch));
         core.lock().unwrap().upload_done(now, &batch, result);
     }
+}
+
+/// Sends the `heard` batches due, if any. Called on a thread of its own, so that scores and
+/// outcomes never wait on it. The lock is not held while the request is on its way.
+pub fn heard_pass(core: &Mutex<Core>, http: &dyn Http, now: u64) {
+    let request = core.lock().unwrap().heard_request(now);
+    if let Some(request) = request {
+        heard_send(core, http, now, request);
+    }
+}
+
+/// Posts the batch `heard_request` gave, unless sending was turned off since: "off" may be
+/// pressed while the lock is not held. Checked under the lock right before the post.
+pub fn heard_send(core: &Mutex<Core>, http: &dyn Http, now: u64, (url, batch): (String, Vec<String>)) {
+    if !core.lock().unwrap().heard_may_send() {
+        return;
+    }
+    let result = http.post_json(&url, &crate::heard_outbox::body(&batch));
+    core.lock().unwrap().heard_done(now, &batch, result);
 }
 
 /// "Save" on "Station details": keeps the settings on this computer and then, if sending is

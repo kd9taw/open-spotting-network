@@ -271,7 +271,21 @@ fn save_with_sending_off_only_stores_the_details_and_says_so() {
     hear(&f, T0, &[]);
     let fake = Fake::default();
     let saved = save_with(&f, &fake, |s| s.power_w = Some(100.0)).unwrap();
-    assert_eq!(saved.note, "Saved on this computer but not sent. Station details are sent only while \"Send contact outcomes\" is on.");
+    assert_eq!(saved.note, "Saved on this computer but not sent. Station details are sent only while \"Take part in OSN\" and \"Send contact outcomes\" are on.");
+    assert!(fake.requests().is_empty());
+    assert_eq!(on_disk(&f).power_w, Some(100.0));
+}
+
+#[test]
+fn save_with_the_main_switch_off_only_stores_the_details_and_says_why() {
+    let f = fixture(|s| {
+        s.send_outcomes = true;
+        s.take_part = Some(false);
+    });
+    hear(&f, T0, &[]);
+    let fake = Fake::default();
+    let saved = save_with(&f, &fake, |s| s.power_w = Some(100.0)).unwrap();
+    assert_eq!(saved.note, "Saved on this computer but not sent. Station details are sent only while \"Take part in OSN\" and \"Send contact outcomes\" are on.");
     assert!(fake.requests().is_empty());
     assert_eq!(on_disk(&f).power_w, Some(100.0));
 }
@@ -379,8 +393,9 @@ fn stop_sending_on_the_first_run_screen_leaves_nothing_being_sent() {
     core.save_settings(s).unwrap();
     assert!(core.settings().send_outcomes && core.settings().show_scores, "a new install");
     core.answer_first_run(true).unwrap();
+    // The main switch off (the owner, 2026-12-13); the three below it keep what they say.
     let s = core.settings();
-    assert!(s.first_run_seen && !s.send_outcomes && !s.show_scores);
+    assert!(s.first_run_seen && s.take_part == Some(false));
     let core = Mutex::new(core);
     {
         let mut c = core.lock().unwrap();
@@ -393,7 +408,7 @@ fn stop_sending_on_the_first_run_screen_leaves_nothing_being_sent() {
     }
     assert!(fake.requests().is_empty());
     let back = Core::open(&dir.path().join("config"), &dir.path().join("data")).unwrap();
-    assert!(back.settings().first_run_seen && !back.settings().send_outcomes && !back.settings().show_scores);
+    assert!(back.settings().first_run_seen && back.settings().take_part == Some(false));
 }
 
 #[test]
@@ -402,8 +417,10 @@ fn carry_on_on_the_first_run_screen_changes_nothing_but_marks_it_seen() {
     let mut core = Core::open(&dir.path().join("config"), &dir.path().join("data")).unwrap();
     let before = core.settings().clone();
     core.answer_first_run(false).unwrap();
-    // Passed on 0.3.0's first screen: never shown the notice for upgraders.
-    assert_eq!(*core.settings(), Settings { first_run_seen: true, upgrade_notice: Some(false), ..before });
+    // Passed on 0.3.0's first screen: never shown the notice for upgraders. Its box for what
+    // the radio decodes, ticked, is saved as on, with no notice due (decision 167). The main
+    // switch is on (the owner, 2026-12-13).
+    assert_eq!(*core.settings(), Settings { first_run_seen: true, upgrade_notice: Some(false), send_heard: Some(true), heard_notice: Some(false), take_part: Some(true), ..before });
 }
 
 #[test]
