@@ -73,7 +73,7 @@ impl Script {
     fn status(&mut self, transmitting: bool, tx_message: &str) {
         let dx = self.dx.clone();
         self.push(status(StatusFields {
-            dial_hz: self.dial_hz, mode: self.mode, dx_call: &dx, tx_enabled: self.tx_enabled, transmitting,
+            dial_hz: self.dial_hz, mode: self.mode, dx_call: &dx, tx_enabled: self.tx_enabled, transmitting, decoding: false,
             de_call: ME, de_grid: MY_GRID, tx_message: Some(tx_message),
         }));
     }

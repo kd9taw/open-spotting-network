@@ -1,0 +1,314 @@
+// Bands now (tasks/spot-window-design.md, section 4): the 15-minute cron that builds the
+// bands document from capture rows only, and GET /v0/bands/now?field=XX. Every callsign
+// here is made up (Q0 prefix).
+import { readFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Window } from "../src/bands";
+import type { BandsDoc, BandsReply, Model } from "../src/bands-now";
+
+vi.mock("cloudflare:workers", () => ({
+  DurableObject: class {
+    constructor(public ctx: unknown, public env: unknown) {}
+  },
+}));
+vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sockets in tests"); } }));
+
+const B = await import("../src/bands");
+const N = await import("../src/bands-now");
+const { default: worker } = await import("../src/index");
+const { PUBLIC } = await import("../src/intake");
+const { default: example } = await import("../examples/v0/bands-now-reply.json");
+const { default: schema } = await import("../schema/v0/bands-now-reply.schema.json");
+const { default: golden } = await import("./bands-golden.json");
+const { default: realModel } = await import("../src/bands-model.json");
+const { valid } = await import("./json-schema");
+
+const Q = B.QUARTER_MS, H = B.HOUR_MS, DAY = B.DAY_MS;
+/** A quarter end on a test day. */
+const END = Date.UTC(2026, 11, 10, 12, 0);
+
+type Spot = { band: string; mode: string; senderCall: string; receiverCall: string; senderGrid: string; receiverGrid: string; snrDb: number; rxTime: number };
+const spot = (band: string, from: string, to: string, sender: string, receiver: string): Spot =>
+  ({ band, mode: "FT8", senderCall: sender, receiverCall: receiver, senderGrid: from, receiverGrid: to, snrDb: -10, rxTime: 0 });
+const calls = (p: string, n: number) => Array.from({ length: n }, (_, i) => `Q0${p}${String.fromCharCode(65 + i)}`);
+/** Every sender heard by every receiver once. */
+const grid = (band: string, from: string, to: string, senders: string[], receivers: string[]) =>
+  senders.flatMap((s) => receivers.map((r) => spot(band, from, to, s, r)));
+
+/** What the hour before END holds: one cell open, one below the floor, one held by one station. */
+function hourSpots(): Spot[] {
+  return [
+    ...grid("20m", "EN52", "JO22", calls("A", 5), calls("B", 5)), // open: 5 x 5, no one over half
+    ...grid("40m", "FN31", "JO22", calls("C", 4), calls("B", 5)), // 4 senders: under the floor
+    ...grid("15m", "EN52", "JO22", calls("A", 5), calls("B", 5)),
+    ...Array.from({ length: 40 }, () => spot("15m", "EN52", "JO22", "Q0AA", "Q0BA")), // one sender over half
+    spot("20m", "EN52", "JO22", "Q0XX", "Q0YY"),
+    { ...spot("20m", "EN52", "JO22", "Q0XA", "Q0YA"), mode: "FT4" }, // FT8 only
+  ];
+}
+
+/** The bridge's capture rows: one every four minutes through the hour, the spots spread over them. */
+function captureOf(spots: Spot[], from = END - H, to = END) {
+  const rows: { at: number; data: Uint8Array }[] = [];
+  const times: number[] = [];
+  for (let at = from + 60_000; at < to; at += 240_000) times.push(at);
+  times.forEach((at, i) => {
+    const part = spots.filter((_, j) => j % times.length === i);
+    rows.push({ at, data: gzipSync(part.map((s) => JSON.stringify(s)).join("\n")) });
+  });
+  return rows;
+}
+
+function fakeBridge(rows: { at: number; data: Uint8Array }[]) {
+  const got: number[] = [];
+  return {
+    got,
+    captureList: async (after: number, limit: number) => rows.filter((r) => r.at > after).sort((a, b) => a.at - b.at).slice(0, limit).map((r) => ({ at: r.at, spots: 0, bytes: r.data.length })),
+    captureGet: async (at: number) => (got.push(at), rows.find((r) => r.at === at)?.data ?? null),
+  };
+}
+
+function fakeBucket() {
+  const held = new Map<string, string>();
+  const reads: string[] = [];
+  return {
+    held, reads,
+    async get(key: string) {
+      reads.push(key);
+      const v = held.get(key);
+      return v === undefined ? null : { json: async () => JSON.parse(v), text: async () => v };
+    },
+    async put(key: string, value: string) { held.set(key, value); },
+    async delete(key: string | string[]) { for (const k of [key].flat()) held.delete(k); },
+  };
+}
+
+function fakeCache() {
+  const held = new Map<string, { body: string; init: ResponseInit }>();
+  return {
+    held,
+    async match(key: Request | string) {
+      const e = held.get(typeof key === "string" ? key : key.url);
+      return e ? new Response(e.body, e.init) : undefined;
+    },
+    async put(key: Request | string, r: Response) {
+      held.set(typeof key === "string" ? key : key.url, { body: await r.text(), init: { status: r.status, headers: [...r.headers] } });
+    },
+  };
+}
+
+/** A model of one tree: open now gives 0.88 next hour, closed 0.12. */
+const tiny = (cells: number[] = []) => ({
+  features: [...B.FEATURES], cut: "2026-12-10T00:00:00Z", cells,
+  trees: [{ f: [B.FEATURES.indexOf("o0")], t: [0.5], l: [~0], r: [~1], v: [-2, 2] }],
+});
+
+const EN = B.fieldIndex("EN"), JO = B.fieldIndex("JO"), FN = B.fieldIndex("FN");
+const band = (b: string) => B.NOW_BANDS.indexOf(b as never);
+const C20 = B.cellOf(band("20m"), EN, JO), C40 = B.cellOf(band("40m"), FN, JO), C15 = B.cellOf(band("15m"), EN, JO);
+
+let bucket: ReturnType<typeof fakeBucket>, cache: ReturnType<typeof fakeCache>, bridge: ReturnType<typeof fakeBridge>, env: Env;
+beforeEach(() => {
+  bucket = fakeBucket();
+  cache = fakeCache();
+  bridge = fakeBridge(captureOf(hourSpots()));
+  (globalThis as { caches?: unknown }).caches = { default: cache };
+  env = { ARCHIVE: bucket, BRIDGE: { getByName: () => bridge } } as unknown as Env;
+});
+const get = (query: string) => worker.fetch(new Request(`https://api.openspotting.org/v0/bands/now${query}`), env);
+
+describe("the 15-minute cron (promise 1)", () => {
+  it("is set to run every 15 minutes in the published configuration, and names nothing secret", () => {
+    const text = readFileSync("wrangler.jsonc", "utf8");
+    const config = JSON.parse(text.replace(/^\s*\/\/.*$/gm, "")) as { triggers?: { crons?: string[] } };
+    expect(config.triggers?.crons).toEqual(["*/15 * * * *"]);
+  });
+
+  it("builds the document from the quarter's capture rows and stores it under bands/", async () => {
+    const doc = await N.refreshBands(END + 7_000, { bucket, capture: bridge, model: tiny() });
+    expect(doc.asOf).toBe(END / 1000);
+    expect(doc.measured).toBe(true);
+    // Every row of the hour was read, from the bridge's capture and nowhere else.
+    expect(bridge.got.length).toBe(captureOf(hourSpots()).length);
+    expect([...bucket.held.keys()].sort()).toEqual([
+      ...[3, 2, 1].map((k) => `bands/q/${END - k * Q}.json`), "bands/now.json", `bands/w/${END}.json`,
+    ].sort());
+    const stored = JSON.parse(bucket.held.get("bands/now.json")!) as BandsDoc;
+    expect(stored).toEqual(doc);
+    const row = (c: number) => doc.cells.find((x) => x[0] === c);
+    expect(row(C20)?.[1]).toBe(true);
+    expect(row(C20)?.[2]).toBeCloseTo(0.88, 2);
+  });
+
+  const tick = (at: number) => worker.scheduled!({ scheduledTime: at, cron: "*/15 * * * *", noRetry() {} } as never, env);
+
+  it("runs from the Worker's scheduled handler at each quarter", async () => {
+    await tick(END + 2_000);
+    expect(JSON.parse(bucket.held.get("bands/now.json")!).asOf).toBe(END / 1000);
+  });
+
+  it("fails the scheduled run when the refresh fails, so Cloudflare records the run as an exception", async () => {
+    bucket.put = async () => { throw new Error("bucket down"); };
+    await expect(tick(END + 2_000)).rejects.toThrow("bucket down");
+  });
+
+  it("does not keep the newest quarter: the next run rebuilds it, rows that arrived late included", async () => {
+    const late = { at: END - 30_000, data: gzipSync(grid("10m", "EN52", "JO22", calls("D", 5), calls("E", 5)).map((x) => JSON.stringify(x)).join("\n")) };
+    const rows = captureOf(hourSpots());
+    await N.refreshBands(END + 1_000, { bucket, capture: fakeBridge(rows), model: tiny() });
+    expect(bucket.held.has(`bands/q/${END}.json`)).toBe(false);
+    // A row stamped in the last quarter reaches the capture after that run.
+    const doc = await N.refreshBands(END + Q + 1_000, { bucket, capture: fakeBridge([...rows, late]), model: tiny() });
+    expect(doc.cells.map((x) => x[0])).toContain(B.cellOf(band("10m"), EN, JO));
+  });
+
+  it("leaves a newer stored document alone when an older run finishes after it", async () => {
+    await N.refreshBands(END + Q + 1_000, { bucket, capture: bridge, model: tiny() });
+    await N.refreshBands(END + 1_000, { bucket, capture: bridge, model: tiny() });
+    expect(JSON.parse(bucket.held.get("bands/now.json")!).asOf).toBe((END + Q) / 1000);
+  });
+
+  it("reads a quarter already stored instead of the capture, and drops quarters over 26 hours old", async () => {
+    await N.refreshBands(END - Q + 1_000, { bucket, capture: bridge, model: tiny() });
+    bucket.held.set(`bands/q/${END - 26 * H - Q}.json`, "{}");
+    const before = bridge.got.length;
+    await N.refreshBands(END + 1_000, { bucket, capture: bridge, model: tiny() });
+    // Only the last run's newest quarter (not kept) and this run's were fetched this time.
+    expect(bridge.got.slice(before).every((at) => at >= END - 2 * Q && at < END)).toBe(true);
+    expect(bucket.held.has(`bands/q/${END - 26 * H - Q}.json`)).toBe(false);
+  });
+});
+
+describe("the floor and the window (promises 2 and 5)", () => {
+  it("opens a cell only at decision 129's floor: 5 senders, 5 receivers, no station over half", async () => {
+    const doc = await N.refreshBands(END + 1_000, { bucket, capture: bridge, model: tiny([C40, C15]) });
+    const row = (c: number) => doc.cells.find((x) => x[0] === c);
+    expect(row(C20)?.[1]).toBe(true);
+    expect(row(C40)?.[1]).toBe(false);
+    expect(row(C15)?.[1]).toBe(false);
+  });
+
+  it("lists no cell for activity under the floor that the model never saw open", async () => {
+    const doc = await N.refreshBands(END + 1_000, { bucket, capture: bridge, model: tiny() });
+    expect(doc.cells.map((x) => x[0])).toEqual([C20]);
+  });
+
+  it("gives no open and no chance when the hour has a hole in the capture", async () => {
+    const rows = captureOf(hourSpots()).filter((r) => r.at < END - 40 * 60_000 || r.at > END - 30 * 60_000);
+    const doc = await N.refreshBands(END + 1_000, { bucket, capture: fakeBridge(rows), model: tiny([C20]) });
+    expect(doc.measured).toBe(false);
+    expect(doc.cells.find((x) => x[0] === C20)?.slice(1, 3)).toEqual([null, null]);
+  });
+});
+
+describe("GET /v0/bands/now (promises 2 and 5)", () => {
+  beforeEach(async () => {
+    vi.useFakeTimers({ now: END + 60_000, toFake: ["Date"] });
+    await N.refreshBands(END + 1_000, { bucket, capture: bridge, model: tiny([C40]) });
+    return () => vi.useRealTimers();
+  });
+
+  it("is a public GET", () => {
+    expect(PUBLIC["/v0/bands/now"]).toBe("GET");
+  });
+
+  it("answers a field with its regions, cached at the edge until the next figures", async () => {
+    const r = await get("?field=EN");
+    expect(r.status).toBe(200);
+    expect(r.headers.get("access-control-allow-origin")).toBe("*");
+    const age = Number(/public, max-age=(\d+)/.exec(r.headers.get("cache-control") ?? "")?.[1]);
+    expect(age).toBeGreaterThanOrEqual(60);
+    expect(age).toBeLessThanOrEqual(900);
+    const body = (await r.json()) as BandsReply;
+    expect(body.field).toBe("EN");
+    expect(body.asOf).toBe(END / 1000);
+    expect(body.nextAsOf).toBe(END / 1000 + 900);
+    expect(body).not.toHaveProperty("next");
+    expect(body.regions.map((x) => x.field)).toEqual(["JO"]);
+    expect(body.regions[0]!.out).toEqual([{ band: "20m", open: true, next: 0.88, usual: 0, days: 0 }]);
+    expect(valid(schema, body)).toBe(true);
+    // The second request is the edge's copy.
+    const reads = bucket.reads.length;
+    expect((await get("?field=EN")).status).toBe(200);
+    expect(bucket.reads.length).toBe(reads);
+  });
+
+  it("takes a field in small letters as the same field", async () => {
+    expect(((await (await get("?field=jo")).json()) as BandsReply).field).toBe("JO");
+  });
+
+  it.each(["", "?field=", "?field=E", "?field=ENN", "?field=EN52", "?field=ZZ", "?field=S1", "?field=E1", "?field=%20EN"])("refuses %s with 400", async (q) => {
+    const r = await get(q);
+    expect(r.status).toBe(400);
+    expect(((await r.json()) as { why: string }).why).toMatch(/field/);
+  });
+
+  it("shows no count and nothing for a cell under the floor", async () => {
+    const text = await (await get("?field=FN")).text();
+    const body = JSON.parse(text) as BandsReply;
+    expect(body.regions[0]!.out).toEqual([{ band: "40m", open: false, next: 0.12, usual: 0, days: 0 }]);
+    // The floor states the rule; the figures carry no count and no callsign.
+    expect(JSON.stringify(body.regions)).not.toMatch(/senders|receivers|reports/);
+    expect(text).not.toMatch(/Q0/);
+    expect(valid(schema, body)).toBe(true);
+  });
+
+  it("says so, with 503 and no figures, when there is no document", async () => {
+    bucket.held.delete("bands/now.json");
+    const r = await get("?field=EN");
+    expect(r.status).toBe(503);
+    expect(await r.json()).toEqual({ why: "no band figures yet", asOf: null });
+    expect(cache.held.size).toBe(0);
+  });
+
+  it("says so, with 503 and no figures, when the document is over 45 minutes old", async () => {
+    vi.setSystemTime(END + 46 * 60_000);
+    const r = await get("?field=EN");
+    expect(r.status).toBe(503);
+    const body = (await r.json()) as { why: string; asOf: number; regions?: unknown };
+    expect(body).toEqual({ why: "the band figures are out of date", asOf: END / 1000 });
+    expect(cache.held.size).toBe(0);
+  });
+});
+
+describe("best and highest (promise 3)", () => {
+  const doc = (cells: BandsDoc["cells"]): BandsDoc => ({ v: 1, asOf: END / 1000, measured: true, cut: "x", cells });
+  const at = (b: string, from = EN, to = JO) => B.cellOf(band(b), from, to);
+
+  it("best is the band most likely open from the field next hour, the higher on a tie, none under one half", () => {
+    const r = N.fieldReply(doc([[at("20m"), true, 0.7, 3, 5], [at("15m"), false, 0.9, 1, 5], [at("10m"), false, 0.9, 0, 5], [at("40m", JO, EN), true, 0.99, 5, 5]]), "EN");
+    expect(r.regions[0]!.best).toBe("10m");
+    const low = N.fieldReply(doc([[at("20m"), true, 0.4, 3, 5]]), "EN");
+    expect(low.regions[0]!.best).toBeNull();
+  });
+
+  it("highest is the highest band open now either way", () => {
+    const r = N.fieldReply(doc([[at("20m"), true, 0.7, 3, 5], [at("15m"), false, 0.9, 1, 5], [at("12m", JO, EN), true, 0.2, 0, 5]]), "EN");
+    expect(r.regions[0]!.highest).toBe("12m");
+    expect(r.regions[0]!.in).toEqual([{ band: "12m", open: true, next: 0.2, usual: 0, days: 5 }]);
+    const none = N.fieldReply(doc([[at("20m"), false, 0.7, 3, 5]]), "EN");
+    expect(none.regions[0]!.highest).toBeNull();
+  });
+
+  it("the example matches the schema, and the schema refuses a count", () => {
+    expect(valid(schema, example)).toBe(true);
+    const r0 = (example as BandsReply).regions[0]!;
+    expect(valid(schema, { ...example, regions: [{ ...r0, out: [{ ...r0.out[0], senders: 5 }] }] })).toBe(false);
+  });
+
+  it("feeds the model at most the earlier days it was fitted on, while usual counts 28", () => {
+    const open = (end: number): Window => ({ end, measured: true, cells: new Map([[C20, { s: 5, r: 5, open: true }]]) });
+    const x = B.snapshot({ window: (e) => (e < END ? open(e) : undefined), sides: () => undefined }, END);
+    const f = B.features(x, C20);
+    expect(f[B.FEATURES.indexOf("ndays")]).toBe(B.MODEL_DAYS);
+    expect(f[B.FEATURES.indexOf("clim")]).toBe(1);
+    expect(x.same.length).toBe(28);
+  });
+
+  it("the server's trees give LightGBM's own chances", () => {
+    const m = realModel as Model;
+    expect(m.features).toEqual([...B.FEATURES]);
+    for (const g of golden.rows) expect(B.chance(m, g.x)).toBeCloseTo(g.p, 6);
+  });
+});

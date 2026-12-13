@@ -1,12 +1,16 @@
 // Recent spots on every band the bridge takes, and the capture kept for offline modelling.
-// The hot store answers "who heard this station lately?" from memory. It keeps 25 minutes
-// because PSKReporter passes on a given receiver's report of a given sender at most once
-// in 20: a shorter window would miss receivers that are still hearing the station.
-// The capture is one gzip row of spots per batch.
+// The hot store answers "who heard this station lately?" from memory. Its pictures read 25
+// minutes because PSKReporter passes on a given receiver's report of a given sender at most
+// once in 20: a shorter window would miss receivers that are still hearing the station. It
+// holds 30 minutes, which score version 1's spot inputs read (src/score-inputs.ts), and the
+// latest locator of each station for two hours, for the dx's place.
+// The capture is one gzip row of spots per batch. Each spot is held under its row's second,
+// so replaying the capture through this class gives the window the server held.
 
 import { base } from "./gate0";
 import { cell, hearsYou, summarise, type Curves, type Heard, type Summary } from "./live-score";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
+import { DX_SNR_S, INPUT_BANDS, INPUT_MODES, MISSING, PLACE_S, WINDOW_S, place, spotInputs, squareId, type OperatorSpots, type Seen, type SpotInputs } from "./score-inputs";
 import type { Spot } from "./spot";
 
 export interface CaptureRows {
@@ -40,15 +44,21 @@ export function captureRows(sql: SqlStorage): CaptureRows {
   };
 }
 
+/** One saved copy of the place table, replaced whole each time. */
+export interface PlaceSnapshot {
+  read(): Uint8Array | undefined;
+  write(data: Uint8Array): void;
+}
+
 export interface BandStoreOptions {
   now: () => number;
   rows: CaptureRows;
   maxBytes: number;
   /**
-   * The most spots held in memory. Past it the oldest go early. Default 1,000,000, about
-   * 43 MB of the 128 MB one object may use. The busiest 25 minutes measured on 2026-12-04,
-   * a weekday, held 1,050,000. It was 1,500,000 for three hours on 2026-12-05: the object
-   * then restarted twice while score requests were being answered.
+   * The most spots held in memory. Past it the oldest go early, and the window reports itself
+   * short. Default 1,400,000, about 55 MB of the 128 MB one object may use: the busiest 30
+   * minutes in the capture to 2026-12-12 held 1,277,000. It was 1,500,000 for three hours on
+   * 2026-12-05: the object then restarted twice while score requests were being answered.
    */
   maxHotSpots?: number;
   /** The most spots in one capture row. Default 20,000, to stay well under the row size limit. */
@@ -60,6 +70,11 @@ export interface BandStoreOptions {
    * for, and its failures cost the archive a row and the capture nothing.
    */
   archive?: (at: number, data: Uint8Array) => Promise<unknown>;
+  /**
+   * Where the place table is saved every 5 minutes, so a reload reads the last 30 minutes of
+   * the capture and not two hours (5 to 6 s of CPU at the 2026-12-04 peak here, not 17 to 18).
+   */
+  snapshot?: PlaceSnapshot;
   onEvent(kind: string, detail: string): void;
 }
 
@@ -74,6 +89,26 @@ const LOCATOR = /^[A-R]{2}\d{2}/i;
 
 export const HOT_MS = 25 * 60_000;
 const KEEP_MS = 7 * 24 * 3600_000;
+/**
+ * Seconds kept past the window. A request may be asked at a second just before the newest
+ * row's: the rows of a split batch take successive milliseconds, so they can straddle one.
+ */
+const SLACK_S = 5;
+/** How often the place table is saved, in row time. */
+const SNAPSHOT_MS = 5 * 60_000;
+
+/** A station's latest locator in one role, with the millisecond of its row, which the snapshot needs. */
+type Place = Seen & { at: number };
+
+/** A station as the picture and the inputs know it: its base callsign (K1ABC/P is K1ABC). */
+const stationOf = (name: string) => (name.includes("/") ? base(name) : name);
+
+/**
+ * Whether the window may be scored from: ready; cold (a reload not settled, or not every row
+ * of the last two hours known); short (the ring dropped a spot still inside the window); or
+ * stale (the newest row is more than 90 seconds old).
+ */
+export type WindowState = "ready" | "cold" | "short" | "stale";
 
 /**
  * Text that repeats across spots, held once and referred to by number. `drop` forgets
@@ -117,12 +152,16 @@ class Names {
 }
 
 export class BandStore {
-  // The hot store is a fixed block of columns, reused in a circle: about 43 bytes a spot,
-  // where a spot held as an object costs about 220. `first` is the oldest spot held and
-  // `count` how many follow it, in arrival order.
+  // The hot store is a fixed block of columns, reused in a circle: 39 bytes a spot, where a
+  // spot held as an object costs about 220. `first` is the oldest spot held and `count` how
+  // many follow it, in arrival order. `held` counts every spot ever held, so a spot's number
+  // is `held - count` for the oldest; `hotFrom` is the number of the first spot the pictures
+  // read.
   private size: number;
   private first = 0;
   private count = 0;
+  private held = 0;
+  private hotFrom = 0;
   private sender: Uint32Array;
   private receiver: Uint32Array;
   private senderGrid: Uint32Array;
@@ -131,6 +170,7 @@ export class BandStore {
   private receiverDxcc: Uint16Array;
   private freqHz: Float64Array;
   private rxTime: Uint32Array;
+  /** The second of the capture row the spot came in. */
   private arrivedS: Uint32Array;
   private snrDb: Int8Array;
   private band: Uint8Array;
@@ -155,12 +195,23 @@ export class BandStore {
   private ready: Promise<void> = Promise.resolve();
   /** For the timing log: how many pictures the last build made, and from how many reports. */
   lastBuild = { pictures: 0, reports: 0 };
+  /** Each station's latest locator as sender and as receiver, from FT8 and FT4 spots on the input bands. */
+  private places = new Map<string, [Place | undefined, Place | undefined]>();
+  /** The row time of the last snapshot tried. */
+  private savedAt = -Infinity;
+  private prunedAt = 0;
+  /** The newest capture row taken. */
+  private newestRow: number | null = null;
+  /** Every capture row from this time on has been taken; Infinity until one has. */
+  private knownFrom = Infinity;
+  /** The second of the newest spot the ring dropped for room. */
+  private shortUntil = -Infinity;
 
   constructor(private o: BandStoreOptions) {
     this.captureBytes = o.rows.totalBytes();
     this.maxRowSpots = o.maxRowSpots ?? 20_000;
     this.nameLimit = o.maxNames ?? 600_000;
-    const n = (this.size = o.maxHotSpots ?? 1_000_000);
+    const n = (this.size = o.maxHotSpots ?? 1_400_000);
     this.sender = new Uint32Array(n);
     this.receiver = new Uint32Array(n);
     this.senderGrid = new Uint32Array(n);
@@ -176,23 +227,117 @@ export class BandStore {
   }
 
   /**
-   * Refills the hot store from the capture after a restart, one row at a time: 25 minutes
-   * of rows read and parsed at once can be more than the object may use. Then builds the
-   * pictures, dated by the newest row. Calls made meanwhile wait for both, so none is
-   * answered from a part-loaded store; a failed reload still builds from what it got. The
-   * promise rejects with the reload's or the build's error, for the log; calls still go on.
+   * Refills the store from the capture after a restart, one row at a time: two hours of rows
+   * read and parsed at once can be more than the object may use. The last 30 minutes go into
+   * the ring, all two hours into the places; the pictures read the rows of the last 25
+   * minutes, as they did before the ring held 30. With a usable place snapshot, the places
+   * come from it and the rows after it, and only the last 30 minutes are read; the result is
+   * the same. Then builds the pictures, dated by the newest row. Calls made meanwhile wait
+   * for both, so none is answered from a part-loaded store; a failed reload still builds
+   * from what it got, and leaves the window cold until two hours of rows have come since.
+   * The promise rejects with the reload's or the build's error, for the log; calls still go on.
    */
   load(): Promise<void> {
-    let newest = 0;
-    const reload = Promise.resolve().then(async () => {
-      for (let row = this.o.rows.after(this.o.now() - HOT_MS - 1); row; row = this.o.rows.after(row.at)) {
-        for (const spot of await gunzipSpots(row.data)) this.hold(spot, row.at);
-        newest = row.at;
-      }
-    });
-    const built = reload.catch(() => {}).then(() => this.build(newest));
+    const reload = Promise.resolve().then(() => this.reload());
+    const built = reload
+      .catch(() => void (this.knownFrom = Infinity))
+      .then(() => this.build(this.newestRow ?? 0));
     this.ready = built.catch(() => {});
     return built.then(() => reload);
+  }
+
+  /**
+   * Takes the capture rows after the newest taken, up to the one at `upTo`; a store that has
+   * taken none starts two hours back, as a reload does. This is how the capture is replayed:
+   * the same rows through the same code give the window the server held. `hotAt` is for the
+   * reload: the pictures start at the first row at or after it.
+   */
+  async follow(upTo: number, hotAt = Infinity): Promise<void> {
+    const now = this.o.now();
+    if (this.newestRow === null && this.knownFrom === Infinity) this.knownFrom = Math.max(now - PLACE_S * 1000, this.o.rows.oldest()?.at ?? now);
+    await this.read(this.newestRow ?? now - PLACE_S * 1000 - 1, upTo, hotAt);
+  }
+
+  /** Takes the rows after `from` up to `upTo`. */
+  private async read(from: number, upTo: number, hotAt: number): Promise<void> {
+    let hot = false;
+    for (let row = this.o.rows.after(from); row && row.at <= upTo; row = this.o.rows.after(row.at)) {
+      if (!hot && row.at >= hotAt) {
+        hot = true;
+        this.hotFrom = this.held;
+      }
+      this.take(row.at, await gunzipSpots(row.data));
+    }
+    // No row in the last 25 minutes: the pictures read nothing.
+    if (!hot && hotAt !== Infinity) this.hotFrom = this.held;
+  }
+
+  /**
+   * The reload: from the place snapshot if it is usable, otherwise all two hours. The places
+   * then hold exactly what two hours of rows would give: the snapshot's, updated by the rows
+   * after it, less every role last seen in a row before the two hours.
+   */
+  private async reload(): Promise<void> {
+    const now = this.o.now(), cut = now - PLACE_S * 1000;
+    const knownFrom = Math.max(cut, this.o.rows.oldest()?.at ?? now);
+    const snap = this.o.snapshot && (await this.readSnapshot(cut, knownFrom));
+    if (!snap) return this.follow(Infinity, now - HOT_MS);
+    this.knownFrom = knownFrom;
+    this.places = snap.places;
+    // The ring's rows, and any between the snapshot's and them. Rows the snapshot already
+    // holds are taken again, in order, which leaves its places as they were.
+    const ringFrom = (Math.floor(now / 1000) - WINDOW_S - SLACK_S + 1) * 1000;
+    await this.read(Math.min(snap.row, ringFrom - 1), Infinity, now - HOT_MS);
+    for (const [key, p] of this.places) {
+      if (p[0] && p[0].at < cut) p[0] = undefined;
+      if (p[1] && p[1].at < cut) p[1] = undefined;
+      if (!p[0] && !p[1]) this.places.delete(key);
+    }
+  }
+
+  /**
+   * The saved place table, if it can stand in for the rows up to its own: it reads whole,
+   * its row is inside the two hours and still in the capture, and it had known every row
+   * since `knownFrom`. Otherwise undefined, and an event saying why.
+   */
+  private async readSnapshot(cut: number, knownFrom: number): Promise<{ row: number; places: BandStore["places"] } | undefined> {
+    const unusable = (why: string) => void this.o.onEvent("full-reload", `place snapshot ${why}; reading two hours of the capture`);
+    try {
+      const data = this.o.snapshot!.read();
+      if (!data) return unusable("missing");
+      const got: unknown = JSON.parse(new TextDecoder().decode(await pipe(data, new DecompressionStream("gzip"))));
+      const snap = got as { v: unknown; row: unknown; knownFrom: unknown; places: unknown };
+      const num = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
+      const role = (at: unknown, square: unknown): Place | undefined => {
+        if (at === null && square === null) return undefined;
+        if (!num(at) || !num(square)) throw new Error("bad entry");
+        return { s: Math.floor(at / 1000), square, at };
+      };
+      if (snap?.v !== 1 || !num(snap.row) || !num(snap.knownFrom) || !Array.isArray(snap.places)) throw new Error("bad shape");
+      const places: BandStore["places"] = new Map();
+      for (const e of snap.places as unknown[][]) {
+        if (!Array.isArray(e) || typeof e[0] !== "string") throw new Error("bad entry");
+        places.set(e[0], [role(e[1], e[2]), role(e[3], e[4])]);
+      }
+      if (snap.row < cut) return unusable(`stale (${new Date(snap.row).toISOString()})`);
+      if (snap.knownFrom > knownFrom) return unusable("started after the capture's two hours");
+      if (this.o.rows.after(snap.row - 1)?.at !== snap.row) return unusable("row not in the capture");
+      return { row: snap.row, places };
+    } catch (e) {
+      return unusable(`unreadable (${e instanceof Error ? e.message : String(e)})`);
+    }
+  }
+
+  /** Saves the place table, as of the newest row, for the next reload. A failure costs that reload time, nothing else. */
+  private async saveSnapshot(): Promise<void> {
+    const places: unknown[] = [];
+    for (const [key, [a, b]] of this.places) places.push([key, a?.at ?? null, a?.square ?? null, b?.at ?? null, b?.square ?? null]);
+    const text = JSON.stringify({ v: 1, row: this.newestRow, knownFrom: this.knownFrom, places });
+    try {
+      this.o.snapshot!.write(await gzip(new TextEncoder().encode(text)));
+    } catch (e) {
+      this.o.onEvent("snapshot-failed", e instanceof Error ? e.message : String(e));
+    }
   }
 
   /**
@@ -201,13 +346,13 @@ export class BandStore {
    */
   async add(spots: Spot[], handedAt = this.o.now()): Promise<void> {
     const now = this.o.now();
-    for (const spot of spots) this.hold(spot, now);
-    this.forget(now);
     // Rows are keyed by time, so the parts of a split batch take successive milliseconds.
+    // Each part is held once its row is written, under that row's time.
     for (let i = 0, next = now; i * this.maxRowSpots < spots.length; i++) {
       const part = spots.slice(i * this.maxRowSpots, (i + 1) * this.maxRowSpots);
       const data = await gzip(new TextEncoder().encode(part.map((s) => JSON.stringify(s)).join("\n")));
       const at = this.o.rows.insert(next, part.length, data);
+      this.take(at, part);
       next = at + 1;
       this.captureBytes += data.length;
       this.o.archive?.(at, data).then(
@@ -218,8 +363,91 @@ export class BandStore {
         },
       );
     }
+    this.forget(now);
     if (spots.length > 0) this.trim(now);
+    if (this.o.snapshot && this.newestRow !== null && this.knownFrom !== Infinity && now - this.savedAt >= SNAPSHOT_MS) {
+      this.savedAt = now;
+      await this.saveSnapshot();
+    }
+    // The pictures read the spots that arrived in the last 25 minutes.
+    let lo = 0, hi = this.count;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (now - this.arrivedS[(this.first + mid) % this.size]! * 1000 >= HOT_MS) lo = mid + 1;
+      else hi = mid;
+    }
+    this.hotFrom = this.held - this.count + lo;
     await this.build(handedAt);
+  }
+
+  /**
+   * Score version 1's spot inputs (src/score-inputs.ts) for operator `call` and each of
+   * `targets` on `band`, at second `at` (Ti): from the spots whose rows' seconds are in the
+   * window before it, and each target's place. `row` is the newest capture row held, which
+   * with Ti is all a replay needs to give the same answer. Inputs only when the window is
+   * ready; a reload under way is waited for up to 10 seconds, as for "hears you".
+   */
+  async windowInputs(ask: { at: number; call: string; band: string; targets: string[] }): Promise<{ state: WindowState; row: number | null; inputs: (SpotInputs | null)[] }> {
+    const settled = await settlesWithin(this.ready, RELOAD_WAIT_MS);
+    const Ti = ask.at, row = this.newestRow;
+    const state: WindowState = !settled || this.knownFrom > (Ti - PLACE_S + 1) * 1000 ? "cold"
+      : this.shortUntil > Ti - WINDOW_S ? "short"
+      : row === null || Ti * 1000 - row > STALE_MS ? "stale"
+      : "ready";
+    if (state !== "ready") return { state, row, inputs: ask.targets.map(() => null) };
+    if (!INPUT_BANDS.has(ask.band)) return { state, row, inputs: ask.targets.map(() => ({ ...MISSING })) };
+
+    const me = base(ask.call.toUpperCase());
+    const keys = ask.targets.map((t) => base(t.toUpperCase()));
+    const dxIndex = new Map<string, number>();
+    for (const k of keys) if (!dxIndex.has(k)) dxIndex.set(k, dxIndex.size);
+    // Each callsign's part in this request, worked out once: bit 0 the operator, the rest
+    // one more than the dx's number.
+    const roles = new Map<number, number>();
+    const roleOf = (nameId: number) => {
+      let r = roles.get(nameId);
+      if (r === undefined) {
+        const k = stationOf(this.names.name(nameId));
+        roles.set(nameId, (r = (k === me ? 1 : 0) | (((dxIndex.get(k) ?? -1) + 1) << 1)));
+      }
+      return r;
+    };
+    const squares = new Map<number, number | null>();
+    const squareOf = (gridId: number) => {
+      let q = squares.get(gridId);
+      if (q === undefined) squares.set(gridId, (q = squareId(this.names.name(gridId))));
+      return q;
+    };
+    const op: OperatorSpots = { snr: [], receiver: [], square: [] };
+    const dx = [...dxIndex.keys()].map(() => ({ heardMe: [] as number[], sentSnr15: [] as number[], receivers: new Set<number>() }));
+    const bandId = this.kinds.find(ask.band);
+    const modeIds = [...INPUT_MODES].map((m) => this.kinds.find(m));
+    // A plain pass over the columns, as in `heard`.
+    for (let k = 0; bandId !== undefined && k < this.count; k++) {
+      const i = (this.first + k) % this.size;
+      if (this.band[i] !== bandId || !modeIds.includes(this.mode[i]!)) continue;
+      const s = this.arrivedS[i]!;
+      if (s <= Ti - WINDOW_S || s > Ti) continue;
+      const sender = roleOf(this.sender[i]!), receiver = roleOf(this.receiver[i]!);
+      if (sender & 1) {
+        op.snr.push(this.snrDb[i]!);
+        op.receiver.push(this.receiver[i]!);
+        op.square.push(squareOf(this.receiverGrid[i]!));
+        if (receiver > 1) dx[(receiver >> 1) - 1]!.heardMe.push(this.snrDb[i]!);
+      }
+      if (sender > 1) {
+        const d = dx[(sender >> 1) - 1]!;
+        d.receivers.add(this.receiver[i]!);
+        if (s > Ti - DX_SNR_S) d.sentSnr15.push(this.snrDb[i]!);
+      }
+    }
+    return {
+      state, row,
+      inputs: keys.map((k) => {
+        const d = dx[dxIndex.get(k)!]!, seen = this.places.get(k);
+        return spotInputs(op, { place: place(seen?.[0], seen?.[1], Ti), heardMe: d.heardMe, sentSnr15: d.sentSnr15, receivers30: d.receivers.size });
+      }),
+    };
   }
 
   /**
@@ -235,8 +463,8 @@ export class BandStore {
     const asReceiver: number[] = [];
     if (id !== undefined) {
       // A plain pass over the columns: a million rows take about a millisecond, so there
-      // is no index to keep in step.
-      for (let k = 0; k < this.count; k++) {
+      // is no index to keep in step. The 25 minutes the pictures read, as before the ring held 30.
+      for (let k = this.hotStart(); k < this.count; k++) {
         const i = (this.first + k) % this.size;
         if (this.rxTime[i]! < since || (bandId !== undefined && this.band[i] !== bandId)) continue;
         if (this.sender[i] === id) asSender.push(i);
@@ -319,7 +547,7 @@ export class BandStore {
       return name.includes("/") ? base(name) : name;
     };
     function* rows(): Generator<Heard> {
-      for (let k = 0; k < self.count; k++) {
+      for (let k = self.hotStart(); k < self.count; k++) {
         const i = (self.first + k) % self.size;
         if (self.band[i] !== bandId || self.mode[i] !== modeId) continue;
         const senderCell = cellOf(self.senderGrid[i]!), receiverCell = cellOf(self.receiverGrid[i]!);
@@ -345,7 +573,7 @@ export class BandStore {
     const group = new Map<number, number>();
     const reports: number[] = [], senders: number[] = [], receivers: number[] = [];
     const sent = new Uint32Array(this.names.size), heard = new Uint32Array(this.names.size);
-    for (let k = 0; k < this.count; k++) {
+    for (let k = this.hotStart(); k < this.count; k++) {
       const i = (this.first + k) % this.size;
       let g = group.get(this.band[i]!);
       if (g === undefined) {
@@ -374,25 +602,74 @@ export class BandStore {
       .sort((a, b) => b.reports - a.reports);
   }
 
+  /** Where in the ring the pictures' 25 minutes begin. */
+  private hotStart(): number {
+    return Math.max(0, this.hotFrom - (this.held - this.count));
+  }
+
+  /** `hotSpots` and `hotOldest` are the pictures' 25 minutes; `ringSpots` the whole window held. */
   stats() {
+    const hot = this.hotStart();
     return {
-      hotSpots: this.count,
-      hotOldest: this.count > 0 ? this.arrivedS[this.first]! * 1000 : null,
+      hotSpots: this.count - hot,
+      hotOldest: this.count > hot ? this.arrivedS[(this.first + hot) % this.size]! * 1000 : null,
+      ringSpots: this.count,
+      ringCapacity: this.size,
+      places: this.places.size,
       names: this.names.size,
       captureBytes: this.captureBytes,
       captureOldest: this.o.rows.oldest()?.at ?? null,
     };
   }
 
-  private hold(spot: Spot, arrivedAt: number): void {
+  /**
+   * Takes one capture row's spots, written at `at`: into the places, and into the ring
+   * unless the row is already older than the window.
+   */
+  private take(at: number, spots: Spot[]): void {
+    const s = Math.floor(at / 1000);
+    this.newestRow = at;
+    if (this.knownFrom === Infinity) this.knownFrom = at;
+    const ring = s > Math.floor(this.o.now() / 1000) - WINDOW_S - SLACK_S;
+    for (const spot of spots) {
+      this.note(spot, at);
+      if (ring) this.hold(spot, s);
+    }
+    this.forget(at);
+  }
+
+  /** Keeps the spot's locators as its stations' latest, if it is one the inputs read. */
+  private note(spot: Spot, at: number): void {
+    if (!INPUT_BANDS.has(spot.band) || !INPUT_MODES.has(spot.mode)) return;
+    this.see(spot.senderCall, spot.senderGrid, 0, at);
+    this.see(spot.receiverCall, spot.receiverGrid, 1, at);
+  }
+
+  private see(call: string, grid: string | undefined, role: 0 | 1, at: number): void {
+    const square = squareId(String(grid ?? ""));
+    if (square === null) return;
+    const key = stationOf(String(call).toUpperCase());
+    let p = this.places.get(key);
+    if (!p) this.places.set(key, (p = [undefined, undefined]));
+    const seen = p[role], s = Math.floor(at / 1000);
+    if (seen) {
+      seen.s = s;
+      seen.square = square;
+      seen.at = at;
+    } else p[role] = { s, square, at };
+  }
+
+  private hold(spot: Spot, second: number): void {
     if (this.count === this.size) {
       if (!this.saidTrimmed) {
         this.saidTrimmed = true;
-        this.o.onEvent("hot-trimmed", `more than ${this.size} spots in 25 minutes; the oldest are leaving early`);
+        this.o.onEvent("hot-trimmed", `more than ${this.size} spots in 30 minutes; the oldest are leaving early`);
       }
+      this.shortUntil = Math.max(this.shortUntil, this.arrivedS[this.first]!);
       this.first = (this.first + 1) % this.size;
       this.count--;
     }
+    this.held++;
     const i = (this.first + this.count++) % this.size;
     this.sender[i] = this.names.id(String(spot.senderCall).toUpperCase());
     this.receiver[i] = this.names.id(String(spot.receiverCall).toUpperCase());
@@ -402,18 +679,24 @@ export class BandStore {
     this.receiverDxcc[i] = spot.receiverDxcc;
     this.freqHz[i] = spot.freqHz;
     this.rxTime[i] = spot.rxTime;
-    this.arrivedS[i] = Math.floor(arrivedAt / 1000);
+    this.arrivedS[i] = second;
     this.snrDb[i] = Math.max(-128, Math.min(127, Math.round(spot.snrDb)));
     this.band[i] = this.kinds.id(String(spot.band));
     this.mode[i] = this.kinds.id(String(spot.mode));
   }
 
+  /** Lets go of spots older than the window, and of places older than two hours, as of `now`. */
   private forget(now: number): void {
-    while (this.count > 0 && now - this.arrivedS[this.first]! * 1000 >= HOT_MS) {
+    const s = Math.floor(now / 1000);
+    while (this.count > 0 && this.arrivedS[this.first]! <= s - WINDOW_S - SLACK_S) {
       this.first = (this.first + 1) % this.size;
       this.count--;
     }
     if (this.names.size > this.nameLimit) this.dropUnusedNames();
+    if (s - this.prunedAt >= 60) {
+      this.prunedAt = s;
+      for (const [key, [a, b]] of this.places) if (Math.max(a?.s ?? 0, b?.s ?? 0) <= s - PLACE_S - SLACK_S) this.places.delete(key);
+    }
   }
 
   private dropUnusedNames(): void {

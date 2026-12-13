@@ -27,6 +27,13 @@ fn reads_a_decode() {
 }
 
 #[test]
+fn reads_a_decodes_time_offset_and_audio_frequency() {
+    // The common builder writes a delta time of 0.3 s and an audio offset of 1234 Hz.
+    let Message::Decode(d) = parse(&decode(13 * 3600 + 45, -17, "Q0AAA Q0BBB -05")).unwrap() else { panic!() };
+    assert_eq!((d.dt, d.df), (0.3, 1234));
+}
+
+#[test]
 fn reads_a_logged_contact_with_its_own_times_and_power() {
     let bytes = qso_logged(1_796_400_090, "K1ABC", 14_074_000, "FT8", "25", 1_796_400_000);
     let Message::QsoLogged(q) = parse(&bytes).unwrap() else { panic!() };

@@ -9,6 +9,8 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 
+pub mod heard;
+
 /// A call record is sent only if a score reply arrived this long before it (decision 59).
 pub const REPLY_FRESH_S: u64 = 180;
 /// A contact must end within this long of the first transmission to succeed.

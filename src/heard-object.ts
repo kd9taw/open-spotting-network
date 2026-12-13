@@ -1,0 +1,232 @@
+// The Heard object and POST /v0/heard (tasks/heard-design.md, section 2). Batches are
+// checked, limited, held in this object's storage before the reply, so nothing acknowledged
+// is lost to a restart, and written once a minute as one gzipped object of JSON lines in the
+// osn-capture bucket. Nothing here is read back: no live product uses these records, and
+// every line is marked unconfirmed (only a later, offline check against the feed confirms a
+// receiver).
+//
+// The off switch is HEARD_ON. Anything but exactly "on", including unset, is off: the route
+// answers 503 without reaching the object, and the object takes nothing and writes nothing.
+// What it had already acknowledged stays held until it is on again. It is a secret, not a
+// var in wrangler.jsonc, so no deploy changes it: `npx wrangler secret put HEARD_ON` (type
+// on) turns it on and `npx wrangler secret delete HEARD_ON` turns it off, each a Cloudflare
+// change the owner makes or approves.
+
+import { DurableObject } from "cloudflare:workers";
+import { base } from "./gate0";
+import { HEARD_BANDS_AT_ONCE, HEARD_CALL_PER_HOUR, HEARD_IP_PER_HOUR, HEARD_MAX_BATCHES, checkHeard, type HeardBatch, type HeardSlot } from "./heard";
+import { MAX_BODY_BYTES, markerFor, readCapped } from "./intake";
+
+const MINUTE = 60_000;
+const HOUR = 3_600_000;
+const DAY = 86_400_000;
+/** A band counts as in use by a callsign at an address until it has sent nothing on it for this long. */
+const BANDS_WINDOW_MS = 2 * MINUTE;
+/** A slot sent again within this long is stored once. Later repeats are left to the reader. */
+const REPEATS_KEPT_MS = 30 * MINUTE;
+/** At most this much text goes into one object; the rest follows a second later. */
+const OBJECT_MAX_CHARS = 8_000_000;
+/** Past this much held and not yet written (the bucket failing), new batches are refused. */
+const HELD_MAX_CHARS = 1_000_000_000;
+
+export const HEARD_OFF_WHY = "heard: not being collected now; keep the batches and send them later";
+
+export interface HeardResult {
+  accepted: number;
+  refused: { i: number; why: string }[];
+  /** Set when the request as a whole was refused, or a limit was reached. */
+  error?: { status: 400 | 429 | 503; why: string; /** Seconds until the limit reached frees, on a 429. */ retryAfter?: number };
+}
+
+const isOn = (env: Env) => env.HEARD_ON === "on";
+
+export async function heardRoute(request: Request, env: Env): Promise<Response> {
+  if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { allow: "POST" } });
+  if (!isOn(env)) return Response.json({ why: HEARD_OFF_WHY }, { status: 503 });
+  const body = await readCapped(request, MAX_BODY_BYTES);
+  if (body.error) return Response.json({ why: body.error.why }, { status: body.error.status });
+  const batches = typeof body.json === "object" && body.json !== null ? (body.json as { batches?: unknown }).batches : undefined;
+  // The address is never stored: only the day's marker of it.
+  const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
+  const { accepted, refused, error } = await env.HEARD.getByName("heard").add(batches, ip);
+  const headers = error?.retryAfter === undefined ? undefined : { "retry-after": String(error.retryAfter) };
+  return Response.json(error ? { accepted, refused, why: error.why } : { accepted, refused }, { status: error?.status ?? 200, headers });
+}
+
+export class Heard extends DurableObject<Env> {
+  /** Requests this hour, by `c:<callsign> <marker>` and `i:<marker>`. In memory: a restart forgives. */
+  private counts = { hour: 0, n: new Map<string, number>() };
+  /** When each callsign at an address last sent on each band. */
+  private bands = new Map<string, Map<string, number>>();
+  /** Slots taken recently, by key, with when. */
+  private repeats = new Map<string, number>();
+  private held = 0;
+  private salt?: { day: number; salt: string };
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    const sql = ctx.storage.sql;
+    // Batches taken and not yet in the bucket: one row a request, deleted once written.
+    sql.exec("CREATE TABLE IF NOT EXISTS pending (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, lines TEXT NOT NULL, keys TEXT NOT NULL)");
+    // A random salt a day for the address marker, deleted the next day.
+    sql.exec("CREATE TABLE IF NOT EXISTS salts (day INTEGER PRIMARY KEY, salt TEXT NOT NULL)");
+    // The held size is summed in SQLite, and only keys still inside the repeat window come
+    // back into memory: after a long bucket outage the store may hold far more than the
+    // object's memory, and a constructor that failed would keep the alarm from draining it.
+    // Once rows are written and deleted their keys survive only in memory, so after a write
+    // and a restart a batch sent again is stored a second time: readers drop repeated slots.
+    this.held = sql.exec<{ n: number | null }>("SELECT SUM(LENGTH(lines)) AS n FROM pending").one().n ?? 0;
+    for (const r of sql.exec<{ at: number; keys: string }>("SELECT at, keys FROM pending WHERE at > ?", Date.now() - REPEATS_KEPT_MS)) {
+      for (const k of JSON.parse(r.keys) as string[]) this.repeats.set(k, r.at);
+    }
+  }
+
+  async add(batches: unknown, ip: string): Promise<HeardResult> {
+    const out: HeardResult = { accepted: 0, refused: [] };
+    if (!isOn(this.env)) return { ...out, error: { status: 503, why: HEARD_OFF_WHY } };
+    if (!Array.isArray(batches)) return { ...out, error: { status: 400, why: "batches: must be a list" } };
+    if (batches.length > HEARD_MAX_BATCHES) return { ...out, error: { status: 400, why: `batches: at most ${HEARD_MAX_BATCHES} in one request` } };
+    if (this.held > HELD_MAX_CHARS) return { ...out, error: { status: 503, why: "heard: the store is behind; send again later" } };
+
+    // Everything that waits comes first. From here to the insert nothing does, so two
+    // requests cannot both take the same slot.
+    const now = Date.now();
+    const from = await markerFor(this.#todaysSalt(now), ip);
+    const checked = batches.map((b) => checkHeard(b, Math.floor(now / 1000)));
+    const keys = await Promise.all(checked.map((got) => (got.ok ? Promise.all(got.record.slots.map((s) => slotKey(got.record, s))) : [])));
+
+    const hour = Math.floor(now / HOUR);
+    if (this.counts.hour !== hour) this.counts = { hour, n: new Map() };
+    const n = this.counts.n;
+    // Each limit frees at its own time: the hourly ones when the hour turns, bands at once
+    // when the band used longest ago has been quiet long enough. A 429 waits for the latest.
+    const nextHour = (hour + 1) * HOUR;
+    let freeAt = 0;
+    const over = (why: string, i: number, frees: number) => {
+      out.refused.push({ i, why });
+      freeAt = Math.max(freeAt, frees);
+      out.error = { status: 429, why, retryAfter: Math.ceil((freeAt - now) / 1000) };
+    };
+    const address = `i:${from}`;
+    if ((n.get(address) ?? 0) >= HEARD_IP_PER_HOUR) {
+      batches.forEach((_, i) => over(`limit: ${HEARD_IP_PER_HOUR} requests an hour from one address`, i, nextHour));
+      return out;
+    }
+    n.set(address, (n.get(address) ?? 0) + 1);
+    // A request counts once for each callsign in it. Counted at one address, so batches sent
+    // under someone's callsign from elsewhere cannot use up what the operator may send.
+    const callsOver = new Set<string>();
+    for (const call of new Set(checked.flatMap((got) => (got.ok ? [base(got.record.call)] : [])))) {
+      const key = `c:${call} ${from}`;
+      if ((n.get(key) ?? 0) >= HEARD_CALL_PER_HOUR) callsOver.add(call);
+      else n.set(key, (n.get(key) ?? 0) + 1);
+    }
+
+    const lines: string[] = [];
+    const taken: string[] = [];
+    checked.forEach((got, i) => {
+      if (!got.ok) return void out.refused.push({ i, why: got.why });
+      const batch = got.record;
+      const call = base(batch.call);
+      if (callsOver.has(call)) return over(`limit: ${HEARD_CALL_PER_HOUR} requests an hour from one callsign at one address`, i, nextHour);
+      const who = `${call} ${from}`;
+      const recent = this.bands.get(who) ?? new Map<string, number>();
+      for (const [band, at] of recent) if (at <= now - BANDS_WINDOW_MS) recent.delete(band);
+      if (!recent.has(batch.band) && recent.size >= HEARD_BANDS_AT_ONCE) {
+        return over(`limit: ${HEARD_BANDS_AT_ONCE} bands at once from one callsign at one address`, i, Math.min(...recent.values()) + BANDS_WINDOW_MS);
+      }
+      recent.set(batch.band, now);
+      this.bands.set(who, recent);
+      // A slot already taken (the reply was lost and the batch sent again) is not stored twice.
+      const fresh = batch.slots.filter((_, j) => {
+        const key = keys[i]![j]!;
+        if (this.repeats.has(key)) return false;
+        this.repeats.set(key, now);
+        taken.push(key);
+        return true;
+      });
+      out.accepted++;
+      if (fresh.length) lines.push(JSON.stringify({ at: now, from, confirmed: false, ...batch, slots: fresh }));
+    });
+
+    if (lines.length) {
+      const text = lines.join("\n");
+      this.ctx.storage.sql.exec("INSERT INTO pending (at, lines, keys) VALUES (?, ?, ?)", now, text, JSON.stringify(taken));
+      this.held += text.length;
+      if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(nextMinute(now));
+    }
+    return out;
+  }
+
+  /** Once a minute: everything held goes to the bucket as one gzipped object, then is deleted here. */
+  async alarm(): Promise<void> {
+    if (!isOn(this.env)) return;
+    const sql = this.ctx.storage.sql;
+    const rows: { id: number; at: number; lines: string }[] = [];
+    let size = 0;
+    let full = false;
+    for (const r of sql.exec<{ id: number; at: number; lines: string }>("SELECT id, at, lines FROM pending ORDER BY id")) {
+      if (rows.length && size + r.lines.length > OBJECT_MAX_CHARS) {
+        full = true;
+        break;
+      }
+      rows.push(r);
+      size += r.lines.length;
+    }
+    const now = Date.now();
+    this.#prune(now);
+    if (!rows.length) return;
+    const first = rows[0]!;
+    const last = rows.at(-1)!;
+    // Named by the first row, so if the write lands but this object stops before the rows
+    // are deleted, the next write of them replaces this one rather than adding a copy.
+    const key = `heard/v1/live/${new Date(first.at).toISOString().slice(0, 10)}/${first.at}-${first.id}.gz`;
+    try {
+      await this.env.ARCHIVE.put(key, await gzip(`${rows.map((r) => r.lines).join("\n")}\n`));
+    } catch (e) {
+      console.error("heard: writing to the bucket failed:", e instanceof Error ? e.message : String(e));
+      await this.ctx.storage.setAlarm(nextMinute(now));
+      return;
+    }
+    sql.exec("DELETE FROM pending WHERE id <= ?", last.id);
+    this.held -= size;
+    if (full || sql.exec("SELECT 1 FROM pending LIMIT 1").toArray().length) await this.ctx.storage.setAlarm(full ? now + 1000 : nextMinute(now));
+  }
+
+  // Private to the object (#), so Durable Object RPC cannot call them.
+  #prune(now: number) {
+    for (const [k, at] of this.repeats) if (at <= now - REPEATS_KEPT_MS) this.repeats.delete(k);
+    for (const [who, recent] of this.bands) {
+      for (const [band, at] of recent) if (at <= now - BANDS_WINDOW_MS) recent.delete(band);
+      if (!recent.size) this.bands.delete(who);
+    }
+  }
+
+  #todaysSalt(now: number): string {
+    const day = Math.floor(now / DAY);
+    if (this.salt?.day === day) return this.salt.salt;
+    const sql = this.ctx.storage.sql;
+    let salt = sql.exec<{ salt: string }>("SELECT salt FROM salts WHERE day = ?", day).toArray()[0]?.salt;
+    if (!salt) {
+      sql.exec("DELETE FROM salts WHERE day < ?", day);
+      salt = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+      sql.exec("INSERT INTO salts (day, salt) VALUES (?, ?)", day, salt);
+    }
+    this.salt = { day, salt };
+    return salt;
+  }
+}
+
+const nextMinute = (now: number) => (Math.floor(now / MINUTE) + 1) * MINUTE;
+
+/** One slot as one receiver sent it: the same key only when every field is the same. */
+async function slotKey(batch: HeardBatch, slot: HeardSlot): Promise<string> {
+  const text = `${batch.call}\n${batch.band}\n${batch.mode}\n${batch.dial}\n${JSON.stringify(slot)}`;
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+  return [...hash.subarray(0, 12)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function gzip(text: string): Promise<Uint8Array> {
+  const stream = new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}

@@ -1,0 +1,233 @@
+#!/usr/bin/env bash
+# pre-push — the last mechanical check before anything leaves the machine.
+#
+# Checks, all FAIL-CLOSED (an unreadable answer is never a green one):
+#   0. Sanity: inside a git repo, patterns file present and free of blank lines.
+#   1. Wrong-remote guard (optional): refuse URLs matching hooks.forbiddenRemote.
+#   2. Release-tag gate: a v* tag usually fires a publishing workflow. It is refused unless
+#      RELEASE_APPROVED is set to THE EXACT TAG being pushed (not "1": a boolean outlives the
+#      release it was set for, and any later session can type it).
+#   3. Identity: author AND committer email on every outgoing commit must be the project's public
+#      identity (hooks.identity) or listed in .githooks/contributors. DEFAULT DENY. The machine's
+#      GLOBAL git identity (often a work or personal address) is denied FIRST, so no allowlist entry
+#      can readmit it. No override: this is not a judgement call.
+#   4. Content scrub, PER COMMIT across the whole pushed range: commit metadata and messages, the
+#      ADDED lines of every commit, and the endpoint diff. Patterns come from a private file outside
+#      the repo (hooks.leakPatterns, default ~/.leak-patterns), one extended regex per line.
+#   5. Licence/NOTICE guard (on when the repo has a NOTICE file): a push that adds files under a
+#      vendor path, or adds third-party licence body text, must also touch NOTICE.
+#                                                  Override: ALLOW_VENDOR=1
+#   6. CHANGELOG loss at merges (on when the repo has the changelog file): a merge in the pushed
+#      range may not DELETE a bullet that one parent added. In the source project six merges in one
+#      release integration silently dropped 28 finished entries, 40% of that release's notes, and
+#      every one of those merges compiled, tested green and was reviewed.
+#                                                  Override: ALLOW_CHANGELOG_LOSS=1 (prints what
+#                                                  it lets through, so the decision is on record)
+#
+# WHY PER COMMIT: content added and then removed inside one pushed range is invisible to an
+# endpoint diff, but pushing that range publishes the string in history forever.
+# WHY ADDED LINES ONLY: a removed line carrying a pattern is a commit that SCRUBS it; blocking that
+# would forbid the remedy. (A removal still publishes the string in its own diff — scrubbing an
+# already-pushed leak needs a history rewrite, which is a human decision.)
+# WHY --text: without it git prints "Binary files differ" and the scan never sees those bytes.
+#
+# INSTALL (once per clone) — with an ABSOLUTE hooksPath. A relative core.hooksPath resolves inside
+# the checked-out worktree, so any branch that predates the hook runs NO hook at all, silently.
+# Put a small shim in the git common dir that execs this file and REFUSES when it is absent:
+#
+#   common=$(git rev-parse --path-format=absolute --git-common-dir)
+#   mkdir -p "$common/hooks-shim"
+#   cat > "$common/hooks-shim/pre-push" <<'SHIM'
+#   #!/usr/bin/env bash
+#   real="$(git rev-parse --show-toplevel)/.githooks/pre-push"
+#   [ -x "$real" ] || { echo "pre-push: no gate at $real — refusing (branch predates it?)" >&2; exit 1; }
+#   exec "$real" "$@"
+#   SHIM
+#   chmod +x "$common/hooks-shim/pre-push"
+#   git config core.hooksPath "$common/hooks-shim"
+#   git config hooks.identity "you@your-project.example"     # the public identity
+#   git config hooks.leakPatterns "$HOME/.leak-patterns"       # optional; this is the default
+#
+# Agents must never change core.hooksPath themselves (put that in every brief).
+# Emergency bypass (a human, deliberately loud): git push --no-verify
+set -u
+remote="$1"
+url="${2:-}"
+
+ZERO="0000000000000000000000000000000000000000"
+IDENT="$(git config hooks.identity || true)"
+PAT="$(git config hooks.leakPatterns || echo "$HOME/.leak-patterns")"
+PAT="${PAT/#\~/$HOME}"
+FORBIDDEN_REMOTE="$(git config hooks.forbiddenRemote || true)"
+TOP=$(git rev-parse --show-toplevel 2>/dev/null || true)
+CONTRIB="$TOP/.githooks/contributors"
+CHANGELOG="$(git config hooks.changelog || echo CHANGELOG.md)"
+PRIVATE_IDENT="${PREPUSH_PRIVATE_IDENT-$(git config --global user.email 2>/dev/null || true)}"
+
+LICENCE_BODY='GNU GENERAL PUBLIC LICENSE|GNU LESSER GENERAL PUBLIC LICENSE|GNU AFFERO GENERAL PUBLIC LICENSE|Permission is hereby granted, free of charge|Redistribution and use in source and binary forms|Licensed under the Apache License|Mozilla Public License'
+VENDOR_PATH='(^|/)(vendor|vendored|third[-_]party|external)/'
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/prepush.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "pre-push: $*" >&2; exit 1; }
+scrub_fail() {
+  echo "pre-push: SCRUB HIT — $1:" >&2
+  echo "$2" | cut -c1-160 | sed 's/^/pre-push:   /' >&2
+  echo "pre-push: a pushed commit publishes this FOREVER, even if a later commit removes it." >&2
+  echo "pre-push: fix the history (rebase/amend) before pushing; a scrub commit on top is not enough." >&2
+  exit 1
+}
+
+# 0. Sanity.
+git rev-parse --git-dir >/dev/null 2>&1 || fail "not inside a git repository — refusing rather than passing every check vacuously."
+[ -n "$IDENT" ] || fail "no public identity configured. Run: git config hooks.identity <the project's public email>"
+[ -r "$PAT" ] || fail "leak-patterns file '$PAT' missing or unreadable — create it (mode 0600, one regex per line) or set hooks.leakPatterns. Refusing to push unscrubbed."
+grep -q '^[[:space:]]*$' "$PAT" && fail "patterns file '$PAT' has a blank line, which matches everything. One regex per line, no blanks."
+# OSN change (2026-12-05): a line that is not a valid regex made every scan below fail
+# quietly and pass. grep exits 2 for that, 1 for "no match".
+grep -aiE -f "$PAT" </dev/null >/dev/null 2>&1; [ $? -le 1 ] || fail "patterns file '$PAT' has a line that is not a valid regular expression. Refusing to push unscrubbed."
+
+# 1. Wrong-remote guard.
+if [ -n "$FORBIDDEN_REMOTE" ] && printf '%s' "$url" | grep -qE "$FORBIDDEN_REMOTE"; then
+  fail "refusing: '$url' matches hooks.forbiddenRemote"
+fi
+
+bullets() {  # bullets <commit> -> sorted unique bullet lines of the changelog at that commit
+  git show "$1:$CHANGELOG" 2>/dev/null | grep -E '^[[:space:]]*[-*] ' | sort -u
+}
+
+while read -r _lref lsha rref rsha; do
+  [ "$lsha" = "$ZERO" ] && continue   # ref deletion: nothing new leaves
+
+  # 2. Release-tag gate.
+  case "$rref" in
+    refs/tags/v*)
+      tag="${rref#refs/tags/}"
+      if [ "${RELEASE_APPROVED:-}" != "$tag" ]; then
+        echo "pre-push: REFUSING release tag '$tag'. A v* tag usually starts a public release." >&2
+        echo "pre-push: it needs a human yes for THIS tag, every time. Deliberate form:" >&2
+        echo "pre-push:   RELEASE_APPROVED=$tag git push $remote $rref" >&2
+        exit 1
+      fi ;;
+  esac
+
+  # OSN change (2026-12-05): a remote commit this clone has never fetched (a forced push over
+  # someone else's work) used to make the range unreadable, and an unreadable range was
+  # skipped. It is now treated as a new branch, and a range that cannot be listed refuses.
+  if [ "$rsha" = "$ZERO" ] || ! git cat-file -e "$rsha^{commit}" 2>/dev/null; then
+    rspec=( "$lsha" --not --remotes="$remote" )
+    diff_base=$(git hash-object -t tree /dev/null)
+  else
+    rspec=( "$rsha..$lsha" )
+    diff_base="$rsha"
+  fi
+  # OSN change (2026-12-05): an annotated tag is an object of its own, with a tagger and a
+  # message that no commit scan sees, and it can point at a commit already pushed.
+  obj="$lsha"   # a tag can point at another tag: check every link of the chain
+  while [ "$(git cat-file -t "$obj" 2>/dev/null)" = "tag" ]; do
+    tag_text=$(git cat-file -p "$obj") || fail "cannot read the tag going out to $rref — refusing"
+    tagger=$(printf '%s\n' "$tag_text" | sed -n 's/^tagger .*<\(.*\)> [0-9]* [-+][0-9]*$/\1/p' | head -1)
+    [ "$tagger" = "$IDENT" ] || fail "the tag going out to $rref was made as '${tagger:-nobody}', not $IDENT. Make it again with the repo-local user.email set."
+    hits=$(printf '%s\n' "$tag_text" | grep -aiE -f "$PAT" | head -5 || true)
+    [ -n "$hits" ] && scrub_fail "an annotated tag's tagger or message" "$hits"
+    obj=$(printf '%s\n' "$tag_text" | sed -n '1s/^object //p')
+    [ -n "$obj" ] || fail "cannot follow the tag going out to $rref — refusing"
+  done
+  outgoing=$(git rev-list "${rspec[@]}" 2>/dev/null) || fail "cannot list the commits going out to $rref — refusing"
+  [ -n "$outgoing" ] || continue
+
+  # 3. Identity.
+  authors=$(git log --format='%ae' "${rspec[@]}" 2>/dev/null | sort -u)
+  committers=$(git log --format='%ce' "${rspec[@]}" 2>/dev/null | sort -u)
+  ids=$(printf '%s\n%s\n' "$authors" "$committers" | sort -u)
+  if [ -n "$PRIVATE_IDENT" ] && [ "$PRIVATE_IDENT" != "$IDENT" ] \
+     && printf '%s\n' "$ids" | grep -qFx "$PRIVATE_IDENT"; then
+    fail "outgoing commits carry this machine's GLOBAL git identity, not the project's. Fix the
+history (rebase/amend, with the repo-local user.email set) — a follow-up commit does not unpublish
+an author line."
+  fi
+  # A plain contributors entry admits an identity as author and committer; 'committer:<email>'
+  # admits it as committer only (e.g. a hosting site's web-merge identity).
+  printf '%s\n' "$IDENT" > "$tmp/allow"
+  : > "$tmp/allow_c"
+  if [ -f "$CONTRIB" ]; then
+    entries=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$CONTRIB" | grep -v '^$' || true)
+    printf '%s\n' "$entries" | grep -v '^committer:' | grep -v '^$' >> "$tmp/allow" || true
+    printf '%s\n' "$entries" | sed -n 's/^committer://p' > "$tmp/allow_c"
+  fi
+  cat "$tmp/allow" >> "$tmp/allow_c"
+  bad_a=$(printf '%s\n' "$authors" | grep -vFxf "$tmp/allow" || true)
+  [ -n "$bad_a" ] && fail "unknown AUTHOR in outgoing commits: $(printf '%s' "$bad_a" | tr '\n' ' ')
+Your commits must use $IDENT (check the repo-local user.email). An outside contributor is added
+deliberately to .githooks/contributors."
+  bad_c=$(printf '%s\n' "$committers" | grep -vFxf "$tmp/allow_c" || true)
+  [ -n "$bad_c" ] && fail "unknown COMMITTER in outgoing commits: $(printf '%s' "$bad_c" | tr '\n' ' ')
+Add it to .githooks/contributors, as 'committer:<email>' if it must never appear as an author."
+
+  # 4. Content scrub.
+  hits=$(git log --format='commit %H%n  author %an <%ae>%n  committer %cn <%ce>%n%n%B' \
+           "${rspec[@]}" 2>/dev/null | grep -aiE -f "$PAT" | head -5 || true)
+  [ -n "$hits" ] && scrub_fail "commit metadata or message" "$hits"
+  # OSN change (2026-12-05): -m, so that lines a merge commit itself added are scanned too.
+  hits=$(git log -p -m --text --no-color --format='' "${rspec[@]}" 2>/dev/null \
+           | grep -a '^+' | grep -aiE -f "$PAT" | head -5 || true)
+  [ -n "$hits" ] && scrub_fail "content added by a pushed commit" "$hits"
+  hits=$(git diff --text "$diff_base" "$lsha" 2>/dev/null \
+           | grep -a '^+' | grep -aiE -f "$PAT" | head -5 || true)
+  [ -n "$hits" ] && scrub_fail "content present in the pushed tree" "$hits"
+
+  # 5. Licence/NOTICE guard (only when the project keeps a NOTICE file).
+  if [ -n "$TOP" ] && ls "$TOP"/NOTICE* >/dev/null 2>&1 && [ "${ALLOW_VENDOR:-}" != "1" ]; then
+    vend=$(git log --diff-filter=A --name-only --format='' "${rspec[@]}" 2>/dev/null \
+             | grep -E "$VENDOR_PATH" | sort -u | head -5 || true)
+    # .githooks/ is excluded: this file contains licence phrases on purpose.
+    licadd=$(git log -p --text --no-color --format='' "${rspec[@]}" -- ':/' ':!/.githooks/' 2>/dev/null \
+             | grep -a '^+' | grep -aiE "$LICENCE_BODY" | head -3 || true)
+    if [ -n "$vend" ] || [ -n "$licadd" ]; then
+      touched=$(git log --name-only --format='' "${rspec[@]}" 2>/dev/null \
+                | grep -E '(^|/)NOTICE(\.md|\.txt)?$' | head -1 || true)
+      if [ -z "$touched" ]; then
+        echo "pre-push: LICENCE GUARD — this push adds third-party material but never touches NOTICE." >&2
+        [ -n "$vend" ] && printf '%s\n' "$vend" | sed 's/^/pre-push:   new vendored file: /' >&2
+        [ -n "$licadd" ] && printf '%s\n' "$licadd" | cut -c1-120 | sed 's/^/pre-push:   licence text: /' >&2
+        echo "pre-push: review each file's licence and add the NOTICE entry BEFORE pushing." >&2
+        echo "pre-push: if this genuinely vendors nothing:  ALLOW_VENDOR=1 git push ..." >&2
+        exit 1
+      fi
+    fi
+  fi
+
+  # 6. CHANGELOG loss at merges (only when the project keeps the changelog file).
+  #    A bullet is LOST at merge M when one parent has it, M does not, and the merge base did not
+  #    have it either (so the parent ADDED it and the merge dropped it). A bullet the other side
+  #    deliberately deleted was in the base, and is not reported.
+  if [ -n "$TOP" ] && [ -f "$TOP/$CHANGELOG" ]; then
+    lost_all=""
+    for m in $(git rev-list --merges "${rspec[@]}" 2>/dev/null); do
+      parents=$(git rev-list --parents -n1 "$m" | cut -d' ' -f2-)
+      base=$(git merge-base --octopus $parents 2>/dev/null || true)
+      bullets "$m" > "$tmp/m"
+      if [ -n "$base" ]; then bullets "$base" > "$tmp/b"; else : > "$tmp/b"; fi
+      for p in $parents; do
+        bullets "$p" > "$tmp/p"
+        lost=$(comm -23 "$tmp/p" "$tmp/m" | comm -23 - "$tmp/b")
+        [ -n "$lost" ] && lost_all="$lost_all$(printf '%s\n' "$lost" | sed "s/^/  merge ${m:0:10}: /")"$'\n'
+      done
+    done
+    if [ -n "$lost_all" ]; then
+      if [ "${ALLOW_CHANGELOG_LOSS:-}" = "1" ]; then
+        echo "pre-push: ALLOW_CHANGELOG_LOSS=1 — letting these removed bullets through, on the record:" >&2
+        printf '%s' "$lost_all" >&2
+      else
+        echo "pre-push: a merge in this push DELETED changelog bullets one side had added:" >&2
+        printf '%s' "$lost_all" >&2
+        echo "pre-push: recover them from the commit that wrote them. If the removal is deliberate" >&2
+        echo "pre-push: (a revert dropping its own bullet), re-run with ALLOW_CHANGELOG_LOSS=1." >&2
+        exit 1
+      fi
+    fi
+  fi
+done
+
+exit 0

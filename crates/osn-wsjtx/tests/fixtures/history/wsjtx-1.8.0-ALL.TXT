@@ -1,0 +1,9 @@
+2017-11-05 14:02  14.074 MHz  FT8
+140200 -12  0.3 1234 ~  CQ Q0XYZ FN42            
+140200  -3 -0.1  987 ~  Q0ABC Q0DEF JO22     ? a1
+171105_140215  Transmitting 14.074 MHz  FT8:  Q0XYZ Q0ABC EN52
+140230  -8  0.2 1240 ~  Q0ABC Q0XYZ -08          
+1403  -5  0.2 1500 @  CQ Q0GHI FN42                    
+2017-11-05 14:05  7.074 MHz  FT8
+140515   4  1.1 2100 ~  CQ DX Q0GHI JO22         
+garbage that no program writes

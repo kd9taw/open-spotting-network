@@ -334,7 +334,8 @@ export async function fitVersion(lines, { cut, versions = [0], curves = CURVES, 
   return { refused, dbNotUsed, stats, doc, canonical, hash: await sha256(canonical) };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// An async function, not a top-level await: see the comment on grade-version.mjs's command line.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) (async () => {
   const args = process.argv.slice(2);
   const opt = (name) => {
     const i = args.indexOf(name);
@@ -385,4 +386,4 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (r.doc.test) console.log("\nTEST ONLY (--force-test): not a version to announce; the server refuses it.");
   if (out) writeFileSync(out, `${r.canonical}\n`);
   console.log(`\nparams: ${r.canonical}\nsha256 ${r.hash}`);
-}
+})();

@@ -1,0 +1,111 @@
+{
+  "v": 1,
+  "asOf": 1796904000,
+  "nextAsOf": 1796904900,
+  "field": "EN",
+  "window": 60,
+  "regions": [
+    {
+      "field": "FN",
+      "out": [
+        {
+          "band": "40m",
+          "open": true,
+          "next": 0.97,
+          "usual": 6,
+          "days": 7
+        },
+        {
+          "band": "20m",
+          "open": true,
+          "next": 0.93,
+          "usual": 7,
+          "days": 7
+        },
+        {
+          "band": "15m",
+          "open": false,
+          "next": 0.41,
+          "usual": 2,
+          "days": 7
+        }
+      ],
+      "in": [
+        {
+          "band": "40m",
+          "open": true,
+          "next": 0.95,
+          "usual": 6,
+          "days": 7
+        },
+        {
+          "band": "20m",
+          "open": true,
+          "next": 0.9,
+          "usual": 7,
+          "days": 7
+        }
+      ],
+      "best": "20m",
+      "highest": "20m"
+    },
+    {
+      "field": "JO",
+      "out": [
+        {
+          "band": "40m",
+          "open": false,
+          "next": 0.08,
+          "usual": 0,
+          "days": 7
+        },
+        {
+          "band": "20m",
+          "open": true,
+          "next": 0.71,
+          "usual": 5,
+          "days": 7
+        },
+        {
+          "band": "17m",
+          "open": false,
+          "next": 0.55,
+          "usual": 3,
+          "days": 7
+        }
+      ],
+      "in": [
+        {
+          "band": "20m",
+          "open": true,
+          "next": 0.82,
+          "usual": 6,
+          "days": 7
+        }
+      ],
+      "best": "17m",
+      "highest": "20m"
+    },
+    {
+      "field": "QF",
+      "out": [
+        {
+          "band": "20m",
+          "open": false,
+          "next": 0.03,
+          "usual": 1,
+          "days": 7
+        }
+      ],
+      "in": [],
+      "best": null,
+      "highest": null
+    }
+  ],
+  "floor": {
+    "senders": 5,
+    "receivers": 5,
+    "share": 0.5
+  },
+  "attribution": "Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE."
+}

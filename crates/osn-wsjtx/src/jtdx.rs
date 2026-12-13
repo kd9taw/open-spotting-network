@@ -72,8 +72,8 @@ impl JtdxAllTxt {
             self.dial_hz = Some(dial_hz);
             return Ok(None);
         }
-        let (slot_start, mode, snr, message) = decode(body, read_at).ok_or(FileError::CannotRead)?;
-        Ok(self.dial_hz.map(|dial_hz| AllTxtLine::Rx { slot_start, dial_hz, mode, snr, message }))
+        let (slot_start, mode, snr, dt, df, message) = decode(body, read_at).ok_or(FileError::CannotRead)?;
+        Ok(self.dial_hz.map(|dial_hz| AllTxtLine::Rx { slot_start, dial_hz, mode, snr, dt, df, message }))
     }
 }
 
@@ -144,7 +144,7 @@ fn jtdx_mhz(s: &str) -> Option<u64> {
 /// A decode: the write date and `hhmmss`, then the decoder's own line in fixed columns,
 /// `snr` (4), `dt` (5), audio Hz (5), ` ~ ` (FT8) or ` : ` (FT4), the message in 26
 /// columns, and one column JTDX uses to mark how it decoded.
-fn decode(body: &str, read_at: u64) -> Option<(u64, String, i32, String)> {
+fn decode(body: &str, read_at: u64) -> Option<(u64, String, i32, f32, u32, String)> {
     if !body.is_ascii() || body.len() < 33 || body.len() > 59 {
         return None;
     }
@@ -152,10 +152,11 @@ fn decode(body: &str, read_at: u64) -> Option<(u64, String, i32, String)> {
     let written = unix(&body[0..8], &body[9..15])?;
     let snr = col(15, 19);
     let snr: i32 = digits(snr.strip_prefix('-').unwrap_or(snr)).then(|| snr.parse().ok())??;
-    let dt = col(19, 24);
-    if !is_decimal(dt.strip_prefix('-').unwrap_or(dt)) || !digits(col(24, 29)) || &body[29..30] != " " || &body[31..32] != " " {
+    let (dt, df) = (col(19, 24), col(24, 29));
+    if !is_decimal(dt.strip_prefix('-').unwrap_or(dt)) || !digits(df) || &body[29..30] != " " || &body[31..32] != " " {
         return None;
     }
+    let (dt, df): (f32, u32) = (dt.parse().ok()?, df.parse().ok()?);
     let mode = match &body[30..31] {
         "~" => "FT8",
         ":" => "FT4",
@@ -168,5 +169,5 @@ fn decode(body: &str, read_at: u64) -> Option<(u64, String, i32, String)> {
     // No decode is written more than a minute after its slot: one dated later is the last
     // slot of the day before.
     let slot_start = if written > read_at + 60 { written.checked_sub(86_400)? } else { written };
-    Some((slot_start, mode.to_string(), snr, message))
+    Some((slot_start, mode.to_string(), snr, dt, df, message))
 }

@@ -1,0 +1,16 @@
+[package]
+name = "wsjtx-capture"
+version = "0.1.0"
+license = "Apache-2.0"
+description = "Records what WSJT-X sends on UDP and appends to its files, for the replay test. Listens only: it never sends WSJT-X anything."
+edition = "2021"
+rust-version = "1.91"
+publish = false
+
+# Its own workspace: a private tool, kept out of the published library workspace.
+[workspace]
+
+[dependencies]
+# To share WSJT-X's multicast port with the programs already listening on it, the socket
+# must allow address reuse before it binds, which the standard library cannot set.
+socket2 = "0.6"

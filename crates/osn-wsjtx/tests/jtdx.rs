@@ -28,7 +28,7 @@ fn reads_a_decode_with_its_slot_start_and_the_dial_from_the_last_dial_line() {
     let got = read(&mut j, "20261209_143045 -15  0.1 1234 ~ CQ K1ABC FN42\n", T + 14).unwrap();
     assert_eq!(
         got,
-        Some(AllTxtLine::Rx { slot_start: T, dial_hz: 14_074_000, mode: "FT8".into(), snr: -15, message: "CQ K1ABC FN42".into() })
+        Some(AllTxtLine::Rx { slot_start: T, dial_hz: 14_074_000, mode: "FT8".into(), snr: -15, dt: 0.1, df: 1234, message: "CQ K1ABC FN42".into() })
     );
 }
 
@@ -210,4 +210,11 @@ fn the_dial_lookback_takes_a_dial_line_and_nothing_else() {
     assert!(j.take_dial_line(b"20261209_143000  7.074 MHz  FT8\n"));
     let got = read(&mut j, "20261209_143045 -15  0.1 1234 ~ CQ K1ABC FN42\n", T + 14).unwrap();
     assert!(matches!(got, Some(AllTxtLine::Rx { dial_hz: 7_074_000, .. })), "{got:?}");
+}
+
+#[test]
+fn keeps_a_decodes_time_offset_and_audio_frequency() {
+    let mut j = on_20m();
+    let got = read(&mut j, "20261209_143052   7 -0.4  987 : Q0AAA Q0BBB +05\n", T + 14).unwrap();
+    assert!(matches!(got, Some(AllTxtLine::Rx { dt, df: 987, .. }) if dt == -0.4), "{got:?}");
 }

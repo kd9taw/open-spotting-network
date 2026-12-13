@@ -783,6 +783,18 @@ await import(${JSON.stringify(REAL)});`);
     expect(ended(got.workers)).toBe(true);
   });
 
+  it("can stop a worker while the grader is still loading in it, as it stops the others when one dies", () => {
+    // Node 22's V8 aborts the whole process ("Check failed: (location_) != nullptr" in
+    // AsyncModuleExecutionFulfilled) when a worker is ended while a module runs whose import has a
+    // top-level await. This worker is the grading worker's shape, held mid-load; in a child
+    // process, since that abort would end this one.
+    const loading = workerOf(`import ${JSON.stringify(new URL("./grade-version.mjs", import.meta.url).href)};\nparentPort.postMessage("loading");\nfor (;;);`);
+    const main = join(mkdtempSync(join(tmpdir(), "grade-main-")), "main.mjs");
+    writeFileSync(main, `import { Worker } from "node:worker_threads";\nconst w = new Worker(new URL(${JSON.stringify(loading.href)}));\nw.once("message", () => w.terminate().then((code) => console.log(code)));\n`);
+    const out = spawnSync(process.execPath, [main], { encoding: "utf8", timeout: 60_000 });
+    expect([out.status, out.stdout, out.stderr]).toEqual([0, "1\n", ""]);
+  });
+
   it("gives no verdict when there is no such worker file", async () => {
     await expect(grade(world(exact(0.1)), { workers: 3, worker: new URL("./no-such-worker.mjs", import.meta.url) })).rejects.toThrow(/no-such-worker/);
   });

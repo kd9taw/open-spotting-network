@@ -8,16 +8,22 @@
   "workers_dev": false,
   "preview_urls": false,
   "observability": { "enabled": true },
+  // Every 15 minutes: the band figures behind GET /v0/bands/now (src/bands-now.ts).
+  "triggers": { "crons": ["*/15 * * * *"] },
   "durable_objects": {
     "bindings": [
       { "name": "BRIDGE", "class_name": "FeedBridge" },
-      { "name": "OUTCOMES", "class_name": "Outcomes" }
+      { "name": "OUTCOMES", "class_name": "Outcomes" },
+      // What receivers decoded (POST /v0/heard). Off until the HEARD_ON secret is "on".
+      { "name": "HEARD", "class_name": "Heard" }
     ]
   },
   "r2_buckets": [{ "binding": "ARCHIVE", "bucket_name": "osn-capture" }],
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["FeedBridge"] },
-    { "tag": "v2", "new_sqlite_classes": ["Outcomes"] }
+    { "tag": "v2", "new_sqlite_classes": ["Outcomes"] },
+    // Adding a class cannot be undone by `wrangler rollback`; HEARD_ON off is the undo.
+    { "tag": "v3", "new_sqlite_classes": ["Heard"] }
   ],
   "vars": {
     "FEED_HOST": "mqtt.pskreporter.info",

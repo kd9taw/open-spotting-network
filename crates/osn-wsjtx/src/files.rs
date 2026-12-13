@@ -21,8 +21,9 @@ pub enum FileError {
 /// One line of ALL.TXT.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AllTxtLine {
-    /// A decode. WSJT-X stamps it with the start of the slot it was heard in.
-    Rx { slot_start: u64, dial_hz: u64, mode: String, snr: i32, message: String },
+    /// A decode. WSJT-X stamps it with the start of the slot it was heard in. `dt` is its time
+    /// offset in seconds, `df` its audio frequency in Hz.
+    Rx { slot_start: u64, dial_hz: u64, mode: String, snr: i32, dt: f32, df: u32, message: String },
     /// A transmission, stamped with the second it began. A message changed while
     /// transmitting writes a second line in the same slot.
     Tx { t: u64, dial_hz: u64, mode: String, message: String },
@@ -75,17 +76,57 @@ pub fn parse_all_txt_line(line: &[u8]) -> Result<AllTxtLine, FileError> {
         if !(is_decimal(dt.strip_prefix('-').unwrap_or(dt)) && digits(audio_hz)) {
             return None;
         }
-        Some((mode, snr))
+        Some((mode, snr, dt.parse().ok()?, audio_hz.parse().ok()?))
     })();
     let message = rest.trim().to_string();
-    let Some((mode, snr)) = parsed.filter(|_| !message.is_empty()) else {
+    let Some((mode, snr, dt, df)) = parsed.filter(|_| !message.is_empty()) else {
         return Err(FileError::CannotRead);
     };
     Ok(if direction == "Rx" {
-        AllTxtLine::Rx { slot_start: t, dial_hz, mode, snr, message }
+        AllTxtLine::Rx { slot_start: t, dial_hz, mode, snr, dt, df, message }
     } else {
         AllTxtLine::Tx { t, dial_hz, mode, message }
     })
+}
+
+/// The decoder's marks on a decode's message, for live decodes and the history upload
+/// alike. WSJT-X writes the message in `width` columns (37 from 2.0.0; 22 in 1.8 and 1.9),
+/// puts `?` in the last of them when a decode is of low confidence, then a space and the
+/// a-priori mark, `a1` to `a7` (decoder.f90, `a37,1x,a2`; read from WSJT-X 1.8.0 to
+/// 3.3.0-beta13 source, 2026-12-11; the levels are FT8's 1 to 6 in ft8b.f90 and 7 in
+/// ft8_decode.f90, FT4's 1 to 6 in ft4_decode.f90). WSJT-X writes `?` only on an a-priori decode; one
+/// without the mark is taken too, as no message fills the columns and ends in `?`.
+/// Gives the message without the marks, whether it was decoded with a-priori information,
+/// and whether it was marked low confidence; `None` when what follows the columns is not a
+/// mark, or no message is left. A message too short to reach the last column, free text
+/// with a `?` in it, is the message as it is.
+pub(crate) fn decoder_marks(text: &str, width: usize) -> Option<(String, bool, bool)> {
+    if !text.is_ascii() {
+        return None;
+    }
+    let (field, tail) = if text.len() > width { text.split_at(width) } else { (text, "") };
+    let annotation = match tail {
+        "" => "",
+        tail => tail.strip_prefix(' ')?.trim_end(),
+    };
+    // `a` and the level, or `a` alone where a "\n" line end cost the digit (1.8, 1.9).
+    let ap = match annotation.as_bytes() {
+        [] => false,
+        [b'a'] => true,
+        [b'a', b'1'..=b'7'] => true,
+        _ => return None,
+    };
+    let mut message = field.trim_end();
+    let lowq = message.len() == width && message.ends_with('?');
+    if lowq {
+        message = message[..width - 1].trim_end();
+    }
+    is_message(message).then(|| (message.to_string(), ap, lowq))
+}
+
+/// Printable, and neither empty nor starting or ending with a space.
+pub(crate) fn is_message(m: &str) -> bool {
+    !m.is_empty() && !m.starts_with(' ') && !m.ends_with(' ') && m.bytes().all(|b| (b' '..=b'~').contains(&b))
 }
 
 /// Reads the first record in `bytes`, skipping the file's header if it comes first, whether

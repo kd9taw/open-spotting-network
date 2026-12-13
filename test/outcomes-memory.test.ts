@@ -164,7 +164,7 @@ function oldRecordStats(records: CallOutcome[], described: string[], paired: str
   }
   const enough = operators.size >= FLOOR;
   return {
-    operators: operators.size,
+    operators: atLeastFloor(operators.size),
     calls: enough ? mine.length : null,
     contacts: enough ? contacts : null,
     withScore: enough && (paired.length === 0 || new Set(paired.map(base)).size >= FLOOR) ? paired.length : null,

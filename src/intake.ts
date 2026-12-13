@@ -4,12 +4,13 @@
 // from the known fields only, so nothing a client adds is ever stored.
 
 import { AMATEUR, base } from "./gate0";
+import { checkHeard } from "./heard";
 
 /** The calls anyone may make, from a web page too, and the method each takes. */
 export const PUBLIC: Record<string, string> = {
   "/health": "GET", "/status": "GET", "/v0/outcome": "POST", "/v0/station": "POST",
   "/v0/score": "POST", "/v0/check": "POST", "/v0/programs": "GET", "/v0/stats": "GET",
-  "/v0/fingerprints": "GET",
+  "/v0/fingerprints": "GET", "/v0/bands/now": "GET", "/v0/heard": "POST",
 };
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_RECORDS = 50;
@@ -104,7 +105,7 @@ export interface ScoreNote {
 
 export type Checked<T, K extends string = "record"> = ({ ok: true } & Record<K, T>) | { ok: false; why: string };
 
-interface Field {
+export interface Field {
   test(v: unknown): boolean;
   want: string;
   /** A missing or null value is kept as null. */
@@ -113,19 +114,19 @@ interface Field {
   tidy?(v: unknown): unknown;
 }
 
-const whole = (lo: number, hi: number): Field => ({
+export const whole = (lo: number, hi: number): Field => ({
   test: (v) => Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi,
   want: `a whole number from ${lo} to ${hi}`,
 });
-const within = (lo: number, hi: number): Field => ({
+export const within = (lo: number, hi: number): Field => ({
   test: (v) => typeof v === "number" && v >= lo && v <= hi,
   want: `a number from ${lo} to ${hi}`,
 });
-const text = (max: number): Field => ({
+export const text = (max: number): Field => ({
   test: (v) => typeof v === "string" && v.length >= 1 && v.length <= max && /^[\x20-\x7e]+$/.test(v),
   want: `1 to ${max} printable characters`,
 });
-const oneOf = (...values: unknown[]): Field => ({ test: (v) => values.includes(v), want: `one of ${values.join(", ")}` });
+export const oneOf = (...values: unknown[]): Field => ({ test: (v) => values.includes(v), want: `one of ${values.join(", ")}` });
 const matching = (re: RegExp, want: string): Field => ({ test: (v) => typeof v === "string" && re.test(v), want });
 const orNull = (f: Field): Field => ({ ...f, want: `null or ${f.want}`, nullable: true });
 const yesNo: Field = { test: (v) => typeof v === "boolean", want: "true or false" };
@@ -136,7 +137,7 @@ const callsign: Field = { test: isCall, want: "a callsign in capitals, at most 1
 // (ITU Radio Regulations, Article 19; AMATEUR in ./gate0). Its base is the longest part so
 // shaped when one is (./gate0 base), so this asks that some part between slashes be. This
 // turns away 11-metre group numbers and listener numbers; it proves nothing about a licence.
-const ownCall: Field = { test: (v) => isCall(v) && AMATEUR.test(base(v as string)), want: "an amateur callsign in capitals, at most 11 characters" };
+export const ownCall: Field = { test: (v) => isCall(v) && AMATEUR.test(base(v as string)), want: "an amateur callsign in capitals, at most 11 characters" };
 const version = oneOf(1);
 const mode = oneOf("FT8", "FT4");
 const band = text(8);
@@ -187,7 +188,7 @@ const SCORE: Record<string, Field> = {
 };
 
 /** The known fields of `json` and nothing else, or the first thing wrong with it. */
-function check(json: unknown, fields: Record<string, Field>): Checked<Record<string, unknown>> {
+export function check(json: unknown, fields: Record<string, Field>): Checked<Record<string, unknown>> {
   if (typeof json !== "object" || json === null || Array.isArray(json)) return { ok: false, why: "not an object" };
   const given = json as Record<string, unknown>;
   for (const key of Object.keys(given)) if (!Object.hasOwn(fields, key)) return { ok: false, why: `${key}: not a known field` };
@@ -460,7 +461,11 @@ export class Intake {
     const hour = this.hour(now);
     const { rows } = this.o;
     records.forEach((json, i) => {
-      const got = checkOutcome(json, Math.floor(now / 1000));
+      // A heard batch may be tried here (POST /v0/check); it is sent to POST /v0/heard.
+      const heard = (json as { kind?: unknown } | null)?.kind === "heard";
+      const got = !heard ? checkOutcome(json, Math.floor(now / 1000))
+        : prefix === "k" ? checkHeard(json, Math.floor(now / 1000))
+        : { ok: false as const, why: "kind: heard batches go to POST /v0/heard" };
       if (!got.ok) return void out.refused.push({ i, why: got.why });
       // Counted per callsign at one address, so that records sent under someone's callsign
       // from elsewhere cannot use up what the operator may send.
@@ -475,7 +480,7 @@ export class Intake {
         out.error = { status: 429, why: over };
         return;
       }
-      if (!store(got.record)) (out.repeats ??= []).push(i);
+      if (!store(got.record as Outcome)) (out.repeats ??= []).push(i);
       rows.bump(sender, hour);
       rows.bump(address, hour);
       out.accepted++;

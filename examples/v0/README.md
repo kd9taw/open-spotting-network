@@ -3,8 +3,8 @@
 Worked requests and replies for the public calls, each a file you can send as it is.
 The server is at `https://api.openspotting.org`. The public calls are `POST /v0/outcome`,
 `POST /v0/check` (the same body and reply as `/v0/outcome`, and nothing is stored),
-`POST /v0/station`, `POST /v0/score`, `GET /v0/stats`, `GET /v0/programs` (totals of calls
-by program), `GET /health` and `GET /status`. Every `POST` takes a JSON body of at most
+`POST /v0/station`, `POST /v0/score`, `POST /v0/heard`, `GET /v0/stats`, `GET /v0/programs`
+(totals of calls by program), `GET /health` and `GET /status`. Every `POST` takes a JSON body of at most
 64 KiB. The rules for each body are in `../../schema/v0/` as JSON Schema
 (draft 2020-12), and `test/public-examples.test.ts` checks these files against the server's
 own validation code, so they stay true.
@@ -112,9 +112,9 @@ page: counts only, never a callsign, locator or single record.
   than `floor` operators have sent records; `withScore` is also `null` while one to
   `floor` - 1 operators made the paired calls (`0` when there are none), and
   `gate.calls` while fewer than `floor` operators are counted for the gate.
-- `records.operators` is the latest entry of `operatorsByWeek`: the count as of the start
-  of the latest Monday, UTC, so it can be up to seven days behind, and `null` below
-  `floor`. Each weekly entry is stored once and never changed.
+- `records.operators` is the count as of the last UTC midnight, the same cut as `calls`
+  and `contacts`, and `null` below `floor`. `operatorsByWeek` is the count as of the start
+  of each Monday, UTC; each weekly entry is stored once and never changed.
 - `records.today` is as of the start of the current UTC hour, rounded to 10; its
   `cumulative` lists each earlier hour's figures since midnight exactly as they were
   served. They are running totals, and the series can fall after a removal.
@@ -131,6 +131,33 @@ page: counts only, never a callsign, locator or single record.
 ```
 curl https://api.openspotting.org/v0/stats
 ```
+
+## heard-request.json
+
+What a receiver decoded, sent with the operator's consent: one batch a minute for one
+decoding program (WSJT-X or JTDX), band and mode, FT8 and FT4 only. Each slot has its start
+`t` (Unix seconds, on the 15 s FT8 or 7.5 s FT4 grid) and either `dec`, every message
+decoded in it exactly as printed (an empty list when the program decoded and found
+nothing), or `tx: true` when the station was transmitting; what was sent is never part of
+it. A decode may carry `ap: true` (decoded with a-priori information) and `lowq: true`
+(WSJT-X's `?` mark); the message is sent without those marks. A slot the program was not
+decoding in is left out; an empty slot inferred from a short gap in a file carries
+`inf: true`. Each mark is `true` or left out. The locator is four characters.
+At most 15 batches in one request; the same limits on age and clock as outcome records.
+Limits: 90 requests an hour from one callsign at one address, 300 from one address, 4
+bands at once from one callsign at one address. While the server is not collecting it
+answers 503: keep the batches and send them later. The records are kept with no time limit,
+marked unconfirmed, and no live product uses them. `POST /v0/check` takes the same
+batches in its `records` list and stores nothing.
+
+```
+curl -X POST https://api.openspotting.org/v0/heard -H 'content-type: application/json' --data @heard-request.json
+```
+
+## heard-reply.json
+
+The answer: the same shape as `outcome-reply.json`, by batch. A slot sent again the same in
+every field is stored once, so a batch whose reply was lost can be sent again.
 
 ## cases/
 

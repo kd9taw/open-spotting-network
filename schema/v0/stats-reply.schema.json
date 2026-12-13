@@ -87,12 +87,12 @@
       }
     },
     "records": {
-      "description": "Contact-outcome call records sent in by operators, the test callsign Q0TEST and removed records left out, except in figures stored earlier (operatorsByWeek, and so operators, and the entries of today.cumulative), which keep what they counted when stored. Operators are counted by base callsign. Except today, operators and operatorsByWeek, as of the end of the previous UTC day: only calls made, and records and station descriptions stored, before the current UTC midnight count.",
+      "description": "Contact-outcome call records sent in by operators, the test callsign Q0TEST and removed records left out, except in figures stored earlier (operatorsByWeek and the entries of today.cumulative), which keep what they counted when stored. Operators are counted by base callsign. Except today and operatorsByWeek, as of the end of the previous UTC day: only calls made, and records and station descriptions stored, before the current UTC midnight count.",
       "type": ["object", "null"],
       "additionalProperties": false,
       "required": ["operators", "operatorsByWeek", "today", "calls", "contacts", "withScore", "stations", "firstDay", "byDay", "byBand", "byMode"],
       "properties": {
-        "operators": { "description": "The latest figure in operatorsByWeek: operators who had made at least one call and sent its record before the start of the latest Monday, UTC. Up to seven days behind; null while under floor.", "type": ["integer", "null"], "minimum": 0 },
+        "operators": { "description": "Operators who had made at least one call and sent its record before the current UTC midnight, the same cut as calls and contacts. Null while under floor.", "type": ["integer", "null"], "minimum": 0 },
         "operatorsByWeek": {
           "description": "Operators who had made at least one call and sent its record before the start of each Monday, UTC, the last 52 weeks at most, oldest first. Each figure is stored once, on its week, and never changed: a later removal or a record sent late does not alter it. A week with no stored figure is absent.",
           "type": "array",

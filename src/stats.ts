@@ -5,6 +5,15 @@ import type { CallOutcome } from "./intake";
 
 /** A figure on contact-outcome records broken down by band, day or mode is given only when this many operators made it. */
 export const FLOOR = 5;
+/**
+ * A cell is also withheld when one sender, or one receiver, made more than this share of its
+ * reports: past it the counts and spreads are mostly that station's own, whatever the floor.
+ * Decision 124's summary and decision 129's open band (src/summary.ts, src/bands.ts) share it.
+ */
+export const DOMINANCE = 0.5;
+// A trailing "-1", "-2" or "-SKM" names one operator's several receivers (skimmer-style
+// suffixes), so the station count folds it, in each part between slashes, before base().
+export const station = (call: string) => base(call.toUpperCase().replace(/-[A-Z0-9]+(?=\/|$)/g, ""));
 /** Band names in wavelength order. The record's band is sender-chosen text, so any other name is counted as `other`. */
 export const BANDS = ["2200m", "630m", "160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m", "6m", "4m", "2m", "70cm", "23cm"];
 export const bandName = (band: string) => (BANDS.includes(band) ? band : "other");
@@ -50,7 +59,7 @@ export function recordStats() {
       // With fewer than FLOOR operators the totals are close to one person's own record.
       const enough = operators.size >= FLOOR;
       return {
-        operators: operators.size,
+        operators: atLeastFloor(operators.size),
         calls: enough ? calls : null,
         contacts: enough ? contacts : null,
         // Floored on its own operators too, since a few could make every paired call. None is zero, as an empty cell is.

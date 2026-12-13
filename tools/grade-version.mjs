@@ -497,7 +497,12 @@ export async function gradeVersion(read, { doc, versions, outcomes, notes, seed 
   return { ...head, verdict: reasons.length ? "fail" : "pass", reasons, baselines: whole.baselines, stricter: whole.stricter, margin: whole.margin, leaveOneOut: { pass: looPass, worst } };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// The command line runs in an async function, not as a top-level await, here and in
+// fit-version.mjs: the grading worker loads both, and Node 22's V8 aborts the whole process
+// ("Check failed: (location_) != nullptr" in AsyncModuleExecutionFulfilled) when a worker is
+// ended while a module runs whose import has a top-level await, as when a worker that dies
+// makes leaveOutOn end the others while they load.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) (async () => {
   const args = process.argv.slice(2);
   const opt = (name) => {
     const i = args.indexOf(name);
@@ -540,4 +545,4 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error(e.message);
     process.exit(1);
   }
-}
+})();

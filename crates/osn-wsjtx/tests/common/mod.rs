@@ -31,6 +31,7 @@ pub struct StatusFields<'a> {
     pub dx_call: &'a str,
     pub tx_enabled: bool,
     pub transmitting: bool,
+    pub decoding: bool,
     pub de_call: &'a str,
     pub de_grid: &'a str,
     pub tx_message: Option<&'a str>,
@@ -38,14 +39,14 @@ pub struct StatusFields<'a> {
 
 impl Default for StatusFields<'_> {
     fn default() -> Self {
-        Self { dial_hz: 14_074_000, mode: "FT8", dx_call: "", tx_enabled: false, transmitting: false, de_call: "W9XYZ", de_grid: "EN52wa", tx_message: Some("") }
+        Self { dial_hz: 14_074_000, mode: "FT8", dx_call: "", tx_enabled: false, transmitting: false, decoding: false, de_call: "W9XYZ", de_grid: "EN52wa", tx_message: Some("") }
     }
 }
 
 pub fn status(f: StatusFields) -> Vec<u8> {
     let mut p = Packet::new(1);
     p.u64(f.dial_hz).str(f.mode).str(f.dx_call).str("-10").str(f.mode)
-        .bool(f.tx_enabled).bool(f.transmitting).bool(false).u32(1500).u32(1200)
+        .bool(f.tx_enabled).bool(f.transmitting).bool(f.decoding).u32(1500).u32(1200)
         .str(f.de_call).str(f.de_grid).str("").bool(false).null_str().bool(false)
         .u8(0).u32(0xffff_ffff).u32(15).str("Default");
     if let Some(m) = f.tx_message { p.str(m); }

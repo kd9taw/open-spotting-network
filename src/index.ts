@@ -1,10 +1,14 @@
+import { bandsNow, refreshBands, type Model } from "./bands-now";
+import bandsModel from "./bands-model.json";
 import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, type Refusal } from "./intake";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
+import { heardRoute } from "./heard-object";
 import { timingId, timingRecord } from "./timing";
 
 export { FeedBridge } from "./feed-bridge";
 export { Outcomes } from "./outcomes";
+export { Heard } from "./heard-object";
 
 const HOUR_MS = 3600_000;
 
@@ -23,13 +27,20 @@ export default {
     const answer = await route(request, env, url);
     const out = new Response(answer.body, answer);
     out.headers.set("access-control-allow-origin", "*");
-    // Every limit counts by the clock hour, so a slot frees when the next hour starts.
-    // A browser program may read the header only when it is exposed.
+    // Most limits count by the clock hour, so a slot frees when the next hour starts; a route
+    // whose limit frees sooner sets its own. A browser program may read the header only when
+    // it is exposed.
     if (out.status === 429) {
-      out.headers.set("retry-after", String(Math.ceil((HOUR_MS - (Date.now() % HOUR_MS)) / 1000)));
+      if (!out.headers.has("retry-after")) out.headers.set("retry-after", String(Math.ceil((HOUR_MS - (Date.now() % HOUR_MS)) / 1000)));
       out.headers.set("access-control-expose-headers", "Retry-After");
     }
     return out;
+  },
+
+  /** Every 15 minutes: the bands document from the quarter's capture rows (src/bands-now.ts). */
+  // Awaited, not handed to waitUntil, so a failed run is an exception in the cron's outcomes.
+  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    await refreshBands(controller.scheduledTime, { bucket: env.ARCHIVE, capture: env.BRIDGE.getByName("feed"), model: bandsModel as Model });
   },
 } satisfies ExportedHandler<Env>;
 
@@ -71,6 +82,12 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   if (["/v0/removal", "/v0/removals", "/v0/export"].includes(url.pathname)) return removal(request, env, url);
   if (url.pathname === "/v0/versions" || url.pathname.startsWith("/v0/versions/")) return versions(request, env, url);
+  if (url.pathname === "/v0/bands/now") {
+    if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
+    return bandsNow(url, { bucket: env.ARCHIVE, cache: caches.default, now: Date.now() });
+  }
+  // What receivers decoded: its own object, behind its own switch (src/heard-object.ts).
+  if (url.pathname === "/v0/heard") return heardRoute(request, env);
   const posts = ["/v0/outcome", "/v0/station", "/v0/score", "/v0/check"];
   const gets = ["/v0/outcomes", "/v0/stations", "/v0/scores", "/v0/programs", "/v0/stats", "/v0/fingerprints"];
   const method = posts.includes(url.pathname) ? "POST" : gets.includes(url.pathname) ? "GET" : null;

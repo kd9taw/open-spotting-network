@@ -7,9 +7,13 @@
 //! key a transmitter, halt one, or change what WSJT-X sends.
 
 mod files;
+mod heard;
+mod history;
 mod jtdx;
 mod session;
 pub use files::{parse_adif_record, parse_all_txt_line, parse_settings_ini, AllTxtLine, FileError, LoggedQso, ProgramSettings};
+pub use heard::HeardReader;
+pub use history::{DayStation, HistoryCounts, HistoryDay, HistoryDays, HistoryDecode, HistoryLine, HistoryReader, HistoryTx, Layout};
 pub use jtdx::JtdxAllTxt;
 pub use session::Session;
 
@@ -30,6 +34,8 @@ pub struct Status {
     pub dx_call: String,
     pub tx_enabled: bool,
     pub transmitting: bool,
+    /// WSJT-X's decoder is at work.
+    pub decoding: bool,
     pub de_call: String,
     pub de_grid: String,
     /// What is being sent. Absent from versions of WSJT-X that predate the field.
@@ -41,7 +47,13 @@ pub struct Decode {
     /// Seconds since midnight UTC.
     pub time_of_day: u32,
     pub snr: i32,
+    /// Time offset, seconds.
+    pub dt: f32,
+    /// Audio frequency, Hz.
+    pub df: u32,
     pub message: String,
+    /// The decoder marked it low confidence. Absent from older versions: false.
+    pub low_confidence: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -125,7 +137,7 @@ pub fn parse(datagram: &[u8]) -> Result<Message, Error> {
             let _tx_mode = r.str()?;
             let tx_enabled = r.bool()?;
             let transmitting = r.bool()?;
-            let _decoding = r.bool()?;
+            let decoding = r.bool()?;
             r.skip(8)?; // Rx DF, Tx DF
             let de_call = r.str()?;
             let de_grid = r.str()?;
@@ -140,16 +152,18 @@ pub fn parse(datagram: &[u8]) -> Result<Message, Error> {
                 r.str()
             })()
             .ok();
-            Message::Status(Status { dial_hz, mode, dx_call, tx_enabled, transmitting, de_call, de_grid, tx_message })
+            Message::Status(Status { dial_hz, mode, dx_call, tx_enabled, transmitting, decoding, de_call, de_grid, tx_message })
         }
         2 => {
             let _new = r.bool()?;
             let time_of_day = r.u32()? / 1000;
             let snr = r.u32()? as i32;
-            r.skip(8 + 4)?; // delta time, delta frequency
+            let dt = f64::from_bits(r.u64()?) as f32;
+            let df = r.u32()?;
             let _mode = r.str()?;
             let message = r.str()?;
-            Message::Decode(Decode { time_of_day, snr, message })
+            let low_confidence = r.bool().unwrap_or(false);
+            Message::Decode(Decode { time_of_day, snr, dt, df, message, low_confidence })
         }
         5 => {
             let time_off = r.datetime()?;

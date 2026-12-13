@@ -1,0 +1,144 @@
+// The `heard` record (tasks/heard-design.md, section 1, with the owner's answers of
+// 2026-12-12): what a receiver decoded, one batch a minute for one program, band and mode.
+// The whole message as decoded; the operator's own transmissions as a flag per slot only;
+// FT8 and FT4 only; a four-character locator only. Checked field by field and rebuilt from
+// the known fields, as src/intake.ts does for outcome records.
+
+import { check, oneOf, ownCall, text, whole, within, type Checked, type Field } from "./intake";
+
+/** At most this many batches in one request. */
+export const HEARD_MAX_BATCHES = 15;
+/** Slots in one batch: a batch holds a minute, 4 FT8 or 8 FT4 slots; this leaves room for a late one. */
+export const HEARD_MAX_SLOTS = 40;
+export const HEARD_MAX_DECODES = 150;
+/** Requests an hour from one callsign at one address, and from one address. */
+export const HEARD_CALL_PER_HOUR = 90;
+export const HEARD_IP_PER_HOUR = 300;
+/** Bands one callsign at one address may send at once (within HEARD_BANDS_WINDOW_MS). */
+export const HEARD_BANDS_AT_ONCE = 4;
+
+const OLDEST_S = 7 * 86400;
+const AHEAD_S = 600;
+
+/** The bands and their edges in kHz, as the shared crate's band_of names them (crates/osn-wsjtx/src/lib.rs). */
+const BANDS: [number, number, string][] = [
+  [1_800, 2_000, "160m"], [3_500, 4_000, "80m"], [5_250, 5_450, "60m"], [7_000, 7_300, "40m"],
+  [10_100, 10_150, "30m"], [14_000, 14_350, "20m"], [18_068, 18_168, "17m"], [21_000, 21_450, "15m"],
+  [24_890, 24_990, "12m"], [28_000, 29_700, "10m"], [50_000, 54_000, "6m"], [70_000, 70_500, "4m"],
+  [144_000, 148_000, "2m"], [222_000, 225_000, "1.25m"], [420_000, 450_000, "70cm"], [1_240_000, 1_300_000, "23cm"],
+];
+
+export interface HeardDecode {
+  df: number;
+  snr: number;
+  dt: number;
+  msg: string;
+  /** Decoded with a-priori information (the program's "a" mark, taken out of `msg`). */
+  ap?: true;
+  /** WSJT-X's "?" low-confidence mark, taken out of `msg`. */
+  lowq?: true;
+}
+/**
+ * A slot the receiver decoded in (`dec`, empty when it heard nothing) or transmitted in
+ * (`tx`). `inf` marks an empty slot inferred from a short gap in a file, not seen decoding.
+ */
+export interface HeardSlot {
+  t: number;
+  dec?: HeardDecode[];
+  tx?: true;
+  inf?: true;
+}
+export interface HeardBatch {
+  v: 1;
+  kind: "heard";
+  /** The receiver's own callsign, as sent. Nothing proves it. */
+  call: string;
+  me: string;
+  app: string;
+  src: string;
+  band: string;
+  dial: number;
+  mode: "FT8" | "FT4";
+  slots: HeardSlot[];
+}
+
+interface Fields {
+  batch: Record<string, Field>;
+  slot: Record<string, Field>;
+  decode: Record<string, Field>;
+}
+// Built on first use: src/intake.ts imports this module, so its helpers are not ready while
+// this one loads.
+let fields: Fields | undefined;
+const FIELDS = (): Fields =>
+  (fields ??= {
+    // The key order here is the order batches are stored in.
+    batch: {
+      v: oneOf(1), kind: oneOf("heard"), call: ownCall,
+      me: { test: (v) => typeof v === "string" && /^[A-Ra-r]{2}\d{2}$/.test(v), want: "a four-character locator", tidy: (v) => (v as string).toUpperCase() },
+      app: text(40),
+      src: { test: (v) => typeof v === "string" && /^(WSJT-X|JTDX)( [\x21-\x7e]{1,20})?$/.test(v), want: "WSJT-X or JTDX, with its version after a space if known" },
+      band: oneOf(...BANDS.map((b) => b[2])),
+      dial: whole(0, 1_300_999_999),
+      mode: oneOf("FT8", "FT4"),
+      slots: { test: (v) => Array.isArray(v) && v.length >= 1 && v.length <= HEARD_MAX_SLOTS, want: `a list of 1 to ${HEARD_MAX_SLOTS} slots` },
+    },
+    slot: {
+      t: { test: (v) => typeof v === "number" && Number.isFinite(v), want: "a number" },
+      dec: { test: (v) => Array.isArray(v) && v.length <= HEARD_MAX_DECODES, want: `a list of at most ${HEARD_MAX_DECODES} decodes`, nullable: true },
+      tx: { test: (v) => v === true, want: "true or left out", nullable: true },
+      inf: MARK,
+    },
+    decode: { df: whole(0, 6000), snr: whole(-40, 60), dt: within(-5, 5), msg: text(40), ap: MARK, lowq: MARK },
+  });
+// A mark is true or absent, one encoding only: false and null are refused (`marked` below).
+const MARK: Field = { test: (v) => v === true, want: "true or left out", nullable: true };
+/** The first of `keys` given in `json` as anything but true. */
+const badMark = (json: unknown, keys: string[]) => keys.find((k) => Object.hasOwn(json as object, k) && (json as Record<string, unknown>)[k] !== true);
+
+/** `json` as a heard batch, or the first thing wrong with it. `nowS` is the server's clock. */
+export function checkHeard(json: unknown, nowS: number): Checked<HeardBatch> {
+  const F = FIELDS();
+  const got = check(json, F.batch);
+  if (!got.ok) return got;
+  const batch = got.record as unknown as HeardBatch;
+  const khz = Math.floor(batch.dial / 1000);
+  if (!BANDS.some(([lo, hi, name]) => name === batch.band && khz >= lo && khz <= hi)) return { ok: false, why: `dial: ${batch.dial} Hz is not in ${batch.band}` };
+  // FT8 slots start every 15 s, FT4 slots every 7.5 s, from the minute.
+  const step = batch.mode === "FT8" ? 15 : 7.5;
+  const seen = new Set<number>();
+  const slots: HeardSlot[] = [];
+  for (const [i, given] of (batch.slots as unknown[]).entries()) {
+    const at = `slots[${i}]`;
+    const s = check(given, F.slot);
+    if (!s.ok) return { ok: false, why: s.why === "not an object" ? `${at}: not an object` : `${at}.${s.why}` };
+    const notMark = badMark(given, ["inf"]);
+    if (notMark) return { ok: false, why: `${at}.${notMark}: must be true or left out` };
+    const { t, dec, tx, inf } = s.record as { t: number; dec: unknown[] | null; tx: true | null; inf: true | null };
+    if ((t * 2) % (step * 2) !== 0) return { ok: false, why: `${at}.t: must start an ${batch.mode} slot (a multiple of ${step} s)` };
+    if (t < nowS - OLDEST_S) return { ok: false, why: `${at}.t: more than seven days old` };
+    if (t > nowS + AHEAD_S) return { ok: false, why: `${at}.t: in the future` };
+    if (seen.has(t)) return { ok: false, why: `${at}.t: the same slot twice` };
+    seen.add(t);
+    // A transmitting slot says only that: what was sent is never taken.
+    if (tx && dec) return { ok: false, why: `${at}: a slot with tx: true carries no dec` };
+    if (inf && (tx || dec?.length !== 0)) return { ok: false, why: `${at}: inf: true only on a slot with dec: [] and no tx` };
+    if (tx) {
+      slots.push({ t, tx });
+      continue;
+    }
+    if (!dec) return { ok: false, why: `${at}: needs dec (a list, empty when nothing was decoded) or tx: true` };
+    const decodes: HeardDecode[] = [];
+    for (const [j, d] of dec.entries()) {
+      const got = check(d, F.decode);
+      if (!got.ok) return { ok: false, why: got.why === "not an object" ? `${at}.dec[${j}]: not an object` : `${at}.dec[${j}].${got.why}` };
+      const notMark = badMark(d, ["ap", "lowq"]);
+      if (notMark) return { ok: false, why: `${at}.dec[${j}].${notMark}: must be true or left out` };
+      const { df, snr, dt, msg, ap, lowq } = got.record as unknown as HeardDecode;
+      decodes.push({ df, snr, dt, msg, ...(ap && { ap }), ...(lowq && { lowq }) });
+    }
+    slots.push({ t, dec: decodes, ...(inf && { inf }) });
+  }
+  batch.slots = slots;
+  return { ok: true, record: batch };
+}

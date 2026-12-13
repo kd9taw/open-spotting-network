@@ -76,7 +76,7 @@ function builtAfresh() {
   const { asOf, records, gate } = outcomes.buildStats();
   builds.mockClear();
   const weeks = outcomes.weeks();
-  return { asOf, records: { ...records, operators: weeks.at(-1)!.operators, operatorsByWeek: weeks, today: outcomes.today() }, gate, phase: "learning" };
+  return { asOf, records: { ...records, operatorsByWeek: weeks, today: outcomes.today() }, gate, phase: "learning" };
 }
 
 describe("GET /v0/stats: built once a UTC day and at a removal, served from storage", () => {

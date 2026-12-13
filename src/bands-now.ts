@@ -1,0 +1,205 @@
+// GET /v0/bands/now and the 15-minute cron behind it (tasks/spot-window-design.md,
+// section 4). The cron reads the quarter's capture rows from the bridge through
+// captureList and captureGet only, and keeps everything in the bucket under bands/:
+// quarter tallies for 26 hours, window figures for KEEP_DAYS days and an hour, and
+// now.json. The request reads now.json and is kept at the edge until the next is due.
+
+import {
+  FEATURES, HOUR_MS, KEEP_DAYS, MODEL_DAYS, DAY_MS, FIELD_CODE, NOW_BANDS, QUARTER_MS,
+  addRow, cellParts, chance, features, fieldCode, fieldIndex, newQuarter, quarterFromJson, quarterSides, quarterToJson, rowSpots, snapshot, windowFromJson, windowOf, windowToJson,
+  type History, type Model, type Quarter, type QuarterJson, type Window, type WindowJson,
+} from "./bands";
+import { ATTRIBUTION } from "./intake";
+import { DOMINANCE, FLOOR } from "./stats";
+
+export type { Model } from "./bands";
+/** Past this age the document is not "now": three quarters, so two missed runs in a row. */
+export const STALE_MS = 45 * 60_000;
+/** `best` names no band whose chance of being open next hour is under this. */
+export const BEST_MIN = 0.5;
+const QUARTERS_KEPT_MS = 26 * HOUR_MS;
+const WINDOWS_KEPT_MS = KEEP_DAYS * DAY_MS + 2 * HOUR_MS;
+const NOW_KEY = "bands/now.json";
+const qKey = (end: number) => `bands/q/${end}.json`;
+const wKey = (end: number) => `bands/w/${end}.json`;
+
+export interface Bucket {
+  get(key: string): Promise<{ json<T>(): Promise<T> } | null>;
+  put(key: string, value: string): Promise<unknown>;
+  delete(key: string): Promise<void>;
+}
+export interface Capture {
+  captureList(after: number, limit: number): Promise<{ at: number }[]> | { at: number }[];
+  captureGet(at: number): Promise<Uint8Array | null> | Uint8Array | null;
+}
+
+/**
+ * The stored document: per cell, whether it is open now (null when the hour is not a
+ * measure), the chance it is open in the next 60 minutes (null likewise), on how many
+ * earlier days it was open in the hour ending at this time, and how many were measured.
+ */
+export interface BandsDoc {
+  v: 1;
+  /** End of the window, Unix seconds. */
+  asOf: number;
+  measured: boolean;
+  /** The model's fit cut. */
+  cut: string;
+  cells: [cell: number, open: boolean | null, next: number | null, usual: number, days: number][];
+}
+
+export interface BandEntry {
+  band: string;
+  open: boolean | null;
+  next: number | null;
+  usual: number;
+  days: number;
+}
+export interface BandsReply {
+  v: 1;
+  asOf: number;
+  /** When the next figures are due, Unix seconds. */
+  nextAsOf: number;
+  field: string;
+  window: 60;
+  regions: { field: string; out: BandEntry[]; in: BandEntry[]; best: string | null; highest: string | null }[];
+  floor: { senders: number; receivers: number; share: number };
+  attribution: string;
+}
+
+/** Every window end `snapshot(h, now)` reads. */
+export function windowEnds(now: number): number[] {
+  const ends = [now, now - HOUR_MS, now - 2 * HOUR_MS, now - 22 * HOUR_MS, now - 23 * HOUR_MS, now - 24 * HOUR_MS];
+  for (let k = 1; k <= KEEP_DAYS; k++) ends.push(now - k * DAY_MS);
+  for (let k = 1; k <= MODEL_DAYS; k++) ends.push(now + HOUR_MS - k * DAY_MS);
+  return [...new Set(ends)];
+}
+
+/** One quarter from the capture rows stored in [end - 15 min, end). */
+async function quarterFromCapture(capture: Capture, end: number): Promise<Quarter> {
+  const q = newQuarter(end);
+  let after = end - QUARTER_MS - 1;
+  for (;;) {
+    const rows = (await capture.captureList(after, 100)).filter((r) => r.at < end);
+    for (const { at } of rows) {
+      const data = await capture.captureGet(at);
+      if (data) addRow(q, at, await rowSpots(data));
+    }
+    if (rows.length < 100) return q;
+    after = rows.at(-1)!.at;
+  }
+}
+
+/** The run for the quarter ending at or before `at`: stores and returns the document. */
+export async function refreshBands(at: number, d: { bucket: Bucket; capture: Capture; model: Model }): Promise<BandsDoc> {
+  if (d.model.features.join() !== FEATURES.join()) throw new Error("bands: the model's features are not this code's");
+  const now = Math.floor(at / QUARTER_MS) * QUARTER_MS;
+  const quarters: Quarter[] = [];
+  for (const end of [now - 3 * QUARTER_MS, now - 2 * QUARTER_MS, now - QUARTER_MS, now]) {
+    const kept = end === now ? null : await d.bucket.get(qKey(end));
+    let q: Quarter;
+    if (kept) q = quarterFromJson(await kept.json<QuarterJson>());
+    else {
+      q = await quarterFromCapture(d.capture, end);
+      // A quarter with no row at all is a hole, not a quiet quarter: it is not kept. Nor is
+      // the newest, whose last rows may reach the capture after this run: the next rebuilds it.
+      if (q.rows.length && end !== now) await d.bucket.put(qKey(end), JSON.stringify(quarterToJson(q)));
+    }
+    if (q.rows.length) quarters.push(q);
+  }
+  const window = windowOf(now, quarters);
+  await d.bucket.put(wKey(now), JSON.stringify(windowToJson(window)));
+
+  const windows = new Map<number, Window>([[now, window]]);
+  await Promise.all(
+    windowEnds(now).filter((e) => e !== now).map(async (e) => {
+      const o = await d.bucket.get(wKey(e));
+      if (o) windows.set(e, windowFromJson(await o.json<WindowJson>()));
+    }),
+  );
+  const sides = new Map(quarters.map((q) => [q.end, quarterSides(q)]));
+  const history: History = { window: (e) => windows.get(e), sides: (e) => sides.get(e) };
+  const doc = buildDoc(d.model, history, now);
+  // Runs can overlap: one that finishes after a later run's must not put older figures back.
+  const stored = await d.bucket.get(NOW_KEY);
+  const storedAsOf = stored ? (await stored.json<BandsDoc>()).asOf : -Infinity;
+  if (storedAsOf <= doc.asOf) await d.bucket.put(NOW_KEY, JSON.stringify(doc));
+  await d.bucket.delete(qKey(now - QUARTERS_KEPT_MS - QUARTER_MS));
+  await d.bucket.delete(wKey(now - WINDOWS_KEPT_MS - QUARTER_MS));
+  return doc;
+}
+
+/** The cells the model knows, and any open now; each with its figures. */
+export function buildDoc(model: Model, history: History, now: number): BandsDoc {
+  const x = snapshot(history, now);
+  const w = x.w0;
+  const measured = w?.measured ?? false;
+  const listed = new Set(model.cells);
+  for (const [c, f] of w?.cells ?? []) if (f.open) listed.add(c);
+  const cells = [...listed].sort((a, b) => a - b).map((c): BandsDoc["cells"][number] => [
+    c,
+    measured ? (w!.cells.get(c)?.open ?? false) : null,
+    measured ? Math.round(chance(model, features(x, c)) * 100) / 100 : null,
+    x.same.filter((e) => e.cells.get(c)?.open).length,
+    x.same.length,
+  ]);
+  return { v: 1, asOf: now / 1000, measured, cut: model.cut, cells };
+}
+
+/** The reply for one field: each far field with the bands from it (out) and to it (in). */
+export function fieldReply(doc: BandsDoc, field: string): BandsReply {
+  const f = fieldIndex(field);
+  const regions = new Map<number, { out: [number, BandEntry][]; in: [number, BandEntry][] }>();
+  const region = (k: number) => regions.get(k) ?? (regions.set(k, { out: [], in: [] }), regions.get(k)!);
+  for (const [cell, open, next, usual, days] of doc.cells) {
+    const { band, from, to } = cellParts(cell);
+    const entry: BandEntry = { band: NOW_BANDS[band]!, open, next, usual, days };
+    if (from === f) region(to).out.push([band, entry]);
+    if (to === f) region(from).in.push([band, entry]);
+  }
+  const byBand = (a: [number, BandEntry], b: [number, BandEntry]) => a[0] - b[0];
+  return {
+    v: 1,
+    asOf: doc.asOf,
+    nextAsOf: doc.asOf + QUARTER_MS / 1000,
+    field,
+    window: 60,
+    regions: [...regions].sort(([a], [b]) => fieldCode(a).localeCompare(fieldCode(b))).map(([k, r]) => {
+      r.out.sort(byBand);
+      r.in.sort(byBand);
+      let best: [number, number] | null = null;
+      for (const [b, e] of r.out) if (e.next !== null && e.next >= BEST_MIN && (!best || e.next >= best[1])) best = [b, e.next];
+      let highest: number | null = null;
+      for (const [b, e] of [...r.out, ...r.in]) if (e.open === true && (highest === null || b > highest)) highest = b;
+      return {
+        field: fieldCode(k),
+        out: r.out.map(([, e]) => e),
+        in: r.in.map(([, e]) => e),
+        best: best ? NOW_BANDS[best[0]]! : null,
+        highest: highest === null ? null : NOW_BANDS[highest]!,
+      };
+    }),
+    floor: { senders: FLOOR, receivers: FLOOR, share: DOMINANCE },
+    attribution: ATTRIBUTION,
+  };
+}
+
+/** GET /v0/bands/now?field=XX. Kept at the edge, per field, until the next document is due. */
+export async function bandsNow(url: URL, d: { bucket: Bucket; cache: Pick<Cache, "match" | "put">; now: number }): Promise<Response> {
+  const field = (url.searchParams.get("field") ?? "").toUpperCase();
+  if (!FIELD_CODE.test(field)) return Response.json({ why: "field: must be a Maidenhead field, two letters A to R, such as EN" }, { status: 400 });
+  const key = new Request(new URL(`/v0/bands/now?field=${field}`, url.origin));
+  const kept = await d.cache.match(key);
+  if (kept) return kept;
+  const o = await d.bucket.get(NOW_KEY);
+  const doc = o ? await o.json<BandsDoc>() : null;
+  // Never old figures presented as now: a clear refusal the program can show as such.
+  const unavailable = (why: string) => Response.json({ why, asOf: doc?.asOf ?? null }, { status: 503, headers: { "cache-control": "no-store", "retry-after": "60" } });
+  if (!doc) return unavailable("no band figures yet");
+  if (d.now - doc.asOf * 1000 > STALE_MS) return unavailable("the band figures are out of date");
+  // Until a minute after the next document is due, at least a minute.
+  const age = Math.min(900, Math.max(60, Math.round((doc.asOf * 1000 + QUARTER_MS + 60_000 - d.now) / 1000)));
+  const reply = Response.json(fieldReply(doc, field), { headers: { "cache-control": `public, max-age=${age}` } });
+  await d.cache.put(key, reply.clone());
+  return reply;
+}

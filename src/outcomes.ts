@@ -795,8 +795,8 @@ export class Outcomes extends DurableObject<Env> {
     // "testing" once the version in force has a contact step; version 0's is the setting's.
     const now = inForce(this.versions(), Date.now());
     const phase = now.params || this.contact ? "testing" : "learning";
-    // The operators figure is the latest weekly one (decision 114), not the midnight count.
-    return { asOf, records: { ...records, operators: weeks.at(-1)!.operators, operatorsByWeek: weeks, today: this.today() }, gate, phase };
+    // The operators figure is the midnight count, as calls and contacts are (decision 152).
+    return { asOf, records: { ...records, operatorsByWeek: weeks, today: this.today() }, gate, phase };
   }
 
   /**

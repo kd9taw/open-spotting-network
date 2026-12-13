@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use osn_outcome::{base_call, Record, Score, Tracker};
 
+use crate::files::decoder_marks;
 use crate::{band_of, parse, parse_text, AllTxtLine, LoggedQso, Message, Status, Text};
 
 /// How long a decoded station stays on the list sent for scoring, in seconds: a decode at
@@ -15,7 +16,7 @@ const TX_SLOTS_S: u64 = 600;
 /// A UDP decode whose slot started longer than this before it arrived, or more than two
 /// seconds after (clock skew), is not live: one played back from a recording. It is placed at
 /// its arrival, as before the one clock.
-const LIVE_S: u64 = 60;
+pub(crate) const LIVE_S: u64 = 60;
 
 /// Where a decode is placed in time: this many seconds after the start of its slot. Two
 /// seconds before the next slot edge, so that a transmission's second of doubt never
@@ -27,14 +28,14 @@ fn decode_after_slot_s(mode: &str) -> u64 {
 /// The slot a transmission that began at `t` belongs to, as the slot's start in half
 /// seconds. A line stamped up to a second before the edge (keyed early, or an FT4 edge on
 /// the half second) belongs to the slot that starts there.
-fn tx_slot(t: u64, mode: &str) -> u64 {
+pub(crate) fn tx_slot(t: u64, mode: &str) -> u64 {
     let len = if mode == "FT4" { 15 } else { 30 };
     (2 * t + 2) / len * len
 }
 
 /// The second a slot started, from the time of day WSJT-X gives it and the arrival time:
 /// the day that puts it nearest the arrival.
-fn slot_start_near(now: u64, time_of_day: u32) -> u64 {
+pub(crate) fn slot_start_near(now: u64, time_of_day: u32) -> u64 {
     let day = now - now % 86_400;
     [day.saturating_sub(86_400), day, day + 86_400]
         .map(|d| d + u64::from(time_of_day))
@@ -261,10 +262,13 @@ impl Session {
         }
     }
 
-    /// My radio decoded `message`, placed at `t`, on the current band and mode.
+    /// My radio decoded `message`, placed at `t`, on the current band and mode. The
+    /// decoder's marks after the message are not part of it: an RR73 decoded with a-priori
+    /// information, or of low confidence, ends the exchange as a plain one does.
     fn decoded(&mut self, t: u64, snr: i32, message: &str) {
         let (Some(station), Some(tracker)) = (&self.station, self.tracker.as_mut()) else { return };
-        let (from, to_me, end) = match parse_text(message) {
+        let message = decoder_marks(message, 37).map_or_else(|| message.to_string(), |(m, _, _)| m);
+        let (from, to_me, end) = match parse_text(&message) {
             Text::Cq { from } => (from, false, false),
             Text::Directed { to, from, end } => (from, base_call(&to) == station.call, end),
             Text::Unknown => return,

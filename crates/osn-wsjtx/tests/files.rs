@@ -16,7 +16,7 @@ fn reads_a_decode_line_with_its_slot_start() {
     let got = line("261209_143045    14.074 Rx FT8    -15  0.1 1234 CQ K1ABC FN42\n").unwrap();
     assert_eq!(
         got,
-        AllTxtLine::Rx { slot_start: T, dial_hz: 14_074_000, mode: "FT8".into(), snr: -15, message: "CQ K1ABC FN42".into() }
+        AllTxtLine::Rx { slot_start: T, dial_hz: 14_074_000, mode: "FT8".into(), snr: -15, dt: 0.1, df: 1234, message: "CQ K1ABC FN42".into() }
     );
 }
 
@@ -31,7 +31,7 @@ fn reads_ft4_and_positive_reports() {
     let got = line("261209_143052    14.080 Rx FT4      7  0.2  987 W9XYZ K1ABC +05\n").unwrap();
     assert_eq!(
         got,
-        AllTxtLine::Rx { slot_start: T + 7, dial_hz: 14_080_000, mode: "FT4".into(), snr: 7, message: "W9XYZ K1ABC +05".into() }
+        AllTxtLine::Rx { slot_start: T + 7, dial_hz: 14_080_000, mode: "FT4".into(), snr: 7, dt: 0.2, df: 987, message: "W9XYZ K1ABC +05".into() }
     );
 }
 
@@ -44,6 +44,9 @@ fn reads_a_line_ended_by_crlf_or_a_lone_cr() {
     }
 }
 
+// The line as WSJT-X wrote it. The heard record takes the message as printed, apart from
+// the decoder's a-priori and low-confidence marks (tests/heard.rs); the outcome rules read
+// the line as it is here.
 #[test]
 fn keeps_the_message_as_written_apart_from_its_ends() {
     let got = line("261209_143045    14.074 Rx FT8    -15  0.1 1234 W9XYZ K1ABC RR73                      a1\n").unwrap();
@@ -253,4 +256,12 @@ fn a_header_that_begins_with_a_tag_is_passed_and_the_first_contact_kept() {
     let (used, got) = adif(text);
     assert_eq!(got.unwrap().call, "K1ABC");
     assert_eq!(used, text.trim_end().len());
+}
+
+#[test]
+fn keeps_a_decodes_time_offset_and_audio_frequency() {
+    let got = line("261209_143045    14.074 Rx FT8    -15 -1.3  312 CQ Q0AAA EN52\n").unwrap();
+    assert!(matches!(got, AllTxtLine::Rx { dt, df: 312, .. } if dt == -1.3), "{got:?}");
+    let got = line("261209_143045    14.074 Rx FT8    -15 12.0 2987 CQ Q0AAA EN52\n").unwrap();
+    assert!(matches!(got, AllTxtLine::Rx { dt, df: 2987, .. } if dt == 12.0), "{got:?}");
 }

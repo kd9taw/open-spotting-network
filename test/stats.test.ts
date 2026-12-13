@@ -138,7 +138,7 @@ describe("GET /v0/stats: records", () => {
     await calls(["K1ABC"], { ok: false, logged: false });
     await stationsOf(ops(5));
     const r = (await tomorrow()).records;
-    expect(r).toMatchObject({ operators: null, calls: 6, contacts: 5, withScore: 0, stations: 5, firstDay: "2027-01-15" });
+    expect(r).toMatchObject({ operators: 5, calls: 6, contacts: 5, withScore: 0, stations: 5, firstDay: "2027-01-15" });
   });
 
   it(`withholds stations while fewer than ${FLOOR} operators described their station, Q0TEST not counted`, async () => {
@@ -173,7 +173,7 @@ describe("GET /v0/stats: records", () => {
     await calls(ops(6));
     const r = await send("POST", "/v0/removal", { call: "K1ABC" }, { authorization: `Bearer ${TOKEN}` });
     expect(r.status).toBe(200);
-    expect((await tomorrow()).records).toMatchObject({ operators: null, calls: 5 });
+    expect((await tomorrow()).records).toMatchObject({ operators: 5, calls: 5 });
   });
 
   it(`gives a band's figures only when ${FLOOR} operators made them`, async () => {
@@ -227,7 +227,7 @@ describe("GET /v0/stats: records", () => {
     later(10 * 60_000);
     await calls(ops(5, "L"), { t: nowS() - 900 });
     const r = (await stats()).records;
-    expect(r).toMatchObject({ operators: null, calls: 15 });
+    expect(r).toMatchObject({ operators: 10, calls: 15 });
     expect(r.byDay.at(-1)).toEqual({ day: "2027-01-15", calls: 10, contacts: 10 });
     expect(r.byDay.at(-2)).toEqual({ day: "2027-01-14", calls: 5, contacts: 5 });
   });
@@ -377,7 +377,7 @@ describe("GET /v0/stats: today so far", () => {
     await callsToday(14, 5);
     vi.setSystemTime(Date.UTC(2027, 0, 15, 9, 0, 30));
     const before = await stats();
-    expect(before.records).toMatchObject({ operators: null, today: { calls: 10, contacts: 10 } });
+    expect(before.records).toMatchObject({ operators: 5, today: { calls: 10, contacts: 10 } });
     // The probe: a call under a new callsign, dated just after midnight.
     later(20 * MINUTE);
     await calls(["K9PRB"], { t: Math.floor(Date.UTC(2027, 0, 15, 0, 0, 5) / 1000) });
@@ -392,7 +392,7 @@ describe("GET /v0/stats: today so far", () => {
     expect(t1).toMatchObject({ asOf: t0.asOf + 3600, calls: 20, contacts: 10 });
   });
 
-  it("gives as operators the figure stored on the latest Monday, not the midnight count", async () => {
+  it("gives as operators the midnight count, as calls and contacts are, not the weekly figure", async () => {
     vi.setSystemTime(Date.UTC(2027, 0, 14, 8));
     await calls(ops(5, "W"));
     vi.setSystemTime(Date.UTC(2027, 0, 15, 8, 10));
@@ -400,17 +400,18 @@ describe("GET /v0/stats: today so far", () => {
     // Yesterday's call sent today.
     await calls(["L0ABC"], { t: Math.floor(Date.UTC(2027, 0, 14, 23) / 1000) });
     later(20 * MINUTE);
-    // The calls figure is still as of midnight; operators is as of Monday the 11th, when there were none.
-    expect((await stats()).records).toMatchObject({ operators: null, calls: 5, today: { calls: null, contacts: null } });
+    // Operators, like calls, is as of midnight; the weekly figure, as of Monday the 11th, is null.
+    expect((await stats()).records).toMatchObject({ operators: 5, calls: 5, today: { calls: null, contacts: null }, operatorsByWeek: [{ operators: null }] });
     vi.setSystemTime(Date.UTC(2027, 0, 15, 9, 0, 30));
-    expect((await stats()).records).toMatchObject({ operators: null, calls: 5, contacts: 5 });
-    // Past the five-minute memo and the edge cache, after midnight: still Monday's figure.
+    expect((await stats()).records).toMatchObject({ operators: 5, calls: 5, contacts: 5 });
+    // Past the five-minute memo and the edge cache, after midnight: the new midnight count
+    // (W0ABC called on both days, so eight callsigns made nine calls).
     vi.setSystemTime(Date.UTC(2027, 0, 16, 0, 5));
-    expect((await stats()).records).toMatchObject({ operators: null, calls: 9 });
+    expect((await stats()).records).toMatchObject({ operators: 8, calls: 9 });
     vi.setSystemTime(Date.UTC(2027, 0, 18, 0, 5));
     const r = (await stats()).records;
     expect(r.operators).toBe(8);
-    expect(r.operators).toBe(r.operatorsByWeek.at(-1).operators);
+    expect(r.operatorsByWeek.at(-1).operators).toBe(8);
   });
 
   it("leaves Q0TEST and a set-aside operator out of today", async () => {
@@ -618,7 +619,7 @@ describe("GET /v0/stats: the gate and the score", () => {
     expect(want.attempts).toBe(5);
     expect(s.gate).toEqual({ callsNeeded: 3000, operatorsNeeded: 150, calls: want.attempts, operators: want.users, phase: "testing" });
     // Paired with a score copy is about records, not the gate: old-rule calls stay in it.
-    expect(s.records).toMatchObject({ operators: null, withScore: 8 });
+    expect(s.records).toMatchObject({ operators: 7, withScore: 8 });
   });
 
   it("while testing: counts calls and operators exactly as the Gate 0 analysis does", async () => {
@@ -626,7 +627,7 @@ describe("GET /v0/stats: the gate and the score", () => {
     expect(want.attempts).toBe(5);
     expect(s.gate).toEqual({ callsNeeded: 3000, operatorsNeeded: 150, calls: want.attempts, operators: want.users, phase: "testing" });
     expect(s.score.state).toBe("testing");
-    expect(s.records).toMatchObject({ operators: null, withScore: 6 });
+    expect(s.records).toMatchObject({ operators: 5, withScore: 6 });
   });
 
   it("counts the gate's operators by base callsign, every form of Q0TEST left out (decision 116)", async () => {
@@ -660,7 +661,7 @@ describe("GET /v0/stats: the gate and the score", () => {
 
   it("counts every paired call, several from one operator, and none without a copy", async () => {
     await paired(ops(5), ops(3, "W"), 3);
-    expect((await tomorrow()).records).toMatchObject({ operators: null, calls: 18, withScore: 15 });
+    expect((await tomorrow()).records).toMatchObject({ operators: 8, calls: 18, withScore: 15 });
   });
 
   it("leaves out a set-aside operator's paired calls and today's", async () => {
@@ -668,13 +669,13 @@ describe("GET /v0/stats: the gate and the score", () => {
     const r = await send("POST", "/v0/removal", { call: "K0ABC" }, { authorization: `Bearer ${TOKEN}` });
     expect(r.status).toBe(200);
     expect((await stats()).records.withScore).toBeNull();
-    expect((await tomorrow()).records).toMatchObject({ operators: null, withScore: 10 });
+    expect((await tomorrow()).records).toMatchObject({ operators: 5, withScore: 10 });
   });
 
   it(`withholds withScore while fewer than ${FLOOR} operators made the paired calls, however many sent records`, async () => {
     await paired(ops(4), ops(5, "W"), 3);
     // 12 would be four operators' own count of calls made with a score copy.
-    expect((await tomorrow()).records).toMatchObject({ operators: null, calls: 17, withScore: null });
+    expect((await tomorrow()).records).toMatchObject({ operators: 9, calls: 17, withScore: null });
   });
 
   it(`withholds gate.calls and gate.operators while fewer than ${FLOOR} operators are counted`, async () => {
@@ -881,7 +882,7 @@ describe("GET /v0/stats: operators by week", () => {
     restart();
   });
 
-  it("stores the count as of Monday 00:00 UTC, and the operators figure is that count", async () => {
+  it("stores the count as of Monday 00:00 UTC", async () => {
     await calls(ops(6));
     at(18);
     const r = (await stats()).records;
@@ -898,7 +899,8 @@ describe("GET /v0/stats: operators by week", () => {
     at(20);
     const r = (await stats()).records;
     expect(r.operatorsByWeek).toEqual([{ week: "2027-01-18", operators: 5 }]);
-    expect(r.operators).toBe(5);
+    // The midnight count takes both.
+    expect(r.operators).toBe(7);
   });
 
   it("stores each week's figure once: a late record, a removal, an undo and a restart leave it as it was", async () => {
@@ -910,17 +912,16 @@ describe("GET /v0/stats: operators by week", () => {
     await calls(["W0ABC"], { t: Date.UTC(2027, 0, 17, 12) / 1000 });
     expect((await removal("POST", "K0ABC")).status).toBe(200);
     at(19);
-    expect((await stats()).records).toMatchObject({ operators: 6, operatorsByWeek: [{ week: "2027-01-18", operators: 6 }] });
+    expect((await stats()).records).toMatchObject({ operatorsByWeek: [{ week: "2027-01-18", operators: 6 }] });
     expect((await removal("POST", "K1ABC")).status).toBe(200);
     expect((await removal("DELETE", "K1ABC")).status).toBe(200);
     at(21);
     restart();
-    expect((await stats()).records).toMatchObject({ operators: 6, operatorsByWeek: [{ week: "2027-01-18", operators: 6 }] });
+    expect((await stats()).records).toMatchObject({ operatorsByWeek: [{ week: "2027-01-18", operators: 6 }] });
     // The next Monday counts W0ABC and leaves out the set-aside K0ABC.
     at(25);
     const r = (await stats()).records;
     expect(r.operatorsByWeek).toEqual([{ week: "2027-01-18", operators: 6 }, { week: "2027-01-25", operators: 6 }]);
-    expect(r.operators).toBe(6);
     expect(weekRows()).toHaveLength(2);
   });
 
@@ -928,6 +929,9 @@ describe("GET /v0/stats: operators by week", () => {
     await calls([...ops(4), "K0ABC/P", "W9/K1ABC", "Q0TEST"]);
     at(18);
     expect((await stats()).records).toMatchObject({ operators: null, operatorsByWeek: [{ week: "2027-01-18", operators: null }] });
+    // The midnight count has the same floor.
+    at(19, 0);
+    expect((await stats()).records.operators).toBeNull();
     at(19);
     await calls(["W5ABC", "N6ABC"]);
     expect((await removal("POST", "N6ABC")).status).toBe(200);

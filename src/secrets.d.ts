@@ -5,4 +5,7 @@ interface Env {
   // The contact named in the feed's client ID. Absent in a copy of this code, and then
   // the bridge does not connect (see wrangler.jsonc).
   CLIENT_CONTACT?: string;
+  // The heard off switch (src/heard-object.ts): on only when exactly "on". A secret, so no
+  // deploy changes it.
+  HEARD_ON?: string;
 }

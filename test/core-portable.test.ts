@@ -1,11 +1,11 @@
 // Keeps the model, scoring, grading and version code free of Cloudflare, so a relay or model
-// service on any host (and the offline tools) can run it unchanged. Only the four shells below
-// may touch the platform: the Worker entry, the two Durable Objects, and the capture-row
+// service on any host (and the offline tools) can run it unchanged. Only the five shells below
+// may touch the platform: the Worker entry, the three Durable Objects, and the capture-row
 // adapter in band-store.ts (an injected interface; the store itself stays portable).
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-const SHELLS = new Set(["index.ts", "feed-bridge.ts", "outcomes.ts", "band-store.ts"]);
+const SHELLS = new Set(["index.ts", "feed-bridge.ts", "outcomes.ts", "heard-object.ts", "band-store.ts"]);
 const PLATFORM = /cloudflare:|\bDurableObject\b|\bSqlStorage\b|\bR2Bucket\b|\bExecutionContext\b|\benv\.[A-Z]/;
 const files = readdirSync("src").filter((f) => f.endsWith(".ts") && !f.endsWith(".d.ts"));
 const source = (f: string) => readFileSync(`src/${f}`, "utf8");

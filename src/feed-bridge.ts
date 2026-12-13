@@ -64,7 +64,20 @@ export class FeedBridge extends DurableObject<Env> {
     // The capture here holds seven days. Each row also goes to the bucket, one folder a
     // day, where it stays (decision 52).
     const archive = (at: number, data: Uint8Array) => env.ARCHIVE.put(`capture/${new Date(at).toISOString().slice(0, 10)}/${at}.gz`, data);
-    this.store = new BandStore({ now: Date.now, rows, maxBytes: CAPTURE_MAX_BYTES, archive, onEvent: (kind, detail) => this.event(kind, detail) });
+    // The place table, saved every 5 minutes so a reload reads 30 minutes of rows, not two
+    // hours: one row, about 150 KB at the busiest hour seen.
+    sql.exec("CREATE TABLE IF NOT EXISTS place_snapshot (id INTEGER PRIMARY KEY, data BLOB)");
+    const snapshot = {
+      read: () => {
+        const r = sql.exec<{ data: ArrayBuffer }>("SELECT data FROM place_snapshot WHERE id = 0").toArray()[0];
+        return r && new Uint8Array(r.data);
+      },
+      write: (data: Uint8Array) => {
+        this.writes++;
+        sql.exec("INSERT OR REPLACE INTO place_snapshot (id, data) VALUES (0, ?)", data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+      },
+    };
+    this.store = new BandStore({ now: Date.now, rows, maxBytes: CAPTURE_MAX_BYTES, archive, snapshot, onEvent: (kind, detail) => this.event(kind, detail) });
 
     // The feed asks for a contact in the client ID, so without one the bridge stays off.
     if (env.CLIENT_CONTACT) {
@@ -103,7 +116,7 @@ export class FeedBridge extends DurableObject<Env> {
       .catch((e) => this.event("error", `reload: ${e instanceof Error ? e.message : String(e)}`))
       .then(() => {
         this.loading = false;
-        this.event("reloaded", `${this.store.stats().hotSpots} spots back in memory`);
+        this.event("reloaded", `${this.store.stats().ringSpots} spots back in memory`);
       });
     ctx.blockConcurrencyWhile(async () => {
       if ((await ctx.storage.getAlarm()) === null) await ctx.storage.setAlarm(Date.now() + 1_000);

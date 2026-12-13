@@ -285,40 +285,123 @@ fn the_files_and_udp_on_the_slot_clock_make_the_same_records_whenever_a_decode_a
     }
 }
 
-// What happens today to a decode WSJT-X marks after its message: "a1" to "a7" for one
-// decoded with a priori information, "?" for low confidence. WSJT-X passes the same text
-// to ALL.TXT and to UDP. Taking such an RR73 as a sign-off would change records, which is a
-// Gate 0 question, so this pins the present behaviour rather than choosing one.
+// The decoder's marks (owner, 2026-12-13). WSJT-X writes a decode's message in 37 columns
+// of ALL.TXT, with `?` in the 37th for low confidence and the a-priori mark, "a1" to "a7",
+// after it. Neither is part of the message: an RR73, RRR or 73 so marked ends the contact as
+// the plain one does, from ALL.TXT, from JTDX's file and over UDP.
+
+/// A contact I (Q0AAA) make with Q0BBB, whose last decode is `last`, through WSJT-X's
+/// ALL.TXT. `last` is the line's text after the audio frequency, as written.
+fn ended_in_files(t: u64, me: &str, them: &str, last: &str) -> Vec<Value> {
+    let mut s = Session::new("companion/0.1");
+    s.set_my_station(me, "EN52wa");
+    feed_line(&mut s, &tx_line(t, "20m", "FT8", &format!("{them} {me} EN52")));
+    feed_line(&mut s, &tx_line(t + 30, "20m", "FT8", &format!("{them} {me} R-12")));
+    feed_line(&mut s, &rx(t + 45, "20m", "FT8", -9, last));
+    records_json(s.tick(t + 5000))
+}
+
+/// The same contact through JTDX's ALL.TXT: the message in 26 columns, then JTDX's mark.
+fn ended_in_jtdx(t: u64, last: &str, mark: &str) -> Vec<Value> {
+    let mut s = Session::new("companion/0.1");
+    s.set_my_station("Q0AAA", "EN52wa");
+    let mut j = JtdxAllTxt::new();
+    let lines = [
+        (format!("{}_{}  14.074 MHz  FT8 JTDX v2.2.159\n", stamp(t - 30).1, stamp(t - 30).2), t - 30),
+        (format!("{}_{}.120(0)  Transmitting 14.074 MHz + 1500Hz  FT8:  Q0BBB Q0AAA EN52\n", stamp(t).1, stamp(t).2), t + 1),
+        (format!("{}_{}.120(0)  Transmitting 14.074 MHz + 1500Hz  FT8:  Q0BBB Q0AAA R-12\n", stamp(t + 30).1, stamp(t + 30).2), t + 31),
+        (format!("{}_{}  -9  0.1 1234 ~ {last:<26}{mark}\n", stamp(t + 45).1, stamp(t + 45).2), t + 59),
+    ];
+    for (line, read_at) in lines {
+        if let Some(l) = j.read(line.as_bytes(), read_at).unwrap_or_else(|e| panic!("{e:?}: {line:?}")) {
+            s.feed_line(&l);
+        }
+    }
+    records_json(s.tick(t + 5000))
+}
+
+/// The same contact over UDP, the last decode's message being `last`.
+fn ended_over_udp(t: u64, me: &str, them: &str, last: &str) -> Vec<Value> {
+    let st = |on: bool, text: &str| {
+        status(StatusFields { dx_call: them, tx_enabled: true, transmitting: on, tx_message: Some(text), de_call: me, ..Default::default() })
+    };
+    let mut s = Session::new("companion/0.1");
+    s.set_slot_clock(true);
+    s.feed(t - 5, &status(StatusFields { de_call: me, ..Default::default() }));
+    for (dt, m) in [(0, format!("{them} {me} EN52")), (30, format!("{them} {me} R-12"))] {
+        s.feed(t + dt, &st(true, &m));
+        s.feed(t + dt + 13, &st(false, &m));
+    }
+    s.feed(t + 59, &udp_decode(t + 45, -9, last));
+    records_json(s.tick(t + 5000))
+}
+
+/// A message as WSJT-X 2.x and 3.x write it into ALL.TXT (decoder.f90, `a37,1x,a2`).
+fn wsjtx_marked(message: &str, low: bool, ap: &str) -> String {
+    let mut field = format!("{message:<37}");
+    if low {
+        field.replace_range(36..37, "?");
+    }
+    format!("{field} {ap}")
+}
 
 #[test]
-fn today_an_rr73_marked_after_the_message_is_not_taken_as_a_sign_off_from_either_source() {
-    use osn_wsjtx::{parse_text, Text};
-    for marked in ["W9XYZ K1ABC RR73                      a1", "W9XYZ K1ABC RR73                      ?"] {
-        assert_eq!(parse_text(marked), Text::Directed { to: "W9XYZ".into(), from: "K1ABC".into(), end: false });
-        let t = T0 + 3600;
-        let mut files = session();
-        feed_line(&mut files, &tx_line(t, "20m", "FT8", "K1ABC W9XYZ EN52"));
-        feed_line(&mut files, &tx_line(t + 30, "20m", "FT8", "K1ABC W9XYZ R-12"));
-        feed_line(&mut files, &rx(t + 45, "20m", "FT8", -9, marked));
-        let mut udp = Session::new("companion/0.1");
-        udp.set_slot_clock(true);
-        udp.feed(t - 5, &status(StatusFields::default()));
-        for (dt, m) in [(0, "K1ABC W9XYZ EN52"), (30, "K1ABC W9XYZ R-12")] {
-            udp.feed(t + dt, &tx_status(true, m));
-            udp.feed(t + dt + 13, &tx_status(false, m));
-        }
-        udp.feed(t + 59, &udp_decode(t + 45, -9, marked));
-        let (files, udp) = (records_json(files.tick(t + 5000)), records_json(udp.tick(t + 5000)));
-        assert_eq!(files, udp, "{marked:?}");
-        assert_eq!((files.len(), &files[0]["ok"]), (1, &Value::Bool(false)), "{marked:?}");
-    }
-    // Unmarked, the same RR73 ends the contact.
+fn an_ending_the_decoder_marked_in_all_txt_ends_the_contact_as_the_plain_one_does() {
     let t = T0 + 3600;
-    let mut files = session();
-    feed_line(&mut files, &tx_line(t, "20m", "FT8", "K1ABC W9XYZ EN52"));
-    feed_line(&mut files, &tx_line(t + 30, "20m", "FT8", "K1ABC W9XYZ R-12"));
-    feed_line(&mut files, &rx(t + 45, "20m", "FT8", -9, "W9XYZ K1ABC RR73"));
-    assert_eq!(records_json(files.tick(t + 5000))[0]["ok"], Value::Bool(true));
+    for end in ["RR73", "RRR", "73"] {
+        let message = format!("Q0AAA Q0BBB {end}");
+        let plain = ended_in_files(t, "Q0AAA", "Q0BBB", &message);
+        assert_eq!((plain.len(), &plain[0]["ok"]), (1, &Value::Bool(true)), "{message:?}");
+        for (low, ap) in [(false, "a1"), (false, "a7"), (true, ""), (true, "a3")] {
+            let line = wsjtx_marked(&message, low, ap);
+            assert_eq!(ended_in_files(t, "Q0AAA", "Q0BBB", &line), plain, "files, {line:?}");
+        }
+    }
+}
+
+#[test]
+fn an_ending_the_decoder_marked_over_udp_ends_the_contact_as_in_the_files() {
+    let t = T0 + 3600;
+    for end in ["RR73", "RRR", "73"] {
+        let message = format!("Q0AAA Q0BBB {end}");
+        let plain = ended_in_files(t, "Q0AAA", "Q0BBB", &message);
+        assert_eq!(ended_over_udp(t, "Q0AAA", "Q0BBB", &message), plain, "UDP, {message:?}");
+        // Should WSJT-X ever send the marks over UDP, they are read as in the file.
+        for (low, ap) in [(false, "a1"), (true, ""), (true, "a7")] {
+            let text = wsjtx_marked(&message, low, ap);
+            let text = text.trim_end();
+            assert_eq!(ended_over_udp(t, "Q0AAA", "Q0BBB", text), plain, "UDP, {text:?}");
+        }
+    }
+}
+
+#[test]
+fn an_ending_jtdx_marked_ends_the_contact_as_the_plain_one_does() {
+    let t = T0 + 3600;
+    for end in ["RR73", "RRR", "73"] {
+        let message = format!("Q0AAA Q0BBB {end}");
+        let plain = ended_in_files(t, "Q0AAA", "Q0BBB", &message);
+        for mark in ["", "*", "^", ".", "?"] {
+            assert_eq!(ended_in_jtdx(t, &message, mark), plain, "JTDX, {message:?} {mark:?}");
+        }
+    }
+}
+
+#[test]
+fn a_question_mark_in_free_text_is_text_and_ends_nothing() {
+    let t = T0 + 3600;
+    // Free text of 13 characters or fewer, which without its `?` would read as an ending.
+    assert_eq!(ended_in_files(t, "Q0A", "Q0B", "Q0A Q0B 73")[0]["ok"], Value::Bool(true));
+    for text in ["Q0A Q0B 73 ?", "Q0A Q0B RRR?"] {
+        let padded = wsjtx_marked(text, false, "");
+        for (how, got) in [
+            ("files", ended_in_files(t, "Q0A", "Q0B", text)),
+            ("files, padded", ended_in_files(t, "Q0A", "Q0B", &padded)),
+            ("UDP", ended_over_udp(t, "Q0A", "Q0B", text)),
+        ] {
+            assert_eq!((got.len(), &got[0]["ok"]), (1, &Value::Bool(false)), "{how}, {text:?}");
+        }
+    }
 }
 
 // JTDX: the same evening, as JTDX writes it.

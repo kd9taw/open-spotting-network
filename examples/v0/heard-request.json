@@ -1,0 +1,54 @@
+{
+  "batches": [
+    {
+      "v": 1,
+      "kind": "heard",
+      "call": "Q0TEST",
+      "me": "EN52",
+      "app": "OSN Companion 0.4.0",
+      "src": "WSJT-X 2.7.0",
+      "band": "20m",
+      "dial": 14074000,
+      "mode": "FT8",
+      "slots": [
+        {
+          "t": 1796342400,
+          "dec": [
+            {
+              "df": 1234,
+              "snr": -12,
+              "dt": 0.3,
+              "msg": "CQ Q1DX FN31"
+            },
+            {
+              "df": 2210,
+              "snr": -3,
+              "dt": -0.1,
+              "msg": "Q0TEST Q2DX EM73"
+            },
+            {
+              "df": 640,
+              "snr": -21,
+              "dt": 0.8,
+              "msg": "Q1DX Q2DX R-15",
+              "ap": true
+            }
+          ]
+        },
+        {
+          "t": 1796342415,
+          "tx": true
+        },
+        {
+          "t": 1796342430,
+          "dec": []
+        },
+        {
+          "t": 1796342445,
+          "dec": [],
+          "inf": true
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/bands-now-reply.schema.json",
+  "title": "GET /v0/bands/now reply",
+  "description": "FT8 band conditions between one Maidenhead field and every other field the server has seen open: whether each band is open over the last 60 minutes, the chance it is open over the next 60, and how often it was open at this time on earlier days. Built every 15 minutes from PSK Reporter's live feed. Area figures only: never a callsign, a locator or a count. Open means decision 129's floor was met in the window: at least floor.senders distinct senders and floor.receivers distinct receivers, and no one station with more than floor.share of the reports. A band not listed was never seen open between the two fields. A program's own notices (an opening, a closing) come from comparing replies against its own thresholds; the server sends none.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["v", "asOf", "nextAsOf", "field", "window", "regions", "floor", "attribution"],
+  "properties": {
+    "v": { "const": 1 },
+    "asOf": { "description": "Unix time in whole seconds when the window ended: a quarter hour.", "type": "integer", "minimum": 0 },
+    "nextAsOf": { "description": "Unix time in whole seconds when the next figures are due, 15 minutes after asOf. The reply is kept until shortly after.", "type": "integer", "minimum": 0 },
+    "field": { "description": "The field asked for, in capitals.", "$ref": "#/$defs/field" },
+    "window": { "description": "Minutes each figure covers.", "const": 60 },
+    "regions": {
+      "description": "One entry per far field, in alphabetical order. The asked field itself is a region too, for paths within it.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["field", "out", "in", "best", "highest"],
+        "properties": {
+          "field": { "$ref": "#/$defs/field" },
+          "out": { "description": "Signals sent from the asked field and heard in this one, by band in wavelength order.", "type": "array", "items": { "$ref": "#/$defs/band" } },
+          "in": { "description": "Signals sent from this field and heard in the asked one, by band in wavelength order.", "type": "array", "items": { "$ref": "#/$defs/band" } },
+          "best": { "description": "Of out, the band with the highest chance of being open over the next 60 minutes, the higher band on a tie; null when no band's chance is at least one half.", "oneOf": [{ "$ref": "#/$defs/bandName" }, { "type": "null" }] },
+          "highest": { "description": "The highest band open now in either direction. The highest band heard, not a maximum usable frequency: a band with no one on it is never open. Null when none is.", "oneOf": [{ "$ref": "#/$defs/bandName" }, { "type": "null" }] }
+        }
+      }
+    },
+    "floor": {
+      "description": "Decision 129's floor, which a band must meet to be open.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["senders", "receivers", "share"],
+      "properties": {
+        "senders": { "type": "integer", "minimum": 1 },
+        "receivers": { "type": "integer", "minimum": 1 },
+        "share": { "description": "The largest share of the reports one station may have made.", "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "attribution": { "description": "The credit PSK Reporter asks for. Show it wherever the figures are shown.", "type": "string", "minLength": 1 }
+  },
+  "$defs": {
+    "field": { "type": "string", "pattern": "^[A-R]{2}$" },
+    "bandName": { "enum": ["160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m", "6m"] },
+    "band": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["band", "open", "next", "usual", "days"],
+      "properties": {
+        "band": { "$ref": "#/$defs/bandName" },
+        "open": { "description": "Whether the band met the floor over the last 60 minutes; null when the server's capture of the feed had a hole in that hour, so it is no measure.", "type": ["boolean", "null"] },
+        "next": { "description": "The chance, 0 to 1 in hundredths, that the band is open over the next 60 minutes; null when open is null.", "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "usual": { "description": "On how many of the earlier days counted in days the band was open in the 60 minutes ending at this time of day.", "type": "integer", "minimum": 0 },
+        "days": { "description": "How many earlier days, of the last 28, were measured at this time of day.", "type": "integer", "minimum": 0, "maximum": 28 }
+      }
+    }
+  }
+}

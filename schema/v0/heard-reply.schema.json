@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/heard-reply.schema.json",
+  "title": "POST /v0/heard reply",
+  "description": "The answer to a batch list. Status 200 when the list was read, even if some batches were refused; 400 when batches is not a list or has more than 15; 429 when a limit was reached (90 requests an hour from one callsign at one address, 300 from one address, 4 bands at once from one callsign at one address): the batches over it are listed in refused with a why starting \"limit:\" (send those again later), the rest are judged as usual. 503 when the server is not collecting or is behind: keep the batches and send them later. A body that is not JSON or is over 64 KiB, and a 503, get only a why.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "accepted",
+        "refused"
+      ],
+      "properties": {
+        "accepted": {
+          "description": "How many batches were accepted. A slot the server already holds from the same receiver, the same in every field, is not stored again, so resending is safe.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "refused": {
+          "description": "The batches not accepted, by position in the request.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "i",
+              "why"
+            ],
+            "properties": {
+              "i": {
+                "description": "The batch's index in the request's batches list, from 0.",
+                "type": "integer",
+                "minimum": 0
+              },
+              "why": {
+                "description": "What was wrong, as field: reason, for a person to read. A field inside a slot is named by its path, such as slots[2].dec[0].snr.",
+                "type": "string"
+              }
+            }
+          }
+        },
+        "why": {
+          "description": "Present when the list as a whole was refused (status 400) or a limit was reached (status 429).",
+          "type": "string"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "why"
+      ],
+      "properties": {
+        "why": {
+          "description": "Why nothing was read: not JSON (400), too large (413), or not collecting now (503).",
+          "type": "string"
+        }
+      }
+    }
+  ]
+}
