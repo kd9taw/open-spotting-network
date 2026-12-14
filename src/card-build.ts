@@ -7,6 +7,7 @@
 // withheld on request keeps counting in its area's figures (decision 170 (6)).
 // The area tables carry no callsign (the open dataset holds only those, decision 170 (7)).
 import { SECTORS, SHARDS, TEXT, shardOf, type AtOtherEnd, type BandCard, type Shard, type StoredStation } from "./card-shape";
+import type { FrozenJson } from "./provisional";
 import { station } from "./stats";
 import { BANDS, MINIMUMS, PM_CLASSES, Paths, cardParts, centre, fit, pathMeans, profiles, type Hours, type StationModel } from "./station-model";
 
@@ -268,6 +269,7 @@ export function buildCards(modes: ModeInput[], o: { asOf: number; withheld: Iter
   const withheld = new Set([...o.withheld].map((c) => station(c)));
   const stations = new Map<string, StoredStation>();
   const figures: Record<string, WeekFigures> = {};
+  const frozen: Record<string, FrozenJson> = {};
   const areas: AreaRow[] = [];
   for (const mi of modes) {
     const m = mi.model ?? fit(mi.hours);
@@ -341,6 +343,7 @@ export function buildCards(modes: ModeInput[], o: { asOf: number; withheld: Iter
       stations.set(call, st);
     }
     figures[mi.mode] = week;
+    frozen[mi.mode] = freeze(mi, m, byArea, o.asOf, withheld);
   }
 
   const shards = new Map<string, Shard>();
@@ -357,7 +360,21 @@ export function buildCards(modes: ModeInput[], o: { asOf: number; withheld: Iter
     counts[st.status]++;
     shards.get(shardOf(call))!.stations[call] = st;
   }
-  return { shards, figures, areas, counts };
+  return { shards, figures, areas, counts, frozen };
+}
+
+/**
+ * The offsets the 15-minute cron applies to newcomers' spots (src/provisional.ts): every
+ * station-band's sending and hearing offsets, each area's middle station, the stations removed
+ * on request, and why the next-day check holds sending figures back, if it does.
+ */
+function freeze(mi: ModeInput, m: StationModel, byArea: Map<number, Area>, asOf: number, withheld: Set<string>): FrozenJson {
+  const offsets: number[] = [], middle: number[] = [];
+  for (let k = 0; k < m.calls.length * NB; k++) if (m.sendingN[k] || m.hearingN[k]) offsets.push(k, r3(m.sending[k]!), r3(m.hearing[k]!));
+  for (const [key, a] of [...byArea].sort(([x], [y]) => x - y)) if (a.sending.length) middle.push(key, r3(middleOf(a.sending)));
+  const c = mi.checks?.nextDay;
+  const held = !c ? TEXT.unchecked : c.pass ? null : c.why === TEXT.tooFew ? TEXT.tooFew : TEXT.failed;
+  return { v: 1, mode: mi.mode, asOf, held, calls: m.calls, offsets, middle, withheld: [...withheld].sort() };
 }
 
 /** Pair-hours a station-band needs for its part in the at-other-end line. */

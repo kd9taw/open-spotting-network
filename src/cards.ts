@@ -12,9 +12,12 @@ import { ATTRIBUTION, isCall } from "./intake";
 import { station } from "./stats";
 import { BANDS, CALL, MODES } from "./station-model";
 import { CREDIT, LIMITS, META_KEY, STALE_S, TEXT, WSPR_KEY, shardKey, shardOf, type Shard } from "./card-shape";
+import { PROVISIONAL_KEY, RECEIVERS, type ProvisionalDoc } from "./provisional";
 
 export * from "./card-shape";
 const CACHE_S = 3600;
+/** A provisional card changes every 15 minutes (the design's section 3). */
+const PROVISIONAL_CACHE_S = 300;
 
 /** The station a callsign names, by train 1's call pattern after the project's station rule; null if it is no callsign. */
 export function cardCall(given: string): string | null {
@@ -91,7 +94,7 @@ async function cached(request: Request, key: URL, d: Deps, build: () => Promise<
   if (etag && request.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers: { etag, "cache-control": reply.headers.get("cache-control") ?? "" } });
   return reply;
 }
-const answer = (body: unknown, asOf: number) => Response.json(body, { headers: { "cache-control": `public, max-age=${CACHE_S}`, etag: `"${asOf}"` } });
+const answer = (body: unknown, asOf: number, maxAge = CACHE_S) => Response.json(body, { headers: { "cache-control": `public, max-age=${maxAge}`, etag: `"${asOf}"` } });
 
 async function readShard(d: Deps, call: string): Promise<Shard | null> {
   const o = await d.bucket.get(shardKey(shardOf(call)));
@@ -105,6 +108,11 @@ async function cardReply(call: string, band: string | null, d: Deps): Promise<Re
   const shard = await readShard(d, call);
   if (!shard) return noRun();
   const st = shard.stations[call];
+  // A station the daily run never saw may have provisional figures: never one it saw.
+  if (!st) {
+    const reply = await provisionalReply(call, band, d);
+    if (reply) return reply;
+  }
   const bands: Record<string, unknown>[] = [];
   if (st?.modes)
     for (const mode of MODES)
@@ -132,6 +140,35 @@ async function cardReply(call: string, band: string | null, d: Deps): Promise<Re
     },
     shard.asOf,
   );
+}
+
+const LATER = ["hearing", "balance", "direction", "pattern", "dayNight", "worstHours", "reach", "middleHalf", "weekly"] as const;
+/**
+ * A newcomer's card from the cron's provisional figures (decision 170 (4)): status provisional
+ * once a band has 10+ receivers (thin before), sending with no ± (none is measured for it yet)
+ * and its receivers, every other part null until the first daily card. Null when it has none.
+ */
+async function provisionalReply(call: string, band: string | null, d: Deps): Promise<Response | null> {
+  const o = await d.bucket.get(PROVISIONAL_KEY);
+  const doc = o ? await o.json<ProvisionalDoc>() : null;
+  const st = doc?.stations[call];
+  if (!doc || !st) return null;
+  const bands: Record<string, unknown>[] = [];
+  let status = st === "withheld" ? "withheld" : "thin";
+  if (st !== "withheld")
+    for (const mode of MODES)
+      for (const b of BANDS) {
+        const e = st[mode]?.[b];
+        if (!e) continue;
+        if (e.receivers >= RECEIVERS) status = "provisional";
+        if (band !== null && b !== band) continue;
+        const sending = e.db === null ? null : { db: e.db, pm: null, pairHours: e.pairHours, receivers: e.receivers };
+        const later = band === null ? (["hearing"] as const) : LATER;
+        const why = { ...(e.why && { sending: e.why }), ...Object.fromEntries(later.map((k) => [k, TEXT.firstCard])) };
+        bands.push({ mode, band: b, sending, ...Object.fromEntries(later.map((k) => [k, null])), why });
+      }
+  const body = { v: 1, call, status, asOf: doc.asOf, stale: stale(doc.asOf, d), days: 7, ...(band !== null && { band }), bands, limits: LIMITS, ...credit };
+  return answer(body, doc.asOf, PROVISIONAL_CACHE_S);
 }
 
 async function atReply(call: string, other: string, band: string, snr: number, mode: string, d: Deps): Promise<Response> {

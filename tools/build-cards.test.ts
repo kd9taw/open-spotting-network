@@ -152,6 +152,11 @@ describe("the daily run's cards and the WSPR hearing check, as files", () => {
     expect(valid(checkSchema, { v: 1, asOf: START + 86400, stale: false, modes: JSON.parse(meta).modes, wspr: null, credit: CREDIT, attribution: ATTRIBUTION })).toBe(true);
     // The open dataset's part: area tables, no callsign.
     expect(readFileSync(join(cwd, "data", "bucket", "areas", "v1", `${DAY}.json`), "utf8")).not.toMatch(CALL);
+    // The offsets the cron applies to newcomers: every station of the fit, the removals as their stations.
+    const frozen = JSON.parse(readFileSync(join(v1, "frozen", "FT8.json"), "utf8"));
+    expect(frozen).toMatchObject({ v: 1, mode: "FT8", asOf: START + 86400, withheld: [calls[4]] });
+    expect([...frozen.calls].sort()).toEqual([...calls].sort());
+    expect(frozen.offsets.length % 3).toBe(0);
   }, 120_000);
 
   it("wspr-check: its own file, labelled CC BY-NC, no callsign, and nothing added to the cards", () => {

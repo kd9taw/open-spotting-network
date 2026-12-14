@@ -5,6 +5,7 @@ import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
 import { heardHistoryRoute, heardRoute } from "./heard-object";
 import { cardRoute, isCardPath } from "./cards";
+import { openProvisional } from "./provisional";
 import { timingId, timingRecord } from "./timing";
 
 export { FeedBridge } from "./feed-bridge";
@@ -38,10 +39,15 @@ export default {
     return out;
   },
 
-  /** Every 15 minutes: the bands document from the quarter's capture rows (src/bands-now.ts). */
+  /**
+   * Every 15 minutes: the bands document from the quarter's capture rows (src/bands-now.ts), and
+   * from the same spots the newcomers' provisional figures (src/provisional.ts).
+   */
   // Awaited, not handed to waitUntil, so a failed run is an exception in the cron's outcomes.
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
-    await refreshBands(controller.scheduledTime, { bucket: env.ARCHIVE, capture: env.BRIDGE.getByName("feed"), model: bandsModel as Model });
+    const provisional = await openProvisional(env.ARCHIVE, controller.scheduledTime);
+    await refreshBands(controller.scheduledTime, { bucket: env.ARCHIVE, capture: env.BRIDGE.getByName("feed"), model: bandsModel as Model, quarterSink: (end) => provisional?.quarter(end) });
+    await provisional?.save();
   },
 } satisfies ExportedHandler<Env>;
 

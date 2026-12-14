@@ -7,7 +7,7 @@
 import {
   FEATURES, HOUR_MS, KEEP_DAYS, MODEL_DAYS, DAY_MS, FIELD_CODE, NOW_BANDS, QUARTER_MS,
   addRow, cellParts, chance, features, fieldCode, fieldIndex, newQuarter, quarterFromJson, quarterSides, quarterToJson, rowSpots, snapshot, windowFromJson, windowOf, windowToJson,
-  type History, type Model, type Quarter, type QuarterJson, type Window, type WindowJson,
+  type History, type Model, type Quarter, type QuarterJson, type SpotLike, type Window, type WindowJson,
 } from "./bands";
 import { ATTRIBUTION } from "./intake";
 import { DOMINANCE, FLOOR } from "./stats";
@@ -27,6 +27,11 @@ export interface Bucket {
   get(key: string): Promise<{ json<T>(): Promise<T> } | null>;
   put(key: string, value: string): Promise<unknown>;
   delete(key: string): Promise<void>;
+}
+/** Takes a stored quarter's spots as they are read, then hears that the quarter is done (src/provisional.ts). */
+export interface QuarterSink {
+  add(spots: SpotLike[]): void;
+  done(): void;
 }
 export interface Capture {
   captureList(after: number, limit: number): Promise<{ at: number }[]> | { at: number }[];
@@ -76,22 +81,28 @@ export function windowEnds(now: number): number[] {
 }
 
 /** One quarter from the capture rows stored in [end - 15 min, end). */
-async function quarterFromCapture(capture: Capture, end: number): Promise<Quarter> {
+async function quarterFromCapture(capture: Capture, end: number, sink?: QuarterSink): Promise<Quarter> {
   const q = newQuarter(end);
   let after = end - QUARTER_MS - 1;
   for (;;) {
     const rows = (await capture.captureList(after, 100)).filter((r) => r.at < end);
     for (const { at } of rows) {
       const data = await capture.captureGet(at);
-      if (data) addRow(q, at, await rowSpots(data));
+      if (!data) continue;
+      const spots = await rowSpots(data);
+      addRow(q, at, spots);
+      sink?.add(spots);
     }
-    if (rows.length < 100) return q;
+    if (rows.length < 100) return sink?.done(), q;
     after = rows.at(-1)!.at;
   }
 }
 
-/** The run for the quarter ending at or before `at`: stores and returns the document. */
-export async function refreshBands(at: number, d: { bucket: Bucket; capture: Capture; model: Model }): Promise<BandsDoc> {
+/**
+ * The run for the quarter ending at or before `at`: stores and returns the document.
+ * `quarterSink`, when given, is offered each quarter this run reads from the capture but the newest.
+ */
+export async function refreshBands(at: number, d: { bucket: Bucket; capture: Capture; model: Model; quarterSink?: (end: number) => QuarterSink | undefined }): Promise<BandsDoc> {
   if (d.model.features.join() !== FEATURES.join()) throw new Error("bands: the model's features are not this code's");
   const now = Math.floor(at / QUARTER_MS) * QUARTER_MS;
   const quarters: Quarter[] = [];
@@ -100,7 +111,8 @@ export async function refreshBands(at: number, d: { bucket: Bucket; capture: Cap
     let q: Quarter;
     if (kept) q = quarterFromJson(await kept.json<QuarterJson>());
     else {
-      q = await quarterFromCapture(d.capture, end);
+      // The newest is not offered: the next run reads it again, whole.
+      q = await quarterFromCapture(d.capture, end, end === now ? undefined : d.quarterSink?.(end));
       // A quarter with no row at all is a hole, not a quiet quarter: it is not kept. Nor is
       // the newest, whose last rows may reach the capture after this run: the next rebuilds it.
       if (q.rows.length && end !== now) await d.bucket.put(qKey(end), JSON.stringify(quarterToJson(q)));

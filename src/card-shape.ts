@@ -11,6 +11,11 @@ export const shardKey = (shard: string) => `cards/v1/${shard}.json.gz`;
 export const META_KEY = "cards/v1/meta.json";
 /** The WSPR hearing check: its own file, as decision 172 asks of wspr.live-derived figures. */
 export const WSPR_KEY = "cards/v1/wspr-check.json";
+/**
+ * The daily run's frozen offsets for one mode, which the 15-minute cron applies to a newcomer's
+ * spots (src/provisional.ts). Private: it holds callsigns, and no route reads it.
+ */
+export const frozenKey = (mode: string) => `cards/v1/frozen/${mode}.json`;
 /** Past this a run is old: every card says `stale`. */
 export const STALE_S = 36 * 3600;
 
@@ -44,6 +49,8 @@ export const TEXT = {
   plainLine: "the other station has no hearing figure: the plain line, without hearing",
   noRun: "no report cards yet",
   wsprSource: "Derived from WSPR spots fetched from wspr.live",
+  /** DRAFT. A provisional card's reason for every part but sending (decision 170 (4)). */
+  firstCard: "shown from the station's first daily card",
 } as const;
 export const WHY = TEXT;
 /** The 8 sectors of bearing, from north. */

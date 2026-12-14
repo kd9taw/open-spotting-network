@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/card-reply.schema.json",
   "title": "DRAFT GET /v0/stations/{call}/card reply",
-  "description": "DRAFT: the shape and every text wait for the owner's approval. One station's report card (decisions 161 and 170), built daily from PSK Reporter's spots of the last 7 full UTC days, FT8 and FT4. Without band: each band's sending and hearing. With ?band=: that band's full card, each mode. One callsign per request; there is no list or ranking of stations. status is full when the station has a sending or hearing figure over its minimum on some band (a daily check may still hold every figure back, each null with its reason), thin when the station is known but under every minimum, withheld when it was removed on request (it still counts in its area's figures), none when the run never saw it. A part that is not shown is null with its reason in why.",
+  "description": "DRAFT: the shape and every text wait for the owner's approval. One station's report card (decisions 161 and 170), built daily from PSK Reporter's spots of the last 7 full UTC days, FT8 and FT4. Without band: each band's sending and hearing. With ?band=: that band's full card, each mode. One callsign per request; there is no list or ranking of stations. status is full when the station has a sending or hearing figure over its minimum on some band (a daily check may still hold every figure back, each null with its reason), thin when the station is known but under every minimum, withheld when it was removed on request (it still counts in its area's figures), none when the run never saw it. DRAFT (decision 170 (4)): a station the daily run never saw, heard since, is provisional once 10+ receivers have heard it on some band and thin before; its card is rebuilt every 15 minutes, sending is its only figure, with pm null and its receivers, and every other part is null until its first daily card. A part that is not shown is null with its reason in why.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -29,18 +29,19 @@
     "status": {
       "enum": [
         "full",
+        "provisional",
         "thin",
         "withheld",
         "none"
       ]
     },
     "asOf": {
-      "description": "The end of the last full UTC day the daily run covers, Unix seconds. The ETag header is this number in quotes.",
+      "description": "The end of the last full UTC day the daily run covers, Unix seconds; on a provisional or thin card of a station the daily run never saw, the end of the last quarter hour counted. The ETag header is this number in quotes.",
       "type": "integer",
       "minimum": 0
     },
     "stale": {
-      "description": "True when the run is more than 36 hours old: the figures are kept but out of date.",
+      "description": "True when asOf is more than 36 hours old: the figures are kept but out of date.",
       "type": "boolean"
     },
     "days": {
@@ -169,7 +170,7 @@
       "maxItems": 2
     },
     "why": {
-      "description": "For each part that is null, why: not enough data (below decision 170's minimum), its daily check failed, too few to judge, not yet checked, no ± measured for this many pair-hours, or no swing of 6 dB. DRAFT wording.",
+      "description": "For each part that is null, why: not enough data (below decision 170's minimum), its daily check failed, too few to judge, not yet checked, no ± measured for this many pair-hours, no swing of 6 dB, or, on a provisional card, shown from the station's first daily card. DRAFT wording.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -239,6 +240,9 @@
               "$ref": "#/$defs/figure"
             },
             {
+              "$ref": "#/$defs/provisionalFigure"
+            },
+            {
               "type": "null"
             }
           ]
@@ -288,6 +292,9 @@
           "oneOf": [
             {
               "$ref": "#/$defs/figure"
+            },
+            {
+              "$ref": "#/$defs/provisionalFigure"
             },
             {
               "type": "null"
@@ -599,6 +606,34 @@
         },
         "why": {
           "$ref": "#/$defs/why"
+        }
+      }
+    },
+    "provisionalFigure": {
+      "description": "DRAFT. A provisional sending figure (decision 170 (4)): dB against the middle station of the station's area on the band, from the daily run's frozen offsets; pm is null, as no ± is measured for a provisional figure; pairHours is how many sender-receiver hours it rests on so far, receivers how many distinct stations heard it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "db",
+        "pm",
+        "pairHours",
+        "receivers"
+      ],
+      "properties": {
+        "db": {
+          "description": "dB, to one decimal.",
+          "type": "number"
+        },
+        "pm": {
+          "type": "null"
+        },
+        "pairHours": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "receivers": {
+          "type": "integer",
+          "minimum": 10
         }
       }
     }

@@ -345,8 +345,9 @@ describe("promise 5: a reader finds any station with one shard read", () => {
     await get("/v0/stations/Q1DX/card?band=20m");
     expect(bucket.reads).toEqual([C.shardKey(C.shardOf("Q1DX"))]);
     bucket.reads.length = 0;
+    // A station the run never saw: its shard, then the cron's provisional figures (decision 170 (4)).
     await get("/v0/stations/Q9ZZ/card");
-    expect(bucket.reads).toEqual([C.shardKey(C.shardOf("Q9ZZ"))]);
+    expect(bucket.reads).toEqual([C.shardKey(C.shardOf("Q9ZZ")), "cards/v1/provisional.json"]);
   });
 
   it("the second request for a card is the edge's copy", async () => {

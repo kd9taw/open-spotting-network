@@ -26,8 +26,9 @@
 //   The daily run then writes the cards (train 2, src/card-build.ts): the offsets fitted on the
 //   168 hours that end with the day, each part withheld where its check failed. Every shard,
 //   <bucket>/cards/v1/<3 hex>.json.gz, all 4,096 of them, and <bucket>/cards/v1/meta.json (the
-//   checks, no callsign); the area tables, <bucket>/areas/v1/<day>.json (no callsign); and the
-//   day's figures by station, <pairs>/figures/<mode>/<day>.json.gz (private: those over their
+//   checks, no callsign); the area tables, <bucket>/areas/v1/<day>.json (no callsign);
+//   <bucket>/cards/v1/frozen/<mode>.json, the offsets the server's 15-minute cron applies to
+//   newcomers' spots (private: it holds callsigns); and the day's figures by station, <pairs>/figures/<mode>/<day>.json.gz (private: those over their
 //   minimums for the WSPR check, and those the cards showed for the weekly series' history). --withheld names a file of callsigns removed on request, one a line: their cards
 //   are withheld and their figures still count in their areas (decision 170 (6)).
 //   node tools/build-cards.mjs day <YYYY-MM-DD> [capture dir] [pairs dir] [bucket dir=data/bucket] [--withheld <file>]
@@ -308,6 +309,8 @@ export function cardsRun(day, { pairsDir = "data/pairs", bucketDir = "data/bucke
   const meta = { v: 1, asOf: end, modes: Object.fromEntries(daily.map((d) => [d.mode, { fit: d.fit, judged: d.judged, checks: d.checks, floors: d.floors }])) };
   writeFile(`${bucketDir}/${S.META_KEY}`, JSON.stringify(meta));
   writeFile(`${bucketDir}/areas/v1/${day}.json`, JSON.stringify({ v: 1, asOf: end, areas: built.areas }));
+  // The offsets the 15-minute cron applies to newcomers (src/provisional.ts): private, as the hour tables are.
+  for (const [mode, f] of Object.entries(built.frozen)) writeFile(`${bucketDir}/${S.frozenKey(mode)}`, JSON.stringify(f));
   return { ...built.counts, shards: built.shards.size, areas: built.areas.length, dir: v1 };
 }
 
