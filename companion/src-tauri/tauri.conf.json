@@ -24,6 +24,9 @@
   "bundle": {
     "active": true,
     "createUpdaterArtifacts": true,
+    "resources": {
+      "../THIRD-PARTY-LICENSES": "THIRD-PARTY-LICENSES"
+    },
     "targets": "all",
     "icon": [
       "icons/32x32.png",

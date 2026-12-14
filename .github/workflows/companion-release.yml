@@ -114,6 +114,15 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      # The third-party licence notices are never committed: build.rs makes them from the lock
+      # (notices.rs) on every build, the Test step's included, and Tauri bundles them.
+      - name: Check the third-party licences were made
+        run: |
+          if ! grep -q '^Third-party licences in the OSN Companion$' ../THIRD-PARTY-LICENSES; then
+            echo "::error::companion/THIRD-PARTY-LICENSES was not made by the build"
+            exit 1
+          fi
+
       # tauri.conf.json asks for updater signatures, and the bundler stops without a key. Only
       # a rehearsal may go without: it then builds with signing switched off.
       - name: Build bundles

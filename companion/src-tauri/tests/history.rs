@@ -97,7 +97,7 @@ impl Station {
 
     fn setup(&self) {
         let mut core = self.core();
-        let settings = Settings { server: "https://osn.example".into(), ..core.settings().clone() };
+        let settings = Settings { server: "https://api.openspotting.org".into(), ..core.settings().clone() };
         core.save_settings(settings).unwrap();
         core.program_settings("WSJT-X", Some(ProgramSettings { my_call: Some("Q0RX".into()), my_grid: Some("EN52wa".into()), ..Default::default() }));
     }
@@ -234,7 +234,7 @@ fn each_request_is_one_gzipped_utc_day_two_seconds_apart_and_the_same_files_make
     assert_eq!(waits, vec![history::PACE_S]);
     assert_eq!(history::PACE_S, 2);
     for (url, gz) in &a {
-        assert_eq!(url, "https://osn.example/v0/heard/history?part=1&of=1");
+        assert_eq!(url, "https://api.openspotting.org/v0/heard/history?part=1&of=1");
         assert_eq!(&gz[..2], &[0x1f, 0x8b], "gzip");
         assert!(gz.len() <= history::MAX_PART_GZ);
     }
@@ -743,4 +743,38 @@ fn a_key_that_cannot_be_written_stops_history() {
     let v = s.view();
     assert_eq!((v.phase.as_str(), v.note.as_str()), ("paused", words::NOTE_KEY_UNSAVED));
     assert!(!config.join("install-key").exists());
+}
+
+// The install key is the ownership credential for a callsign's history (decision 175), so it
+// goes only over HTTPS to OSN's own server. Any other server address: no request at all, so
+// neither the key nor the history leaves the computer, and the window says why.
+#[test]
+fn the_install_key_goes_only_to_https_api_openspotting_org() {
+    for server in [
+        "http://api.openspotting.org",
+        "https://osn.example",
+        "https://api.openspotting.org.example",
+        "https://api.openspotting.org@osn.example",
+        "https://api.openspotting.org:8443",
+        "http://127.0.0.1:8787",
+    ] {
+        let s = Station::new();
+        s.set(|settings| settings.server = server.into());
+        // The fake answers nothing: a request would fail the test.
+        let http = Fake::default();
+        s.core().history_press().unwrap();
+        s.pass(&http, &mut Vec::new());
+        assert!(http.keys().is_empty(), "{server}");
+        let v = s.view();
+        assert_eq!((v.phase.as_str(), v.note.as_str()), ("paused", words::NOTE_SERVER_NOT_OSN), "{server}");
+    }
+    for server in ["https://api.openspotting.org", "https://api.openspotting.org/"] {
+        let s = Station::new();
+        s.set(|settings| settings.server = server.into());
+        let http = stored(2);
+        s.core().history_press().unwrap();
+        s.pass(&http, &mut Vec::new());
+        assert_eq!(http.keys().len(), 2, "{server}");
+        assert!(http.gz_requests().iter().all(|(url, _)| url.starts_with("https://api.openspotting.org/v0/heard/history?")), "{server}");
+    }
 }

@@ -44,6 +44,17 @@ impl Reply {
     }
 }
 
+/// The only server the install key goes to, and only over HTTPS: it is the credential for a
+/// callsign's history (decision 175).
+const KEY_HOST: &str = "api.openspotting.org";
+
+/// Whether a request to `url` may carry the install key: HTTPS, and the host exactly
+/// `KEY_HOST`, with no port or user name beside it.
+pub fn key_may_go_to(url: &str) -> bool {
+    let Ok(uri) = url.parse::<ureq::http::Uri>() else { return false };
+    uri.scheme_str() == Some("https") && uri.authority().is_some_and(|a| a.as_str().eq_ignore_ascii_case(KEY_HOST))
+}
+
 pub trait Http: Send + Sync {
     /// `Err` means no reply at all: no network, no such host, a timeout.
     fn post_json(&self, url: &str, body: &str) -> Result<Reply, String>;
@@ -70,7 +81,10 @@ impl Http for Ureq {
     }
 
     fn post_gzip(&self, url: &str, key: &str, body: &[u8]) -> Result<Reply, String> {
-        reply(self.0.post(url).header("content-type", "application/gzip").header("osn-install-key", key).send(body))
+        // No redirect is followed: the key would go wherever it pointed. The redirect comes back
+        // as the reply, which is not a yes.
+        let request = self.0.post(url).config().max_redirects(0).build();
+        reply(request.header("content-type", "application/gzip").header("osn-install-key", key).send(body))
     }
 }
 

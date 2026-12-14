@@ -15,6 +15,9 @@ name = "osn_companion"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+# Reads `cargo metadata` for the third-party licence notices (notices.rs). The same crate the
+# program uses; no new crate.
+serde_json = "1"
 
 [dependencies]
 osn-outcome = { path = "../../crates/osn-outcome" }

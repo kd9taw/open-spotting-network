@@ -673,6 +673,12 @@ impl Core {
             self.history.note = history_words::NOTE_SWITCHED_OFF.to_string();
             return None;
         }
+        let history_url = url(&self.settings.server, "/v0/heard/history");
+        if !crate::http::key_may_go_to(&history_url) {
+            self.history.phase = Phase::Paused;
+            self.history.note = history_words::NOTE_SERVER_NOT_OSN.to_string();
+            return None;
+        }
         let key = match &self.install_key {
             Ok(key) => key.clone(),
             Err(why) => {
@@ -694,7 +700,7 @@ impl Core {
         };
         let ledger = std::mem::take(&mut self.history.ledger);
         self.history = HistoryRun { phase: Phase::Reading, busy: true, ledger, ..HistoryRun::default() };
-        Some(HistoryJob { url: url(&self.settings.server, "/v0/heard/history"), key, call, grid: grid.chars().take(4).collect(), before: self.settings.heard_from.unwrap_or(now) })
+        Some(HistoryJob { url: history_url, key, call, grid: grid.chars().take(4).collect(), before: self.settings.heard_from.unwrap_or(now) })
     }
 
     /// The first reading is done.

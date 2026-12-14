@@ -1,8 +1,8 @@
 //! Every word the window shows about the history upload ("Send my decode history"), in one
 //! place. The window's HTML holds none of them: it is given them in `View::history`.
 //!
-//! Approved by the owner (decisions 165 and 167; the install-key notes on 2026-12-14);
-//! `tests/history_words.rs` pins each string so that a change is deliberate.
+//! Approved by the owner (decisions 165 and 167; the install-key notes and the other-server note
+//! on 2026-12-14); `tests/history_words.rs` pins each string so that a change is deliberate.
 
 use serde::Serialize;
 
@@ -32,6 +32,9 @@ pub const NOTE_KEY_UNREADABLE: &str = "History cannot be sent: this install's ke
 pub const NOTE_KEY_UNSAVED: &str = "History cannot be sent: this install's key could not be saved beside the settings, so nothing was sent. Check that the folder can be written to, then open the program again.";
 /// No key file, and the system's random source gave no bytes for a new key: none is made.
 pub const NOTE_KEY_UNMADE: &str = "History cannot be sent: this computer gave no random number for this install's key, so nothing was sent. Open the program again to try once more.";
+/// The Server in Settings is not OSN's own over HTTPS: the install key goes nowhere else
+/// (decision 175).
+pub const NOTE_SERVER_NOT_OSN: &str = "History cannot be sent: it goes only to https://api.openspotting.org, and the Server in Settings is set to another address, so nothing was sent.";
 
 /// A run that stopped on the server's answer or for want of one.
 pub fn note_stopped(why: &str) -> String {

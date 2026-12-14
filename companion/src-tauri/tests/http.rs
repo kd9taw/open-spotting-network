@@ -39,3 +39,42 @@ fn a_reply_without_retry_after_carries_none() {
     let reply = Ureq::default().post_json(&url, "{}").unwrap();
     assert_eq!((reply.status, reply.retry_after.as_deref(), reply.wait_s()), (200, None, None));
 }
+
+/// Takes one request, sends its head (lower-cased) down the channel and answers 200. Gives the
+/// address to send it to.
+fn record_once() -> (String, std::sync::mpsc::Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut seen = Vec::new();
+        let mut buf = [0u8; 4096];
+        while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = stream.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            seen.extend_from_slice(&buf[..n]);
+        }
+        tx.send(String::from_utf8_lossy(&seen).to_ascii_lowercase()).unwrap();
+        stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}").unwrap();
+    });
+    (format!("http://{addr}/elsewhere"), rx)
+}
+
+// A request that carries the install key follows no redirect (decision 175): the key would go
+// wherever the answer pointed. The redirect itself comes back as the reply, which is not a yes.
+#[test]
+fn a_redirect_is_not_followed_with_the_install_key() {
+    for status in ["301 Moved Permanently", "302 Found", "303 See Other", "307 Temporary Redirect", "308 Permanent Redirect"] {
+        let (elsewhere, heard) = record_once();
+        let answer: &'static str = format!("HTTP/1.1 {status}\r\nlocation: {elsewhere}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").leak();
+        let url = serve_once(answer);
+        let reply = Ureq::default().post_gzip(&url, "the-install-key", b"{}").unwrap();
+        assert!(!reply.ok(), "{status}");
+        assert_eq!(reply.status, status[..3].parse::<u16>().unwrap());
+        // Given time to arrive, nothing reached the other address.
+        assert!(heard.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "{status} was followed");
+    }
+}
