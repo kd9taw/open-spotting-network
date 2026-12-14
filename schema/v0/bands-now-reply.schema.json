@@ -39,7 +39,7 @@
         "share": { "description": "The largest share of the reports one station may have made.", "type": "number", "minimum": 0, "maximum": 1 }
       }
     },
-    "attribution": { "description": "The credit PSK Reporter asks for. Show it wherever the figures are shown.", "type": "string", "minLength": 1 }
+    "attribution": { "description": "The credit OSN's terms of use and PSK Reporter ask for. Show it wherever the figures are shown, exactly as sent.", "type": "string", "minLength": 1 }
   },
   "$defs": {
     "field": { "type": "string", "pattern": "^[A-R]{2}$" },
