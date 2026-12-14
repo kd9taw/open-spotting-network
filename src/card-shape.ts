@@ -7,8 +7,19 @@
 // of the public shape before any deploy (decision 170).
 /** Shards a run writes: the first three hex digits of a hash of the station's base call. */
 export const SHARDS = 4096;
-export const shardKey = (shard: string) => `cards/v1/${shard}.json.gz`;
+/**
+ * Each run's shards go under the run's own folder, `<asOf>-<built, unix s>`; the meta file,
+ * written last, names the folder in force (`set`). A run that fails part way, or a day built
+ * again, leaves the folder served whole: no reader ever sees a set half written (train 3).
+ */
+export const shardKey = (set: string | number, shard: string) => `cards/v1/${set}/${shard}.json.gz`;
 export const META_KEY = "cards/v1/meta.json";
+/**
+ * The callsigns whose cards are withheld at their request (decision 170 (6)), as the Worker
+ * keeps them for the daily run to read (private: the bucket is not served). JSON:
+ * { v: 1, at: <unix s>, calls: [...] }.
+ */
+export const WITHHELD_KEY = "removals/v1/cards-withheld.json";
 /** The WSPR hearing check: its own file, as decision 172 asks of wspr.live-derived figures. */
 export const WSPR_KEY = "cards/v1/wspr-check.json";
 /**

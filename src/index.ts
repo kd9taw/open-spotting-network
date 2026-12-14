@@ -44,9 +44,14 @@ export default {
    * from the same spots the newcomers' provisional figures (src/provisional.ts).
    */
   // Awaited, not handed to waitUntil, so a failed run is an exception in the cron's outcomes.
+  // The quarter after 00:00Z also writes the report cards' withheld list, before the daily run.
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
-    const provisional = await openProvisional(env.ARCHIVE, controller.scheduledTime);
-    await refreshBands(controller.scheduledTime, { bucket: env.ARCHIVE, capture: env.BRIDGE.getByName("feed"), model: bandsModel as Model, quarterSink: (end) => provisional?.quarter(end) });
+    const at = controller.scheduledTime;
+    const provisional = await openProvisional(env.CARDS, at);
+    await Promise.all([
+      refreshBands(at, { bucket: env.ARCHIVE, capture: env.BRIDGE.getByName("feed"), model: bandsModel as Model, quarterSink: (end) => provisional?.quarter(end) }),
+      at % 86_400_000 < 15 * 60_000 && env.OUTCOMES.getByName("log").writeCardsWithheld(at),
+    ]);
     await provisional?.save();
   },
 } satisfies ExportedHandler<Env>;
@@ -94,7 +99,8 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
     return bandsNow(url, { bucket: env.ARCHIVE, cache: caches.default, now: Date.now() });
   }
   // The station report card: read from the daily run's shards (src/cards.ts).
-  if (isCardPath(url.pathname)) return cardRoute(request, url, { bucket: env.ARCHIVE, cache: caches.default, now: Date.now() });
+  // The cards' own bucket (osn-cards), apart from the capture.
+  if (isCardPath(url.pathname)) return cardRoute(request, url, { bucket: env.CARDS, cache: caches.default, now: Date.now() });
   // What receivers decoded: its own object, behind its own switch (src/heard-object.ts).
   if (url.pathname === "/v0/heard") return heardRoute(request, env);
   if (url.pathname === "/v0/heard/history") return heardHistoryRoute(request, env);
@@ -220,7 +226,9 @@ async function removal(request: Request, env: Env, url: URL): Promise<Response> 
   const call = typeof given === "string" ? given.trim().toUpperCase() : "";
   if (!isCall(call)) return refuse({ status: 400, why: "call: must be a callsign, at most 11 characters" });
   if (url.pathname === "/v0/export") return Response.json(await outcomes.exportCall(call));
-  return Response.json(await (request.method === "POST" ? outcomes.setAside(call) : outcomes.undoSetAside(call)));
+  const done = await (request.method === "POST" ? outcomes.setAside(call) : outcomes.undoSetAside(call));
+  await outcomes.writeCardsWithheld(Date.now());
+  return Response.json(done);
 }
 
 /**

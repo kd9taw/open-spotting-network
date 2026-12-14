@@ -28,6 +28,8 @@ const Q = 900_000, H = 3_600_000;
 const END = Date.UTC(2026, 11, 14, 12, 0);
 const AS_OF = Date.UTC(2026, 11, 14) / 1000; // the daily run's end: midnight before
 const BANDS = SM.BANDS as readonly string[];
+/** The daily run's folder in force, as the meta file names it (train 3). */
+const SET = `${AS_OF}-${AS_OF + 1200}`;
 
 type Spot = { band: string; mode: string; senderCall: string; receiverCall: string; senderGrid: string; receiverGrid: string; snrDb: number; rxTime: number };
 const spot = (sender: string, receiver: string, snrDb: number, o: Partial<Spot> = {}): Spot =>
@@ -101,8 +103,9 @@ function shards(stations: Record<string, StoredStation>) {
     const shard = i.toString(16).padStart(3, "0");
     const st = Object.fromEntries(Object.keys(stations).filter((c) => C.shardOf(c) === shard).map((c) => [c, stations[c]!]));
     const doc: Shard = { v: 1, asOf: AS_OF, shard, models: { FT8: { atOtherEnd: null, why: "this line is not measured yet" } }, stations: st };
-    files.set(C.shardKey(shard), gzipSync(JSON.stringify(doc)));
+    files.set(C.shardKey(SET, shard), gzipSync(JSON.stringify(doc)));
   }
+  files.set(C.META_KEY, new TextEncoder().encode(JSON.stringify({ v: 1, asOf: AS_OF, set: SET, modes: {} })));
   return files;
 }
 const NOT = "not enough data";
@@ -121,7 +124,7 @@ beforeEach(() => {
 });
 const cron = (spots: Spot[], at = END + Q + 1_000) => {
   // The Outcomes object answers nothing here: no card or cron reads it.
-  env = { ARCHIVE: bucket, BRIDGE: { getByName: () => fakeBridge(captureOf(spots)) }, OUTCOMES: { getByName: () => ({}) } } as unknown as Env;
+  env = { ARCHIVE: bucket, CARDS: bucket, BRIDGE: { getByName: () => fakeBridge(captureOf(spots)) }, OUTCOMES: { getByName: () => ({}) } } as unknown as Env;
   return worker.scheduled!({ scheduledTime: at, cron: "*/15 * * * *", noRetry() {} } as never, env);
 };
 const card = async (call: string, query = "") => {
@@ -166,7 +169,7 @@ describe("promise 1: a station with 10+ receivers and no daily card gets a provi
     await cron(spots, END + Q + 1_000);
     // The next quarter: the same pairs again in the same hour, under a new capture.
     const next = spots.map((s) => ({ ...s, rxTime: s.rxTime + 300 }));
-    env = { ARCHIVE: bucket, BRIDGE: { getByName: () => fakeBridge(captureOf(next, END, END + Q)) } } as unknown as Env;
+    env = { ARCHIVE: bucket, CARDS: bucket, BRIDGE: { getByName: () => fakeBridge(captureOf(next, END, END + Q)) } } as unknown as Env;
     await worker.scheduled!({ scheduledTime: END + 2 * Q + 1_000, cron: "*/15 * * * *", noRetry() {} } as never, env);
     vi.setSystemTime(END + 2 * Q + 2_000);
     const { body } = await card("Q9NEW");

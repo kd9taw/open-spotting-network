@@ -11,7 +11,7 @@
 import { ATTRIBUTION, isCall } from "./intake";
 import { station } from "./stats";
 import { BANDS, CALL, MODES } from "./station-model";
-import { CREDIT, LIMITS, META_KEY, STALE_S, TEXT, WSPR_KEY, shardKey, shardOf, type Shard } from "./card-shape";
+import { CREDIT, LIMITS, META_KEY, STALE_S, TEXT, WITHHELD_KEY, WSPR_KEY, shardKey, shardOf, type Shard } from "./card-shape";
 import { PROVISIONAL_KEY, RECEIVERS, type ProvisionalDoc } from "./provisional";
 
 export * from "./card-shape";
@@ -25,6 +25,15 @@ export function cardCall(given: string): string | null {
   if (!isCall(call)) return null;
   const s = station(call);
   return CALL.test(s) && isCall(s) ? s : null;
+}
+
+/**
+ * Writes the withheld list where the daily run reads it, with the bucket key it already holds:
+ * the run never needs the owner's token (train 3). The bucket is not served, and no route
+ * reads the list back.
+ */
+export async function keepCardsWithheld(bucket: { put(key: string, value: string): Promise<unknown> }, calls: string[], atMs: number): Promise<void> {
+  await bucket.put(WITHHELD_KEY, JSON.stringify({ v: 1, at: Math.floor(atMs / 1000), calls }));
 }
 
 const CARD = /^\/v0\/stations\/([^/]+)\/card$/;
@@ -96,8 +105,13 @@ async function cached(request: Request, key: URL, d: Deps, build: () => Promise<
 }
 const answer = (body: unknown, asOf: number, maxAge = CACHE_S) => Response.json(body, { headers: { "cache-control": `public, max-age=${maxAge}`, etag: `"${asOf}"` } });
 
-async function readShard(d: Deps, call: string): Promise<Shard | null> {
-  const o = await d.bucket.get(shardKey(shardOf(call)));
+/** The run in force: the meta file, written after all of a run's shards, names its folder. */
+async function runInForce(d: Deps): Promise<string | null> {
+  const m = await d.bucket.get(META_KEY);
+  return m ? (await m.json<Meta>()).set : null;
+}
+async function readShard(d: Deps, set: string, call: string): Promise<Shard | null> {
+  const o = await d.bucket.get(shardKey(set, shardOf(call)));
   if (!o) return null;
   const bytes = new Uint8Array(await o.arrayBuffer());
   return JSON.parse(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).text()) as Shard;
@@ -105,7 +119,8 @@ async function readShard(d: Deps, call: string): Promise<Shard | null> {
 const stale = (asOf: number, d: Deps) => d.now / 1000 - asOf > STALE_S;
 
 async function cardReply(call: string, band: string | null, d: Deps): Promise<Response> {
-  const shard = await readShard(d, call);
+  const run = await runInForce(d);
+  const shard = run === null ? null : await readShard(d, run, call);
   if (!shard) return noRun();
   const st = shard.stations[call];
   // A station the daily run never saw may have provisional figures: never one it saw.
@@ -173,7 +188,9 @@ async function provisionalReply(call: string, band: string | null, d: Deps): Pro
 
 async function atReply(call: string, other: string, band: string, snr: number, mode: string, d: Deps): Promise<Response> {
   const same = shardOf(call) === shardOf(other);
-  const [a, b] = await Promise.all([readShard(d, call), same ? null : readShard(d, other)]);
+  const run = await runInForce(d);
+  if (run === null) return noRun();
+  const [a, b] = await Promise.all([readShard(d, run, call), same ? null : readShard(d, run, other)]);
   const theirsShard = same ? a : b;
   if (!a || !theirsShard) return noRun();
   const me = a.stations[call], them = theirsShard.stations[other];
@@ -196,6 +213,8 @@ async function atReply(call: string, other: string, band: string, snr: number, m
 interface Meta {
   v: 1;
   asOf: number;
+  /** The run's folder under cards/v1/. */
+  set: string;
   modes: Record<string, { fit: unknown; judged: unknown; checks: unknown; floors: unknown }>;
 }
 interface WsprCheck {

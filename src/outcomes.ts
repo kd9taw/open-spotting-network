@@ -6,6 +6,7 @@ import { CAP, MIN_ATTEMPTS, MIN_USERS, WINDOW_S, base, countCalls, matchCalls, n
 import { Intake, SCORES_KEPT_MS, SCORE_USED_MS, canonical, markerFor, parseContact, type AddResult, type CallOutcome, type Estimate, type IntakeRows, type Refusal, type ScoreRequest, type Outcome, type ScoreNote, type Station } from "./intake";
 import { FLOOR as STATS_FLOOR, atLeastFloor, monday, recordStats, todayStats, weekOperators } from "./stats";
 import { timingRecord } from "./timing";
+import { keepCardsWithheld } from "./cards";
 import type { Curves } from "./live-score";
 import { READ_BY_MS, READ_FROM_MS, attempts, badAnnouncement, checkParams, inForce, paramsHash, refuseAnnouncement, strictIso, type Version } from "./versions";
 
@@ -132,6 +133,12 @@ export class Outcomes extends DurableObject<Env> {
     // `at`, is set aside and deleted 30 days later. A request may come twice, so a callsign
     // may have more than one line.
     sql.exec("CREATE TABLE IF NOT EXISTS set_aside (call TEXT, at INTEGER, PRIMARY KEY (call, at))");
+    // Cards withheld at a callsign's request (decision 170 (6)), and since when (ms): kept
+    // until the removal is undone, past the 30 days after which its set-aside records are
+    // deleted (the owner's call, 2026-12-13). Every set-aside callsign is on it, those from
+    // before the list existed included, from their first request.
+    sql.exec("CREATE TABLE IF NOT EXISTS cards_withheld (call TEXT PRIMARY KEY, at INTEGER)");
+    sql.exec("INSERT OR IGNORE INTO cards_withheld (call, at) SELECT call, MIN(at) FROM set_aside GROUP BY call");
     // Calls counted by the program that says it sent them, for the public list of programs.
     // No callsign, locator or address: `test` only says the callsign was Q0TEST.
     sql.exec("CREATE TABLE IF NOT EXISTS program_days (day TEXT, program TEXT, version TEXT, kind TEXT, result TEXT, test INTEGER, n INTEGER, PRIMARY KEY (day, program, version, kind, result, test))");
@@ -626,7 +633,9 @@ export class Outcomes extends DurableObject<Env> {
 
   /** Sets aside everything now held under `call`. What is sent in later is not touched. */
   setAside(call: string) {
-    this.ctx.storage.sql.exec("INSERT OR IGNORE INTO set_aside (call, at) VALUES (?, ?)", call, Date.now());
+    const now = Date.now();
+    this.ctx.storage.sql.exec("INSERT OR IGNORE INTO set_aside (call, at) VALUES (?, ?)", call, now);
+    this.ctx.storage.sql.exec("INSERT OR IGNORE INTO cards_withheld (call, at) VALUES (?, ?)", call, now);
     this.markChainRows(call, false);
     this.tryStoreStats("removal", () => this.storeStats());
     return this.setAsideCounts(call);
@@ -637,6 +646,7 @@ export class Outcomes extends DurableObject<Env> {
     const back = this.setAsideCounts(call);
     this.markChainRows(call, true);
     this.ctx.storage.sql.exec("DELETE FROM set_aside WHERE call = ?", call);
+    this.ctx.storage.sql.exec("DELETE FROM cards_withheld WHERE call = ?", call);
     this.tryStoreStats("undo", () => this.storeStats());
     return back;
   }
@@ -644,9 +654,29 @@ export class Outcomes extends DurableObject<Env> {
   /** The callsigns set aside and not yet deleted, with the times of the requests. */
   listSetAside() {
     const calls = this.ctx.storage.sql
-      .exec<{ call: string; at: string }>("SELECT call, json_group_array(at) AS at FROM (SELECT call, at FROM set_aside ORDER BY at) GROUP BY call ORDER BY call")
+      .exec<{ call: string; at: string; withheld: number | null }>(
+        `SELECT c.call, w.at AS withheld, (SELECT json_group_array(at) FROM (SELECT at FROM set_aside s WHERE s.call = c.call ORDER BY at)) AS at
+         FROM (SELECT call FROM set_aside UNION SELECT call FROM cards_withheld) c LEFT JOIN cards_withheld w ON w.call = c.call ORDER BY c.call`,
+      )
       .toArray();
-    return calls.map((r) => ({ call: r.call, at: JSON.parse(r.at) as number[], ...this.setAsideCounts(r.call) }));
+    return calls.map((r) => ({ call: r.call, at: JSON.parse(r.at) as number[], withheld: r.withheld, ...this.setAsideCounts(r.call) }));
+  }
+
+  /** The callsigns whose cards are withheld, as stored (decision 170 (6)). */
+  cardsWithheld(): string[] {
+    return this.ctx.storage.sql.exec<{ call: string }>("SELECT call FROM cards_withheld ORDER BY call").toArray().map((r) => r.call);
+  }
+
+  private withheldWrites: Promise<unknown> = Promise.resolve();
+  /**
+   * Writes the withheld list to the capture bucket for the daily run. One write at a time,
+   * each reading the list as it stands when its turn comes: two removals at once cannot
+   * leave the earlier list written last.
+   */
+  writeCardsWithheld(atMs: number): Promise<void> {
+    const write = this.withheldWrites.then(() => keepCardsWithheld(this.env.ARCHIVE, this.cardsWithheld(), atMs));
+    this.withheldWrites = write.catch(() => {});
+    return write;
   }
 
   /** A copy of everything held under `call` and not set aside, for sending to the operator. */

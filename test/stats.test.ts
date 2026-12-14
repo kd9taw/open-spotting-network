@@ -71,7 +71,7 @@ function fakeCache() {
 function setUp(curve = "") {
   queries = [];
   (globalThis as { caches?: unknown }).caches = { default: fakeCache() };
-  outcomes = new Outcomes(ctxOver(new DatabaseSync(":memory:")) as never, { CONTACT_CURVE: curve } as never);
+  outcomes = new Outcomes(ctxOver(new DatabaseSync(":memory:")) as never, { CONTACT_CURVE: curve, ARCHIVE: { put: async () => {} } /* a removal also writes the report cards' withheld list (test/cards-withheld.test.ts) */ } as never);
   feedDb = new DatabaseSync(":memory:");
   feed = new FeedBridge(ctxOver(feedDb) as never, { ARCHIVE: { put: async () => {} } } as never);
   bridge = { hearsYou: async () => [], stats: () => feed.stats(), status: (hours: number) => feed.status(hours) };
@@ -291,7 +291,7 @@ describe("GET /v0/stats: today so far", () => {
   }
   /** A fresh Outcomes object on `db`, as the runtime makes after an eviction, behind a fresh edge cache. */
   function restartOn(db: DatabaseSync) {
-    outcomes = new Outcomes(ctxOver(db) as never, { CONTACT_CURVE: "" } as never);
+    outcomes = new Outcomes(ctxOver(db) as never, { CONTACT_CURVE: "", ARCHIVE: { put: async () => {} } /* a removal also writes the report cards' withheld list (test/cards-withheld.test.ts) */ } as never);
     (globalThis as { caches?: unknown }).caches = { default: fakeCache() };
   }
 
@@ -544,7 +544,7 @@ describe("GET /v0/stats: today so far", () => {
       if (query.startsWith("INSERT OR IGNORE INTO stats_today")) exec("INSERT INTO stats_today (hour, reply) VALUES (?, ?)", bindings[0], JSON.stringify(stored));
       return exec(query, ...bindings);
     };
-    outcomes = new Outcomes(ctx as never, { CONTACT_CURVE: "" } as never);
+    outcomes = new Outcomes(ctx as never, { CONTACT_CURVE: "", ARCHIVE: { put: async () => {} } /* a removal also writes the report cards' withheld list (test/cards-withheld.test.ts) */ } as never);
     await callsToday(5, 5);
     expect(await todayNow()).toEqual(stored);
   });
@@ -872,7 +872,7 @@ describe("GET /v0/stats: operators by week", () => {
   const at = (day: number, h = 8, month = 0) => vi.setSystemTime(Date.UTC(2027, month, day, h));
   let db: DatabaseSync;
   const restart = () => {
-    outcomes = new Outcomes(ctxOver(db) as never, { CONTACT_CURVE: "" } as never);
+    outcomes = new Outcomes(ctxOver(db) as never, { CONTACT_CURVE: "", ARCHIVE: { put: async () => {} } /* a removal also writes the report cards' withheld list (test/cards-withheld.test.ts) */ } as never);
     (globalThis as { caches?: unknown }).caches = { default: fakeCache() };
   };
   const weekRows = () => db.prepare("SELECT week, operators FROM stats_weeks ORDER BY week").all();

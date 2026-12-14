@@ -40,6 +40,7 @@
 //     from wspr.live), and never into a card.
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { register } from "node:module";
+import { pathToFileURL } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 
 // src/ imports without extensions, as the Worker's bundler allows. Let Node find the .ts files.
@@ -53,6 +54,8 @@ register(
 const M = await import("../src/station-model.ts");
 const B = await import("../src/card-build.ts");
 const S = await import("../src/card-shape.ts");
+/** The modes a run builds, for tools/cards-daily.mjs. */
+export const MODES = M.MODES;
 
 const GRACE_MS = 10 * 60_000;
 /** The capability study's station rule: upper case, then the longest part between slashes, the first on a tie. */
@@ -286,8 +289,9 @@ const writeFile = (path, data) => (mkdirSync(path.slice(0, path.lastIndexOf("/")
  * daily checks (`daily`, dailyCheck's results). Writes every shard, the meta file, the area
  * tables and the day's figures; returns counts only.
  */
-export function cardsRun(day, { pairsDir = "data/pairs", bucketDir = "data/bucket", withheld = [], daily = [] } = {}) {
+export function cardsRun(day, { pairsDir = "data/pairs", bucketDir = "data/bucket", withheld = [], daily = [], set } = {}) {
   const end = Date.parse(`${day}T00:00:00Z`) / 1000 + 86400;
+  set ??= String(end); // the run's folder under cards/v1/ (src/card-shape.ts)
   const modes = M.MODES.map((mode) => {
     const d = daily.find((x) => x.mode === mode);
     const c = d?.checks;
@@ -305,13 +309,14 @@ export function cardsRun(day, { pairsDir = "data/pairs", bucketDir = "data/bucke
   const built = B.buildCards(modes, { asOf: end, withheld });
   for (const [mode, f] of Object.entries(built.figures)) writeFile(figuresPath(pairsDir, mode, day), gzipSync(JSON.stringify(f)));
   const v1 = `${bucketDir}/cards/v1`;
-  for (const [shard, doc] of built.shards) writeFile(`${bucketDir}/${S.shardKey(shard)}`, gzipSync(JSON.stringify(doc)));
-  const meta = { v: 1, asOf: end, modes: Object.fromEntries(daily.map((d) => [d.mode, { fit: d.fit, judged: d.judged, checks: d.checks, floors: d.floors }])) };
-  writeFile(`${bucketDir}/${S.META_KEY}`, JSON.stringify(meta));
+  for (const [shard, doc] of built.shards) writeFile(`${bucketDir}/${S.shardKey(set, shard)}`, gzipSync(JSON.stringify(doc)));
   writeFile(`${bucketDir}/areas/v1/${day}.json`, JSON.stringify({ v: 1, asOf: end, areas: built.areas }));
   // The offsets the 15-minute cron applies to newcomers (src/provisional.ts): private, as the hour tables are.
   for (const [mode, f] of Object.entries(built.frozen)) writeFile(`${bucketDir}/${S.frozenKey(mode)}`, JSON.stringify(f));
-  return { ...built.counts, shards: built.shards.size, areas: built.areas.length, dir: v1 };
+  // Last: the meta file names the run in force (src/card-shape.ts).
+  const meta = { v: 1, asOf: end, set, modes: Object.fromEntries(daily.map((d) => [d.mode, { fit: d.fit, judged: d.judged, checks: d.checks, floors: d.floors }])) };
+  writeFile(`${bucketDir}/${S.META_KEY}`, JSON.stringify(meta));
+  return { ...built.counts, shards: built.shards.size, areas: built.areas.length, dir: `${v1}/${set}` };
 }
 
 /** The monthly WSPR hearing check: the day's FT8 hearing figures against the WSPR receivers of the same 7 days. Writes its own file; returns it. */
@@ -350,7 +355,8 @@ function daySize(pairsDir, day) {
   }));
 }
 
-const [cmd, ...args] = process.argv.slice(2);
+// Run from the command line only: tools/cards-daily.mjs imports the functions above.
+const [cmd, ...args] = import.meta.url === pathToFileURL(process.argv[1] ?? "").href ? process.argv.slice(2) : [];
 if (cmd === "pairs") {
   const study = args.includes("--study");
   const [day, capture, pairs] = args.filter((a) => a !== "--study");
