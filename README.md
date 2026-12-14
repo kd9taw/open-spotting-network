@@ -175,7 +175,7 @@ Fanning M0LTE.
 ## Licence
 
 The code is Apache-2.0. See `LICENSE`. `LICENSE` covers the code, not the data the API
-serves. The monthly open dataset is CC BY 4.0. The live API, station report cards included,
+serves. The monthly open dataset (first issue not yet published) is CC BY 4.0. The live API, station report cards included,
 is covered by its [terms of use](https://openspotting.org/terms), not by a data licence.
 
 An independent open project, started by KD9TAW, who operates and maintains it:
