@@ -1,16 +1,24 @@
-The OSN Companion reads the files WSJT-X or JTDX writes on your computer, and listens to it on the network if you set that up, and reports how your calls end. Once the score is ready, it will show for each station it decodes how likely a call is to end in a contact; while the score is being learned, every station shows a dash. It never sends it anything, never changes its files, never takes another program's port and never keys your radio.
+<!-- DRAFT for 0.4.0 until the owner approves it. -->
+The OSN Companion reads the files WSJT-X or JTDX writes on your computer, and listens to it on the network if you set that up. It reports how your calls end and, from this version, what your radio decodes. Once the score is ready, it will show for each station it decodes how likely a call is to end in a contact; while the score is being learned, every station shows a dash. It never sends WSJT-X or JTDX anything, never changes their files, never takes another program's port and never keys your radio.
 
-## What is new in 0.3.1
+## What is new in 0.4.0
 
-- **Only one copy runs at a time.** Starting the Companion again brings its open window forward. Two copies running at once could lose or double the record of a call.
-- **JTDX:** while JTDX's band is not known yet, the Companion says to check that JTDX is connected to your radio (CAT).
-- **Updates:** a check or download that stalls now gives up instead of waiting forever, and test versions are never offered.
+- **One main switch, "Take part in OSN".** It is the first thing under **What is sent** in the side bar. Off, nothing is sent to OSN or kept for sending, whatever the other switches say. The three switches it covers, **Send contact outcomes**, **Send what my radio decodes** and **Show scores**, are folded under **Choose what to send**.
+- **It sends what your radio decodes.** About once a minute it sends every FT8 and FT4 message your radio decoded, with your callsign and four-character locator, as part of an open record of propagation. These are kept with no time limit and may be published with your callsign as the receiver, much as PSK Reporter shows who heard whom. WSJT-X or JTDX keeps reporting to PSK Reporter as before. If the server cannot be reached they wait on your computer and are sent later. A panel under the switch counts what was sent.
+- **Send your decode history, if you want to.** A **Send history** button reads the ALL.TXT files WSJT-X or JTDX has kept and sends the FT8 and FT4 messages in them, up to the day this program began sending your decodes. It runs only when you press it, can be paused, and never runs by itself. Days under another callsign are sent only if you tick them. The files themselves never leave your computer. Each install makes a random key once and sends it with the history, so a callsign's history stays with the computer that first sent it; the key holds nothing about you, your station or your computer.
+- **A contact ending in a marked RR73, RRR or 73 now counts.** When WSJT-X marked the other station's sign-off as decoded with a-priori help or as low confidence, the contact read from its files was recorded as not made. It is now recorded as made.
 
-## It sends contact outcomes once you press Carry on
+## Updating from 0.3.x
 
-The first time it opens, the program shows what it sends, with two buttons, **Carry on** and **Stop sending**. Until you press one, nothing leaves your computer. **Carry on** starts sending your contact outcomes to the Open Spotting Network server. Each time you call a station at least twice, it records your callsign, whom you called, the band, and whether a contact was made, and sends that to the server. About once a minute it also sends the server your callsign, your four-character locator, your band and mode, and the callsigns your radio is decoding, each with how strongly your radio heard it (its signal report in dB). The server keeps them with its copy of each reply for eight days, then only for a station you called.
+- If **Send contact outcomes** was on, **Send what my radio decodes** is turned on, and the window tells you once. If it was off, decodes stay off.
+- **Take part in OSN** is turned on if any of the three switches was on, and off otherwise.
+- Every switch you had turned off stays off.
 
-To stop everything it sends to OSN, press **Stop sending** the first time it opens, or later turn off both switches under **What is sent**: **Send contact outcomes** and **Show scores**. While "Send contact outcomes" is off, nothing is recorded or kept; while both are off, nothing is sent to OSN, and the program only asks GitHub once a day whether a newer version exists. The full details are at https://openspotting.org/your-data.
+## What it sends once you press Carry on
+
+The first time it opens, the program shows what it sends, with a box **Also send what my radio decodes.** (ticked) and two buttons, **Carry on** and **Stop sending**. Until you press one, nothing leaves your computer. **Carry on** turns on **Take part in OSN**: it sends your contact outcomes, and what your radio decodes if the box is ticked. Each time you call a station at least twice, it records your callsign, whom you called, the band, and whether a contact was made, and sends that to the server. About once a minute it also asks the server for scores, sending your callsign, your four-character locator, your band and mode, and the callsigns your radio is decoding, each with how strongly your radio heard it.
+
+To stop everything it sends to OSN, press **Stop sending** the first time it opens, or later turn off **Take part in OSN** under **What is sent**. While it is off, nothing is sent to OSN, and the program only asks GitHub once a day whether a newer version exists. The full details are at https://openspotting.org/your-data.
 
 ## Downloads
 

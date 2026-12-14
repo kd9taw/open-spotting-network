@@ -49,15 +49,15 @@ Public downloads come from the Releases of the public repository,
 `kd9taw/open-spotting-network`, built by `.github/workflows/companion-release.yml`.
 
 1. Bump `version` in `companion/src-tauri/tauri.conf.json` and in
-   `companion/src-tauri/Cargo.toml` to the same value. The workflow stops before building
-   if the two files and the tag disagree.
+   `companion/src-tauri/Cargo.toml` to the same value, and `osn-companion`'s entry in
+   `companion/src-tauri/Cargo.lock` with them (the workflow builds `--locked`). The workflow
+   stops before building if the two files and the tag disagree.
 2. Get that commit onto `main` through a train, as any other change.
-3. Publish the code to the public repository with `scripts/publish-public.sh --push`. The
-   owner approves each publication.
-4. Push the tag `companion-v<version>` (for example `companion-v0.2.0`) to the PUBLIC
-   repository, on the commit just published.
-5. Wait for the **Companion release** run. It tests and builds Windows, Linux, macOS
-   Apple silicon and macOS Intel, writes `SHA256SUMS.txt`, and creates a DRAFT release
+3. Update `companion/RELEASE_NOTES_TEMPLATE.md` for the version, on the same train.
+4. Push the tag `companion-v<version>` (for example `companion-v0.2.0`) on that commit of
+   `main`. The owner approves each release.
+5. Wait for the **Companion release** run. It tests and builds Windows and Linux, writes
+   `SHA256SUMS.txt` and the updater's `latest.json`, and creates a DRAFT release
    named "OSN Companion <version>" with all of it attached. The notes come from
    `companion/RELEASE_NOTES_TEMPLATE.md`.
 6. Download the files from the draft and check them against `SHA256SUMS.txt`.
