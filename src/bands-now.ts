@@ -140,10 +140,12 @@ export async function refreshBands(at: number, d: { bucket: Bucket; capture: Cap
   const now = Math.floor(at / QUARTER_MS) * QUARTER_MS;
   const { quarters, read } = await ownQuarters(d, now);
   const window = windowOf(now, quarters);
-  await d.bucket.put(wKey(now), JSON.stringify(windowToJson(window)));
+  // Kept only when a measure, as the earlier windows built below: this run's figures still
+  // read it, unmeasured or not (buildDoc gives an unmeasured hour no open and no chance).
+  await keepWindow(d.bucket, window);
   // The last run's window was stored from its newest quarter, before that quarter's late rows
   // came: stored again from the whole quarter, so the hour-old windows read count them.
-  await d.bucket.put(wKey(now - QUARTER_MS), JSON.stringify(windowToJson(windowOf(now - QUARTER_MS, quarters))));
+  await keepWindow(d.bucket, windowOf(now - QUARTER_MS, quarters));
 
   const windows = new Map<number, Window>([[now, window]]);
   await Promise.all(
@@ -169,6 +171,18 @@ export async function refreshBands(at: number, d: { bucket: Bucket; capture: Cap
 }
 
 /**
+ * Stores a window only when it is a measure (windowOf: all four quarters, no gap between
+ * capture rows over MAX_GAP_MS). One with a gap would read the gap as a closed band to every
+ * later run, so it is not kept: it stays missing, and snapshot() gives no chance while a
+ * window it reads is missing. Both the run's own windows and the earlier ones built pass here.
+ */
+async function keepWindow(bucket: Bucket, w: Window): Promise<boolean> {
+  if (!w.measured) return false;
+  await bucket.put(wKey(w.end), JSON.stringify(windowToJson(w)));
+  return true;
+}
+
+/**
  * Builds each window of heldEnds(now) missing from `windows` from its four quarters, as the
  * run builds its own, one window at a time: the busiest quarters are about 10 MB each in
  * memory, so a run holds no more than one window's four. A window is kept only when it is a
@@ -181,9 +195,7 @@ async function buildMissing(d: { bucket: Bucket; capture: Capture }, now: number
     if (windows.has(end)) continue;
     try {
       const w = await builtWindow(d, end, budget);
-      if (!w?.measured) continue;
-      await d.bucket.put(wKey(end), JSON.stringify(windowToJson(w)));
-      windows.set(end, w);
+      if (w && (await keepWindow(d.bucket, w))) windows.set(end, w);
     } catch (e) {
       console.error(`bands: building the window ending ${new Date(end).toISOString()} failed:`, e instanceof Error ? e.message : String(e));
     }
