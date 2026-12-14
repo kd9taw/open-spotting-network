@@ -286,6 +286,131 @@ describe("earlier windows the server has no record of", () => {
   });
 });
 
+describe("earlier windows built from the capture when the server has no record of them", () => {
+  /** The capture of every hour in [from, to): hourSpots() each hour, a row every four minutes. */
+  const hours = (from: number, to: number, skip: (hourEnd: number) => boolean = () => false) => {
+    const rows: { at: number; data: Uint8Array }[] = [];
+    for (let e = from + H; e <= to; e += H) if (!skip(e)) rows.push(...captureOf(hourSpots(), e - H, e));
+    return rows;
+  };
+  /** The real model's trees, on three cells, so every input it reads counts. */
+  const real = { ...(realModel as Model), cells: [C15, C20, C40] };
+  const row = (doc: BandsDoc, c: number) => doc.cells.find((x) => x[0] === c);
+  /**
+   * The most runs, the first included, before a fresh server whose capture holds the last day
+   * gives a chance: the capture is read QUARTERS_PER_RUN quarters a run at most (src/bands-now.ts).
+   */
+  const RUNS_TO_FILL = 7;
+  /** Quarters this run tallied from the capture: each starts with a list from its quarter's start. */
+  const counting = (rows: { at: number; data: Uint8Array }[]) => {
+    const b = fakeBridge(rows);
+    const quarters: number[] = [];
+    return {
+      quarters,
+      captureList: (after: number, limit: number) => ((after + 1) % Q === 0 && quarters.push(after + 1 + Q), b.captureList(after, limit)),
+      captureGet: b.captureGet,
+    };
+  };
+
+  it("fills next within the first runs from a capture holding the last day, as a server that ran all along gives it", async () => {
+    const rows = hours(END - 27 * H, END + 4 * H);
+    // A server whose cron ran through the day before: what it gives is what the windows say.
+    const along = fakeBucket();
+    for (let t = END - 26 * H; t < END; t += Q) await N.refreshBands(t + 1_000, { bucket: along, capture: fakeBridge(rows), model: real });
+    let first: number | null = null;
+    for (let k = 0; k < RUNS_TO_FILL + 2; k++) {
+      const t = END + k * Q;
+      const fresh = await N.refreshBands(t + 1_000, { bucket, capture: fakeBridge(rows), model: real });
+      const ran = await N.refreshBands(t + 1_000, { bucket: along, capture: fakeBridge(rows), model: real });
+      if (row(fresh, C20)?.[2] === null) continue;
+      first ??= k + 1;
+      expect(fresh.cells, `run ${k + 1}`).toEqual(ran.cells);
+      expect(typeof row(fresh, C20)?.[2]).toBe("number");
+    }
+    expect(first).not.toBeNull();
+    expect(first!).toBeLessThanOrEqual(RUNS_TO_FILL);
+  }, 30_000);
+
+  it("reads no more than QUARTERS_PER_RUN quarters of the capture in any run, the first included", async () => {
+    const rows = hours(END - 27 * H, END + 4 * H);
+    for (let k = 0; k < RUNS_TO_FILL + 2; k++) {
+      const capture = counting(rows);
+      await N.refreshBands(END + k * Q + 1_000, { bucket, capture, model: tiny([C20]) });
+      expect(capture.quarters.length, `run ${k + 1}`).toBeLessThanOrEqual(N.QUARTERS_PER_RUN);
+    }
+    // A first run reads its own five quarters (the hour and the quarter before it): the cap is never under them.
+    expect(N.QUARTERS_PER_RUN).toBeGreaterThanOrEqual(5);
+  }, 30_000);
+
+  it("keeps each window it builds, so a later run reads it from the bucket and not the capture", async () => {
+    const rows = hours(END - 27 * H, END + H);
+    for (let k = 0; k < RUNS_TO_FILL + 2; k++) await N.refreshBands(END + 1_000, { bucket, capture: fakeBridge(rows), model: tiny([C20]) });
+    for (const e of heldEnds(END)) expect(bucket.held.has(`bands/w/${e}.json`), new Date(e).toISOString()).toBe(true);
+    const capture = counting(rows);
+    await N.refreshBands(END + 1_000, { bucket, capture, model: tiny([C20]) });
+    // Only this run's own quarter, as on a server that ran all along.
+    expect(capture.quarters).toEqual([END]);
+  }, 30_000);
+
+  it("gives no chance when the capture lacks an hour the model reads", async () => {
+    const yesterday = END + H - DAY;
+    // The whole hour missing, or a 10-minute hole in it (every quarter still has rows).
+    const cases = [[yesterday, false], [END - H, false], [yesterday, true]] as const;
+    for (const [lacks, hole] of cases) {
+      bucket.held.clear();
+      const rows = hole
+        ? hours(END - 27 * H, END).filter((r) => r.at < lacks - 40 * 60_000 || r.at >= lacks - 30 * 60_000)
+        : hours(END - 27 * H, END, (e) => e === lacks);
+      for (let k = 0; k < RUNS_TO_FILL + 2; k++) {
+        const doc = await N.refreshBands(END + 1_000, { bucket, capture: fakeBridge(rows), model: tiny([C20]) });
+        expect(row(doc, C20)?.[2], `${new Date(lacks).toISOString()} hole ${hole} run ${k + 1}`).toBeNull();
+      }
+      // An hour that is not a measure is not kept: nothing reads it as a closed band later.
+      expect(bucket.held.has(`bands/w/${lacks}.json`)).toBe(false);
+    }
+    // The same runs with the whole capture give a chance: the hour was the reason.
+    bucket.held.clear();
+    for (let k = 0; k < RUNS_TO_FILL + 2; k++) await N.refreshBands(END + 1_000, { bucket, capture: fakeBridge(hours(END - 27 * H, END)), model: tiny([C20]) });
+    const doc = await N.refreshBands(END + 1_000, { bucket, capture: fakeBridge(hours(END - 27 * H, END)), model: tiny([C20]) });
+    expect(row(doc, C20)?.[2]).toBeCloseTo(0.88, 2);
+  }, 30_000);
+
+  it("still writes bands/now when building an earlier window fails", async () => {
+    const rows = hours(END - 27 * H, END);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      // The capture's rows older than the run's own five quarters cannot be read.
+      const capture = fakeBridge(rows);
+      const get = capture.captureGet;
+      capture.captureGet = async (at: number) => { if (at < END - H - Q) throw new Error("capture down"); return get(at); };
+      // A first run reads only its own quarters; the second builds earlier windows.
+      for (let k = 0; k < 2; k++) {
+        const doc = await N.refreshBands(END + k * Q + 1_000, { bucket, capture, model: tiny([C20]) });
+        expect(JSON.parse(bucket.held.get("bands/now.json")!)).toEqual(doc);
+        expect(row(doc, C20)?.[2]).toBeNull();
+      }
+      expect(errors).toHaveBeenCalledWith(expect.stringMatching(/^bands: building the window ending/), "capture down");
+      errors.mockClear();
+      // Nor does a bucket that refuses the built quarters and windows stop the run.
+      bucket.held.clear();
+      const put = bucket.put.bind(bucket);
+      bucket.put = async (key: string, value: string) => {
+        // The run's own quarters reach back to END - H, its own windows to END - Q.
+        const old = key.match(/^bands\/([qw])\/(\d+)\.json$/);
+        if (old && Number(old[2]) < (old[1] === "q" ? END - H : END - Q)) throw new Error("bucket refuses");
+        return put(key, value);
+      };
+      for (let k = 0; k < 2; k++) {
+        const again = await N.refreshBands(END + 1_000, { bucket, capture: fakeBridge(rows), model: tiny([C20]) });
+        expect(JSON.parse(bucket.held.get("bands/now.json")!)).toEqual(again);
+      }
+      expect(errors).toHaveBeenCalledWith(expect.stringMatching(/^bands: building the window ending/), "bucket refuses");
+    } finally {
+      errors.mockRestore();
+    }
+  });
+});
+
 describe("GET /v0/bands/now (promises 2 and 5)", () => {
   beforeEach(async () => {
     vi.useFakeTimers({ now: END + 60_000, toFake: ["Date"] });

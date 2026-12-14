@@ -1,9 +1,8 @@
 //! Every word the window shows about the history upload ("Send my decode history"), in one
 //! place. The window's HTML holds none of them: it is given them in `View::history`.
 //!
-//! DRAFT: none of this wording is approved yet. The owner approves it before any release
-//! (decisions 165 and 167); `tests/history_words.rs` pins each string so that a change is
-//! deliberate.
+//! Approved by the owner (decisions 165 and 167; the install-key notes on 2026-12-14);
+//! `tests/history_words.rs` pins each string so that a change is deliberate.
 
 use serde::Serialize;
 

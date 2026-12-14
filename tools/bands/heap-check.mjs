@@ -1,0 +1,137 @@
+// Runs the bands-now cron's runs one after another in workerd under a JS heap cap, from a
+// fresh bucket, against capture rows on disk, and fails if a run runs out of memory. The
+// bound is V8's old-space cap (--max-old-space-size); Workers give an isolate 128 MB in
+// all, so the bound is set well under it.
+//   node tools/bands/heap-check.mjs <repo> <capture dir> <first run, ISO> <runs> <bound MB>
+// The capture dir holds <at>.gz rows as tools/fetch-capture.mjs writes them. Each run's
+// peak is the most heap in use, all spaces, before any of its garbage collections (V8's
+// --trace-gc; "no GC" when it had none): it includes the young generation, which the
+// old-space cap does not. CPU is workerd's own, from /proc where there is one.
+// Nothing here reaches a server: the capture and the bucket are served from this process.
+import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { build } from "esbuild";
+import { default as workerdPath } from "workerd";
+const workerd = typeof workerdPath === "string" ? workerdPath : workerdPath.default;
+
+const [repo, dir, firstIso, runsS, boundS] = process.argv.slice(2);
+const runs = Number(runsS), bound = Number(boundS), Q = 900_000;
+if (!repo || !dir || !Number.isFinite(Date.parse(firstIso)) || !(runs > 0) || !(bound > 0)) {
+  console.error("usage: node tools/bands/heap-check.mjs <repo> <capture dir> <first run, ISO> <runs> <bound MB>");
+  process.exit(2);
+}
+const ats = readdirSync(dir).filter((f) => /^\d+\.gz$/.test(f)).map((f) => Number(f.slice(0, -3))).sort((a, b) => a - b);
+const bucket = new Map();
+
+const server = createServer(async (req, res) => {
+  const u = new URL(req.url, "http://x");
+  const send = (code, body = "") => res.writeHead(code, { "content-length": Buffer.byteLength(body) }).end(body);
+  if (u.pathname === "/list") {
+    const after = Number(u.searchParams.get("after")), limit = Number(u.searchParams.get("limit"));
+    let lo = 0, hi = ats.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (ats[m] <= after) lo = m + 1; else hi = m; }
+    return send(200, JSON.stringify(ats.slice(lo, lo + limit).map((at) => ({ at }))));
+  }
+  if (u.pathname.startsWith("/c/")) return send(200, readFileSync(join(dir, `${u.pathname.slice(3)}.gz`)));
+  const key = decodeURIComponent(u.pathname.slice(3));
+  if (req.method === "PUT") {
+    const parts = [];
+    for await (const p of req) parts.push(p);
+    bucket.set(key, Buffer.concat(parts));
+    return send(200);
+  }
+  if (req.method === "DELETE") return bucket.delete(key), send(200);
+  return bucket.has(key) ? send(200, bucket.get(key)) : send(404);
+});
+await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+const B = `http://127.0.0.1:${server.address().port}`;
+
+const tmp = mkdtempSync(join(tmpdir(), "heap-check-"));
+const src = resolve(repo, "src");
+writeFileSync(join(tmp, "entry.ts"), `
+import { refreshBands } from ${JSON.stringify(join(src, "bands-now.ts"))};
+import model from ${JSON.stringify(join(src, "bands-model.json"))};
+const B = ${JSON.stringify(B)};
+const capture = {
+  async captureList(after: number, limit: number) { return (await fetch(B + "/list?after=" + after + "&limit=" + limit)).json(); },
+  async captureGet(at: number) { const r = await fetch(B + "/c/" + at); return r.ok ? new Uint8Array(await r.arrayBuffer()) : null; },
+};
+const k = (key: string) => B + "/b/" + encodeURIComponent(key);
+const bucket = {
+  async get(key: string) { const r = await fetch(k(key)); if (!r.ok) return null; const t = await r.text(); return { json: async <T>() => JSON.parse(t) as T }; },
+  async put(key: string, v: string) { await fetch(k(key), { method: "PUT", body: v }); },
+  async delete(key: string) { await fetch(k(key), { method: "DELETE" }); },
+};
+export default {
+  async fetch(req: Request) {
+    const t = Number(new URL(req.url).searchParams.get("t"));
+    const doc = await refreshBands(t, { bucket, capture, model: model as any });
+    return Response.json({ cells: doc.cells.length, next: doc.cells.filter((c) => c[2] !== null).length });
+  },
+};
+`);
+await build({ entryPoints: [join(tmp, "entry.ts")], bundle: true, format: "esm", outfile: join(tmp, "worker.mjs"), logLevel: "error" });
+writeFileSync(join(tmp, "config.capnp"), `using Workerd = import "/workerd/workerd.capnp";
+const config :Workerd.Config = (
+  services = [ (name = "main", worker = (modules = [(name = "worker.mjs", esModule = embed "worker.mjs")], compatibilityDate = "2025-01-01", globalOutbound = "net")),
+               (name = "net", network = (allow = ["private", "local"])) ],
+  v8Flags = ["--max-old-space-size=${bound}", "--trace-gc"],
+  sockets = [ (name = "http", address = "127.0.0.1:0", http = (), service = "main") ]
+);
+`);
+
+// Port 0: workerd reports the port it was given on its control fd.
+const wd = spawn(workerd, ["serve", join(tmp, "config.capnp"), "--control-fd=3"], { stdio: ["ignore", "pipe", "pipe", "pipe"] });
+let gcPeak = 0, out = "";
+const onGc = (chunk) => {
+  out += chunk;
+  for (const m of String(chunk).matchAll(/(?:Scavenge|Mark-Compact|Mark-sweep)[^\n]*? ([\d.]+) \([\d.]+\) -> ([\d.]+)/g)) gcPeak = Math.max(gcPeak, Number(m[1]));
+};
+wd.stdout.on("data", onGc);
+wd.stderr.on("data", onGc);
+const port = await new Promise((ok, fail) => {
+  let buf = "";
+  wd.stdio[3].on("data", (c) => {
+    buf += c;
+    const m = buf.match(/"port":(\d+)/);
+    if (m) ok(Number(m[1]));
+  });
+  wd.on("exit", (code) => fail(new Error(`workerd exited ${code} before listening:\n${out.slice(-2000)}`)));
+});
+
+/** workerd's user and system CPU so far, in ticks of 10 ms (Linux), or null. */
+function cpuTicks() {
+  try {
+    const f = readFileSync(`/proc/${wd.pid}/stat`, "utf8").split(") ")[1].split(" ");
+    return Number(f[11]) + Number(f[12]);
+  } catch {
+    return null;
+  }
+}
+
+let failed = false, t = Date.parse(firstIso) + 1_000;
+for (let i = 1; i <= runs; i++, t += Q) {
+  gcPeak = 0;
+  const started = Date.now(), cpu0 = cpuTicks();
+  let result;
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/?t=${t}`);
+    result = r.ok ? JSON.stringify(await r.json()) : `HTTP ${r.status}`;
+    if (!r.ok) failed = true;
+  } catch (e) {
+    result = `no reply (${e.cause?.code ?? e.message}): out of memory?`;
+    failed = true;
+  }
+  const cpu1 = cpuTicks();
+  const cpu = cpu0 !== null && cpu1 !== null ? `cpu ${((cpu1 - cpu0) / 100).toFixed(1)} s` : "cpu ?";
+  console.log(`run ${i} ${new Date(t).toISOString()} peak ${gcPeak ? `${gcPeak.toFixed(1)} MB` : "no GC"} ${cpu} wall ${((Date.now() - started) / 1000).toFixed(1)} s ${result}`);
+  if (wd.exitCode !== null) break;
+}
+wd.kill();
+server.close();
+rmSync(tmp, { recursive: true, force: true });
+console.log(failed ? `FAIL: a run failed under a ${bound} MB heap` : `PASS: every run under a ${bound} MB heap`);
+process.exit(failed ? 1 : 0);
