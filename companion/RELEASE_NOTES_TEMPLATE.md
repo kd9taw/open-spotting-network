@@ -1,4 +1,3 @@
-<!-- DRAFT for 0.4.0 until the owner approves it. -->
 The OSN Companion reads the files WSJT-X or JTDX writes on your computer, and listens to it on the network if you set that up. It reports how your calls end and, from this version, what your radio decodes. Once the score is ready, it will show for each station it decodes how likely a call is to end in a contact; while the score is being learned, every station shows a dash. It never sends WSJT-X or JTDX anything, never changes their files, never takes another program's port and never keys your radio.
 
 ## What is new in 0.4.0
