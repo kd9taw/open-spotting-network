@@ -282,6 +282,13 @@
       "what": "Every reply's attribution now starts with \"Data from the Open Spotting Network (openspotting.org).\", OSN's credit as its terms of use ask, followed by a space and the credit PSK Reporter asks for, unchanged word for word. A program that already shows the attribution exactly as sent meets both. The schemas' descriptions and the examples say the same. The server sends it from its next deploy; effective is null until then.",
       "do": "Nothing, for a program that shows the attribution exactly as sent. One that compares it with a fixed text, or shortens it, should take the new text whole.",
       "effective": null, "sunset": null, "surface": "sha256:bf92817334655f9daa4a85c1ae021ef1d8e3d82a378495f717b23a78c1eec762"
+    },
+    {
+      "rev": 41, "date": "2026-12-13", "kind": "changed", "applies": ["GET /v0/bands/now"],
+      "title": "GET /v0/bands/now gives no next-hour chance until it holds the earlier hours the forecast reads",
+      "what": "next is now also null, with open filled, while the server does not hold every earlier window the forecast reads: the two hours before asOf and the same hours yesterday. An hour the server has no record of was read as a closed band, which made next too low through the first day after the figures start (and, after a run the server missed, at the quarters that read its window). Earlier days with no record are left out of the forecast and of usual and days, never counted as closed; days says how many earlier days usual rests on. best is null for a field while every next is null. The schema's description of next says the same. Not yet on the server; effective is null until it is deployed.",
+      "do": "Nothing, for a program that already shows a null next as no figure. One that takes a null next to mean open is null should not.",
+      "effective": null, "sunset": null, "surface": "sha256:60f4da034e6e99c7fa35ac940c0b8e24eede29f52a431dab342f8d0905c57f66"
     }
   ]
 }

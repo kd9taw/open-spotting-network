@@ -108,6 +108,16 @@ const EN = B.fieldIndex("EN"), JO = B.fieldIndex("JO"), FN = B.fieldIndex("FN");
 const band = (b: string) => B.NOW_BANDS.indexOf(b as never);
 const C20 = B.cellOf(band("20m"), EN, JO), C40 = B.cellOf(band("40m"), FN, JO), C15 = B.cellOf(band("15m"), EN, JO);
 
+/** Stores window figures as earlier runs would have, with `cells` open in each. */
+function storeWindows(b: { held: Map<string, string> }, ends: number[], cells: number[] = [], measured = true) {
+  for (const end of ends) {
+    const w: Window = { end, measured, cells: new Map(cells.map((c) => [c, { s: 5, r: 5, open: true }])) };
+    b.held.set(`bands/w/${end}.json`, JSON.stringify(B.windowToJson(w)));
+  }
+}
+/** The windows before `now` that the model reads: the last two hours' and yesterday's three. */
+const heldEnds = (now: number) => [now - H, now - 2 * H, now - DAY, now + H - DAY, now + 2 * H - DAY];
+
 let bucket: ReturnType<typeof fakeBucket>, cache: ReturnType<typeof fakeCache>, bridge: ReturnType<typeof fakeBridge>, env: Env;
 beforeEach(() => {
   bucket = fakeBucket();
@@ -126,12 +136,14 @@ describe("the 15-minute cron (promise 1)", () => {
   });
 
   it("builds the document from the quarter's capture rows and stores it under bands/", async () => {
+    storeWindows(bucket, heldEnds(END));
+    const before = new Set(bucket.held.keys());
     const doc = await N.refreshBands(END + 7_000, { bucket, capture: bridge, model: tiny() });
     expect(doc.asOf).toBe(END / 1000);
     expect(doc.measured).toBe(true);
     // Every row of the hour was read, from the bridge's capture and nowhere else.
     expect(bridge.got.length).toBe(captureOf(hourSpots()).length);
-    expect([...bucket.held.keys()].sort()).toEqual([
+    expect([...bucket.held.keys()].filter((k) => !before.has(k)).sort()).toEqual([
       ...[3, 2, 1].map((k) => `bands/q/${END - k * Q}.json`), "bands/now.json", `bands/w/${END}.json`, `bands/w/${END - Q}.json`,
     ].sort());
     const stored = JSON.parse(bucket.held.get("bands/now.json")!) as BandsDoc;
@@ -228,9 +240,55 @@ describe("the floor and the window (promises 2 and 5)", () => {
   });
 });
 
+describe("earlier windows the server has no record of", () => {
+  /** A model of one tree on yesterday: open at this hour yesterday gives 0.88 next hour, closed 0.12. */
+  const onYesterday = (cells: number[]) => ({ ...tiny(cells), trees: [{ f: [B.FEATURES.indexOf("o_y")], t: [0.5], l: [~0], r: [~1], v: [-2, 2] }] });
+  const row = (doc: BandsDoc, c: number) => doc.cells.find((x) => x[0] === c);
+
+  it("gives no chance on the first run, rather than reading the windows never built as closed", async () => {
+    const doc = await N.refreshBands(END + 1_000, { bucket, capture: bridge, model: onYesterday([C20]) });
+    expect(row(doc, C20)?.slice(1)).toEqual([true, null, 0, 0]);
+  });
+
+  it("gives no chance while one window the model reads, an hour old or yesterday's, is missing", async () => {
+    for (const missing of heldEnds(END)) {
+      bucket.held.clear();
+      storeWindows(bucket, heldEnds(END).filter((e) => e !== missing), [C20]);
+      const doc = await N.refreshBands(END + 1_000, { bucket, capture: bridge, model: onYesterday([C20]) });
+      expect(row(doc, C20)?.[2], new Date(missing).toISOString()).toBeNull();
+    }
+  });
+
+  it("with one earlier day held, gives what that day says, not diluted by the days before it", async () => {
+    storeWindows(bucket, heldEnds(END), [C20]);
+    const doc = await N.refreshBands(END + 1_000, { bucket, capture: bridge, model: onYesterday([C20]) });
+    expect(row(doc, C20)?.slice(1)).toEqual([true, 0.88, 1, 1]);
+    const x = B.snapshot({ window: (e) => (heldEnds(END).includes(e) ? { end: e, measured: true, cells: new Map([[C20, { s: 5, r: 5, open: true }]]) } : undefined), sides: () => undefined }, END);
+    expect(B.features(x, C20)[B.FEATURES.indexOf("clim")]).toBe(1);
+    expect(B.features(x, C20)[B.FEATURES.indexOf("ndays")]).toBe(1);
+  });
+
+  it("still counts a day held and closed as closed", async () => {
+    storeWindows(bucket, heldEnds(END));
+    const doc = await N.refreshBands(END + 1_000, { bucket, capture: bridge, model: onYesterday([C20]) });
+    expect(row(doc, C20)?.slice(1)).toEqual([true, 0.12, 0, 1]);
+    // Two days held, open on one: half, out of two days; the days never built are left out.
+    storeWindows(bucket, [END + H - 2 * DAY, END - 2 * DAY], [C20]);
+    const both = await N.refreshBands(END + 1_000, { bucket, capture: bridge, model: onYesterday([C20]) });
+    expect(row(both, C20)?.slice(3)).toEqual([1, 2]);
+  });
+
+  it("leaves a day held with a hole in its capture out of usual and days", async () => {
+    storeWindows(bucket, heldEnds(END), [C20], false);
+    const doc = await N.refreshBands(END + 1_000, { bucket, capture: bridge, model: onYesterday([C20]) });
+    expect(row(doc, C20)?.slice(3)).toEqual([0, 0]);
+  });
+});
+
 describe("GET /v0/bands/now (promises 2 and 5)", () => {
   beforeEach(async () => {
     vi.useFakeTimers({ now: END + 60_000, toFake: ["Date"] });
+    storeWindows(bucket, heldEnds(END));
     await N.refreshBands(END + 1_000, { bucket, capture: bridge, model: tiny([C40]) });
     return () => vi.useRealTimers();
   });
@@ -252,7 +310,7 @@ describe("GET /v0/bands/now (promises 2 and 5)", () => {
     expect(body.nextAsOf).toBe(END / 1000 + 900);
     expect(body).not.toHaveProperty("next");
     expect(body.regions.map((x) => x.field)).toEqual(["JO"]);
-    expect(body.regions[0]!.out).toEqual([{ band: "20m", open: true, next: 0.88, usual: 0, days: 0 }]);
+    expect(body.regions[0]!.out).toEqual([{ band: "20m", open: true, next: 0.88, usual: 0, days: 1 }]);
     expect(valid(schema, body)).toBe(true);
     // The second request is the edge's copy.
     const reads = bucket.reads.length;
@@ -273,7 +331,7 @@ describe("GET /v0/bands/now (promises 2 and 5)", () => {
   it("shows no count and nothing for a cell under the floor", async () => {
     const text = await (await get("?field=FN")).text();
     const body = JSON.parse(text) as BandsReply;
-    expect(body.regions[0]!.out).toEqual([{ band: "40m", open: false, next: 0.12, usual: 0, days: 0 }]);
+    expect(body.regions[0]!.out).toEqual([{ band: "40m", open: false, next: 0.12, usual: 0, days: 1 }]);
     // The floor states the rule; the figures carry no count and no callsign.
     expect(JSON.stringify(body.regions)).not.toMatch(/senders|receivers|reports/);
     expect(text).not.toMatch(/Q0/);
