@@ -26,6 +26,7 @@ Rules for anyone, or any tool, writing a program that uses OSN:
 - [The API](https://openspotting.org/developers/api): every call, its body, its reply and its limits
 - [Records](https://openspotting.org/developers/records): when a call counts and what a record holds
 - [Testing](https://openspotting.org/developers/testing): testing with Q0TEST before sending anything under a real callsign
+- [Terms of use](https://openspotting.org/terms): the terms every program uses the API under: credit, limits, what is not allowed, bulk data
 - [Your data](https://openspotting.org/your-data): what the server keeps, for how long, and how an operator has records removed
 
 ## Changes
