@@ -116,8 +116,14 @@ impl Default for Settings {
 /// A new key is made only when there is no key file. A file that is there but cannot be read as
 /// a key is never overwritten: a new key would lose the callsign's history to this install's own
 /// earlier uploads. That, or a new key that cannot be saved, is `Err` with the words the window
-/// shows, and no history is sent: never a key that the next run would not have.
+/// shows, and no history is sent: never a key that the next run would not have. So is a random
+/// source that gives no bytes: history pauses with a note, the program goes on.
 pub fn install_key(config_dir: &Path) -> Result<String, String> {
+    key_in(config_dir, getrandom::fill)
+}
+
+/// `install_key`, with the random source given, so that its failing can be tested.
+fn key_in(config_dir: &Path, fill: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>) -> Result<String, String> {
     let path = config_dir.join("install-key");
     match std::fs::read(&path) {
         Ok(bytes) => match std::str::from_utf8(&bytes).map(str::trim) {
@@ -125,7 +131,7 @@ pub fn install_key(config_dir: &Path) -> Result<String, String> {
             _ => Err(history_words::NOTE_KEY_UNREADABLE.to_string()),
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let key = new_key();
+            let key = new_key(fill).map_err(|_| history_words::NOTE_KEY_UNMADE.to_string())?;
             keep_key(config_dir, &path, &key).map_err(|_| history_words::NOTE_KEY_UNSAVED.to_string())?;
             Ok(key)
         }
@@ -152,10 +158,10 @@ fn keep_key(config_dir: &Path, path: &Path, key: &str) -> std::io::Result<()> {
     written
 }
 
-fn new_key() -> String {
+fn new_key(fill: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>) -> Result<String, getrandom::Error> {
     let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).expect("the system's random source");
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    fill(&mut bytes)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// A Maidenhead locator of four or six characters, which is what the server takes.
@@ -263,5 +269,20 @@ impl Settings {
             return Err("The finer locator must be a locator of 4 or 6 characters, such as EN52wa.".into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_random_source_that_fails_pauses_history_and_writes_nothing() {
+        let dir = std::env::temp_dir().join(format!("osn-key-unmade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let fail = |_: &mut [u8]| Err(getrandom::Error::UNSUPPORTED);
+        assert_eq!(key_in(&dir, fail), Err(history_words::NOTE_KEY_UNMADE.to_string()));
+        assert!(!dir.join("install-key").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

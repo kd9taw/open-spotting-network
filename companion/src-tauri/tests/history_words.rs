@@ -19,6 +19,7 @@ fn the_draft_wording_is_exactly_this() {
     assert_eq!(NOTE_NO_FILES, "No ALL.TXT files were found on this computer.");
     assert_eq!(NOTE_KEY_UNREADABLE, "History cannot be sent: this install's key file (install-key, beside the settings) could not be read. It has been left as it is, and nothing was sent.");
     assert_eq!(NOTE_KEY_UNSAVED, "History cannot be sent: this install's key could not be saved beside the settings, so nothing was sent. Check that the folder can be written to, then open the program again.");
+    assert_eq!(NOTE_KEY_UNMADE, "History cannot be sent: this computer gave no random number for this install's key, so nothing was sent. Open the program again to try once more.");
     assert_eq!(note_stopped("the server answered 503"), "Paused: the server answered 503. Press \"Send history\" to go on.");
     assert_eq!(note_unreadable_file("denied"), "The files could not be read: denied");
     assert_eq!(

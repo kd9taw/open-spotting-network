@@ -654,6 +654,61 @@ describe("a removal on request sets a callsign's history aside (decision 75): de
     expect(objects.size).toBe(0);
   });
 
+  it("an undo sent again changes nothing: the owner it brought back keeps the callsign", async () => {
+    await post(part(lines(2)), "", as(KEY_B));
+    await removal("POST");
+    await post(part(lines(1)), "", as(KEY_A));
+    expect(await removal("DELETE")).toMatchObject({ status: 200, body: { history: 1 } });
+    // A reply that asks for the request again may be answered twice.
+    expect(await removal("DELETE")).toMatchObject({ status: 200, body: { history: 0 } });
+    expect(await read(DAY)).toEqual([at(B, DAY)]);
+    expect(aside()).toEqual([at(A, DAY)]);
+    expect(await post(part(lines(1)), "?part=1&of=2", as(KEY_A))).toMatchObject(NOT_OWNER);
+  });
+
+  it("a part set aside more than 30 days ago never comes back on a later undo, even when its delete failed", async () => {
+    await post(part(lines(2)), "", as(KEY_B));
+    const removedAt = Date.now();
+    await removal("POST");
+    // The same install sends another day: it owns the callsign again, its old day stays aside.
+    await post(part([nextDay]), "", as(KEY_B));
+    const bucket = env.ARCHIVE as { delete: (...a: unknown[]) => Promise<void> };
+    const real = bucket.delete;
+    bucket.delete = async () => {
+      throw new Error("bucket down");
+    };
+    vi.setSystemTime(removedAt + 31 * 86_400_000);
+    await heard.alarm();
+    await removal("POST");
+    await removal("DELETE");
+    bucket.delete = real;
+    expect(aside()).toContain(at(B, DAY));
+    expect(await read(DAY)).toEqual([]);
+    expect(await read(DAY2)).toEqual([at(B, DAY2)]);
+  });
+
+  it("a failed delete of what is past its 30 days is tried again in an hour, not every minute", async () => {
+    await post(part(lines(2)), "", as(KEY_B));
+    const removedAt = Date.now();
+    await removal("POST");
+    const bucket = env.ARCHIVE as { delete: (...a: unknown[]) => Promise<void> };
+    const real = bucket.delete;
+    bucket.delete = async () => {
+      throw new Error("bucket down");
+    };
+    const late = removedAt + 31 * 86_400_000;
+    vi.setSystemTime(late);
+    alarm = null;
+    await heard.alarm();
+    expect(alarm).toBe(late + 3_600_000);
+    bucket.delete = real;
+    vi.setSystemTime(late + 3_600_000);
+    alarm = null;
+    await heard.alarm();
+    expect(objects.size).toBe(0);
+    expect(alarm).toBeNull();
+  });
+
   it("after a removal the 2 GB counts everything held for the callsign that is not set aside", async () => {
     await post(part(lines(1)), "", as(KEY_B));
     db.prepare("UPDATE history SET gz = ?").all(HISTORY_MAX_BYTES_A_CALL - 10);

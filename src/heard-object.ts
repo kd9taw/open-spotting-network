@@ -256,8 +256,9 @@ export class Heard extends DurableObject<Env> {
 
   /**
    * The undo of a removal made by mistake, within its 30 days: the owner the latest removal set
-   * aside owns `call` again, and its parts set aside come back. A key that sent parts for it
-   * since then has them set aside in its turn, from now. Answers how many parts came back.
+   * aside owns `call` again, and its parts set aside within the last 30 days come back. A key
+   * that sent parts for it since then has them set aside in its turn, from now, but is not an
+   * owner set aside: an undo sent again changes nothing. Answers how many parts came back.
    */
   async undoHistoryAside(call: string): Promise<number> {
     const sql = this.ctx.storage.sql;
@@ -269,12 +270,12 @@ export class Heard extends DurableObject<Env> {
     if (back === undefined) return 0;
     const owner = this.#ownerOf(c);
     if (owner !== undefined && owner !== back) {
-      sql.exec("INSERT INTO history_aside (call, owner, at) VALUES (?, ?, ?) ON CONFLICT (call, owner) DO UPDATE SET at = excluded.at", c, owner, now);
       if (sql.exec("UPDATE history SET aside = ? WHERE call = ? AND owner = ? AND aside IS NULL RETURNING key", now, c, owner).toArray().length) await this.#alarmBy(now + SET_ASIDE_KEPT_MS);
     }
     sql.exec("DELETE FROM history_aside WHERE call = ? AND owner = ?", c, back);
     sql.exec("INSERT INTO history_owner (call, owner) VALUES (?, ?) ON CONFLICT (call) DO UPDATE SET owner = excluded.owner", c, back);
-    return sql.exec("UPDATE history SET aside = NULL WHERE call = ? AND owner = ? AND aside IS NOT NULL RETURNING key", c, back).toArray().length;
+    // Only what is still within its 30 days: a part whose delete failed stays set aside.
+    return sql.exec("UPDATE history SET aside = NULL WHERE call = ? AND owner = ? AND aside >= ? RETURNING key", c, back, now - SET_ASIDE_KEPT_MS).toArray().length;
   }
 
   /**
@@ -304,8 +305,8 @@ export class Heard extends DurableObject<Env> {
 
   /**
    * Deletes, bucket and table, the history set aside more than 30 days ago, and sets the alarm
-   * for the next. A day being stored is left to the next alarm; a failed delete is tried again
-   * in an hour.
+   * for the next. A day being stored is left to the next alarm, a minute on; a failed delete is
+   * tried again in an hour, so a bucket that is down is not asked every minute.
    */
   async #dropSetAside(now: number) {
     const sql = this.ctx.storage.sql;
@@ -318,6 +319,7 @@ export class Heard extends DurableObject<Env> {
       .filter((k) => !this.storing.has(splitOf(k).prefix));
     const prefixes = new Set(gone.map((k) => splitOf(k).prefix));
     for (const p of prefixes) this.storing.add(p);
+    let soonest = now + MINUTE;
     try {
       for (let i = 0; i < gone.length; i += DELETE_AT_ONCE) {
         const keys = gone.slice(i, i + DELETE_AT_ONCE);
@@ -326,12 +328,12 @@ export class Heard extends DurableObject<Env> {
       }
     } catch (e) {
       console.error("heard history: deleting set-aside parts failed:", e instanceof Error ? e.message : String(e));
-      await this.#alarmBy(now + HOUR);
+      soonest = now + HOUR;
     } finally {
       for (const p of prefixes) this.storing.delete(p);
     }
     const next = sql.exec<{ at: number | null }>("SELECT MIN(aside) AS at FROM history WHERE aside IS NOT NULL").one().at;
-    if (next !== null) await this.#alarmBy(Math.max(next + SET_ASIDE_KEPT_MS, now + MINUTE));
+    if (next !== null) await this.#alarmBy(Math.max(next + SET_ASIDE_KEPT_MS, soonest));
   }
 
   async #storeHistory(part: HistoryPart, call: string, from: string, now: number, today: string, prefix: string, of: number): Promise<HistoryAnswer> {
