@@ -3,7 +3,8 @@
 // Every callsign here is made up (Q prefix), and every world is made up.
 import { describe, expect, it } from "vitest";
 import { GATES, bandCard, buildCards, fitAtOtherEnd, judgeAtOtherEnd, wsprHearingCheck, type BandInput, type CardChecks, type WsprRow } from "../src/card-build";
-import { CREDIT, SHARDS, WHY, shardOf, type BandCard } from "../src/cards";
+import { SHARDS, WHY, shardOf, type BandCard } from "../src/cards";
+import { ATTRIBUTION } from "../src/intake";
 import { HourBuilder, fit, type HourTable, type Hours, type SpotRow } from "../src/station-model";
 
 const NOT = "not enough data";
@@ -306,7 +307,7 @@ describe("promise 7: the WSPR hearing check carries no callsign and its own lice
   it("is not part of any card or shard", () => {
     const text = [...run().shards.values()].map((s) => JSON.stringify(s)).join("");
     expect(text).not.toMatch(/CC BY-NC|wspr/i);
-    expect(CREDIT).not.toMatch(/wspr/i);
+    expect(ATTRIBUTION).not.toMatch(/wspr/i);
   }, 30_000);
 });
 

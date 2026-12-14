@@ -11,7 +11,7 @@
 import { ATTRIBUTION, isCall } from "./intake";
 import { station } from "./stats";
 import { BANDS, CALL, MODES } from "./station-model";
-import { CREDIT, LIMITS, META_KEY, STALE_S, TEXT, WITHHELD_KEY, WSPR_KEY, shardKey, shardOf, type Shard } from "./card-shape";
+import { LIMITS, META_KEY, STALE_S, TEXT, WITHHELD_KEY, WSPR_KEY, shardKey, shardOf, type Shard } from "./card-shape";
 import { PROVISIONAL_KEY, RECEIVERS, type ProvisionalDoc } from "./provisional";
 
 export * from "./card-shape";
@@ -62,7 +62,6 @@ const decode = (segment: string) => {
 };
 const CALL_WANT = "must be a callsign, at most 11 characters";
 const BAND_WANT = `band: must be one of ${BANDS.join(", ")}`;
-const credit = { credit: CREDIT, attribution: ATTRIBUTION };
 const r1 = (x: number) => Math.round(x * 10) / 10;
 
 /** The three GETs. Every name in the request is checked before anything is read. */
@@ -151,7 +150,7 @@ async function cardReply(call: string, band: string | null, d: Deps): Promise<Re
       ...(band !== null && { band }),
       bands,
       limits: LIMITS,
-      ...credit,
+      attribution: ATTRIBUTION,
     },
     shard.asOf,
     // A station nobody has heard yet may be heard within the quarter hour: kept as a provisional card is.
@@ -185,7 +184,7 @@ async function provisionalReply(call: string, band: string | null, d: Deps): Pro
         const why = { ...(e.why && { sending: e.why }), ...Object.fromEntries(later.map((k) => [k, TEXT.firstCard])) };
         bands.push({ mode, band: b, receivers: e.receivers, sending, ...Object.fromEntries(later.map((k) => [k, null])), why });
       }
-  const body = { v: 1, call, status, asOf: doc.asOf, stale: stale(doc.asOf, d), days: 7, ...(band !== null && { band }), bands, limits: LIMITS, ...credit };
+  const body = { v: 1, call, status, asOf: doc.asOf, stale: stale(doc.asOf, d), days: 7, ...(band !== null && { band }), bands, limits: LIMITS, attribution: ATTRIBUTION };
   return answer(body, doc.asOf, PROVISIONAL_CACHE_S);
 }
 
@@ -210,7 +209,7 @@ async function atReply(call: string, other: string, band: string, snr: number, m
       ? { expected: r1(full.c + full.snr * snr + full.sending * gap + full.hearing * (theirs.hearing.db - mine.hearing.db)), error: full.error, line: "full", why: null }
       : { expected: r1(plain.c + plain.snr * snr + plain.sending * gap), error: plain.error, line: "plain", why: TEXT.plainLine };
   }
-  return answer({ v: 1, call, other, band, mode, snr, ...out, asOf: a.asOf, stale: stale(a.asOf, d), limits: LIMITS, ...credit }, a.asOf);
+  return answer({ v: 1, call, other, band, mode, snr, ...out, asOf: a.asOf, stale: stale(a.asOf, d), limits: LIMITS, attribution: ATTRIBUTION }, a.asOf);
 }
 
 interface Meta {
@@ -238,5 +237,5 @@ async function checks(d: Deps): Promise<Response> {
   const x = w ? await w.json<WsprCheck>() : null;
   const modes = Object.fromEntries(Object.entries(meta.modes).map(([k, v]) => [k, { fit: v.fit, judged: v.judged, checks: v.checks, floors: v.floors }]));
   const wspr = x && { v: x.v, licence: x.licence, source: x.source, mode: x.mode, days: x.days, matched: x.matched, sameSide: x.sameSide, clear: x.clear };
-  return answer({ v: 1, asOf: meta.asOf, stale: stale(meta.asOf, d), modes, wspr, ...credit }, meta.asOf);
+  return answer({ v: 1, asOf: meta.asOf, stale: stale(meta.asOf, d), modes, wspr, attribution: ATTRIBUTION }, meta.asOf);
 }

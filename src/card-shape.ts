@@ -3,7 +3,7 @@
 // stored card holds, and every text a person reads. It imports nothing at run time, so the
 // daily run can load it under Node.
 //
-// DRAFT: the shapes and every text here (CREDIT, LIMITS, TEXT) wait for the owner's approval
+// DRAFT: the shapes and every text here (LIMITS, TEXT) wait for the owner's approval
 // of the public shape before any deploy (decision 170).
 /** Shards a run writes: the first three hex digits of a hash of the station's base call. */
 export const SHARDS = 4096;
@@ -42,8 +42,6 @@ export function shardOf(call: string): string {
   return ((h >>> 0) % SHARDS).toString(16).padStart(3, "0");
 }
 
-/** DRAFT. The credit the API terms ask every program to show (decision 171). */
-export const CREDIT = "Data from the Open Spotting Network (openspotting.org).";
 /** DRAFT. What every card says about itself (the design's section 1). */
 export const LIMITS = [
   "It shows association, not an experiment.",

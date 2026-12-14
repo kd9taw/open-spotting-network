@@ -151,7 +151,7 @@ describe("promise 3: the three GETs answer per their schemas, with credit, CORS 
     expect(r.headers.get("access-control-allow-origin")).toBe("*");
     expect(r.headers.get("cache-control")).toBe("public, max-age=3600");
     expect(r.headers.get("etag")).toBe(`"${AS_OF}"`);
-    expect(body).toMatchObject({ v: 1, call: "Q1DX", status: "full", asOf: AS_OF, stale: false, days: 7, credit: C.CREDIT, attribution: ATTRIBUTION, limits: C.LIMITS });
+    expect(body).toMatchObject({ v: 1, call: "Q1DX", status: "full", asOf: AS_OF, stale: false, days: 7, attribution: ATTRIBUTION, limits: C.LIMITS });
     expect(body.bands).toEqual([
       { mode: "FT8", band: "40m", sending: part(2.1), hearing: null, why: { hearing: NOT } },
       { mode: "FT8", band: "20m", sending: part(2.1), hearing: part(-0.4), why: {} },
@@ -170,7 +170,7 @@ describe("promise 3: the three GETs answer per their schemas, with credit, CORS 
   it("a callsign the run never saw: 200 with status none", async () => {
     const { r, body } = await json("/v0/stations/Q9ZZ/card");
     expect(r.status).toBe(200);
-    expect(body).toMatchObject({ call: "Q9ZZ", status: "none", bands: [], asOf: AS_OF, credit: C.CREDIT, attribution: ATTRIBUTION });
+    expect(body).toMatchObject({ call: "Q9ZZ", status: "none", bands: [], asOf: AS_OF, attribution: ATTRIBUTION });
     expect(valid(cardSchema, body)).toBe(true);
   });
 
@@ -202,7 +202,7 @@ describe("promise 3: the three GETs answer per their schemas, with credit, CORS 
     expect(r.status).toBe(200);
     expect(r.headers.get("access-control-allow-origin")).toBe("*");
     // -1 + 0.5 x -10 + 0.79 x (2.1 - -1) + 0.72 x (1.5 - -0.4)
-    expect(body).toMatchObject({ v: 1, call: "Q1DX", other: "Q2DX", band: "20m", mode: "FT8", snr: -10, expected: -2.2, error: 5.8, line: "full", why: null, credit: C.CREDIT, attribution: ATTRIBUTION });
+    expect(body).toMatchObject({ v: 1, call: "Q1DX", other: "Q2DX", band: "20m", mode: "FT8", snr: -10, expected: -2.2, error: 5.8, line: "full", why: null, attribution: ATTRIBUTION });
     expect(valid(atSchema, body)).toBe(true);
   });
 
@@ -232,8 +232,20 @@ describe("promise 3: the three GETs answer per their schemas, with credit, CORS 
     const { r, body } = await json("/v0/cards/check");
     expect(r.status).toBe(200);
     expect(r.headers.get("access-control-allow-origin")).toBe("*");
-    expect(body).toMatchObject({ v: 1, asOf: AS_OF, stale: false, modes: meta.modes, wspr, credit: C.CREDIT, attribution: ATTRIBUTION });
+    expect(body).toMatchObject({ v: 1, asOf: AS_OF, stale: false, modes: meta.modes, wspr, attribution: ATTRIBUTION });
     expect(valid(checkSchema, body)).toBe(true);
+  });
+
+  it("no card reply carries a separate credit: its attribution starts with OSN's own credit (owner, 2026-12-14)", async () => {
+    for (const path of [
+      "/v0/stations/Q1DX/card", "/v0/stations/Q1DX/card?band=20m", "/v0/stations/Q9ZZ/card", "/v0/stations/Q3THIN/card",
+      "/v0/stations/Q4GONE/card", "/v0/stations/Q1DX/at/Q2DX?band=20m&snr=-10", "/v0/cards/check",
+    ]) {
+      const { body } = await json(path);
+      expect(body, path).not.toHaveProperty("credit");
+      expect(body.attribution, path).toBe(ATTRIBUTION);
+      expect(body.attribution.startsWith("Data from the Open Spotting Network (openspotting.org). "), path).toBe(true);
+    }
   });
 
   it("the daily proof before any run: 503 with the reason", async () => {
@@ -319,7 +331,7 @@ describe("promise 4: no route returns more than one station's card", () => {
 
   it("the expected-report reply carries one number, not the other station's figures", async () => {
     const { body } = await json("/v0/stations/Q1DX/at/Q2DX?band=20m&snr=-10");
-    expect(Object.keys(body).sort()).toEqual(["asOf", "attribution", "band", "call", "credit", "error", "expected", "limits", "line", "mode", "other", "snr", "stale", "v", "why"]);
+    expect(Object.keys(body).sort()).toEqual(["asOf", "attribution", "band", "call", "error", "expected", "limits", "line", "mode", "other", "snr", "stale", "v", "why"]);
   });
 
   it.each([

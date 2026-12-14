@@ -58,6 +58,5 @@
     "Hearing figures exist only for stations that report spots.",
     "It makes no claim about contacts or about hardware."
   ],
-  "credit": "Data from the Open Spotting Network (openspotting.org).",
   "attribution": "Data from the Open Spotting Network (openspotting.org). Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE."
 }

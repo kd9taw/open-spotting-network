@@ -19,7 +19,6 @@
     "asOf",
     "stale",
     "limits",
-    "credit",
     "attribution"
   ],
   "properties": {
@@ -123,13 +122,8 @@
       },
       "minItems": 1
     },
-    "credit": {
-      "description": "DRAFT. The credit the API terms ask a program to show with these figures, exactly as sent.",
-      "type": "string",
-      "minLength": 1
-    },
     "attribution": {
-      "description": "The credit to the services the figures are built on. Show it with the figures, exactly as sent.",
+      "description": "The credit OSN's terms of use and PSK Reporter ask for. Show it with the figures, exactly as sent.",
       "type": "string",
       "minLength": 1
     }

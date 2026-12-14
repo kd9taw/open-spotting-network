@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { afterAll, describe, expect, it } from "vitest";
 import { decodeHour } from "../src/station-model";
-import { CREDIT, shardOf } from "../src/cards";
+import { shardOf } from "../src/cards";
 import { ATTRIBUTION } from "../src/intake";
 import { valid } from "../test/json-schema";
 import checkSchema from "../schema/v0/cards-check-reply.schema.json";
@@ -217,7 +217,7 @@ describe("the daily run's cards and the WSPR hearing check, as files", () => {
     });
     expect(JSON.parse(meta).modes.FT8.floors.provisional).toEqual([2.5, 2.0]);
     // What GET /v0/cards/check gives from it fits its schema.
-    expect(valid(checkSchema, { v: 1, asOf: START + 86400, stale: false, modes: JSON.parse(meta).modes, wspr: null, credit: CREDIT, attribution: ATTRIBUTION })).toBe(true);
+    expect(valid(checkSchema, { v: 1, asOf: START + 86400, stale: false, modes: JSON.parse(meta).modes, wspr: null, attribution: ATTRIBUTION })).toBe(true);
     // The open dataset's part: area tables, no callsign.
     expect(readFileSync(join(cwd, "data", "bucket", "areas", "v1", `${DAY}.json`), "utf8")).not.toMatch(CALL);
     // The offsets the cron applies to newcomers: every station of the fit, the removals as their stations.

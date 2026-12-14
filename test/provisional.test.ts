@@ -162,14 +162,16 @@ describe("promise 1: a station with 10+ receivers and no daily card gets a provi
     expect(body.bands).toEqual([{ mode: "FT8", band: "20m", receivers: 12, sending: { db: expected(12), pm: null, pairHours: 12, receivers: 12 }, hearing: null, why: { hearing: C.TEXT.firstCard } }]);
     expect(body.asOf).toBe(END / 1000);
     expect(r.headers.get("cache-control")).toBe("public, max-age=300");
-    expect(body).toMatchObject({ credit: C.CREDIT, attribution: ATTRIBUTION });
+    expect(body).not.toHaveProperty("credit");
+    expect(body).toMatchObject({ attribution: ATTRIBUTION });
     expect(valid(cardSchema, body)).toBe(true);
   });
   it("one band's card: every other part null, its reason the daily card", async () => {
     await cron(quarter("Q9NEW", 12));
     const { body } = await card("Q9NEW", "?band=20m");
     expect(body.status).toBe("provisional");
-    expect(body).toMatchObject({ credit: C.CREDIT, attribution: ATTRIBUTION });
+    expect(body).not.toHaveProperty("credit");
+    expect(body).toMatchObject({ attribution: ATTRIBUTION });
     const b = body.bands[0];
     expect(b.sending).toMatchObject({ pm: null, receivers: 12 });
     for (const part of ["hearing", "balance", "direction", "pattern", "dayNight", "worstHours", "reach", "middleHalf", "weekly"]) {
