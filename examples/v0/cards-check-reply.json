@@ -114,5 +114,34 @@
       "sameSide": 0.91
     }
   },
+  "rbn": {
+    "v": 1,
+    "terms": "DRAFT: the Reverse Beacon Network gives its data for study and analysis and grants no licence; none is claimed here.",
+    "source": "Derived from CW Skimmer spots in the Reverse Beacon Network's daily files",
+    "credit": "CW spots from the Reverse Beacon Network (reversebeacon.net).",
+    "mode": "FT8",
+    "days": [
+      "2026-12-06",
+      "2026-12-12"
+    ],
+    "hearing": {
+      "matched": 130,
+      "sameSide": 0.7,
+      "clear": {
+        "n": 80,
+        "sameSide": 0.86
+      },
+      "tercile": 0.6
+    },
+    "sending": {
+      "matched": 1800,
+      "sameSide": 0.7,
+      "clear": {
+        "n": 880,
+        "sameSide": 0.83
+      },
+      "tercile": 0.5
+    }
+  },
   "attribution": "Data from the Open Spotting Network (openspotting.org). Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE."
 }

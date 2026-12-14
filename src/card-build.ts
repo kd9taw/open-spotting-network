@@ -583,3 +583,105 @@ export function wsprHearingCheck(rows: WsprRow[], hearing: Map<string, number>, 
     matched, sameSide: matched ? r3(same / matched) : null, clear: { n: clear, sameSide: clear ? r3(clearSame / clear) : null },
   };
 }
+
+/** One row of a day's RBN summary: a station, a band, its own prefix and the other end's (RBN's de_pfx, dx_pfx). */
+export interface RbnRow {
+  day: string;
+  band: string;
+  call: string;
+  pfx: string;
+  otherPfx: string;
+  /** Spots behind the row. */
+  n: number;
+  /** Distinct stations at the other end: senders a skimmer heard, or skimmers that heard a sender. */
+  others: number;
+  /** The median of the row's spots, dB as RBN gives it. */
+  dbMed: number;
+}
+/** One side of the RBN check: shares only, never a dB (skimmers' bandwidths and settings differ). */
+export interface RbnSide {
+  matched: number;
+  sameSide: number | null;
+  clear: { n: number; sameSide: number | null };
+  /** The share put in the same third by both, of the matched station-bands. */
+  tercile: number | null;
+}
+/** The monthly RBN check's output: no callsign, RBN's credit, no licence claimed (DRAFT). */
+export interface RbnCheck {
+  v: 1;
+  terms: string;
+  source: string;
+  credit: string;
+  mode: "FT8";
+  days: [string, string];
+  hearing: RbnSide;
+  sending: RbnSide;
+}
+/**
+ * A station-band's RBN figure: each row's median less the median of its peers the same day,
+ * band, own prefix and other end's prefix (groups of 3+), weighted by the stations at the other
+ * end up to 10, averaged; it needs 5 such rows. As the WSPR check, with RBN's prefixes for fields.
+ */
+function rbnFigures(rows: RbnRow[], days: { from: string; to: string }): Map<string, number> {
+  const groups = new Map<string, RbnRow[]>();
+  for (const r of rows) {
+    if (r.day < days.from || r.day > days.to || !(BANDS as readonly string[]).includes(r.band) || !r.pfx || !r.otherPfx) continue;
+    const key = `${r.day}|${r.band}|${r.pfx}|${r.otherPfx}`;
+    groups.set(key, [...(groups.get(key) ?? []), r]);
+  }
+  const by = new Map<string, { w: number; sum: number; rows: number }>();
+  for (const g of groups.values()) {
+    if (g.length < 3) continue;
+    const mid = median(g.map((r) => r.dbMed));
+    for (const r of g) {
+      const key = `${station(r.call)}|${r.band}`, w = Math.min(r.others, 10);
+      const e = by.get(key) ?? { w: 0, sum: 0, rows: 0 };
+      e.w += w;
+      e.sum += (r.dbMed - mid) * w;
+      e.rows++;
+      by.set(key, e);
+    }
+  }
+  const out = new Map<string, number>();
+  for (const [key, e] of by) if (e.rows >= 5 && e.w) out.set(key, e.sum / e.w);
+  return out;
+}
+/** Thirds by rank, ties in the order given: 0, 1 or 2 for each value. */
+function thirds(v: number[]): number[] {
+  const t = new Array<number>(v.length);
+  v.map((x, i) => [x, i] as const).sort((a, b) => a[0] - b[0]).forEach(([, i], rank) => (t[i] = Math.floor((3 * rank) / v.length)));
+  return t;
+}
+function rbnSide(rbn: Map<string, number>, ft8: Map<string, number>): RbnSide {
+  const pairs: [number, number][] = [];
+  for (const [key, r] of rbn) {
+    const f = ft8.get(key);
+    if (f !== undefined) pairs.push([f, r]);
+  }
+  let same = 0, clear = 0, clearSame = 0;
+  for (const [f, r] of pairs) {
+    if (Math.sign(f) === Math.sign(r)) same++;
+    if (Math.abs(f) >= 2 && Math.abs(r) >= 2) (clear++, Math.sign(f) === Math.sign(r) && clearSame++);
+  }
+  const n = pairs.length, a = thirds(pairs.map((p) => p[0])), b = thirds(pairs.map((p) => p[1]));
+  return {
+    matched: n, sameSide: n ? r3(same / n) : null, clear: { n: clear, sameSide: clear ? r3(clearSame / clear) : null },
+    tercile: n >= 3 ? r3(a.filter((t, i) => t === b[i]).length / n) : null,
+  };
+}
+/**
+ * The RBN station check (DRAFT; made only while the daily run's switch is on): of the stations
+ * with an FT8 figure and an RBN figure on the same band, the share both put on the same side of
+ * their area's middle, overall and where both are 2+ dB from it, and the share both put in the
+ * same third. Hearing is a skimmer's figure against the station's FT8 hearing figure; sending
+ * is a spotted station's against its FT8 sending figure. `ft8` holds the figures by "call|band"
+ * (over their minimums), dB against the area's middle station. Direction only: no dB is given,
+ * since an RBN dB is SNR in the skimmer's own bandwidth. On the public checks page only, never on a card.
+ */
+export function rbnStationCheck(receivers: RbnRow[], senders: RbnRow[], ft8: { hearing: Map<string, number>; sending: Map<string, number> }, days: { from: string; to: string }): RbnCheck {
+  return {
+    v: 1, terms: TEXT.rbnTerms, source: TEXT.rbnSource, credit: TEXT.rbnCredit, mode: "FT8", days: [days.from, days.to],
+    hearing: rbnSide(rbnFigures(receivers, days), ft8.hearing),
+    sending: rbnSide(rbnFigures(senders, days), ft8.sending),
+  };
+}

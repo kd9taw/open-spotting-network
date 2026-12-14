@@ -78,6 +78,10 @@ jobs:
           CARDS_DAY: ${{ inputs.day }}
           CARDS_FORCE: ${{ inputs.force && '1' || '' }}
           CARDS_WORK: ${{ runner.temp }}/cards
+          # The monthly RBN station check: "on" makes it on a month's last day, from the RBN
+          # summaries put in osn-cards under rbn/stations/ by hand. Off until the Reverse Beacon
+          # Network says yes to this use of its data; off, the run takes any earlier one away.
+          RBN_CHECK: "off"
         run: node tools/cards-daily.mjs
       # The stale alarm: fails the run when the cards served are over 36 hours old, whether or
       # not this run built any; and, once cards have been served, when there are none or the

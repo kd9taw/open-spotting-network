@@ -11,7 +11,7 @@
 import { ATTRIBUTION, isCall } from "./intake";
 import { station } from "./stats";
 import { BANDS, CALL, MODES } from "./station-model";
-import { LIMITS, META_KEY, STALE_S, TEXT, WITHHELD_KEY, WSPR_KEY, shardKey, shardOf, type Shard } from "./card-shape";
+import { LIMITS, META_KEY, RBN_KEY, STALE_S, TEXT, WITHHELD_KEY, WSPR_KEY, shardKey, shardOf, type Shard } from "./card-shape";
 import { PROVISIONAL_KEY, RECEIVERS, type ProvisionalDoc } from "./provisional";
 
 export * from "./card-shape";
@@ -229,13 +229,35 @@ interface WsprCheck {
   sameSide: number | null;
   clear: unknown;
 }
-/** The daily proof: each mode's checks, and the monthly WSPR hearing check apart, under its own licence. */
+interface RbnCheck {
+  v: 1;
+  terms: string;
+  source: string;
+  credit: string;
+  mode: string;
+  days: unknown;
+  hearing: RbnSide;
+  sending: RbnSide;
+}
+interface RbnSide {
+  matched: number;
+  sameSide: number | null;
+  clear: unknown;
+  tercile: number | null;
+}
+const rbnSide = (s: RbnSide) => ({ matched: s.matched, sameSide: s.sameSide, clear: s.clear, tercile: s.tercile });
+/**
+ * The daily proof: each mode's checks, and apart the monthly WSPR hearing check, under its own
+ * licence, and the RBN station check, with RBN's credit, when the daily run made one.
+ */
 async function checks(d: Deps): Promise<Response> {
-  const [m, w] = await Promise.all([d.bucket.get(META_KEY), d.bucket.get(WSPR_KEY)]);
+  const [m, w, b] = await Promise.all([d.bucket.get(META_KEY), d.bucket.get(WSPR_KEY), d.bucket.get(RBN_KEY)]);
   if (!m) return noRun();
   const meta = await m.json<Meta>();
   const x = w ? await w.json<WsprCheck>() : null;
+  const y = b ? await b.json<RbnCheck>() : null;
   const modes = Object.fromEntries(Object.entries(meta.modes).map(([k, v]) => [k, { fit: v.fit, judged: v.judged, checks: v.checks, floors: v.floors }]));
   const wspr = x && { v: x.v, licence: x.licence, source: x.source, mode: x.mode, days: x.days, matched: x.matched, sameSide: x.sameSide, clear: x.clear };
-  return answer({ v: 1, asOf: meta.asOf, stale: stale(meta.asOf, d), modes, wspr, attribution: ATTRIBUTION }, meta.asOf);
+  const rbn = y && { v: y.v, terms: y.terms, source: y.source, credit: y.credit, mode: y.mode, days: y.days, hearing: rbnSide(y.hearing), sending: rbnSide(y.sending) };
+  return answer({ v: 1, asOf: meta.asOf, stale: stale(meta.asOf, d), modes, wspr, rbn, attribution: ATTRIBUTION }, meta.asOf);
 }

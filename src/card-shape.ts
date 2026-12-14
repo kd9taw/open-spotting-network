@@ -23,6 +23,11 @@ export const WITHHELD_KEY = "removals/v1/cards-withheld.json";
 /** The WSPR hearing check: its own file, as decision 172 asks of wspr.live-derived figures. */
 export const WSPR_KEY = "cards/v1/wspr-check.json";
 /**
+ * The RBN station check: its own file, made only while the daily run's RBN_CHECK switch is on
+ * (decision 176: RBN's daily files are for private testing until RBN replies).
+ */
+export const RBN_KEY = "cards/v1/rbn-check.json";
+/**
  * The daily run's frozen offsets for one mode, which the 15-minute cron applies to a newcomer's
  * spots (src/provisional.ts). Private: it holds callsigns, and no route reads it.
  */
@@ -63,6 +68,10 @@ export const TEXT = {
   plainLine: "the other station has no hearing figure: the plain line, without hearing",
   noRun: "no report cards yet",
   wsprSource: "Derived from WSPR spots fetched from wspr.live",
+  /** DRAFT. The RBN check's source, the credit RBN is given, and its terms: no licence is claimed beyond what RBN gives. */
+  rbnSource: "Derived from CW Skimmer spots in the Reverse Beacon Network's daily files",
+  rbnCredit: "CW spots from the Reverse Beacon Network (reversebeacon.net).",
+  rbnTerms: "DRAFT: the Reverse Beacon Network gives its data for study and analysis and grants no licence; none is claimed here.",
   /** DRAFT. A provisional card's reason for every part but sending (decision 170 (4)). */
   firstCard: "shown from the station's first daily card",
 } as const;
