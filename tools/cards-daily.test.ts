@@ -13,6 +13,7 @@ import { META_KEY, TEXT, WITHHELD_KEY, cardRoute, frozenKey, shardKey, shardOf }
 import { PROVISIONAL_KEY, STATE_KEY, readFrozen } from "../src/provisional";
 import { authorization } from "./r2.mjs";
 import { KEEP_DAYS, fresh } from "./cards-daily.mjs";
+import { rbnTsv } from "./rbn-summaries.mjs";
 
 // Two buckets as the run sees them: the capture's, which its key may only read, and the
 // cards' own. Each key is made up.
@@ -429,5 +430,92 @@ describe("promise 5 (the alarm): the workflow fails loudly when the cards served
     reply = { status: 500 };
     expect(await fresh(origin, NOW, {})).toBe(1);
     expect(await fresh("http://127.0.0.1:9", NOW, {})).toBe(1);
+  });
+});
+
+// The RBN station check (decision 176: RBN's data are for private testing until RBN says yes):
+// made only on a month's last day, only when RBN_CHECK is on (the workflow's env, off there)
+// and only when the bucket holds the summaries. Off, the run takes any earlier one away.
+describe("the RBN station check: off unless switched on, and never without its summaries", () => {
+  const LAST = "2026-11-30", LAST_START = Date.parse(`${LAST}T00:00:00Z`) / 1000;
+  const RBN = "cards/v1/rbn-check.json";
+  const week = Array.from({ length: 7 }, (_, k) => new Date((LAST_START + (k - 6) * 86400) * 1000).toISOString().slice(0, 10));
+  const summaries = () => {
+    for (const d of week)
+      for (const side of ["receivers", "senders"] as const) {
+        const rows = calls.slice(0, 12).map((c, i) => ({ day: d, band: "20m", call: c, pfx: "K", otherPfx: "DL", n: 20, others: 3, dbMed: 10 + (i % 4) }));
+        held.set(`rbn/stations/${d.slice(0, 7)}/${d}.${side}.tsv.gz`, gzipSync(rbnTsv(side, rows)));
+      }
+  };
+  /** GET /v0/cards/check as the Worker serves it from the bucket as it stands. */
+  async function checkReply() {
+    const bucket = {
+      async get(key: string) {
+        const v = held.get(key);
+        return v ? { arrayBuffer: async () => Uint8Array.from(v).buffer, json: async <T>() => JSON.parse(v.toString()) as T } : null;
+      },
+    };
+    const url = new URL("https://api.example/v0/cards/check");
+    const cache = { match: async () => undefined, put: async () => {} };
+    return (await (await cardRoute(new Request(url), url, { bucket, cache, now: (LAST_START + 86400 + 3600) * 1000 })).json()) as { rbn: unknown; wspr: unknown };
+  }
+  const env = (o: Record<string, string> = {}) => ({ ...SECRETS(), CARDS_DAY: LAST, CARDS_FORCE: "1", ...o });
+
+  it("switch off (unset, or anything but on): the summaries are not read, no check is made, and the reply has none", async () => {
+    held.clear();
+    capHeld.clear();
+    capture(LAST_START);
+    withheld([]);
+    summaries();
+    for (const RBN_CHECK of [undefined, "off", "ON", "yes"]) {
+      const from = log.length;
+      const { code, out } = await run(env(RBN_CHECK === undefined ? {} : { RBN_CHECK }));
+      expect(out, RBN_CHECK).toMatch(/cards: 2026-11-30: in force/);
+      expect(code).toBe(0);
+      expect(out).toMatch(/the RBN check is off/);
+      noLeak(out);
+      expect(log.slice(from).some((l) => l.key.startsWith("rbn/")), RBN_CHECK).toBe(false);
+      expect(held.has(RBN)).toBe(false);
+      expect((await checkReply()).rbn).toBeNull();
+    }
+  }, 240_000);
+
+  it("switch on, but no summaries in the bucket: not run, and said so", async () => {
+    for (const k of [...held.keys()]) if (k.startsWith("rbn/")) held.delete(k);
+    const { code, out } = await run(env({ RBN_CHECK: "on" }));
+    expect(code).toBe(0);
+    expect(out).toMatch(/no RBN summaries in the bucket: the monthly RBN check is not run/);
+    expect(held.has(RBN)).toBe(false);
+  }, 120_000);
+
+  it("switch on and the summaries there: the check is made, served beside the WSPR check, with no callsign anywhere", async () => {
+    summaries();
+    const { code, out } = await run(env({ RBN_CHECK: "on" }));
+    expect(code).toBe(0);
+    noLeak(out);
+    expect(out).toMatch(/RBN check: hearing \d+ matched, sending \d+ matched/);
+    const file = held.get(RBN)!.toString();
+    expect(file).not.toMatch(CALL);
+    const reply = await checkReply();
+    expect(reply.rbn).toMatchObject({ v: 1, credit: "CW spots from the Reverse Beacon Network (reversebeacon.net).", mode: "FT8", days: [week[0], LAST] });
+    const made = reply.rbn as { hearing: { matched: number }; sending: { matched: number } };
+    expect(made.hearing.matched).toBeGreaterThan(0);
+    expect(made.sending.matched).toBeGreaterThan(0);
+    expect(JSON.stringify(reply)).not.toMatch(CALL);
+    // Never on a card.
+    for (const v of shards().values()) expect(gunzipSync(v).toString()).not.toMatch(/reverse beacon|rbn/i);
+  }, 120_000);
+
+  it("switched off again: the next run takes the check away, and the reply has none", async () => {
+    const { code } = await run(env({ RBN_CHECK: "off" }));
+    expect(code).toBe(0);
+    expect(held.has(RBN)).toBe(false);
+    expect((await checkReply()).rbn).toBeNull();
+  }, 120_000);
+
+  it("the workflow: RBN_CHECK is set in the build step's environment, off", () => {
+    const code = readFileSync(".github/workflows/cards.yml", "utf8").replace(/^\s*#.*$/gm, "");
+    expect(code).toMatch(/\n          RBN_CHECK: "off"\n/);
+    expect(code.match(/RBN_CHECK/g)).toHaveLength(1);
   });
 });

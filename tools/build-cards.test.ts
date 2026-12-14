@@ -17,6 +17,7 @@ import { TEXT } from "../src/card-shape";
 import { readFrozen } from "../src/provisional";
 import { stationOf } from "../src/frozen";
 import { buildPairs, poolProvisional, poolRuns, study } from "./build-cards.mjs";
+import { rbnTsv } from "./rbn-summaries.mjs";
 
 const DAY = "2026-12-05", START = Date.parse(`${DAY}T00:00:00Z`) / 1000;
 const dir = mkdtempSync(join(tmpdir(), "cards-"));
@@ -217,7 +218,7 @@ describe("the daily run's cards and the WSPR hearing check, as files", () => {
     });
     expect(JSON.parse(meta).modes.FT8.floors.provisional).toEqual([2.5, 2.0]);
     // What GET /v0/cards/check gives from it fits its schema.
-    expect(valid(checkSchema, { v: 1, asOf: START + 86400, stale: false, modes: JSON.parse(meta).modes, wspr: null, attribution: ATTRIBUTION })).toBe(true);
+    expect(valid(checkSchema, { v: 1, asOf: START + 86400, stale: false, modes: JSON.parse(meta).modes, wspr: null, rbn: null, attribution: ATTRIBUTION })).toBe(true);
     // The open dataset's part: area tables, no callsign.
     expect(readFileSync(join(cwd, "data", "bucket", "areas", "v1", `${DAY}.json`), "utf8")).not.toMatch(CALL);
     // The offsets the cron applies to newcomers: every station of the fit, the removals as their stations.
@@ -246,5 +247,30 @@ describe("the daily run's cards and the WSPR hearing check, as files", () => {
     expect(JSON.parse(file)).toMatchObject({ v: 1, licence: "CC BY-NC 4.0", mode: "FT8", days: ["2026-11-29", DAY] });
     expect(readFileSync(join(v1, "meta.json"), "utf8")).toBe(before);
     expect(gunzipSync(readFileSync(join(v1, String(START + 86400), `${shardOf(calls[0]!)}.json.gz`))).toString()).not.toMatch(/wspr|CC BY-NC/i);
+  }, 60_000);
+
+  it("rbn-check: its own file, hearing and sending, the RBN credit, no licence claimed, no callsign, nothing added to the cards", () => {
+    const at = (d: string, side: string) => (mkdirSync(join(cwd, "rbn", "stations", d.slice(0, 7)), { recursive: true }), join(cwd, "rbn", "stations", d.slice(0, 7), `${d}.${side}.tsv.gz`));
+    for (const d of ["2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05"]) {
+      const rows = calls.slice(0, 9).map((c, i) => ({ day: d, band: "20m", call: c, pfx: "K", otherPfx: "DL", n: 20, others: 3, dbMed: 10 + (i % 4) }));
+      writeFileSync(at(d, "receivers"), gzipSync(rbnTsv("receivers", rows)));
+      writeFileSync(at(d, "senders"), gzipSync(rbnTsv("senders", rows)));
+    }
+    const v1 = join(cwd, "data", "bucket", "cards", "v1");
+    const before = readFileSync(join(v1, "meta.json"), "utf8");
+    const out = run(["rbn-check", DAY, "rbn", "data/pairs", "data/bucket"]);
+    expect(out).not.toMatch(CALL);
+    const file = readFileSync(join(v1, "rbn-check.json"), "utf8");
+    expect(file).not.toMatch(CALL);
+    const check = JSON.parse(file);
+    expect(check).toMatchObject({ v: 1, credit: "CW spots from the Reverse Beacon Network (reversebeacon.net).", terms: TEXT.rbnTerms, mode: "FT8", days: ["2026-11-29", DAY] });
+    expect(check).not.toHaveProperty("licence");
+    expect(check.hearing.matched).toBeGreaterThan(0);
+    expect(check.sending.matched).toBeGreaterThan(0);
+    expect(readFileSync(join(v1, "meta.json"), "utf8")).toBe(before);
+    expect(gunzipSync(readFileSync(join(v1, String(START + 86400), `${shardOf(calls[0]!)}.json.gz`))).toString()).not.toMatch(/reverse beacon|rbn/i);
+    // What GET /v0/cards/check gives from both files fits its schema.
+    const meta = JSON.parse(before);
+    expect(valid(checkSchema, { v: 1, asOf: START + 86400, stale: false, modes: meta.modes, wspr: null, rbn: check, attribution: ATTRIBUTION })).toBe(true);
   }, 60_000);
 });
