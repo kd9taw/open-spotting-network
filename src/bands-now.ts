@@ -35,7 +35,8 @@ export interface Capture {
 
 /**
  * The stored document: per cell, whether it is open now (null when the hour is not a
- * measure), the chance it is open in the next 60 minutes (null likewise), on how many
+ * measure), the chance it is open in the next 60 minutes (null likewise, and while a
+ * window the model reads is not held, as in the first day after the cron starts), on how many
  * earlier days it was open in the hour ending at this time, and how many were measured.
  */
 export interface BandsDoc {
@@ -142,7 +143,7 @@ export function buildDoc(model: Model, history: History, now: number): BandsDoc 
   const cells = [...listed].sort((a, b) => a - b).map((c): BandsDoc["cells"][number] => [
     c,
     measured ? (w!.cells.get(c)?.open ?? false) : null,
-    measured ? Math.round(chance(model, features(x, c)) * 100) / 100 : null,
+    measured && x.held ? Math.round(chance(model, features(x, c)) * 100) / 100 : null,
     x.same.filter((e) => e.cells.get(c)?.open).length,
     x.same.length,
   ]);
