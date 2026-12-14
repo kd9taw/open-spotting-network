@@ -1,7 +1,10 @@
 // The station report card's provisional figures (decision 170 (4); the design's section 2,
 // step 3). A newcomer, a station the last daily run never saw, gets a sending figure once 10+
-// receivers have heard it, before its first daily card. The 15-minute cron (src/bands-now.ts)
-// hands each quarter it stores to this file once, spot by spot as it reads them. The model is
+// receivers have heard it, before its first daily card. The 15-minute cron runs this after the
+// bands run has stored bands/now.json, never before it or inside it: it reads again from the
+// capture each quarter the bands run now holds complete and this has not counted (an hour of
+// them at most, should runs have failed or been missed), and keeps its files in the cards'
+// bucket (the CARDS binding) beside the daily run's frozen offsets (src/frozen.ts). The model is
 // the daily run's (src/station-model.ts): a report is its path's mean that hour + the
 // sender's offset + the receiver's. Here nothing is fitted: the daily run's offsets are frozen,
 // each path's mean that hour is taken over the hour's reports less those offsets (a newcomer's
@@ -12,57 +15,44 @@
 // 20 minutes, so a pair-hour holds one to three), and the offsets are not refitted.
 // Hearing and every other part wait for the daily card. FT8 and FT4, each from its own frozen
 // offsets. A station removed on request, as of the daily run, gets no figure (decision 170 (6)).
+// A figure is held back until the daily run has judged provisional figures against its own
+// (the design's section 4): "not yet checked" before that, and its result after, by receivers,
+// 10-29 and 30+. The figure is kept in the private file all the same, for the daily run to judge.
 // Nothing here is served whole: a card reads one station from it (src/cards.ts).
-import type { Bucket, QuarterSink } from "./bands-now";
-import { TEXT, frozenKey } from "./card-shape";
+import type { SpotLike } from "./bands";
+import { quarterRows, type Capture } from "./bands-now";
+import { PROVISIONAL_RECEIVERS, TEXT, frozenKey } from "./card-shape";
+import { offsetOf, readFrozen, stationOf, type Frozen } from "./frozen";
 import { station } from "./stats";
 import { BANDS, CALL, MODES, gridCode, type SpotRow } from "./station-model";
+
+export { frozenText, readFrozen, type FrozenHeader, type FrozenJson } from "./frozen";
 
 /** The figures a card reads: one station at a time, never listed. */
 export const PROVISIONAL_KEY = "cards/v1/provisional.json";
 /** What the cron carries from one run to the next: each newcomer's sums and the open hours. */
 export const STATE_KEY = "cards/v1/provisional-state.json";
 /** Receivers a newcomer needs for a figure (decision 170 (4)). */
-export const RECEIVERS = 10;
+export const RECEIVERS = PROVISIONAL_RECEIVERS[0];
+/** Quarters one run counts at most: an hour, should runs have failed or been missed. */
+const CATCH_UP = 4;
 /** As the fit: pair-hours of 0 dB each offset is shrunk with, and the reports a path needs in an hour to take part. */
 const SHRINK = 5, MIN_CELL = 10;
 /** A newcomer not heard for this long is dropped, should the daily run stop. */
 const KEEP_S = 8 * 86400;
-const NB = BANDS.length;
-const QUARTER_S = 900;
+const QUARTER_S = 900, QUARTER_MS = QUARTER_S * 1000;
 const BAND_INDEX = new Map<string, number>(BANDS.map((b, i) => [b, i]));
 
-/** The daily run's offsets for one mode (tools/build-cards.mjs writes it with the cards). */
-export interface FrozenJson {
-  v: 1;
-  mode: string;
-  /** The daily run's end, Unix seconds. */
-  asOf: number;
-  /** Why the run's next-day check holds sending figures back, or null when it passed. */
-  held: string | null;
-  /** Every station of the fit: those have a daily card. */
-  calls: string[];
-  /** [station-band (index in calls x 11 + band), sending dB, hearing dB, ...] where either was measured. */
-  offsets: number[];
-  /** [band x 324 + field, the area's middle station's sending dB, ...]. */
-  middle: number[];
-  /** Stations removed on request. */
-  withheld: string[];
+/** The cards' bucket, as much of it as the provisional figures use. */
+export interface CardsBucket {
+  get(key: string): Promise<{ arrayBuffer(): Promise<ArrayBuffer>; json<T>(): Promise<T> } | null>;
+  put(key: string, value: string): Promise<unknown>;
 }
-interface Frozen {
-  index: Map<string, number>;
-  S: Float32Array;
-  H: Float32Array;
-  middle: Map<number, number>;
-  held: string | null;
-  withheld: Set<string>;
-}
-function unfreeze(j: FrozenJson): Frozen {
-  const K = j.calls.length * NB, S = new Float32Array(K), H = new Float32Array(K);
-  for (let i = 0; i + 2 < j.offsets.length; i += 3) (S[j.offsets[i]!] = j.offsets[i + 1]!), (H[j.offsets[i]!] = j.offsets[i + 2]!);
-  const middle = new Map<number, number>();
-  for (let i = 0; i + 1 < j.middle.length; i += 2) middle.set(j.middle[i]!, j.middle[i + 1]!);
-  return { index: new Map(j.calls.map((c, i) => [c, i])), S, H, middle, held: j.held, withheld: new Set(j.withheld.map(station)) };
+/** The provisional check's result for a figure with r receivers: why it is held back, or null. */
+function checkedWhy(f: Frozen, r: number): string | null {
+  const c = f.header.provisionalHeld;
+  if (!Array.isArray(c) || c.length !== 2) return TEXT.unchecked;
+  return c[r >= PROVISIONAL_RECEIVERS[1] ? 1 : 0] ?? null;
 }
 
 /** One newcomer-band's closed pair-hours: the sum of their means, how many, and their receivers. */
@@ -99,9 +89,11 @@ interface StateJson {
 }
 /** One band of a provisional card. */
 export interface ProvisionalEntry {
+  /** dB against the area's middle station; null under 10 receivers or with no middle station. */
   db: number | null;
   pairHours: number;
   receivers: number;
+  /** Why the figure is not shown: not enough data, or a check that holds it back. */
   why?: string;
 }
 export interface ProvisionalDoc {
@@ -151,14 +143,50 @@ function pairsOf(h: Hour) {
 }
 
 /**
- * This run's provisional figures, or null when the daily run has left no frozen offsets.
- * A failure inside a quarter is kept, never thrown into the bands run; `save` then throws it.
+ * A mode's frozen offsets, with its areas' middle stations and its removals at hand, and each
+ * station this run has looked up (its index in the fit, or -1), so each is searched for once.
  */
-export async function openProvisional(bucket: Bucket, now: number): Promise<Provisional | null> {
-  const frozen = new Map<string, Frozen>();
+type Offsets = Frozen & { middle: Map<number, number>; withheld: Set<string>; seen: Map<string, number> };
+function offsets(f: Frozen): Offsets {
+  const middle = new Map<number, number>(), m = f.header.middle;
+  for (let i = 0; i + 1 < m.length; i += 2) middle.set(m[i]!, m[i + 1]!);
+  return { ...f, middle, withheld: new Set(f.header.withheld.map(station)), seen: new Map() };
+}
+/** A station's index in the fit, or undefined when the daily run never saw it. */
+function find(f: Offsets, s: string): number | undefined {
+  let i = f.seen.get(s);
+  if (i === undefined) f.seen.set(s, (i = stationOf(f, s)));
+  return i < 0 ? undefined : i;
+}
+
+/**
+ * The provisional figures' part of the 15-minute cron, run after the bands run: counts each
+ * quarter up to the one before `at`'s that it has not counted yet, an hour of them at most,
+ * from the capture, and stores the state and the figures. Nothing when the daily run has left
+ * no frozen offsets.
+ */
+export async function runProvisional(bucket: CardsBucket, capture: Capture, at: number): Promise<void> {
+  const last = Math.floor(at / QUARTER_MS) * QUARTER_MS - QUARTER_MS;
+  const p = await openProvisional(bucket, last);
+  if (!p) return;
+  for (const end of p.pending(last)) {
+    const sink = p.quarter(end)!;
+    await quarterRows(capture, end, (_, spots) => sink.add(spots));
+    sink.done();
+  }
+  await p.save();
+}
+
+/**
+ * This run's provisional figures, or null when the daily run has left no frozen offsets. Each
+ * mode's file is read and indexed before the next is fetched, so only one is ever in memory as
+ * bytes, and never as text or parsed JSON (src/frozen.ts).
+ */
+export async function openProvisional(bucket: CardsBucket, now: number): Promise<Provisional | null> {
+  const frozen = new Map<string, Offsets>();
   for (const mode of MODES) {
     const o = await bucket.get(frozenKey(mode));
-    if (o) frozen.set(mode, unfreeze(await o.json<FrozenJson>()));
+    if (o) frozen.set(mode, offsets(readFrozen(new Uint8Array(await o.arrayBuffer()))));
   }
   if (!frozen.size) return null;
   const s = await bucket.get(STATE_KEY);
@@ -167,15 +195,14 @@ export async function openProvisional(bucket: Bucket, now: number): Promise<Prov
 }
 
 export class Provisional {
-  private bucket: Bucket;
-  private frozen: Map<string, Frozen>;
+  private bucket: CardsBucket;
+  private frozen: Map<string, Offsets>;
   private state: StateJson;
   private hours = new Map<string, Map<number, Hour>>();
   /** Each call as given: its station, or null when that is no callsign. */
   private names = new Map<string, string | null>();
-  private failed: unknown;
 
-  constructor(bucket: Bucket, frozen: Map<string, Frozen>, state: StateJson, now: number) {
+  constructor(bucket: CardsBucket, frozen: Map<string, Offsets>, state: StateJson, now: number) {
     this.bucket = bucket;
     this.frozen = frozen;
     this.state = state;
@@ -185,8 +212,16 @@ export class Provisional {
       if (!f) continue;
       // A station the daily run now covers has its card; a removal as of the daily run applies; a long-silent one goes.
       for (const [call, nc] of Object.entries(m.calls))
-        if (f.index.has(call) || f.withheld.has(call) !== (nc === "withheld") || (nc !== "withheld" && nc.last < now / 1000 - KEEP_S)) delete m.calls[call];
+        if (stationOf(f, call) >= 0 || f.withheld.has(call) !== (nc === "withheld") || (nc !== "withheld" && nc.last < now / 1000 - KEEP_S)) delete m.calls[call];
     }
+  }
+
+  /** The quarters, by their end, still to count through `last`: from the one after the last counted, an hour of them at most. */
+  pending(last: number): number[] {
+    const from = Math.max(this.state.through ? this.state.through + QUARTER_MS : last, last - (CATCH_UP - 1) * QUARTER_MS);
+    const ends: number[] = [];
+    for (let end = from; end <= last; end += QUARTER_MS) ends.push(end);
+    return ends;
   }
 
   private name(call: unknown): string | null {
@@ -199,28 +234,18 @@ export class Provisional {
     return n;
   }
 
-  /** The sink for a quarter the bands run stores, or undefined when it was counted already. */
-  quarter(end: number): QuarterSink | undefined {
+  /** The sink for the quarter ending at `end`: its spots as they are read, then done; undefined when it was counted already. */
+  quarter(end: number): { add(spots: SpotLike[]): void; done(): void } | undefined {
     if (end <= this.state.through) return undefined;
     const closed = this.state.closedBefore;
     return {
       add: (spots) => {
-        if (this.failed) return;
-        try {
-          for (const x of spots as Iterable<SpotRow>) this.add(x, closed, end);
-        } catch (e) {
-          this.failed = e;
-        }
+        for (const x of spots as Iterable<SpotRow>) this.add(x, closed, end);
       },
       done: () => {
-        if (this.failed) return;
-        try {
-          this.state.through = end;
-          this.state.closedBefore = Math.max(closed, Math.floor((end / 1000 - QUARTER_S) / 3600) * 3600);
-          this.close();
-        } catch (e) {
-          this.failed = e;
-        }
+        this.state.through = end;
+        this.state.closedBefore = Math.max(closed, Math.floor((end / 1000 - QUARTER_S) / 3600) * 3600);
+        this.close();
       },
     };
   }
@@ -235,8 +260,8 @@ export class Provisional {
     if (sg === undefined || rg === undefined) return;
     const s = this.name(x.senderCall), r = this.name(x.receiverCall);
     if (s === null || r === null) return;
-    const si = f.index.get(s), ri = f.index.get(r);
-    const H = ri === undefined ? 0 : f.H[ri * NB + b]!;
+    const si = find(f, s), ri = find(f, r);
+    const H = ri === undefined ? 0 : offsetOf(f, ri, b, f.H);
     const cell = (b * 324 + Math.floor(sg / 100)) * 324 + Math.floor(rg / 100);
     const hour = Math.floor(x.rxTime / 3600) * 3600;
     const m = (this.state.modes[x.mode] ??= { calls: {}, open: {} });
@@ -245,7 +270,7 @@ export class Provisional {
     let h = byHour.get(hour);
     if (!h) byHour.set(hour, (h = { cells: new Map(), reports: [] }));
     const c = h.cells.get(cell) ?? (h.cells.set(cell, [0, 0]), h.cells.get(cell)!);
-    c[0] += snr - (si === undefined ? 0 : f.S[si * NB + b]!) - H;
+    c[0] += snr - (si === undefined ? 0 : offsetOf(f, si, b, f.S)) - H;
     c[1]++;
     if (si !== undefined) return;
     if (f.withheld.has(s)) return void (m.calls[s] = "withheld");
@@ -304,8 +329,13 @@ export class Provisional {
           for (const p of open) for (const [k, [s, w]] of p.get(call)?.get(band) ?? []) (sum += s / w), n++, r.add(k);
           if (!n) continue;
           const middle = f.middle.get(BANDS.indexOf(band as never) * 324 + field);
-          const why = r.size < RECEIVERS || middle === undefined ? TEXT.notEnough : f.held;
-          bands[band] = why ? { db: null, pairHours: n, receivers: r.size, why } : { db: r1(sum / (n + SHRINK) - middle!), pairHours: n, receivers: r.size };
+          if (r.size < RECEIVERS || middle === undefined) {
+            bands[band] = { db: null, pairHours: n, receivers: r.size, why: TEXT.notEnough };
+            continue;
+          }
+          // Kept whether or not it is shown: the daily run judges it (src/card-build.ts, judgeProvisional).
+          const why = f.header.held ?? checkedWhy(f, r.size);
+          bands[band] = { db: r1(sum / (n + SHRINK) - middle), pairHours: n, receivers: r.size, ...(why && { why }) };
         }
         if (Object.keys(bands).length) ((stations[call] ??= {}) as Record<string, Record<string, ProvisionalEntry>>)[mode] = bands;
       }
@@ -315,7 +345,6 @@ export class Provisional {
 
   /** Stores the sums and open hours for the next run, and the figures for the cards. */
   async save(): Promise<void> {
-    if (this.failed) throw this.failed;
     if (!this.state.through) return;
     for (const [mode, m] of Object.entries(this.state.modes)) m.open = Object.fromEntries([...(this.hours.get(mode) ?? [])].map(([h, o]) => [h, hourOut(o)]));
     await this.bucket.put(STATE_KEY, JSON.stringify(this.state));

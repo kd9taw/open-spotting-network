@@ -43,8 +43,10 @@ function frozen(o: Partial<FrozenJson> = {}): FrozenJson {
   const offsets: number[] = [];
   const b20 = BANDS.indexOf("20m");
   calls.forEach((c, i) => offsets.push(i * BANDS.length + b20, 0, c === "Q2RAA" ? 2 : 0));
-  return { v: 1, mode: "FT8", asOf: AS_OF, held: null, calls, offsets, middle: [b20 * 324 + (4 * 18 + 13), -1], withheld: [], ...o };
+  return { v: 1, mode: "FT8", asOf: AS_OF, held: null, provisionalHeld: [null, null], calls, offsets, middle: [b20 * 324 + (4 * 18 + 13), -1], withheld: [], ...o };
 }
+/** Stores a mode's frozen offsets in the cards' bucket as the daily run writes them. */
+const setFrozen = (o: Partial<FrozenJson> = {}) => bucket.held.set(C.frozenKey(o.mode ?? "FT8"), P.frozenText(frozen(o)));
 
 /** The quarter's spots: each known sender heard by every receiver at -10 dB, `newcomer` by `heardBy` receivers at -4 dB. */
 function quarter(newcomer: string, heardBy: number, extra: Spot[] = []): Spot[] {
@@ -111,22 +113,32 @@ function shards(stations: Record<string, StoredStation>) {
 const NOT = "not enough data";
 const CARDED: Record<string, StoredStation> = { Q3CARD: { status: "thin", modes: { FT8: { "20m": { sending: null, hearing: null, balance: null, direction: null, pattern: null, dayNight: null, worstHours: null, reach: null, middleHalf: null, weekly: null, why: { sending: NOT } } } } } };
 
-let bucket: ReturnType<typeof fakeBucket>, cache: ReturnType<typeof fakeCache>, env: Env, now = END + Q + 1_000;
+/** The cards' bucket (frozen offsets, provisional state and figures, shards) and the Worker's own (bands/). */
+let bucket: ReturnType<typeof fakeBucket>, archive: ReturnType<typeof fakeBucket>, cache: ReturnType<typeof fakeCache>, env: Env, now = END + Q + 1_000;
 beforeEach(() => {
   bucket = fakeBucket();
+  archive = fakeBucket();
   cache = fakeCache();
   (globalThis as { caches?: unknown }).caches = { default: cache };
   for (const [k, v] of shards(CARDED)) bucket.held.set(k, v);
-  bucket.held.set(C.frozenKey("FT8"), JSON.stringify(frozen()));
+  setFrozen();
   now = END + Q + 1_000;
   vi.useFakeTimers({ now, toFake: ["Date"] });
   return () => vi.useRealTimers();
 });
-const cron = (spots: Spot[], at = END + Q + 1_000) => {
+const cron = (spots: Spot[], at = END + Q + 1_000, rows = captureOf(spots)) => {
   // The Outcomes object answers nothing here: no card or cron reads it.
-  env = { ARCHIVE: bucket, CARDS: bucket, BRIDGE: { getByName: () => fakeBridge(captureOf(spots)) }, OUTCOMES: { getByName: () => ({}) } } as unknown as Env;
+  env = { ARCHIVE: archive, CARDS: bucket, BRIDGE: { getByName: () => fakeBridge(rows) }, OUTCOMES: { getByName: () => ({}) } } as unknown as Env;
   return worker.scheduled!({ scheduledTime: at, cron: "*/15 * * * *", noRetry() {} } as never, env);
 };
+const MODEL = (await import("../src/bands-model.json")).default as never;
+const bandsFiles = (b: ReturnType<typeof fakeBucket>) => new Map([...b.held].filter(([k]) => k.startsWith("bands/")));
+/** The bands run alone, as main has it, on the same capture. */
+async function bandsAlone(spots: Spot[], at = END + Q + 1_000) {
+  const plain = fakeBucket();
+  await N.refreshBands(at, { bucket: plain, capture: fakeBridge(captureOf(spots)), model: MODEL });
+  return bandsFiles(plain);
+}
 const card = async (call: string, query = "") => {
   const r = await worker.fetch(new Request(`https://api.openspotting.org/v0/stations/${call}/card${query}`), env);
   return { r, body: (await r.json()) as Record<string, any> };
@@ -147,7 +159,7 @@ describe("promise 1: a station with 10+ receivers and no daily card gets a provi
     const { r, body } = await card("Q9NEW");
     expect(r.status).toBe(200);
     expect(body.status).toBe("provisional");
-    expect(body.bands).toEqual([{ mode: "FT8", band: "20m", sending: { db: expected(12), pm: null, pairHours: 12, receivers: 12 }, hearing: null, why: { hearing: C.TEXT.firstCard } }]);
+    expect(body.bands).toEqual([{ mode: "FT8", band: "20m", receivers: 12, sending: { db: expected(12), pm: null, pairHours: 12, receivers: 12 }, hearing: null, why: { hearing: C.TEXT.firstCard } }]);
     expect(body.asOf).toBe(END / 1000);
     expect(r.headers.get("cache-control")).toBe("public, max-age=300");
     expect(valid(cardSchema, body)).toBe(true);
@@ -169,15 +181,14 @@ describe("promise 1: a station with 10+ receivers and no daily card gets a provi
     await cron(spots, END + Q + 1_000);
     // The next quarter: the same pairs again in the same hour, under a new capture.
     const next = spots.map((s) => ({ ...s, rxTime: s.rxTime + 300 }));
-    env = { ARCHIVE: bucket, CARDS: bucket, BRIDGE: { getByName: () => fakeBridge(captureOf(next, END, END + Q)) } } as unknown as Env;
-    await worker.scheduled!({ scheduledTime: END + 2 * Q + 1_000, cron: "*/15 * * * *", noRetry() {} } as never, env);
+    await cron([], END + 2 * Q + 1_000, captureOf(next, END, END + Q));
     vi.setSystemTime(END + 2 * Q + 2_000);
     const { body } = await card("Q9NEW");
     expect(body.bands[0].sending).toMatchObject({ pairHours: 12, receivers: 12 });
     expect(body.asOf).toBe((END + Q) / 1000);
   });
   it("FT4 too, from its own frozen offsets", async () => {
-    bucket.held.set(C.frozenKey("FT4"), JSON.stringify(frozen({ mode: "FT4" })));
+    setFrozen({ mode: "FT4" });
     await cron(quarter("Q9NEW", 12).map((s) => ({ ...s, mode: "FT4" })));
     const { body } = await card("Q9NEW");
     expect(body.bands).toEqual([expect.objectContaining({ mode: "FT4", band: "20m", sending: expect.objectContaining({ receivers: 12 }) })]);
@@ -185,11 +196,13 @@ describe("promise 1: a station with 10+ receivers and no daily card gets a provi
 });
 
 describe("promise 2: below 10 receivers, not enough data", () => {
-  it("9 receivers: status thin, sending null with the reason", async () => {
+  it("9 receivers: status thin, sending null with the reason, and how many have heard it", async () => {
     await cron(quarter("Q9NEW", 9));
     const { body } = await card("Q9NEW");
     expect(body.status).toBe("thin");
-    expect(body.bands).toEqual([{ mode: "FT8", band: "20m", sending: null, hearing: null, why: { sending: NOT, hearing: C.TEXT.firstCard } }]);
+    expect(body.bands).toEqual([{ mode: "FT8", band: "20m", receivers: 9, sending: null, hearing: null, why: { sending: NOT, hearing: C.TEXT.firstCard } }]);
+    expect((await card("Q9NEW", "?band=20m")).body.bands[0].receivers).toBe(9);
+    expect(valid(cardSchema, (await card("Q9NEW", "?band=20m")).body)).toBe(true);
     expect(valid(cardSchema, body)).toBe(true);
   });
   it("a station whose area has no middle station: no figure, not enough data", async () => {
@@ -199,7 +212,7 @@ describe("promise 2: below 10 receivers, not enough data", () => {
     expect(body.bands[0].why.sending).toBe(NOT);
   });
   it("a figure the daily run's next-day check holds back is held back here too, with its reason", async () => {
-    bucket.held.set(C.frozenKey("FT8"), JSON.stringify(frozen({ held: C.TEXT.failed })));
+    setFrozen({ held: C.TEXT.failed });
     await cron(quarter("Q9NEW", 12));
     const { body } = await card("Q9NEW");
     expect(body.status).toBe("provisional");
@@ -228,7 +241,7 @@ describe("promise 3: a station with a daily card is served the daily card, never
     await cron(quarter("Q9NEW", 12));
     const f = frozen();
     f.calls = [...f.calls, "Q9NEW"].sort();
-    bucket.held.set(C.frozenKey("FT8"), JSON.stringify({ ...f, offsets: [], asOf: AS_OF + 86400 }));
+    bucket.held.set(C.frozenKey("FT8"), P.frozenText({ ...f, offsets: [], asOf: AS_OF + 86400 }));
     await cron([], END + 2 * Q + 1_000);
     const doc = JSON.parse(bucket.held.get(P.PROVISIONAL_KEY) as string);
     expect(doc.stations.Q9NEW).toBeUndefined();
@@ -237,7 +250,7 @@ describe("promise 3: a station with a daily card is served the daily card, never
 
 describe("promise 4: a withheld station gets no provisional figure", () => {
   it("a newcomer removed on request: withheld, no figure, not counted", async () => {
-    bucket.held.set(C.frozenKey("FT8"), JSON.stringify(frozen({ withheld: ["Q9NEW"] })));
+    setFrozen({ withheld: ["Q9NEW"] });
     await cron(quarter("Q9NEW/P", 12));
     const { body } = await card("Q9NEW");
     expect(body.status).toBe("withheld");
@@ -250,17 +263,14 @@ describe("promise 5: the cron's existing outputs are unchanged byte for byte", (
   it("bands/ files and now.json are the same with and without provisional figures", async () => {
     const spots = [...quarter("Q9NEW", 12), ...quarter("Q9TWO", 15), spot("Q9NEW", "Q2RAA", -3, { band: "40m", mode: "FT4" })];
     await cron(spots);
-    const withIt = new Map([...bucket.held].filter(([k]) => k.startsWith("bands/")));
     expect(bucket.held.has(P.PROVISIONAL_KEY)).toBe(true);
-    const plain = fakeBucket();
-    await N.refreshBands(END + Q + 1_000, { bucket: plain, capture: fakeBridge(captureOf(spots)), model: (await import("../src/bands-model.json")).default as never });
-    expect(new Map([...plain.held].filter(([k]) => k.startsWith("bands/")))).toEqual(withIt);
+    expect(bandsFiles(archive)).toEqual(await bandsAlone(spots));
   });
   it("without the daily run's offsets the cron writes no provisional file and bands/now as before", async () => {
     bucket.held.delete(C.frozenKey("FT8"));
     await cron(quarter("Q9NEW", 12));
     expect(bucket.held.has(P.PROVISIONAL_KEY)).toBe(false);
-    expect(bucket.held.has("bands/now.json")).toBe(true);
+    expect(archive.held.has("bands/now.json")).toBe(true);
   });
 });
 
@@ -319,7 +329,7 @@ describe("the provisional figure is the daily figure it stands in for", () => {
     const before = await daily("Q9NEW"), after = await daily();
     const full = after.shards.get(C.shardOf("Q9NEW"))!.stations.Q9NEW!.modes!.FT8!["20m"]!.sending!;
     const b = fakeBucket();
-    b.held.set(C.frozenKey("FT8"), JSON.stringify(before.frozen.FT8));
+    b.held.set(C.frozenKey("FT8"), P.frozenText({ ...before.frozen.FT8!, provisionalHeld: [null, null] }));
     const prov = (await P.openProvisional(b, AS_OF * 1000))!;
     for (let h = 0; h < 6; h++) {
       const sink = prov.quarter((H0 + (h + 1) * 3600) * 1000)!;
@@ -334,12 +344,12 @@ describe("the provisional figure is the daily figure it stands in for", () => {
 });
 
 describe("promise 6: the added CPU per cron run stays under its budget", () => {
-  // Budget: the provisional figures add at most three quarters of what the cron already spends
-  // on the same quarter. Measured on the busiest quarter of the capture of 4-12 Dec (628,360
-  // spots) with offsets for 150,000 stations in each mode: the cron 2.7-2.9 s, the figures
-  // 0.2-0.6 s more (8-20%) and 22-25 MB more live memory; on this test's quarter about 47%.
+  // Budget: the provisional figures add at most 1.25 times what the bands run spends on the
+  // same quarter. They run after it and read the quarter from the capture again (fix 1: nothing
+  // of theirs may delay bands/now), so most of what they add is that second read: on this
+  // test's quarter 0.80-0.86 of the bands run (it was 0.47 when they shared its read).
   // A ratio of the best of three runs each, so a slower or busier machine slows both alike.
-  it("a quarter of 400,000 spots and a week's frozen offsets: added time at most 3/4 of the cron's own", async () => {
+  it("a quarter of 400,000 spots and a week's frozen offsets: added time at most 1.25 times the bands run's own", async () => {
     let seed = 17;
     const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
     const L = "ABCDEFGHIJKLMNOPQR";
@@ -362,17 +372,114 @@ describe("promise 6: the added CPU per cron run stays under its budget", () => {
     for (let b = 0; b < 11; b++) for (let f = 0; f < 324; f++) if (rnd() < 0.4) middle.push(b * 324 + f, 0.5);
     const model = (await import("../src/bands-model.json")).default as never;
     const time = async (withIt: boolean) => {
-      const b = fakeBucket();
-      if (withIt) for (const mode of ["FT8", "FT4"]) b.held.set(C.frozenKey(mode), JSON.stringify(frozen({ mode, calls, offsets, middle })));
+      const b = fakeBucket(), cards = fakeBucket();
+      if (withIt) for (const mode of ["FT8", "FT4"]) cards.held.set(C.frozenKey(mode), P.frozenText(frozen({ mode, calls, offsets, middle })));
       const t0 = performance.now();
-      const prov = withIt ? await P.openProvisional(b, END + Q) : null;
-      await N.refreshBands(END + Q + 1_000, { bucket: b, capture: fakeBridge(rows), model, quarterSink: (end) => prov?.quarter(end) });
-      await prov?.save();
+      await N.refreshBands(END + Q + 1_000, { bucket: b, capture: fakeBridge(rows), model });
+      // After the bands run, reading the quarter's capture again.
+      if (withIt) await P.runProvisional(cards, fakeBridge(rows), END + Q + 1_000);
       return performance.now() - t0;
     };
     const base: number[] = [], withIt: number[] = [];
     for (let rep = 0; rep < 3; rep++) base.push(await time(false)), withIt.push(await time(true));
     const added = Math.min(...withIt) - Math.min(...base);
-    expect(added).toBeLessThanOrEqual(0.75 * Math.min(...base));
+    expect(added).toBeLessThanOrEqual(1.25 * Math.min(...base));
   }, 180_000);
+});
+
+describe("fix 1: the provisional figures never stop or delay bands/now", () => {
+  it("a frozen file that cannot be read: bands/now.json is written byte for byte as without them; the run then reports the failure", async () => {
+    bucket.held.set(C.frozenKey("FT8"), "{ not the daily run's file");
+    const spots = quarter("Q9NEW", 12);
+    await expect(cron(spots)).rejects.toThrow();
+    expect(archive.held.has("bands/now.json")).toBe(true);
+    expect(bandsFiles(archive)).toEqual(await bandsAlone(spots));
+  });
+  it("the cards' bucket refusing a read: bands/now.json the same", async () => {
+    bucket.get = async () => {
+      throw new Error("the bucket refused");
+    };
+    const spots = quarter("Q9NEW", 12);
+    await expect(cron(spots)).rejects.toThrow("the bucket refused");
+    expect(bandsFiles(archive)).toEqual(await bandsAlone(spots));
+  });
+  it("the cards' bucket refusing a write: bands/now.json the same", async () => {
+    bucket.put = async () => {
+      throw new Error("the bucket refused");
+    };
+    const spots = quarter("Q9NEW", 12);
+    await expect(cron(spots)).rejects.toThrow("the bucket refused");
+    expect(bandsFiles(archive)).toEqual(await bandsAlone(spots));
+  });
+  it("bands/now.json is stored before the provisional figures read anything", async () => {
+    const order: string[] = [];
+    const [get, put] = [bucket.get.bind(bucket), archive.put.bind(archive)];
+    bucket.get = (key: string) => (order.push(`cards ${key}`), get(key));
+    archive.put = (key: string, value: string) => (order.push(`archive ${key}`), put(key, value));
+    await cron(quarter("Q9NEW", 12));
+    const first = order.findIndex((x) => x.startsWith("cards "));
+    expect(first).toBeGreaterThan(order.indexOf("archive bands/now.json"));
+    expect(order.indexOf("archive bands/now.json")).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe("fix 2: provisional figures wait for their own daily check (the design's section 4)", () => {
+  it("until a daily run has judged provisional figures: held back, not yet checked; the figure itself is never served", async () => {
+    setFrozen({ provisionalHeld: undefined });
+    await cron(quarter("Q9NEW", 12));
+    const { body } = await card("Q9NEW");
+    expect(body.status).toBe("provisional");
+    expect(body.bands).toEqual([{ mode: "FT8", band: "20m", receivers: 12, sending: null, hearing: null, why: { sending: C.TEXT.unchecked, hearing: C.TEXT.firstCard } }]);
+    expect(valid(cardSchema, body)).toBe(true);
+    // The figure is kept for the daily run to judge, in the private bucket only.
+    expect(JSON.parse(bucket.held.get(P.PROVISIONAL_KEY) as string).stations.Q9NEW.FT8["20m"]).toMatchObject({ db: expected(12), why: C.TEXT.unchecked });
+  });
+  it("a failed check holds back 10-29 receivers' figures, its daily check failed; 30+ are judged apart", async () => {
+    setFrozen({ provisionalHeld: [C.TEXT.failed, null] });
+    await cron([...quarter("Q9NEW", 12), ...quarter("Q9THR", 30)].filter((x, i, a) => a.findIndex((y) => y.senderCall === x.senderCall && y.receiverCall === x.receiverCall) === i));
+    expect((await card("Q9NEW")).body.bands[0]).toMatchObject({ sending: null, receivers: 12, why: { sending: C.TEXT.failed } });
+    expect((await card("Q9THR")).body.bands[0].sending).toMatchObject({ receivers: 30, pm: null });
+  });
+  it("too few judged at 30+ receivers: too few to judge there, shown at 10-29", async () => {
+    setFrozen({ provisionalHeld: [null, C.TEXT.tooFew] });
+    await cron([...quarter("Q9NEW", 12), ...quarter("Q9THR", 30)].filter((x, i, a) => a.findIndex((y) => y.senderCall === x.senderCall && y.receiverCall === x.receiverCall) === i));
+    expect((await card("Q9THR")).body.bands[0]).toMatchObject({ sending: null, receivers: 30, why: { sending: C.TEXT.tooFew } });
+    expect((await card("Q9NEW")).body.bands[0].sending).toMatchObject({ receivers: 12 });
+  });
+});
+
+describe("fix 4 (b): the cron's provisional files are in the cards' bucket, never the Worker's own", () => {
+  it("frozen offsets, state and figures are read from and written to env.CARDS; env.ARCHIVE holds only bands/", async () => {
+    archive.held.set(C.frozenKey("FT8"), P.frozenText(frozen()));
+    await cron(quarter("Q9NEW", 12));
+    expect([...archive.held.keys()].filter((k) => !k.startsWith("bands/"))).toEqual([C.frozenKey("FT8")]);
+    expect(archive.puts.filter((k) => !k.startsWith("bands/"))).toEqual([]);
+    expect(bucket.puts.sort()).toEqual([P.PROVISIONAL_KEY, P.STATE_KEY].sort());
+  });
+});
+
+describe("the nits", () => {
+  it("a station the run never saw and nobody has heard: none, kept at the edge 5 minutes, as a provisional card is", async () => {
+    await cron(quarter("Q9NEW", 12));
+    const { r, body } = await card("Q9ZZZ");
+    expect(body.status).toBe("none");
+    expect(r.headers.get("cache-control")).toBe("public, max-age=300");
+    expect((await card("Q3CARD")).r.headers.get("cache-control")).toBe("public, max-age=3600");
+  });
+  it("a quarter a failed or missing cron run never counted is counted by the next run", async () => {
+    // The run at END + Q counts [END - Q, END); the run at END + 2Q fails before counting; the run at END + 3Q counts both quarters since.
+    await cron(quarter("Q9OLD", 12));
+    const a = quarter("Q9NEW", 6).map((x) => ({ ...x, rxTime: x.rxTime + 900 }));
+    const b = quarter("Q9NEW", 12).slice(-6).map((x) => ({ ...x, rxTime: x.rxTime + 1800 }));
+    const rows = [...captureOf(a, END, END + Q), ...captureOf(b, END + Q, END + 2 * Q)];
+    await cron([], END + 3 * Q + 1_000, rows);
+    const doc = JSON.parse(bucket.held.get(P.PROVISIONAL_KEY) as string);
+    expect(doc.asOf).toBe((END + 2 * Q) / 1000);
+    expect(doc.stations.Q9NEW.FT8["20m"]).toMatchObject({ receivers: 12 });
+  });
+  it("catches up at most an hour of quarters in one run", async () => {
+    await cron(quarter("Q9OLD", 12));
+    await cron([], END + 9 * Q + 1_000, []);
+    expect(JSON.parse(bucket.held.get(P.STATE_KEY) as string).through).toBe(END + 8 * Q);
+  });
 });

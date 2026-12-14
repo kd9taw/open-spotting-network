@@ -27,6 +27,11 @@ export const WSPR_KEY = "cards/v1/wspr-check.json";
  * spots (src/provisional.ts). Private: it holds callsigns, and no route reads it.
  */
 export const frozenKey = (mode: string) => `cards/v1/frozen/${mode}.json`;
+/**
+ * Receivers a newcomer's provisional figure needs (decision 170 (4)), and from how many its
+ * check's tighter floor applies: 2.5 dB at 10-29 receivers, 2.0 dB at 30+ (the design's section 4).
+ */
+export const PROVISIONAL_RECEIVERS = [10, 30] as const;
 /** Past this a run is old: every card says `stale`. */
 export const STALE_S = 36 * 3600;
 

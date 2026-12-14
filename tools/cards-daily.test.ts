@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { META_KEY, WITHHELD_KEY, cardRoute, shardKey, shardOf } from "../src/cards";
+import { META_KEY, TEXT, WITHHELD_KEY, cardRoute, frozenKey, shardKey, shardOf } from "../src/cards";
+import { PROVISIONAL_KEY, STATE_KEY, readFrozen } from "../src/provisional";
 import { authorization } from "./r2.mjs";
 import { KEEP_DAYS, fresh } from "./cards-daily.mjs";
 
@@ -206,6 +207,10 @@ describe("the run, end to end, against the two buckets", () => {
     // A day of the 7 before, stopped part way (no done marker) and with no capture left to build it from.
     held.set(`pairs/FT8/${PARTIAL}/05.bin.gz`, Buffer.from("partial"));
     withheld([]);
+    // The cron's provisional figures as of the run (fix 2): three of the day's stations, newcomers to the run before.
+    const prov = { v: 1, asOf: AS_OF + 600, stations: Object.fromEntries(calls.slice(0, 3).map((c) => [c, { FT8: { "20m": { db: 0, pairHours: 20, receivers: 12 } } }])) };
+    held.set(PROVISIONAL_KEY, Buffer.from(JSON.stringify(prov)));
+    held.set(STATE_KEY, Buffer.from("{}"));
     const { code, out } = await run({ ...SECRETS(), CARDS_DAY: DAY });
     expect(out).toMatch(/cards: 2026-12-05: in force/);
     expect(code).toBe(0);
@@ -233,6 +238,19 @@ describe("the run, end to end, against the two buckets", () => {
     // The capture is only read, and the run's outputs are in the cards' bucket alone.
     expect([...capHeld.keys()].filter((k) => k.startsWith("capture/"))).toHaveLength(8);
     expect([...capHeld.keys()].filter((k) => !k.startsWith("capture/"))).toEqual([WITHHELD_KEY]);
+    // Fix 4 (a): each mode's frozen offsets at their fixed key, written after the meta file that puts the set in force.
+    const puts = log.filter((l) => l.bucket === CRD && l.method === "PUT").map((l) => l.key);
+    for (const mode of ["FT8", "FT4"]) {
+      expect(puts.indexOf(frozenKey(mode)), mode).toBeGreaterThan(puts.indexOf(META_KEY));
+      expect(readFrozen(new Uint8Array(held.get(frozenKey(mode))!)).header).toMatchObject({ mode, asOf: AS_OF });
+    }
+    // Fix 2: the provisional figures were read and judged against the day's figures, kept with the run's items.
+    expect(log.some((l) => l.method === "GET" && l.key === PROVISIONAL_KEY && l.keyId === CARDS_KEY.id)).toBe(true);
+    expect(JSON.parse(held.get(`pairs/runs/FT8/${DAY}.json`)!.toString()).provisional[0]).toMatchObject({ n: 3 });
+    expect(readFrozen(new Uint8Array(held.get(frozenKey("FT8"))!)).header.provisionalHeld).toEqual([TEXT.tooFew, TEXT.tooFew]);
+    // Fix 4 (c): the prune leaves the frozen offsets and the cron's files alone.
+    expect(log.filter((l) => l.method === "DELETE" && /^cards\/v1\/(frozen\/|provisional)/.test(l.key))).toEqual([]);
+    expect(held.has(PROVISIONAL_KEY) && held.has(STATE_KEY) && held.has(frozenKey("FT8")) && held.has(frozenKey("FT4"))).toBe(true);
   }, 120_000);
 
   it("a day already in force is not built again unless forced", async () => {

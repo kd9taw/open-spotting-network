@@ -62,6 +62,8 @@ beforeEach(() => {
       get: async () => null,
     },
     BRIDGE: { getByName: () => ({}) },
+    // The cards' bucket: no frozen offsets, so the cron's provisional figures do nothing.
+    CARDS: { get: async () => null, put: async () => {} },
     QUERY_TOKEN: TOKEN,
   } as unknown as Env;
   outcomes = open();

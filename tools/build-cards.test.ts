@@ -12,7 +12,11 @@ import { CREDIT, shardOf } from "../src/cards";
 import { ATTRIBUTION } from "../src/intake";
 import { valid } from "../test/json-schema";
 import checkSchema from "../schema/v0/cards-check-reply.schema.json";
-import { buildPairs, poolRuns, study } from "./build-cards.mjs";
+import { judgeProvisional } from "../src/card-build";
+import { TEXT } from "../src/card-shape";
+import { readFrozen } from "../src/provisional";
+import { stationOf } from "../src/frozen";
+import { buildPairs, poolProvisional, poolRuns, study } from "./build-cards.mjs";
 
 const DAY = "2026-12-05", START = Date.parse(`${DAY}T00:00:00Z`) / 1000;
 const dir = mkdtempSync(join(tmpdir(), "cards-"));
@@ -96,6 +100,60 @@ describe("daily runs pooled for a thin check", () => {
   });
 });
 
+describe("fix 2: the daily run judges the provisional figures against its own", () => {
+  const e = (db: number | null, receivers: number, why?: string) => ({ db, pairHours: 20, receivers, ...(why && { why }) });
+  const doc = (asOf: number) => ({
+    v: 1 as const,
+    asOf,
+    stations: {
+      Q1A: { FT8: { "20m": e(1, 12), "40m": e(3, 31), "15m": e(null, 4, TEXT.notEnough) }, FT4: { "20m": e(9, 40) } },
+      Q1B: "withheld" as const,
+      Q1C: { FT8: { "20m": e(0, 12, TEXT.unchecked) } },
+      Q1D: { FT8: { "20m": e(5, 12) } },
+    },
+  });
+  const figures = { Q1A: { "20m": [2.5, null], "40m": [1, -1], "15m": [0, null] }, Q1B: { "20m": [0, 0] }, Q1C: { "20m": [-1, 1] }, Q1D: { "20m": [null, 3] } } as Record<string, Record<string, [number | null, number | null]>>;
+  it("each figure against the daily figure for the same station-band, by receivers 10-29 and 30+; held-back figures judged too", () => {
+    // Q1A 20m |1 - 2.5|, Q1C |0 - -1| (held back, not yet checked, still judged); Q1A 40m |3 - 1|.
+    expect(judgeProvisional(doc(START + 86400 + 600), "FT8", figures, START)).toEqual([{ sum: 2.5, n: 2 }, { sum: 2, n: 1 }]);
+    // Each mode against its own figures: FT4 has none for these stations.
+    expect(judgeProvisional(doc(START + 86400 + 600), "FT4", {}, START)).toEqual([{ sum: 0, n: 0 }, { sum: 0, n: 0 }]);
+    expect(judgeProvisional(doc(START + 86400 + 600), "FT4", { Q1A: { "20m": [8, null] } }, START)).toEqual([{ sum: 0, n: 0 }, { sum: 1, n: 1 }]);
+  });
+  it("figures that counted nothing of the judged day are not judged again, and none at all judges nothing", () => {
+    expect(judgeProvisional(doc(START), "FT8", figures, START)).toEqual([{ sum: 0, n: 0 }, { sum: 0, n: 0 }]);
+    expect(judgeProvisional(null, "FT8", figures, START)).toEqual([{ sum: 0, n: 0 }, { sum: 0, n: 0 }]);
+  });
+  it("floors 2.5 dB at 10-29 receivers and 2.0 dB at 30+; 100 judged, pooling the 6 runs before; kept in the run's file beside its other items", () => {
+    const runs = join(dir, "runs-prov");
+    rmSync(runs, { recursive: true, force: true });
+    mkdirSync(join(runs, "FT8"), { recursive: true });
+    const other = { direction: { held: 5, n: 5 } };
+    writeFileSync(join(runs, "FT8", `${DAY}.json`), JSON.stringify(other));
+    const pass = poolProvisional(runs, "FT8", DAY, [{ sum: 250, n: 100 }, { sum: 201, n: 100 }]);
+    expect(pass[0]).toMatchObject({ figure: 2.5, n: 100, pass: true, runs: 1 });
+    expect(pass[1]).toMatchObject({ figure: 2.01, n: 100, pass: false });
+    expect(pass[1].why).toBeUndefined();
+    expect(JSON.parse(readFileSync(join(runs, "FT8", `${DAY}.json`), "utf8"))).toEqual({ ...other, provisional: [{ sum: 250, n: 100 }, { sum: 201, n: 100 }] });
+    // Thin: the runs before it (most recent first, at most 6), a run with no provisional items counting none.
+    writeFileSync(join(runs, "FT8", "2026-12-04.json"), JSON.stringify({ provisional: [{ sum: 60, n: 30 }, { sum: 10, n: 10 }] }));
+    writeFileSync(join(runs, "FT8", "2026-12-03.json"), JSON.stringify(other));
+    writeFileSync(join(runs, "FT8", "2026-12-02.json"), "{ truncated");
+    writeFileSync(join(runs, "FT8", "2026-12-01.json"), JSON.stringify(other));
+    writeFileSync(join(runs, "FT8", "2026-11-30.json"), JSON.stringify(other));
+    // The seventh run before: never pooled, as poolRuns pools none past the sixth.
+    writeFileSync(join(runs, "FT8", "2026-11-20.json"), JSON.stringify({ provisional: [{ sum: 999, n: 900 }, { sum: 0, n: 900 }] }));
+    const day6 = "2026-12-06";
+    const thin = poolProvisional(runs, "FT8", day6, [{ sum: 40, n: 20 }, { sum: 5, n: 5 }]);
+    // 20 today + 100 (12-05) + 30 (12-04) = 150 at 10-29; 5 + 100 + 10 = 115 at 30+; 5 readable runs before.
+    expect(thin[0]).toMatchObject({ n: 150, runs: 6, pass: true, figure: 2.33 });
+    expect(thin[1]).toMatchObject({ n: 115, runs: 6, pass: true, figure: 1.88 });
+    const few = poolProvisional(join(dir, "runs-none"), "FT8", DAY, [{ sum: 1, n: 1 }, { sum: 0, n: 0 }]);
+    expect(few[0]).toMatchObject({ n: 1, pass: false, why: TEXT.tooFew });
+    expect(few[1]).toMatchObject({ n: 0, figure: null, pass: false, why: TEXT.tooFew });
+  });
+});
+
 // Promise 3: on the capability study's own week the job reproduces the study. The hour
 // tables are built locally from the capture with `pairs <day> data/capture data/pairs-study
 // --study` for 5-11 Dec 2026; where they are absent (as in CI) this is skipped.
@@ -154,10 +212,13 @@ describe("the daily run's cards and the WSPR hearing check, as files", () => {
     // The open dataset's part: area tables, no callsign.
     expect(readFileSync(join(cwd, "data", "bucket", "areas", "v1", `${DAY}.json`), "utf8")).not.toMatch(CALL);
     // The offsets the cron applies to newcomers: every station of the fit, the removals as their stations.
-    const frozen = JSON.parse(readFileSync(join(v1, "frozen", "FT8.json"), "utf8"));
-    expect(frozen).toMatchObject({ v: 1, mode: "FT8", asOf: START + 86400, withheld: [calls[4]] });
-    expect([...frozen.calls].sort()).toEqual([...calls].sort());
-    expect(frozen.offsets.length % 3).toBe(0);
+    const frozen = readFrozen(new Uint8Array(readFileSync(join(v1, "frozen", "FT8.json"))));
+    expect(frozen.header).toMatchObject({ v: 1, mode: "FT8", asOf: START + 86400, withheld: [calls[4]] });
+    expect(frozen.stations).toBe(calls.length);
+    for (const c of calls) expect(stationOf(frozen, c), c).toBeGreaterThanOrEqual(0);
+    expect(stationOf(frozen, "Q9NONE")).toBe(-1);
+    // No provisional figures were given to judge, and no run before it judged any.
+    expect(frozen.header.provisionalHeld).toEqual([TEXT.tooFew, TEXT.tooFew]);
   }, 120_000);
 
   it("wspr-check: its own file, labelled CC BY-NC, no callsign, and nothing added to the cards", () => {

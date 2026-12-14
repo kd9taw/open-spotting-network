@@ -5,7 +5,7 @@ import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
 import { heardHistoryRoute, heardRoute } from "./heard-object";
 import { cardRoute, isCardPath } from "./cards";
-import { openProvisional } from "./provisional";
+import { runProvisional } from "./provisional";
 import { timingId, timingRecord } from "./timing";
 
 export { FeedBridge } from "./feed-bridge";
@@ -40,19 +40,24 @@ export default {
   },
 
   /**
-   * Every 15 minutes: the bands document from the quarter's capture rows (src/bands-now.ts), and
-   * from the same spots the newcomers' provisional figures (src/provisional.ts).
+   * Every 15 minutes: the bands document from the quarter's capture rows (src/bands-now.ts); then,
+   * once it is stored, the newcomers' provisional figures (src/provisional.ts), which read the
+   * capture again, so that nothing of theirs can stop or delay bands/now.
    */
   // Awaited, not handed to waitUntil, so a failed run is an exception in the cron's outcomes.
   // The quarter after 00:00Z also writes the report cards' withheld list, before the daily run.
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
-    const at = controller.scheduledTime;
-    const provisional = await openProvisional(env.CARDS, at);
-    await Promise.all([
-      refreshBands(at, { bucket: env.ARCHIVE, capture: env.BRIDGE.getByName("feed"), model: bandsModel as Model, quarterSink: (end) => provisional?.quarter(end) }),
+    const at = controller.scheduledTime, capture = env.BRIDGE.getByName("feed");
+    const first = await Promise.allSettled([
+      refreshBands(at, { bucket: env.ARCHIVE, capture, model: bandsModel as Model }),
       at % 86_400_000 < 15 * 60_000 && env.OUTCOMES.getByName("log").writeCardsWithheld(at),
     ]);
-    await provisional?.save();
+    const provisional = await runProvisional(env.CARDS, capture, at).then(
+      () => null,
+      (e: unknown) => ({ reason: e }),
+    );
+    const failed = first.find((r) => r.status === "rejected") ?? provisional;
+    if (failed) throw failed.reason;
   },
 } satisfies ExportedHandler<Env>;
 

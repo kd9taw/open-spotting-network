@@ -6,10 +6,11 @@
 // field's middle station, decision 170 (2)), and lays the cards out in shards. A station
 // withheld on request keeps counting in its area's figures (decision 170 (6)).
 // The area tables carry no callsign (the open dataset holds only those, decision 170 (7)).
-import { SECTORS, SHARDS, TEXT, shardOf, type AtOtherEnd, type BandCard, type Shard, type StoredStation } from "./card-shape";
-import type { FrozenJson } from "./provisional";
+import { PROVISIONAL_RECEIVERS, SECTORS, SHARDS, TEXT, shardOf, type AtOtherEnd, type BandCard, type Shard, type StoredStation } from "./card-shape";
+import type { FrozenJson } from "./frozen";
+import type { ProvisionalDoc } from "./provisional";
 import { station } from "./stats";
-import { BANDS, MINIMUMS, PM_CLASSES, Paths, cardParts, centre, fit, pathMeans, profiles, type Hours, type StationModel } from "./station-model";
+import { BANDS, MINIMUMS, PM_CLASSES, POOL_RUNS, Paths, cardParts, centre, fit, pathMeans, profiles, type Hours, type StationModel } from "./station-model";
 
 const NB = BANDS.length;
 const r1 = (x: number) => Math.round(x * 10) / 10;
@@ -375,6 +376,49 @@ function freeze(mi: ModeInput, m: StationModel, byArea: Map<number, Area>, asOf:
   const c = mi.checks?.nextDay;
   const held = !c ? TEXT.unchecked : c.pass ? null : c.why === TEXT.tooFew ? TEXT.tooFew : TEXT.failed;
   return { v: 1, mode: mi.mode, asOf, held, calls: m.calls, offsets, middle, withheld: [...withheld].sort() };
+}
+
+/** A provisional check's judged items: the sum of |provisional figure - daily figure|, and how many. */
+export interface ErrorTally {
+  sum: number;
+  n: number;
+}
+/** The provisional check's floors, the mean difference in dB, at 10-29 and at 30+ receivers (the design's section 4). */
+export const PROVISIONAL_FLOORS = [2.5, 2.0] as const;
+/** Judged items the provisional check needs, pooling daily runs as the other checks do (decision 174). */
+export const PROVISIONAL_MIN = 100;
+
+/**
+ * The provisional check's items for one mode (the design's section 4): each provisional figure
+ * the cron held as the day closed, against the daily figure (sending, over its minimum) for the
+ * same station-band once the day is fitted, by receivers, 10-29 and 30+. Figures held back are
+ * judged too: that is how a held-back figure earns its showing. A file that counted nothing
+ * from `since` (the judged day's start, Unix seconds) is not judged: the run before judged it.
+ */
+export function judgeProvisional(doc: ProvisionalDoc | null, mode: string, figures: WeekFigures["figures"], since: number): [ErrorTally, ErrorTally] {
+  const t: [ErrorTally, ErrorTally] = [{ sum: 0, n: 0 }, { sum: 0, n: 0 }];
+  if (!doc || !(doc.asOf > since)) return t;
+  for (const [call, st] of Object.entries(doc.stations)) {
+    if (st === "withheld") continue;
+    for (const [band, e] of Object.entries(st[mode] ?? {})) {
+      const full = figures[call]?.[band]?.[0];
+      if (e.db === null || e.receivers < PROVISIONAL_RECEIVERS[0] || full === null || full === undefined) continue;
+      const k = t[e.receivers >= PROVISIONAL_RECEIVERS[1] ? 1 : 0];
+      k.sum += Math.abs(e.db - full);
+      k.n++;
+    }
+  }
+  return t;
+}
+/**
+ * The provisional check over its items: short today, it adds the earlier daily runs' items (up
+ * to POOL_RUNS runs in all); still short, too few to judge. The figure is the mean difference, dB.
+ */
+export function provisionalCheck(today: ErrorTally, earlier: ErrorTally[], floor: number): { figure: number | null; n: number; pass: boolean; runs: number; why?: string } {
+  let { sum, n } = today, runs = 1;
+  if (n < PROVISIONAL_MIN) for (const t of earlier.slice(0, POOL_RUNS - 1)) (sum += t.sum), (n += t.n), runs++;
+  const figure = n ? Math.round((sum / n) * 100) / 100 : null;
+  return n < PROVISIONAL_MIN ? { figure, n, pass: false, runs, why: TEXT.tooFew } : { figure, n, pass: sum / n <= floor, runs };
 }
 
 /** Pair-hours a station-band needs for its part in the at-other-end line. */

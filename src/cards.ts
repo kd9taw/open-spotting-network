@@ -154,6 +154,8 @@ async function cardReply(call: string, band: string | null, d: Deps): Promise<Re
       ...credit,
     },
     shard.asOf,
+    // A station nobody has heard yet may be heard within the quarter hour: kept as a provisional card is.
+    st ? CACHE_S : PROVISIONAL_CACHE_S,
   );
 }
 
@@ -177,10 +179,11 @@ async function provisionalReply(call: string, band: string | null, d: Deps): Pro
         if (!e) continue;
         if (e.receivers >= RECEIVERS) status = "provisional";
         if (band !== null && b !== band) continue;
-        const sending = e.db === null ? null : { db: e.db, pm: null, pairHours: e.pairHours, receivers: e.receivers };
+        // A figure held back (not enough data, or a check) is not shown; its receivers are.
+        const sending = e.db === null || e.why ? null : { db: e.db, pm: null, pairHours: e.pairHours, receivers: e.receivers };
         const later = band === null ? (["hearing"] as const) : LATER;
         const why = { ...(e.why && { sending: e.why }), ...Object.fromEntries(later.map((k) => [k, TEXT.firstCard])) };
-        bands.push({ mode, band: b, sending, ...Object.fromEntries(later.map((k) => [k, null])), why });
+        bands.push({ mode, band: b, receivers: e.receivers, sending, ...Object.fromEntries(later.map((k) => [k, null])), why });
       }
   const body = { v: 1, call, status, asOf: doc.asOf, stale: stale(doc.asOf, d), days: 7, ...(band !== null && { band }), bands, limits: LIMITS, ...credit };
   return answer(body, doc.asOf, PROVISIONAL_CACHE_S);

@@ -233,6 +233,11 @@
         "band": {
           "$ref": "#/$defs/band"
         },
+        "receivers": {
+          "description": "DRAFT. On a card of a station the daily run never saw (status provisional or thin): how many distinct stations have heard it on this band so far, whether or not a sending figure is shown.",
+          "type": "integer",
+          "minimum": 1
+        },
         "sending": {
           "description": "How strongly the station is heard.",
           "oneOf": [
@@ -287,6 +292,11 @@
         },
         "band": {
           "$ref": "#/$defs/band"
+        },
+        "receivers": {
+          "description": "DRAFT. On a card of a station the daily run never saw (status provisional or thin): how many distinct stations have heard it on this band so far, whether or not a sending figure is shown.",
+          "type": "integer",
+          "minimum": 1
         },
         "sending": {
           "oneOf": [
@@ -610,7 +620,7 @@
       }
     },
     "provisionalFigure": {
-      "description": "DRAFT. A provisional sending figure (decision 170 (4)): dB against the middle station of the station's area on the band, from the daily run's frozen offsets; pm is null, as no ± is measured for a provisional figure; pairHours is how many sender-receiver hours it rests on so far, receivers how many distinct stations heard it.",
+      "description": "DRAFT. A provisional sending figure (decision 170 (4)): dB against the middle station of the station's area on the band, from the daily run's frozen offsets; pm is null, as no ± is measured for a provisional figure; pairHours is how many sender-receiver hours it rests on so far, receivers how many distinct stations heard it. Shown only while its own daily check passes: each daily run judges the provisional figures against the full figures it then fits (floor: a mean difference of 2.5 dB at 10-29 receivers, 2.0 dB at 30+, from 100 judged, pooling up to the last 7 daily runs); until a run has judged them sending is null, \"not yet checked\", and after a failed or thin check \"its daily check failed\" or \"too few to judge\".",
       "type": "object",
       "additionalProperties": false,
       "required": [

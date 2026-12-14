@@ -14,6 +14,9 @@
 //       pairs/runs/<mode>/<day>.json     the last runs' judged items, pooled where a check is thin
 //       pairs/figures/<mode>/<day>.json.gz   a run's figures, a week apart, for the weekly series
 //       areas/v1/<day>.json, cards/v1/<asOf>-<built>/<shard>.json.gz, cards/v1/meta.json
+//       cards/v1/frozen/<mode>.json      the offsets the Worker's 15-minute cron applies to
+//                                        newcomers, with the provisional check's result
+//       cards/v1/provisional.json        the cron's provisional figures, which the run judges
 //       wspr/stations/<month>/<day>.receivers.tsv.gz and cards/v1/wspr-check.json
 //
 //   node tools/cards-daily.mjs
@@ -22,9 +25,16 @@
 //     the capture first, the newest 2 a run; a day still missing is left out of the fit and
 //     the pooling. Writes the day's hour tables and markers, run, figures, area tables, every
 //     shard under a new folder of its own, the WSPR check on a month's last day when its
-//     summaries are in the bucket, and last cards/v1/meta.json, which names that folder and
-//     puts the new set in force. Then prunes hour tables older than 5 weeks and card sets
-//     older than 3 days.
+//     summaries are in the bucket, and cards/v1/meta.json, which names that folder and puts
+//     the new set in force; then each mode's frozen offsets, at a fixed key. Then prunes hour
+//     tables older than 5 weeks and card sets older than 3 days (the frozen offsets and the
+//     cron's files are in no set's folder, and are never pruned).
+//     The frozen offsets go after the meta file, not before it and not in the set's folder:
+//     the cron reads them without first reading the meta file, and until they are written it
+//     keeps the day before's. A station the new cards cover is served its card whatever the
+//     cron's figures say (the card's shard is read first), so for those seconds nothing is
+//     wrong; offsets written first could count a station as a newcomer whose card is not in
+//     force yet. Their provisional check is the one judged against the cards they follow.
 //     With any of the five secrets missing it does nothing, says so and succeeds. A day
 //     already in force is not built again unless CARDS_FORCE=1; a day older than the one in
 //     force never is.
@@ -50,6 +60,9 @@ const META_KEY = "cards/v1/meta.json";
 const SERVED_KEY = "cards/v1/served.json";
 const WITHHELD_KEY = "removals/v1/cards-withheld.json";
 const WSPR_KEY = "cards/v1/wspr-check.json";
+/** The cron's provisional figures (src/provisional.ts), which the run judges against its own. */
+const PROVISIONAL_KEY = "cards/v1/provisional.json";
+const frozenKey = (mode) => `cards/v1/frozen/${mode}.json`;
 const DAY_MS = 86_400_000;
 /** Hour tables are kept for the 35 UTC days that end with the run's day: 5 weeks. */
 export const KEEP_DAYS = 35;
@@ -209,12 +222,24 @@ export async function daily(env = process.env, now = Date.now()) {
     await fetchKeys(kept);
     log(`hour tables, runs and figures: ${mb(bytesIn - was)}, ${took()}`);
 
+    step = "provisional figures";
+    // As the day closed: judged against the day's own figures (the design's section 4).
+    const figures = await retry(() => bucket.get(PROVISIONAL_KEY));
+    let provisional = null;
+    try {
+      provisional = figures && JSON.parse(figures.toString());
+    } catch {
+      log("the provisional figures cannot be read: none judged");
+    }
+
     step = "build";
     const built = C.buildPairs(day, `${work}/capture-day`, `${work}/pairs`);
     const checks = C.MODES.map((m) => C.dailyCheck(m, day, `${work}/pairs`));
-    const cards = C.cardsRun(day, { pairsDir: `${work}/pairs`, bucketDir: `${work}/out`, withheld, daily: checks, set });
+    const cards = C.cardsRun(day, { pairsDir: `${work}/pairs`, bucketDir: `${work}/out`, withheld, daily: checks, set, provisional });
     log(`built: ${built.files} files, ${built.rows} rows, ${built.used} used, ${built.late} late; ${cards.stations} stations (${cards.full} full, ${cards.thin} thin, ${cards.withheld} withheld), ${cards.shards} shards, ${took()}`);
     for (const c of checks) log(`${c.mode} checks: next-day cut ${c.checks.nextDay.figure ?? "none"} (${c.checks.nextDay.pass ? "pass" : "fail"})`);
+    for (const [mode, [low, high]] of Object.entries(cards.provisional))
+      log(`${mode} provisional check: ${[low, high].map((c, k) => `${k ? "30+" : "10-29"} receivers ${c.figure ?? "none"} dB of ${c.n} (${c.pass ? "pass" : c.why ?? "fail"})`).join(", ")}`);
 
     step = "wspr check";
     let wspr = false;
@@ -257,7 +282,10 @@ export async function daily(env = process.env, now = Date.now()) {
     await each(markers, CONCURRENT, (key) => retry(() => bucket.put(key, JSON.stringify({ v: 1, built: set }))));
     await put(out);
     await retry(() => bucket.put(META_KEY, readFileSync(`${work}/out/${META_KEY}`)));
-    log(`uploaded ${tables.length + markers.length + out.length + 1} files, ${mb(bytesOut)}, ${took()}`);
+    // After the meta file, at their fixed keys (see the head of this file).
+    const frozen = C.MODES.map((m) => [frozenKey(m), `${work}/out/${frozenKey(m)}`]).filter(([, path]) => existsSync(path));
+    await put(frozen);
+    log(`uploaded ${tables.length + markers.length + out.length + 1 + frozen.length} files, ${mb(bytesOut)}, ${took()}`);
 
     step = "verify";
     const after = await retry(() => bucket.get(META_KEY));

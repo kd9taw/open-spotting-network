@@ -28,7 +28,11 @@
 //   <bucket>/cards/v1/<3 hex>.json.gz, all 4,096 of them, and <bucket>/cards/v1/meta.json (the
 //   checks, no callsign); the area tables, <bucket>/areas/v1/<day>.json (no callsign);
 //   <bucket>/cards/v1/frozen/<mode>.json, the offsets the server's 15-minute cron applies to
-//   newcomers' spots (private: it holds callsigns); and the day's figures by station, <pairs>/figures/<mode>/<day>.json.gz (private: those over their
+//   newcomers' spots, in src/frozen.ts's lines (private: it holds callsigns), with the result of
+//   the provisional check: the cron's provisional figures as the day closed (cardsRun's
+//   `provisional`) against the day's own, by receivers (2.5 dB at 10-29, 2.0 dB at 30+, 100
+//   judged, pooled as the other checks; their items kept in the run's file under <pairs>/runs);
+//   and the day's figures by station, <pairs>/figures/<mode>/<day>.json.gz (private: those over their
 //   minimums for the WSPR check, and those the cards showed for the weekly series' history). --withheld names a file of callsigns removed on request, one a line: their cards
 //   are withheld and their figures still count in their areas (decision 170 (6)).
 //   node tools/build-cards.mjs day <YYYY-MM-DD> [capture dir] [pairs dir] [bucket dir=data/bucket] [--withheld <file>]
@@ -54,6 +58,7 @@ register(
 const M = await import("../src/station-model.ts");
 const B = await import("../src/card-build.ts");
 const S = await import("../src/card-shape.ts");
+const F = await import("../src/frozen.ts");
 /** The modes a run builds, for tools/cards-daily.mjs. */
 export const MODES = M.MODES;
 
@@ -272,6 +277,39 @@ export function dailyCheck(mode, day, pairsDir = "data/pairs") {
   return { ...r, checks: { ...r.checks, direction: p.direction, dayNight: p.dayNight, coverage }, unreadableRuns: p.unreadable };
 }
 
+/**
+ * Keeps a daily run's provisional items in <runs>/<mode>/<day>.json, beside its other judged
+ * items, and returns the provisional check at 10-29 and at 30+ receivers, pooling the runs
+ * before the day (most recent first, 6 at most) where short, as poolRuns does. A kept run that
+ * cannot be read is skipped; one with no provisional items counts none.
+ */
+export function poolProvisional(runsDir, mode, day, today) {
+  const dir = `${runsDir}/${mode}`;
+  mkdirSync(dir, { recursive: true });
+  const read = (f) => {
+    try {
+      const t = JSON.parse(readFileSync(`${dir}/${f}`, "utf8"));
+      return t !== null && typeof t === "object" ? t : null;
+    } catch {
+      return null;
+    }
+  };
+  const items = (t, k) => {
+    const x = t.provisional?.[k];
+    return typeof x?.sum === "number" && typeof x?.n === "number" ? x : { sum: 0, n: 0 };
+  };
+  const earlier = readdirSync(dir)
+    .filter((f) => /^\d{4}-\d{2}-\d{2}\.json$/.test(f) && f.slice(0, 10) < day)
+    .sort()
+    .reverse()
+    .slice(0, M.POOL_RUNS - 1)
+    .map(read)
+    .filter((t) => t !== null);
+  const own = existsSync(`${dir}/${day}.json`) ? read(`${day}.json`) : null;
+  writeFileSync(`${dir}/${day}.json`, JSON.stringify({ ...own, provisional: today }));
+  return [0, 1].map((k) => B.provisionalCheck(today[k], earlier.map((t) => items(t, k)), B.PROVISIONAL_FLOORS[k]));
+}
+
 const daysBefore = (day, k) => new Date(Date.parse(`${day}T00:00:00Z`) - k * 86_400_000).toISOString().slice(0, 10);
 const figuresPath = (pairsDir, mode, day) => `${pairsDir}/figures/${mode}/${day}.json.gz`;
 /** A run's figures by station, or null where that run is missing or unreadable. */
@@ -289,7 +327,7 @@ const writeFile = (path, data) => (mkdirSync(path.slice(0, path.lastIndexOf("/")
  * daily checks (`daily`, dailyCheck's results). Writes every shard, the meta file, the area
  * tables and the day's figures; returns counts only.
  */
-export function cardsRun(day, { pairsDir = "data/pairs", bucketDir = "data/bucket", withheld = [], daily = [], set } = {}) {
+export function cardsRun(day, { pairsDir = "data/pairs", bucketDir = "data/bucket", withheld = [], daily = [], set, provisional = null } = {}) {
   const end = Date.parse(`${day}T00:00:00Z`) / 1000 + 86400;
   set ??= String(end); // the run's folder under cards/v1/ (src/card-shape.ts)
   const modes = M.MODES.map((mode) => {
@@ -307,16 +345,25 @@ export function cardsRun(day, { pairsDir = "data/pairs", bucketDir = "data/bucke
     };
   });
   const built = B.buildCards(modes, { asOf: end, withheld });
+  // The provisional check (the design's section 4): the cron's figures as the day closed
+  // (`provisional`, cards/v1/provisional.json) against this run's, its result in each mode's
+  // frozen file, where the cron reads it.
+  const provisionalChecks = {};
+  for (const [mode, f] of Object.entries(built.frozen)) {
+    const checks = poolProvisional(`${pairsDir}/runs`, mode, day, B.judgeProvisional(provisional, mode, built.figures[mode].figures, end - 86400));
+    f.provisionalHeld = checks.map((c) => (c.pass ? null : (c.why ?? S.TEXT.failed)));
+    provisionalChecks[mode] = checks;
+  }
   for (const [mode, f] of Object.entries(built.figures)) writeFile(figuresPath(pairsDir, mode, day), gzipSync(JSON.stringify(f)));
   const v1 = `${bucketDir}/cards/v1`;
   for (const [shard, doc] of built.shards) writeFile(`${bucketDir}/${S.shardKey(set, shard)}`, gzipSync(JSON.stringify(doc)));
   writeFile(`${bucketDir}/areas/v1/${day}.json`, JSON.stringify({ v: 1, asOf: end, areas: built.areas }));
   // The offsets the 15-minute cron applies to newcomers (src/provisional.ts): private, as the hour tables are.
-  for (const [mode, f] of Object.entries(built.frozen)) writeFile(`${bucketDir}/${S.frozenKey(mode)}`, JSON.stringify(f));
+  for (const [mode, f] of Object.entries(built.frozen)) writeFile(`${bucketDir}/${S.frozenKey(mode)}`, F.frozenText(f));
   // Last: the meta file names the run in force (src/card-shape.ts).
   const meta = { v: 1, asOf: end, set, modes: Object.fromEntries(daily.map((d) => [d.mode, { fit: d.fit, judged: d.judged, checks: d.checks, floors: d.floors }])) };
   writeFile(`${bucketDir}/${S.META_KEY}`, JSON.stringify(meta));
-  return { ...built.counts, shards: built.shards.size, areas: built.areas.length, dir: `${v1}/${set}` };
+  return { ...built.counts, shards: built.shards.size, areas: built.areas.length, dir: `${v1}/${set}`, provisional: provisionalChecks };
 }
 
 /** The monthly WSPR hearing check: the day's FT8 hearing figures against the WSPR receivers of the same 7 days. Writes its own file; returns it. */

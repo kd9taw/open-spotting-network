@@ -114,7 +114,8 @@ beforeEach(() => {
   cache = fakeCache();
   bridge = fakeBridge(captureOf(hourSpots()));
   (globalThis as { caches?: unknown }).caches = { default: cache };
-  env = { ARCHIVE: bucket, BRIDGE: { getByName: () => bridge } } as unknown as Env;
+  // The cards' bucket holds no frozen offsets: the cron's provisional figures (src/provisional.ts) do nothing.
+  env = { ARCHIVE: bucket, CARDS: fakeBucket(), BRIDGE: { getByName: () => bridge } } as unknown as Env;
 });
 const get = (query: string) => worker.fetch(new Request(`https://api.openspotting.org/v0/bands/now${query}`), env);
 
