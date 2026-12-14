@@ -15,7 +15,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { base } from "./gate0";
 import { HEARD_BANDS_AT_ONCE, HEARD_CALL_PER_HOUR, HEARD_IP_PER_HOUR, HEARD_MAX_BATCHES, HEARD_OFF_WHY, checkHeard, type HeardBatch, type HeardSlot } from "./heard";
-import { HISTORY_BYTES_A_DAY_AN_ADDRESS, HISTORY_MAX_BYTES_A_CALL, HISTORY_PARTS_A_DAY, HISTORY_PARTS_A_DAY_AN_ADDRESS, checkHistoryPart, splitOf, toNextDay, type HistoryAnswer, type HistoryPart } from "./heard-history";
+import { HISTORY_BYTES_A_DAY_AN_ADDRESS, HISTORY_MAX_BYTES_A_CALL, HISTORY_NOT_OWNER_WHY, HISTORY_PARTS_A_DAY, HISTORY_PARTS_A_DAY_AN_ADDRESS, checkHistoryPart, splitOf, toNextDay, type HistoryAnswer, type HistoryPart } from "./heard-history";
 import { MAX_BODY_BYTES, markerFor, readCapped } from "./intake";
 
 const MINUTE = 60_000;
@@ -66,6 +66,11 @@ export async function heardHistoryRoute(request: Request, env: Env): Promise<Res
   return Response.json({ result: answer.result, call: got.part.call, day: got.day });
 }
 
+/** A removal on request (src/index.ts): `call`'s decode history no longer belongs to any install key. */
+export async function clearHistoryOwnerOf(env: Env, call: string): Promise<void> {
+  await env.HEARD.getByName("history").clearHistoryOwner(call);
+}
+
 export class Heard extends DurableObject<Env> {
   /** Requests this hour, by `c:<callsign> <marker>` and `i:<marker>`. In memory: a restart forgives. */
   private counts = { hour: 0, n: new Map<string, number>() };
@@ -86,8 +91,11 @@ export class Heard extends DurableObject<Env> {
     // A random salt a day for the address marker, deleted the next day.
     sql.exec("CREATE TABLE IF NOT EXISTS salts (day INTEGER PRIMARY KEY, salt TEXT NOT NULL)");
     // The history upload (src/heard-history.ts): every part held, and parts a day by base callsign.
-    sql.exec("CREATE TABLE IF NOT EXISTS history (key TEXT PRIMARY KEY, call TEXT NOT NULL, hash TEXT NOT NULL, raw INTEGER NOT NULL, gz INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS history (key TEXT PRIMARY KEY, call TEXT NOT NULL, owner TEXT NOT NULL, hash TEXT NOT NULL, raw INTEGER NOT NULL, gz INTEGER NOT NULL)");
     sql.exec("CREATE INDEX IF NOT EXISTS history_call ON history (call)");
+    // Whose each base callsign's history is: the SHA-256 of the first install key that sent a
+    // part for it (never the key). Cleared by a removal on request (clearHistoryOwner).
+    sql.exec("CREATE TABLE IF NOT EXISTS history_owner (call TEXT PRIMARY KEY, owner TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS history_count (call TEXT NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (call, day))");
     // The same by the day's marker of the address (never the address), with bytes stored from it.
     sql.exec("CREATE TABLE IF NOT EXISTS history_addr (marker TEXT NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL, gz INTEGER NOT NULL, PRIMARY KEY (marker, day))");
@@ -206,23 +214,41 @@ export class Heard extends DurableObject<Env> {
     }
   }
 
+  /**
+   * A removal on request (decision 75): `call`'s history no longer belongs to any key, and
+   * its parts counted today are forgotten, so the next key to send owns it. What is held
+   * stays until that key's parts replace it.
+   */
+  async clearHistoryOwner(call: string): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    sql.exec("DELETE FROM history_owner WHERE call = ?", base(call));
+    sql.exec("DELETE FROM history_count WHERE call = ?", base(call));
+  }
+
   async #storeHistory(part: HistoryPart, call: string, from: string, now: number, today: string, prefix: string, of: number): Promise<HistoryAnswer> {
     const sql = this.ctx.storage.sql;
-    const count = sql.exec<{ n: number }>("SELECT n FROM history_count WHERE call = ? AND day = ?", call, today).toArray()[0]?.n ?? 0;
-    if (count >= HISTORY_PARTS_A_DAY) return { status: 429, why: `limit: ${HISTORY_PARTS_A_DAY} history parts a day for one callsign`, retryAfter: toNextDay(now) };
     const addr = sql.exec<{ n: number; gz: number }>("SELECT n, gz FROM history_addr WHERE marker = ? AND day = ?", from, today).toArray()[0] ?? { n: 0, gz: 0 };
     if (addr.n >= HISTORY_PARTS_A_DAY_AN_ADDRESS) return { status: 429, why: `limit: ${HISTORY_PARTS_A_DAY_AN_ADDRESS} history parts a day from one address`, retryAfter: toNextDay(now) };
     if (addr.gz + part.gz.length > HISTORY_BYTES_A_DAY_AN_ADDRESS) return { status: 429, why: "limit: 2 GB of history a day from one address", retryAfter: toNextDay(now) };
-    sql.exec("DELETE FROM history_count WHERE day < ?", today);
-    sql.exec("INSERT INTO history_count (call, day, n) VALUES (?, ?, 1) ON CONFLICT (call, day) DO UPDATE SET n = n + 1", call, today);
     sql.exec("DELETE FROM history_addr WHERE day < ?", today);
     sql.exec("INSERT INTO history_addr (marker, day, n, gz) VALUES (?, ?, 1, 0) ON CONFLICT (marker, day) DO UPDATE SET n = n + 1", from, today);
+    // The callsign's history is its first key's: another key's part counts toward its own
+    // address's day only, and touches nothing the callsign holds or may send.
+    const owner = sql.exec<{ owner: string }>("SELECT owner FROM history_owner WHERE call = ?", call).toArray()[0]?.owner;
+    if (owner !== undefined && owner !== part.owner) return { status: 409, why: HISTORY_NOT_OWNER_WHY };
+    const count = sql.exec<{ n: number }>("SELECT n FROM history_count WHERE call = ? AND day = ?", call, today).toArray()[0]?.n ?? 0;
+    if (count >= HISTORY_PARTS_A_DAY) return { status: 429, why: `limit: ${HISTORY_PARTS_A_DAY} history parts a day for one callsign`, retryAfter: toNextDay(now) };
+    if (owner === undefined) sql.exec("INSERT INTO history_owner (call, owner) VALUES (?, ?)", call, part.owner);
+    sql.exec("DELETE FROM history_count WHERE day < ?", today);
+    sql.exec("INSERT INTO history_count (call, day, n) VALUES (?, ?, 1) ON CONFLICT (call, day) DO UPDATE SET n = n + 1", call, today);
 
-    const held = sql.exec<{ hash: string; raw: number; gz: number }>("SELECT hash, raw, gz FROM history WHERE key = ?", part.key).toArray()[0];
-    if (held?.hash === part.hash) return { status: 200, result: "have it" };
-    if (held && held.raw >= part.raw) return { status: 200, result: "longer held" };
-    const total = sql.exec<{ n: number | null }>("SELECT SUM(gz) AS n FROM history WHERE call = ?", call).one().n ?? 0;
-    if (total - (held?.gz ?? 0) + part.gz.length > HISTORY_MAX_BYTES_A_CALL) return { status: 403, why: "limit: 2 GB of history for one callsign, until it is looked at" };
+    // A part held under an earlier owner (before a removal) is replaced whatever its length.
+    const held = sql.exec<{ hash: string; raw: number; gz: number; owner: string }>("SELECT hash, raw, gz, owner FROM history WHERE key = ?", part.key).toArray()[0];
+    const mine = held?.owner === part.owner ? held : undefined;
+    if (mine?.hash === part.hash) return { status: 200, result: "have it" };
+    if (mine && mine.raw >= part.raw) return { status: 200, result: "longer held" };
+    const total = sql.exec<{ n: number | null }>("SELECT SUM(gz) AS n FROM history WHERE call = ? AND owner = ?", call, part.owner).one().n ?? 0;
+    if (total - (mine?.gz ?? 0) + part.gz.length > HISTORY_MAX_BYTES_A_CALL) return { status: 403, why: "limit: 2 GB of history for one callsign, until it is looked at" };
     // The bytes are counted before the write, still with nothing awaited since the check, so
     // parts sent at once cannot pass the limit together; a failed write gives them back.
     sql.exec("UPDATE history_addr SET gz = gz + ? WHERE marker = ? AND day = ?", part.gz.length, from, today);
@@ -234,24 +260,31 @@ export class Heard extends DurableObject<Env> {
       return { status: 503, why: "heard: the store could not be written; send again later" };
     }
     sql.exec(
-      "INSERT INTO history (key, call, hash, raw, gz) VALUES (?, ?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET hash = excluded.hash, raw = excluded.raw, gz = excluded.gz",
-      part.key, call, part.hash, part.raw, part.gz.length,
+      "INSERT INTO history (key, call, owner, hash, raw, gz) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET owner = excluded.owner, hash = excluded.hash, raw = excluded.raw, gz = excluded.gz",
+      part.key, call, part.owner, part.hash, part.raw, part.gz.length,
     );
     // The same day held split another way stays until this split has all its parts and they
     // add up to more bytes unzipped; then its parts go. A shorter upload, or one stopped part
     // way, never takes the place of a longer one. Readers take the complete split with the most
     // bytes, a split missing parts only when none is complete (splitToRead, src/heard-history.ts).
+    // Sizes are compared within this owner's parts; parts of another split held under an
+    // earlier owner go once this split is complete, whatever their size.
     const splits = new Map<number, { keys: string[]; raw: number }>();
-    for (const r of sql.exec<{ key: string; raw: number }>("SELECT key, raw FROM history WHERE call = ? AND substr(key, 1, ?) = ?", call, prefix.length, prefix)) {
+    const earlier: string[] = [];
+    for (const r of sql.exec<{ key: string; raw: number; owner: string }>("SELECT key, raw, owner FROM history WHERE call = ? AND substr(key, 1, ?) = ?", call, prefix.length, prefix)) {
       const s = splitOf(r.key);
       if (s.prefix !== prefix) continue;
+      if (r.owner !== part.owner) {
+        if (s.of !== of) earlier.push(r.key);
+        continue;
+      }
       const split = splits.get(s.of) ?? { keys: [], raw: 0 };
       split.keys.push(r.key);
       split.raw += r.raw;
       splits.set(s.of, split);
     }
-    const mine = splits.get(of)!;
-    const stale = mine.keys.length < of ? [] : [...splits].filter(([n, split]) => n !== of && split.raw < mine.raw).flatMap(([, split]) => split.keys);
+    const these = splits.get(of)!;
+    const stale = these.keys.length < of ? [] : [...earlier, ...[...splits].filter(([n, split]) => n !== of && split.raw < these.raw).flatMap(([, split]) => split.keys)];
     if (stale.length) {
       try {
         await this.env.ARCHIVE.delete(stale);

@@ -29,6 +29,9 @@ ureq = "3"
 # The history upload's gzipped parts (decision 165). Already in the build through Tauri; no
 # new crate.
 flate2 = "1"
+# The install key the history upload carries (the owner, 2026-12-14), from the system's random
+# source. Already in the build through Tauri; no new crate.
+getrandom = "0.3"
 # The self-updater: checks for, downloads and verifies a signed newer version, and installs it
 # when the operator presses Install. As in Nexus: rustls rather than native TLS (no OpenSSL to
 # link on Linux), and without the zip feature, which only macOS's .app.tar.gz needs.

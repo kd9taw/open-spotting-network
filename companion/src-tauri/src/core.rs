@@ -172,6 +172,8 @@ struct HistoryRun {
 /// What a history pass needs from the core when it starts.
 pub struct HistoryJob {
     pub url: String,
+    /// This install's key, sent with every part.
+    pub key: String,
     pub call: String,
     pub grid: String,
     /// Nothing stamped at or after this is sent: live `heard` holds it.
@@ -300,6 +302,8 @@ pub struct Core {
     /// `heard_outbox.clears()` when the last batch was taken for sending.
     heard_taken_at: u64,
     history: HistoryRun,
+    /// This install's key for the history upload (`settings::install_key`). Never shown.
+    install_key: String,
 }
 
 /// My callsign, my four-character locator, the decoding program, and whether its decodes come
@@ -401,6 +405,7 @@ impl Core {
             heard_taken_at: 0,
             heard_wait: 0,
             history: HistoryRun { ledger: Ledger::load(data_dir), ..HistoryRun::default() },
+            install_key: crate::settings::install_key(config_dir),
         })
     }
 
@@ -680,7 +685,7 @@ impl Core {
         };
         let ledger = std::mem::take(&mut self.history.ledger);
         self.history = HistoryRun { phase: Phase::Reading, busy: true, ledger, ..HistoryRun::default() };
-        Some(HistoryJob { url: url(&self.settings.server, "/v0/heard/history"), call, grid: grid.chars().take(4).collect(), before: self.settings.heard_from.unwrap_or(now) })
+        Some(HistoryJob { url: url(&self.settings.server, "/v0/heard/history"), key: self.install_key.clone(), call, grid: grid.chars().take(4).collect(), before: self.settings.heard_from.unwrap_or(now) })
     }
 
     /// The first reading is done.
@@ -1571,7 +1576,7 @@ pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn F
                     return end(false, days.unreadable() + mine_only, None);
                 }
                 sent_one = true;
-                let result = http.post_gzip(&format!("{}?part={}&of={}", job.url, piece.part, piece.of), &piece.gz);
+                let result = http.post_gzip(&format!("{}?part={}&of={}", job.url, piece.part, piece.of), &job.key, &piece.gz);
                 // Bound first: a guard in the match itself would still be held in `end`.
                 let answered = core.lock().unwrap().history_result(&key, &piece.hash, result);
                 match answered {

@@ -584,3 +584,69 @@ fn a_part_is_at_most_16_mib_unzipped() {
     assert_eq!(pieces.len(), 2);
     assert!(pieces.iter().all(|p| gunzip(&p.gz).len() <= 16 * 1024 * 1024));
 }
+
+// The install key (the owner, 2026-12-14): a callsign's history belongs to the first install
+// that sends it, so every part carries this install's key.
+#[test]
+fn every_part_carries_the_same_install_key_and_it_is_kept_across_restarts() {
+    let mut s = Station::new();
+    let http = stored(2);
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    let keys = http.keys();
+    assert_eq!(keys.len(), 2);
+    let key = keys[0].clone();
+    assert!(keys.iter().all(|k| *k == key), "{keys:?}");
+    // At least 128 bits, in the characters the server takes.
+    assert!(key.len() >= 32 && key.len() <= 128 && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'), "{key}");
+
+    // Opened again, with a new day in the file: the same key.
+    s.reopen();
+    append(&s.folder.join("ALL.TXT"), &rx(D1 + 3 * DAY + 600, "CQ Q0DDD FN31"));
+    let http = stored(1);
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    assert_eq!(http.keys(), vec![key.clone()]);
+
+    // Another install makes its own.
+    let other = Station::new();
+    let http = stored(2);
+    other.core().history_press().unwrap();
+    other.pass(&http, &mut Vec::new());
+    assert_ne!(http.keys()[0], key);
+}
+
+#[test]
+fn the_install_key_is_not_derived_from_the_station_and_is_never_shown() {
+    let s = Station::new();
+    // The server's refusal for another install's callsign pauses the run with its reason.
+    let why = "heard: this callsign's history belongs to the install that sent it first; if that was not you, ask for it to be removed";
+    let http = Fake::default().body(409, &format!(r#"{{"why":"{why}"}}"#));
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    let key = http.keys()[0].clone();
+    let v = s.view();
+    assert_eq!(v.phase, "paused");
+    assert!(v.note.contains(why), "{}", v.note);
+    // Not in anything the window is given, nor in the settings file the window's choices go to.
+    let shown = serde_json::to_string(&s.core().view(T0)).unwrap();
+    assert!(!shown.contains(&key));
+    let settings = fs::read_to_string(s.dir.join("config").join("settings.json")).unwrap();
+    assert!(!settings.contains(&key));
+    // Not the callsign, the locator or the folder in any form.
+    for word in ["Q0RX", "EN52", s.dir.to_str().unwrap()] {
+        assert!(!key.to_ascii_uppercase().contains(&word.to_ascii_uppercase()));
+    }
+}
+
+/// The Companion keeps no log: nothing in its source prints, so the key cannot reach one.
+#[test]
+fn the_companion_writes_no_log_the_key_could_reach() {
+    for entry in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("src")).unwrap() {
+        let path = entry.unwrap().path();
+        let text = fs::read_to_string(&path).unwrap();
+        for printer in ["println!", "eprintln!", "print!(", "eprint!(", "dbg!", "log::", "tracing::"] {
+            assert!(!text.contains(printer), "{} uses {printer}", path.display());
+        }
+    }
+}

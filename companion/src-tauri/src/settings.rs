@@ -105,6 +105,29 @@ impl Default for Settings {
     }
 }
 
+/// This install's key, which every part of the history upload carries (the owner, 2026-12-14):
+/// the server gives a callsign's history to the first key that sends it. 32 bytes from the
+/// system's random source as hex, made on the first run and kept in a file of its own beside
+/// the settings, never in `settings.json`, so the window is never given it and cannot change
+/// it. Nothing about the station, the computer or the person goes into it. If it cannot be
+/// kept, this run still uses one key throughout; the next run makes another.
+pub fn install_key(config_dir: &Path) -> String {
+    let path = config_dir.join("install-key");
+    let kept = std::fs::read_to_string(&path).ok().map(|k| k.trim().to_string());
+    if let Some(key) = kept.filter(|k| k.len() == 64 && k.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return key;
+    }
+    let key = new_key();
+    let _ = std::fs::create_dir_all(config_dir).and_then(|_| std::fs::write(&path, &key));
+    key
+}
+
+fn new_key() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("the system's random source");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// A Maidenhead locator of four or six characters, which is what the server takes.
 /// A locator typed in either case, in the usual form: EN52 or EN52wa.
 pub fn usual_locator(s: &str) -> String {

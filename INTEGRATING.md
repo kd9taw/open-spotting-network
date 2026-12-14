@@ -359,6 +359,14 @@ and `examples/v0/outcome-refused-reply.json`.
 the queue file. A batch answered 200 is never posted again. A record with `shown: false` and a
 number in `p` shows no number in the queue view.
 
+**Decode history (optional).** A program that uploads a receiver's decode history from ALL.TXT,
+`POST /v0/heard/history` (`api-changes.json` revs 38 and 41), makes a random key once, on its first
+run: 128 bits or more, 32 to 128 letters, digits, `-` or `_`, kept with its settings, never derived
+from an address, a machine or a person, never shown or logged. It sends that key in the
+`osn-install-key` header with every part, the same key on every part and across restarts. A
+callsign's history belongs to the first key that sends it: a part under another key is answered
+409 with a `why`. Show that `why` to the operator and send no more of that callsign's parts.
+
 ### Task E. Describe the station (optional)
 
 **Goal.** If the operator chooses, the server learns their power and antenna.

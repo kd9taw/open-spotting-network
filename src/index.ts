@@ -3,7 +3,7 @@ import bandsModel from "./bands-model.json";
 import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, type Refusal } from "./intake";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
-import { heardHistoryRoute, heardRoute } from "./heard-object";
+import { clearHistoryOwnerOf, heardHistoryRoute, heardRoute } from "./heard-object";
 import { cardRoute, isCardPath } from "./cards";
 import { timingId, timingRecord } from "./timing";
 
@@ -214,6 +214,8 @@ async function removal(request: Request, env: Env, url: URL): Promise<Response> 
   const call = typeof given === "string" ? given.trim().toUpperCase() : "";
   if (!isCall(call)) return refuse({ status: 400, why: "call: must be a callsign, at most 11 characters" });
   if (url.pathname === "/v0/export") return Response.json(await outcomes.exportCall(call));
+  // A removal also frees the callsign's decode history for the next install key (src/heard-history.ts).
+  if (request.method === "POST") await clearHistoryOwnerOf(env, call);
   return Response.json(await (request.method === "POST" ? outcomes.setAside(call) : outcomes.undoSetAside(call)));
 }
 

@@ -48,6 +48,7 @@ beforeEach(() => {
   outcomes = new Outcomes(ctx as never, {} as never);
   env = {
     OUTCOMES: { getByName: () => outcomes },
+    HEARD: { getByName: () => ({ clearHistoryOwner: async () => {} }) },
     BRIDGE: { getByName: () => ({ hearsYou: async () => [] }) },
     QUERY_TOKEN: TOKEN,
   } as unknown as Env;
