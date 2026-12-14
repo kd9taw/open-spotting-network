@@ -244,7 +244,7 @@ describe("promise 3: the three GETs answer per their schemas, with credit, CORS 
       const { body } = await json(path);
       expect(body, path).not.toHaveProperty("credit");
       expect(body.attribution, path).toBe(ATTRIBUTION);
-      expect(body.attribution.startsWith("Data from the Open Spotting Network (openspotting.org). "), path).toBe(true);
+      expect(String(body.attribution).startsWith("Data from the Open Spotting Network (openspotting.org). "), path).toBe(true);
     }
   });
 
