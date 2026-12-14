@@ -256,10 +256,27 @@ describe("the run, end to end, against the two buckets", () => {
 
   it("a day already in force is not built again unless forced", async () => {
     const before = log.length;
-    const { code, out } = await run({ ...SECRETS(), CARDS_DAY: DAY });
+    const { code, out } = await run({ ...SECRETS(), CARDS_DAY: DAY, RBN_CHECK: "on" });
     expect(code).toBe(0);
     expect(out).toMatch(/2026-12-05: its cards are already in force; nothing to do/);
     expect(log.length - before).toBe(1);
+  });
+
+  it("already in force with the RBN switch off: the run still takes the RBN check away, and touches nothing else", async () => {
+    const RBN = "cards/v1/rbn-check.json";
+    for (const RBN_CHECK of [undefined, "off", "ON"]) {
+      held.set(RBN, Buffer.from("{}"));
+      const keep = new Map(held);
+      const before = log.length;
+      const { code, out } = await run({ ...SECRETS(), CARDS_DAY: DAY, ...(RBN_CHECK === undefined ? {} : { RBN_CHECK }) });
+      expect(code, out).toBe(0);
+      expect(out).toMatch(/2026-12-05: its cards are already in force; nothing to do/);
+      expect(out).toMatch(/the RBN check is off/);
+      const writes = log.slice(before).filter((l) => l.method !== "GET");
+      expect(writes.map((l) => [l.bucket, l.method, l.key]), RBN_CHECK).toEqual([[CRD, "DELETE", RBN]]);
+      keep.delete(RBN);
+      expect(held).toEqual(keep);
+    }
   });
 
   it("promise 2, and a forced build: a new folder, never the one served; every shard byte for byte the same", async () => {
@@ -457,7 +474,7 @@ describe("the RBN station check: off unless switched on, and never without its s
     };
     const url = new URL("https://api.example/v0/cards/check");
     const cache = { match: async () => undefined, put: async () => {} };
-    return (await (await cardRoute(new Request(url), url, { bucket, cache, now: (LAST_START + 86400 + 3600) * 1000 })).json()) as { rbn: unknown; wspr: unknown };
+    return (await (await cardRoute(new Request(url), url, { bucket, cache, now: (LAST_START + 86400 + 3600) * 1000, rbnCheck: "on" })).json()) as { rbn: unknown; wspr: unknown };
   }
   const env = (o: Record<string, string> = {}) => ({ ...SECRETS(), CARDS_DAY: LAST, CARDS_FORCE: "1", ...o });
 

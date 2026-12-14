@@ -81,6 +81,7 @@ jobs:
           # The monthly RBN station check: "on" makes it on a month's last day, from the RBN
           # summaries put in osn-cards under rbn/stations/ by hand. Off until the Reverse Beacon
           # Network says yes to this use of its data; off, the run takes any earlier one away.
+          # The Worker serves one only while its own RBN_CHECK (wrangler.jsonc) is on as well.
           RBN_CHECK: "off"
         run: node tools/cards-daily.mjs
       # The stale alarm: fails the run when the cards served are over 36 hours old, whether or

@@ -1,6 +1,7 @@
 // The station report card's public requests (decisions 161, 170 and 171): GET
 // /v0/stations/{call}/card, GET /v0/stations/{call}/at/{other} and GET /v0/cards/check, read
 // from the shards the daily run writes. Every callsign here is made up (Q prefix).
+import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { BandCard, Shard, StoredStation } from "../src/cards";
@@ -127,7 +128,7 @@ beforeEach(() => {
   bucket = fakeBucket();
   cache = fakeCache();
   (globalThis as { caches?: unknown }).caches = { default: cache };
-  env = { CARDS: bucket } as unknown as Env;
+  env = { CARDS: bucket, RBN_CHECK: "on" } as unknown as Env;
   for (const [k, v] of FILES) bucket.held.set(k, v);
   bucket.held.set(C.META_KEY, JSON.stringify(meta));
   bucket.held.set(C.WSPR_KEY, JSON.stringify(wspr));
@@ -247,6 +248,26 @@ describe("promise 3: the three GETs answer per their schemas, with credit, CORS 
     const { body } = await json("/v0/cards/check");
     expect(body).toMatchObject({ wspr, rbn: null });
     expect(valid(checkSchema, body)).toBe(true);
+  });
+
+  it("the RBN check is served only while the Worker's own RBN_CHECK is exactly on, whatever the bucket holds", async () => {
+    for (const RBN_CHECK of [undefined, "off", "ON", "yes", ""]) {
+      env = { CARDS: bucket, ...(RBN_CHECK === undefined ? {} : { RBN_CHECK }) } as unknown as Env;
+      (globalThis as { caches?: unknown }).caches = { default: fakeCache() };
+      expect(bucket.held.has(C.RBN_KEY)).toBe(true);
+      const { r, body } = await json("/v0/cards/check");
+      expect(r.status, RBN_CHECK).toBe(200);
+      expect(body, RBN_CHECK).toMatchObject({ wspr, rbn: null });
+      expect(valid(checkSchema, body)).toBe(true);
+    }
+    env = { CARDS: bucket, RBN_CHECK: "on" } as unknown as Env;
+    (globalThis as { caches?: unknown }).caches = { default: fakeCache() };
+    expect((await json("/v0/cards/check")).body.rbn).toEqual(rbn);
+  });
+
+  it("wrangler.jsonc: RBN_CHECK is a plain var, off", () => {
+    const config = JSON.parse(readFileSync("wrangler.jsonc", "utf8").replace(/^\s*\/\/.*$/gm, "")) as { vars: Record<string, string> };
+    expect(config.vars.RBN_CHECK).toBe("off");
   });
 
   it("no card reply carries a separate credit: its attribution starts with OSN's own credit (owner, 2026-12-14)", async () => {

@@ -39,7 +39,8 @@
 //     wrong; offsets written first could count a station as a newcomer whose card is not in
 //     force yet. Their provisional check is the one judged against the cards they follow.
 //     With any of the five secrets missing it does nothing, says so and succeeds. A day
-//     already in force is not built again unless CARDS_FORCE=1; a day older than the one in
+//     already in force is not built again unless CARDS_FORCE=1 (with RBN_CHECK off, its RBN
+//     check is still taken away); a day older than the one in
 //     force never is.
 //   node tools/cards-daily.mjs fresh <api origin>
 //     The stale alarm: fails when the served daily proof says `stale` (the run in force is over
@@ -115,6 +116,12 @@ function captureStore(env) {
   return { get, list };
 }
 
+/** The RBN switch off: any earlier RBN check is taken away, on every run that reads the bucket. */
+async function rbnOff(bucket) {
+  await retry(() => bucket.del(RBN_KEY));
+  log("the RBN check is off (RBN_CHECK is not on): none made, none served");
+}
+
 /** The daily run. Returns the exit code. */
 export async function daily(env = process.env, now = Date.now()) {
   const missing = SECRETS.filter((s) => !env[s]);
@@ -141,6 +148,7 @@ export async function daily(env = process.env, now = Date.now()) {
     if (typeof inForce === "number" && inForce > asOf) throw said(`${day} is older than the cards in force: not built`);
     if (inForce === asOf && env.CARDS_FORCE !== "1") {
       log(`${day}: its cards are already in force; nothing to do`);
+      if (env.RBN_CHECK !== "on") await rbnOff(bucket);
       return 0;
     }
 
@@ -262,10 +270,8 @@ export async function daily(env = process.env, now = Date.now()) {
     // RBN's daily files are for private testing until RBN says yes (decision 176): the check is
     // made only while the switch is on, and switched off it is taken away from the checks page.
     let rbn = false;
-    if (env.RBN_CHECK !== "on") {
-      await retry(() => bucket.del(RBN_KEY));
-      log("the RBN check is off (RBN_CHECK is not on): none made, none served");
-    } else if (dayPlus(day, 1).endsWith("-01")) {
+    if (env.RBN_CHECK !== "on") await rbnOff(bucket);
+    else if (dayPlus(day, 1).endsWith("-01")) {
       const days = Array.from({ length: 7 }, (_, k) => dayPlus(day, k - 6));
       const keys = days.flatMap((d) => ["receivers", "senders"].map((side) => `rbn/stations/${d.slice(0, 7)}/${d}.${side}.tsv.gz`)); // in the cards' bucket
       await fetchKeys(keys);

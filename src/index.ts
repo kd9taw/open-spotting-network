@@ -105,7 +105,7 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   }
   // The station report card: read from the daily run's shards (src/cards.ts).
   // The cards' own bucket (osn-cards), apart from the capture.
-  if (isCardPath(url.pathname)) return cardRoute(request, url, { bucket: env.CARDS, cache: caches.default, now: Date.now() });
+  if (isCardPath(url.pathname)) return cardRoute(request, url, { bucket: env.CARDS, cache: caches.default, now: Date.now(), rbnCheck: env.RBN_CHECK });
   // What receivers decoded: its own object, behind its own switch (src/heard-object.ts).
   if (url.pathname === "/v0/heard") return heardRoute(request, env);
   if (url.pathname === "/v0/heard/history") return heardHistoryRoute(request, env);

@@ -45,6 +45,10 @@
     // your own, set your own callsign there, and read PSK Reporter's terms first.
     // The frozen step from "the station hears you" to "contact", as tools/fit-contact.mjs
     // prints it. Empty while the score is being learned: every score is then hidden.
-    "CONTACT_CURVE": ""
+    "CONTACT_CURVE": "",
+    // The RBN station check on GET /v0/cards/check is served only when this is exactly "on"
+    // (src/cards.ts), whatever the cards' bucket holds. Off until the Reverse Beacon Network
+    // agrees to this use of its data.
+    "RBN_CHECK": "off"
   }
 }

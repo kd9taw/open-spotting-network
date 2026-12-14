@@ -49,6 +49,8 @@ interface Deps {
   bucket: CardBucket;
   cache: Pick<Cache, "match" | "put">;
   now: number;
+  /** The Worker's RBN_CHECK var: the RBN station check is served only when it is exactly "on". */
+  rbnCheck?: string;
 }
 
 const refuse = (why: string) => Response.json({ why }, { status: 400 });
@@ -248,14 +250,15 @@ interface RbnSide {
 const rbnSide = (s: RbnSide) => ({ matched: s.matched, sameSide: s.sameSide, clear: s.clear, tercile: s.tercile });
 /**
  * The daily proof: each mode's checks, and apart the monthly WSPR hearing check, under its own
- * licence, and the RBN station check, with RBN's credit, when the daily run made one.
+ * licence, and the RBN station check, with RBN's credit, when the daily run made one and the
+ * Worker's own switch is on (decision 176: off until RBN says yes, whatever the bucket holds).
  */
 async function checks(d: Deps): Promise<Response> {
   const [m, w, b] = await Promise.all([d.bucket.get(META_KEY), d.bucket.get(WSPR_KEY), d.bucket.get(RBN_KEY)]);
   if (!m) return noRun();
   const meta = await m.json<Meta>();
   const x = w ? await w.json<WsprCheck>() : null;
-  const y = b ? await b.json<RbnCheck>() : null;
+  const y = b && d.rbnCheck === "on" ? await b.json<RbnCheck>() : null;
   const modes = Object.fromEntries(Object.entries(meta.modes).map(([k, v]) => [k, { fit: v.fit, judged: v.judged, checks: v.checks, floors: v.floors }]));
   const wspr = x && { v: x.v, licence: x.licence, source: x.source, mode: x.mode, days: x.days, matched: x.matched, sameSide: x.sameSide, clear: x.clear };
   const rbn = y && { v: y.v, terms: y.terms, source: y.source, credit: y.credit, mode: y.mode, days: y.days, hearing: rbnSide(y.hearing), sending: rbnSide(y.sending) };
