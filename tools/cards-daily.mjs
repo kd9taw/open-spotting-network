@@ -18,6 +18,7 @@
 //                                        newcomers, with the provisional check's result
 //       cards/v1/provisional.json        the cron's provisional figures, which the run judges
 //       wspr/stations/<month>/<day>.receivers.tsv.gz and cards/v1/wspr-check.json
+//       rbn/stations/<month>/<day>.{receivers,senders}.tsv.gz and cards/v1/rbn-check.json
 //
 //   node tools/cards-daily.mjs
 //     Builds yesterday's cards (CARDS_DAY=YYYY-MM-DD for another day). Any of the 7 days before
@@ -25,7 +26,9 @@
 //     the capture first, the newest 2 a run; a day still missing is left out of the fit and
 //     the pooling. Writes the day's hour tables and markers, run, figures, area tables, every
 //     shard under a new folder of its own, the WSPR check on a month's last day when its
-//     summaries are in the bucket, and cards/v1/meta.json, which names that folder and puts
+//     summaries are in the bucket, the RBN check likewise but only while RBN_CHECK is on (set
+//     in the workflow's build step, "off" there until RBN says yes; off, any earlier RBN check
+//     is taken away), and cards/v1/meta.json, which names that folder and puts
 //     the new set in force; then each mode's frozen offsets, at a fixed key. Then prunes hour
 //     tables older than 5 weeks and card sets older than 3 days (the frozen offsets and the
 //     cron's files are in no set's folder, and are never pruned).
@@ -60,6 +63,7 @@ const META_KEY = "cards/v1/meta.json";
 const SERVED_KEY = "cards/v1/served.json";
 const WITHHELD_KEY = "removals/v1/cards-withheld.json";
 const WSPR_KEY = "cards/v1/wspr-check.json";
+const RBN_KEY = "cards/v1/rbn-check.json";
 /** The cron's provisional figures (src/provisional.ts), which the run judges against its own. */
 const PROVISIONAL_KEY = "cards/v1/provisional.json";
 const frozenKey = (mode) => `cards/v1/frozen/${mode}.json`;
@@ -254,6 +258,24 @@ export async function daily(env = process.env, now = Date.now()) {
       } else log("no WSPR summaries in the bucket: the monthly WSPR check is not run");
     }
 
+    step = "rbn check";
+    // RBN's daily files are for private testing until RBN says yes (decision 176): the check is
+    // made only while the switch is on, and switched off it is taken away from the checks page.
+    let rbn = false;
+    if (env.RBN_CHECK !== "on") {
+      await retry(() => bucket.del(RBN_KEY));
+      log("the RBN check is off (RBN_CHECK is not on): none made, none served");
+    } else if (dayPlus(day, 1).endsWith("-01")) {
+      const days = Array.from({ length: 7 }, (_, k) => dayPlus(day, k - 6));
+      const keys = days.flatMap((d) => ["receivers", "senders"].map((side) => `rbn/stations/${d.slice(0, 7)}/${d}.${side}.tsv.gz`)); // in the cards' bucket
+      await fetchKeys(keys);
+      if (keys.some((k) => existsSync(local(k)))) {
+        const c = C.rbnCheck(day, { rbnDir: `${work}/rbn`, pairsDir: `${work}/pairs`, bucketDir: `${work}/out` });
+        log(`RBN check: hearing ${c.hearing.matched} matched, sending ${c.sending.matched} matched, ${c.missingFiles} of ${keys.length} files missing`);
+        rbn = true;
+      } else log("no RBN summaries in the bucket: the monthly RBN check is not run");
+    }
+
     step = "upload";
     // A day's hour tables, then its done markers; the rest; and last the meta file: the set is
     // in force only once that is written. A day built again loses its markers first.
@@ -269,6 +291,7 @@ export async function daily(env = process.env, now = Date.now()) {
       [`areas/v1/${day}.json`, `${work}/out/areas/v1/${day}.json`],
       ...readdirSync(`${work}/out/cards/v1/${set}`).sort().map((f) => [`cards/v1/${set}/${f}`, `${work}/out/cards/v1/${set}/${f}`]),
       ...(wspr ? [[WSPR_KEY, `${work}/out/${WSPR_KEY}`]] : []),
+      ...(rbn ? [[RBN_KEY, `${work}/out/${RBN_KEY}`]] : []),
     ];
     const markers = C.MODES.flatMap((m) => days.map((d) => DONE(m, d)));
     let bytesOut = 0;

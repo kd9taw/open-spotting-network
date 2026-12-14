@@ -2,7 +2,7 @@
 // the daily run's fit, with decision 170's minimums and daily checks applied, stored in shards.
 // Every callsign here is made up (Q prefix), and every world is made up.
 import { describe, expect, it } from "vitest";
-import { GATES, bandCard, buildCards, fitAtOtherEnd, judgeAtOtherEnd, wsprHearingCheck, type BandInput, type CardChecks, type WsprRow } from "../src/card-build";
+import { GATES, bandCard, buildCards, fitAtOtherEnd, judgeAtOtherEnd, rbnStationCheck, wsprHearingCheck, type BandInput, type CardChecks, type RbnRow, type WsprRow } from "../src/card-build";
 import { SHARDS, WHY, shardOf, type BandCard } from "../src/cards";
 import { ATTRIBUTION } from "../src/intake";
 import { HourBuilder, fit, type HourTable, type Hours, type SpotRow } from "../src/station-model";
@@ -308,6 +308,67 @@ describe("promise 7: the WSPR hearing check carries no callsign and its own lice
     const text = [...run().shards.values()].map((s) => JSON.stringify(s)).join("");
     expect(text).not.toMatch(/CC BY-NC|wspr/i);
     expect(ATTRIBUTION).not.toMatch(/wspr/i);
+  }, 30_000);
+});
+
+describe("the RBN station check: hearing and sending, direction only, no callsign, never on a card", () => {
+  // A made-up month. Hearing: three skimmers in prefix K heard senders in prefix DL every day
+  // for 5 days, at medians 20, 13 and 16 dB: +4, -3 and 0 against their middle (16).
+  const DAYS = ["2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27", "2026-11-28"];
+  const rx = (call: string, dbMed: number, o: Partial<RbnRow> = {}): RbnRow[] =>
+    DAYS.map((day) => ({ day, band: "20m", call, pfx: "K", otherPfx: "DL", n: 30, others: 4, dbMed, ...o }));
+  const receivers = [...rx("Q1AA-2", 20), ...rx("Q2BB", 13), ...rx("Q3CC", 16)];
+  // Sending: four senders in prefix DL heard by skimmers in two prefixes. In K (heard by 4
+  // skimmers, weight 4): Q4DD 22, Q5EE 16, Q6FF 10, Q7GG 12 -> middle 14: +8, +2, -4, -2.
+  // In JA (heard by 25, weight capped at 10): 9, 11, 13, 12 -> middle 11.5: -2.5, -0.5, +1.5, +0.5.
+  // Weighted: Q4DD (4*8 + 10*-2.5)/14 = 0.5; Q5EE (8 - 5)/14 = 0.214; Q6FF (-16 + 15)/14 = -0.071;
+  // Q7GG (-8 + 5)/14 = -0.214. Three days each: 6 rows per sender.
+  const tx = (call: string, inK: number, inJA: number): RbnRow[] =>
+    DAYS.slice(0, 3).flatMap((day) => [
+      { day, band: "40m", call, pfx: "DL", otherPfx: "K", n: 12, others: 4, dbMed: inK },
+      { day, band: "40m", call, pfx: "DL", otherPfx: "JA", n: 40, others: 25, dbMed: inJA },
+    ]);
+  const senders = [...tx("Q4DD", 22, 9), ...tx("Q5EE", 16, 11), ...tx("Q6FF", 10, 13), ...tx("Q7GG", 12, 12)];
+  const ft8 = {
+    hearing: new Map([["Q1AA|20m", 3], ["Q2BB|20m", 2.5], ["Q3CC|20m", -1], ["Q9ZZ|20m", 5]]),
+    sending: new Map([["Q4DD|40m", 4], ["Q5EE|40m", 2], ["Q6FF|40m", 3], ["Q7GG|40m", -2.5]]),
+  };
+  const days = { from: "2026-11-24", to: "2026-11-30" };
+
+  it("matches a hand computation: same side, clear cases (2+ dB both) and same third", () => {
+    const out = rbnStationCheck(receivers, senders, ft8, days);
+    expect(out).toEqual({
+      v: 1, terms: WHY.rbnTerms, source: WHY.rbnSource, credit: "CW spots from the Reverse Beacon Network (reversebeacon.net).",
+      mode: "FT8", days: ["2026-11-24", "2026-11-30"],
+      // Q1AA +4 vs +3 (same, clear); Q2BB -3 vs +2.5 (opposite, clear); Q3CC 0 vs -1 (no side).
+      // Thirds by FT8: Q3CC, Q2BB, Q1AA; by RBN: Q2BB, Q3CC, Q1AA: Q1AA alone in the same third.
+      hearing: { matched: 3, sameSide: 0.333, clear: { n: 2, sameSide: 0.5 }, tercile: 0.333 },
+      // Q4DD +0.5 vs +4, Q5EE +0.214 vs +2, Q6FF -0.071 vs +3, Q7GG -0.214 vs -2.5: 3 of 4 the same side.
+      // None is 2+ dB from the middle on RBN: no clear case. Thirds of 4 (by rank 0, 0, 1, 2):
+      // FT8 Q7GG 0, Q5EE 0, Q6FF 1, Q4DD 2; RBN Q7GG 0, Q6FF 0, Q5EE 1, Q4DD 2: Q7GG and Q4DD.
+      sending: { matched: 4, sameSide: 0.75, clear: { n: 0, sameSide: null }, tercile: 0.5 },
+    });
+    expect(JSON.stringify(out)).not.toMatch(/Q[0-9][A-Z]/);
+  });
+
+  it("needs 5 rows, a group of 3, days inside the window, and both prefixes", () => {
+    const hearingOf = (rows: RbnRow[]) => rbnStationCheck(rows, [], ft8, days).hearing.matched;
+    expect(hearingOf(receivers.filter((r) => r.day !== "2026-11-28"))).toBe(0);
+    expect(hearingOf(receivers.filter((r) => r.call !== "Q3CC"))).toBe(0);
+    expect(hearingOf(receivers.map((r) => ({ ...r, day: r.day.replace("11-28", "11-23") })))).toBe(0);
+    expect(hearingOf(receivers.map((r) => ({ ...r, otherPfx: "" })))).toBe(0);
+    expect(rbnStationCheck([], [], ft8, days).hearing).toEqual({ matched: 0, sameSide: null, clear: { n: 0, sameSide: null }, tercile: null });
+  });
+
+  it("gives no dB: every number is a count or a share", () => {
+    const out = rbnStationCheck(receivers, senders, ft8, days);
+    for (const side of [out.hearing, out.sending]) for (const x of [side.sameSide, side.clear.sameSide, side.tercile]) if (x !== null) expect(x).toBeGreaterThanOrEqual(0), expect(x).toBeLessThanOrEqual(1);
+  });
+
+  it("is not part of any card or shard", () => {
+    const text = [...run().shards.values()].map((s) => JSON.stringify(s)).join("");
+    expect(text).not.toMatch(/reverse beacon|rbn|skimmer/i);
+    expect(ATTRIBUTION).not.toMatch(/reverse beacon|rbn/i);
   }, 30_000);
 });
 

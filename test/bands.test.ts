@@ -144,8 +144,9 @@ describe("the 15-minute cron (promise 1)", () => {
     expect(doc.measured).toBe(true);
     // Every row of the hour was read, from the bridge's capture and nowhere else.
     expect(bridge.got.length).toBe(captureOf(hourSpots()).length);
+    // The window ending END - Q is not kept: this capture starts at END - H, so its oldest quarter has no row.
     expect([...bucket.held.keys()].filter((k) => !before.has(k)).sort()).toEqual([
-      ...[3, 2, 1].map((k) => `bands/q/${END - k * Q}.json`), "bands/now.json", `bands/w/${END}.json`, `bands/w/${END - Q}.json`,
+      ...[3, 2, 1].map((k) => `bands/q/${END - k * Q}.json`), "bands/now.json", `bands/w/${END}.json`,
     ].sort());
     const stored = JSON.parse(bucket.held.get("bands/now.json")!) as BandsDoc;
     expect(stored).toEqual(doc);
@@ -408,6 +409,50 @@ describe("earlier windows built from the capture when the server has no record o
     } finally {
       errors.mockRestore();
     }
+  });
+
+  describe("a gap in the capture on the regular runs", () => {
+    /** Runs every quarter from END - 3H to END + 3H, yesterday's windows held open, as a server running along does. */
+    const runAlong = async (rows: { at: number; data: Uint8Array }[]) => {
+      for (let e = END - 4 * H - DAY; e <= END + 5 * H - DAY; e += Q) storeWindows(bucket, [e], [C20]);
+      const next = new Map<number, number | null>();
+      for (let t = END - 3 * H; t <= END + 3 * H; t += Q) {
+        const doc = await N.refreshBands(t + 1_000, { bucket, capture: fakeBridge(rows), model: tiny([C20]) });
+        next.set(t, row(doc, C20)![2]);
+      }
+      return next;
+    };
+    // A 6-minute hole, [END - 40 min, END - 34 min): with a row every 4 minutes, rows END - 43 min and END - 31 min are 12 minutes apart.
+    const holed = () => hours(END - 7 * H, END + 3 * H).filter((r) => r.at < END - 40 * 60_000 || r.at >= END - 34 * 60_000);
+    /** Hour windows over that gap: ending END - 30 min to END + 15 min. */
+    const gapped = [END - 2 * Q, END - Q, END, END + Q];
+
+    it("does not store an hour window with a gap, and gives no chance on the runs that would read it", async () => {
+      const next = await runAlong(holed());
+      for (const e of gapped) expect(bucket.held.has(`bands/w/${e}.json`), new Date(e).toISOString()).toBe(false);
+      // The gapped hours' own runs, then the runs that read one as an hour old or two hours old.
+      for (let t = END - 2 * Q; t <= END + 9 * Q; t += Q) expect(next.get(t), new Date(t).toISOString()).toBeNull();
+      // Before the gap and once no gapped window is read, the chance is back.
+      for (const t of [END - 4 * Q, END - 3 * Q, END + 10 * Q, END + 11 * Q, END + 12 * Q]) expect(next.get(t), new Date(t).toISOString()).toBeCloseTo(0.88, 2);
+    }, 30_000);
+
+    it("gives the hour with a gap no open and no chance on its own runs", async () => {
+      const rows = holed();
+      for (const e of gapped) {
+        const doc = await N.refreshBands(e + 1_000, { bucket, capture: fakeBridge(rows), model: tiny([C20]) });
+        expect(doc.measured).toBe(false);
+        expect(row(doc, C20)!.slice(1, 3), new Date(e).toISOString()).toEqual([null, null]);
+      }
+    }, 30_000);
+
+    it("leaves a capture without a gap exactly as before: the same bands/ files, byte for byte", async () => {
+      const next = await runAlong(hours(END - 7 * H, END + 3 * H));
+      for (let t = END - 2 * Q; t <= END + 12 * Q; t += Q) expect(next.get(t), new Date(t).toISOString()).toBeCloseTo(0.88, 2);
+      const files = [...bucket.held].filter(([k]) => k.startsWith("bands/")).sort(([a], [b]) => (a < b ? -1 : 1));
+      const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(files))))].map((x) => x.toString(16).padStart(2, "0")).join("");
+      // Recorded from the code before this check stopped storing windows with a gap.
+      expect({ files: files.length, digest }).toEqual({ files: 102, digest: "0114a34122a5132027332aae76483cdd5c08f19a472541687a1d9573e2773d81" });
+    }, 30_000);
   });
 });
 

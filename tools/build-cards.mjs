@@ -42,6 +42,12 @@
 //     <wspr>/stations/<YYYY-MM>/<day>.receivers.tsv.gz. Written to its own file,
 //     <bucket>/cards/v1/wspr-check.json, labelled CC BY-NC 4.0 (decision 172: figures derived
 //     from wspr.live), and never into a card.
+//   node tools/build-cards.mjs rbn-check <YYYY-MM-DD> [rbn dir=data/rbn] [pairs dir=data/pairs] [bucket dir=data/bucket]
+//     The RBN station check (DRAFT), run monthly like the WSPR check: the day's FT8 hearing and
+//     sending figures against the RBN summaries of the same 7 days (tools/rbn-summaries.mjs),
+//     <rbn>/stations/<YYYY-MM>/<day>.{receivers,senders}.tsv.gz. Written to its own file,
+//     <bucket>/cards/v1/rbn-check.json, with RBN's credit and no licence claimed, and never
+//     into a card. The daily run makes it only while its RBN_CHECK switch is on.
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { register } from "node:module";
 import { pathToFileURL } from "node:url";
@@ -58,6 +64,7 @@ register(
 const M = await import("../src/station-model.ts");
 const B = await import("../src/card-build.ts");
 const S = await import("../src/card-shape.ts");
+const { readRbnTsv } = await import("./rbn-summaries.mjs");
 const F = await import("../src/frozen.ts");
 /** The modes a run builds, for tools/cards-daily.mjs. */
 export const MODES = M.MODES;
@@ -407,6 +414,30 @@ export function wsprCheck(day, { wsprDir = "data/wspr", pairsDir = "data/pairs",
   return { ...out, missingDays: missing };
 }
 
+/** The monthly RBN station check: the day's FT8 figures against the RBN summaries of the same 7 days. Writes its own file; returns it. */
+export function rbnCheck(day, { rbnDir = "data/rbn", pairsDir = "data/pairs", bucketDir = "data/bucket" } = {}) {
+  const figures = readFigures(pairsDir, "FT8", day);
+  if (!figures) throw new Error(`no FT8 figures for ${day}: run the day first`);
+  const ft8 = { sending: new Map(), hearing: new Map() };
+  for (const [call, bands] of Object.entries(figures.figures))
+    for (const [band, [s, h]] of Object.entries(bands)) {
+      if (s !== null) ft8.sending.set(`${call}|${band}`, s);
+      if (h !== null) ft8.hearing.set(`${call}|${band}`, h);
+    }
+  const days = Array.from({ length: 7 }, (_, k) => daysBefore(day, 6 - k));
+  const rows = { receivers: [], senders: [] };
+  let missing = 0;
+  for (const d of days)
+    for (const side of ["receivers", "senders"]) {
+      const path = `${rbnDir}/stations/${d.slice(0, 7)}/${d}.${side}.tsv.gz`;
+      if (existsSync(path)) rows[side].push(...readRbnTsv(side, gunzipSync(readFileSync(path)).toString()));
+      else missing++;
+    }
+  const out = B.rbnStationCheck(rows.receivers, rows.senders, ft8, { from: days[0], to: day });
+  writeFile(`${bucketDir}/${S.RBN_KEY}`, JSON.stringify(out));
+  return { ...out, missingFiles: missing };
+}
+
 /** Size on disk of a day's hour tables, by mode. */
 function daySize(pairsDir, day) {
   return Object.fromEntries(M.MODES.map((m) => {
@@ -447,6 +478,10 @@ if (cmd === "pairs") {
   const [day, wspr, pairs, bucket] = args;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day ?? "")) throw new Error("usage: node tools/build-cards.mjs wspr-check <YYYY-MM-DD> [wspr dir] [pairs dir] [bucket dir]");
   console.log(JSON.stringify({ ...wsprCheck(day, { wsprDir: wspr, pairsDir: pairs, bucketDir: bucket }), run: stamp() }));
+} else if (cmd === "rbn-check") {
+  const [day, rbn, pairs, bucket] = args;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day ?? "")) throw new Error("usage: node tools/build-cards.mjs rbn-check <YYYY-MM-DD> [rbn dir] [pairs dir] [bucket dir]");
+  console.log(JSON.stringify({ ...rbnCheck(day, { rbnDir: rbn, pairsDir: pairs, bucketDir: bucket }), run: stamp() }));
 } else if (cmd !== undefined) {
-  throw new Error(`unknown command ${cmd}: pairs, study, check, day or wspr-check`);
+  throw new Error(`unknown command ${cmd}: pairs, study, check, day, wspr-check or rbn-check`);
 }

@@ -119,6 +119,8 @@ const wspr = {
   v: 1, licence: "CC BY-NC 4.0", source: "Derived from WSPR spots fetched from wspr.live",
   days: ["2026-12-06", "2026-12-12"], mode: "FT8", matched: 1200, sameSide: 0.75, clear: { n: 300, sameSide: 0.91 },
 };
+// As the example gives it: the example is a reply this route gives.
+const rbn = checkExample.rbn;
 
 let bucket: ReturnType<typeof fakeBucket>, cache: ReturnType<typeof fakeCache>, env: Env;
 beforeEach(() => {
@@ -129,6 +131,7 @@ beforeEach(() => {
   for (const [k, v] of FILES) bucket.held.set(k, v);
   bucket.held.set(C.META_KEY, JSON.stringify(meta));
   bucket.held.set(C.WSPR_KEY, JSON.stringify(wspr));
+  bucket.held.set(C.RBN_KEY, JSON.stringify(rbn));
   vi.useFakeTimers({ now: NOW_MS, toFake: ["Date"] });
   return () => vi.useRealTimers();
 });
@@ -232,7 +235,17 @@ describe("promise 3: the three GETs answer per their schemas, with credit, CORS 
     const { r, body } = await json("/v0/cards/check");
     expect(r.status).toBe(200);
     expect(r.headers.get("access-control-allow-origin")).toBe("*");
-    expect(body).toMatchObject({ v: 1, asOf: AS_OF, stale: false, modes: meta.modes, wspr, attribution: ATTRIBUTION });
+    expect(body).toMatchObject({ v: 1, asOf: AS_OF, stale: false, modes: meta.modes, wspr, rbn, attribution: ATTRIBUTION });
+    expect(valid(checkSchema, body)).toBe(true);
+  });
+
+  it("the RBN station check, when the daily run wrote it, beside the WSPR check; null when it did not", async () => {
+    expect((await json("/v0/cards/check")).body.rbn).toEqual(rbn);
+    expect(rbn).toMatchObject({ terms: C.TEXT.rbnTerms, source: C.TEXT.rbnSource, credit: C.TEXT.rbnCredit });
+    bucket.held.delete(C.RBN_KEY);
+    (globalThis as { caches?: unknown }).caches = { default: fakeCache() };
+    const { body } = await json("/v0/cards/check");
+    expect(body).toMatchObject({ wspr, rbn: null });
     expect(valid(checkSchema, body)).toBe(true);
   });
 
@@ -306,6 +319,11 @@ describe("promise 3: the three GETs answer per their schemas, with credit, CORS 
     expect(valid(cardSchema, { ...cardExample, status: "ranked" })).toBe(false);
     expect(valid(atSchema, { ...atExample, sending: 2.1 })).toBe(false);
     expect(valid(checkSchema, { ...checkExample, wspr: { ...checkExample.wspr, licence: "CC BY 4.0" } })).toBe(false);
+    // The RBN check claims no licence, carries RBN's credit, and gives shares, never dB.
+    expect(valid(checkSchema, { ...checkExample, rbn: { ...checkExample.rbn, licence: "CC BY 4.0" } })).toBe(false);
+    expect(valid(checkSchema, { ...checkExample, rbn: { ...checkExample.rbn, credit: "RBN" } })).toBe(false);
+    expect(valid(checkSchema, { ...checkExample, rbn: { ...checkExample.rbn, hearing: { ...checkExample.rbn.hearing, db: 2.1 } } })).toBe(false);
+    expect(valid(checkSchema, { ...checkExample, rbn: { ...checkExample.rbn, sending: { ...checkExample.rbn.sending, tercile: 1.5 } } })).toBe(false);
     // The provisional check: by receivers, 10-29 and 30+ only, each a check with no other key.
     const ft8 = checkExample.modes.FT8;
     const provisional = (p: unknown) => ({ ...checkExample, modes: { FT8: { ...ft8, checks: { ...ft8.checks, provisional: p } } } });
@@ -320,7 +338,7 @@ describe("promise 3: the three GETs answer per their schemas, with credit, CORS 
 describe("promise 4: no route returns more than one station's card", () => {
   it("a card names only the station asked for, though its shard holds others", async () => {
     // Every fixture call in one shard, so the shard read holds them all.
-    for (const k of [...bucket.held.keys()]) if (k.startsWith("cards/v1/") && k !== C.META_KEY && k !== C.WSPR_KEY) bucket.held.delete(k);
+    for (const k of [...bucket.held.keys()]) if (k.startsWith("cards/v1/") && k !== C.META_KEY && k !== C.WSPR_KEY && k !== C.RBN_KEY) bucket.held.delete(k);
     const doc: Shard = { v: 1, asOf: AS_OF, shard: C.shardOf("Q1DX"), models: { FT8: { atOtherEnd }, FT4: { atOtherEnd: null } }, stations: STATIONS };
     bucket.held.set(C.shardKey(AS_OF, C.shardOf("Q1DX")), gzipSync(JSON.stringify(doc)));
     for (const q of ["", "?band=20m", "?band=40m"]) {
