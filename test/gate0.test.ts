@@ -456,7 +456,7 @@ describe("the dB the score request carried", () => {
     expect(b.gate).toEqual(a.gate);
     expect(b.withDb).toEqual(a.withoutDb);
     expect(a.withDb.attempts).toBe(0);
-  });
+  }, 30_000); // Two full analyses of a 30-user trial: about 5 s on a busy CI runner.
 });
 
 import { initRule } from "../src/gate0";
