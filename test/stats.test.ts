@@ -77,7 +77,7 @@ function setUp(curve = "") {
   bridge = { hearsYou: async () => [], stats: () => feed.stats(), status: (hours: number) => feed.status(hours) };
   env = {
     OUTCOMES: { getByName: () => outcomes },
-    HEARD: { getByName: () => ({ clearHistoryOwner: async () => {} }) },
+    HEARD: { getByName: () => ({ setHistoryAside: async () => 0, undoHistoryAside: async () => 0 }) },
     BRIDGE: { getByName: () => bridge },
     QUERY_TOKEN: TOKEN,
     CONTACT_CURVE: curve,

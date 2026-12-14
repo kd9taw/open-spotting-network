@@ -48,7 +48,7 @@ beforeEach(() => {
   outcomes = new Outcomes(ctx as never, {} as never);
   env = {
     OUTCOMES: { getByName: () => outcomes },
-    HEARD: { getByName: () => ({ clearHistoryOwner: async () => {} }) },
+    HEARD: { getByName: () => ({ setHistoryAside: async () => 0, undoHistoryAside: async () => 0 }) },
     BRIDGE: { getByName: () => ({ hearsYou: async () => [] }) },
     QUERY_TOKEN: TOKEN,
   } as unknown as Env;
@@ -181,7 +181,7 @@ describe("a cut copy lives as long as its record", () => {
     later(30 * DAY + HOUR);
     await outcomes.alarm();
     // Undo brings nothing back: the record and its copy are both gone.
-    expect(await json(await call("DELETE", "/v0/removal", { call: "W9XYZ" }))).toEqual({ outcomes: 0, stations: 0, scores: 0 });
+    expect(await json(await call("DELETE", "/v0/removal", { call: "W9XYZ" }))).toEqual({ outcomes: 0, stations: 0, scores: 0, history: 0 });
     expect((await scores()).map((s: any) => s.note.call)).toEqual(["Q2DEF"]);
   });
 });
@@ -250,7 +250,7 @@ describe("the dB sent with a score request", () => {
     later(30 * DAY + HOUR);
     await outcomes.alarm();
     expect(await json(await call("GET", "/v0/export?call=W9XYZ"))).toEqual({ call: "W9XYZ", outcomes: [], stations: [], scores: [] });
-    expect(await json(await call("DELETE", "/v0/removal", { call: "W9XYZ" }))).toEqual({ outcomes: 0, stations: 0, scores: 0 });
+    expect(await json(await call("DELETE", "/v0/removal", { call: "W9XYZ" }))).toEqual({ outcomes: 0, stations: 0, scores: 0, history: 0 });
   });
 
   it("leaves a request without one answered and kept byte for byte as before", async () => {

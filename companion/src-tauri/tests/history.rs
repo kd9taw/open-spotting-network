@@ -15,7 +15,7 @@ use osn_companion::files::{Program, Reader};
 use osn_companion::history;
 use osn_companion::history_words as words;
 use osn_companion::http::Reply;
-use osn_companion::settings::Settings;
+use osn_companion::settings::{install_key, Settings};
 use osn_wsjtx::ProgramSettings;
 use support::{Dir, Fake, T0};
 
@@ -620,7 +620,7 @@ fn every_part_carries_the_same_install_key_and_it_is_kept_across_restarts() {
 fn the_install_key_is_not_derived_from_the_station_and_is_never_shown() {
     let s = Station::new();
     // The server's refusal for another install's callsign pauses the run with its reason.
-    let why = "heard: this callsign's history belongs to the install that sent it first; if that was not you, ask for it to be removed";
+    let why = "heard: this callsign's history belongs to the install that sent it first; if that was not you, ask for it to be removed at openspotting.org/your-data";
     let http = Fake::default().body(409, &format!(r#"{{"why":"{why}"}}"#));
     s.core().history_press().unwrap();
     s.pass(&http, &mut Vec::new());
@@ -649,4 +649,98 @@ fn the_companion_writes_no_log_the_key_could_reach() {
             assert!(!text.contains(printer), "{} uses {printer}", path.display());
         }
     }
+}
+
+// A new key is made only when there is no key file (the owner, 2026-12-14). A file that is
+// there but cannot be read as a key is never overwritten: a new key would lose the callsign's
+// history to the install's own earlier uploads. History is not sent, and the window says why.
+#[test]
+fn a_key_file_that_cannot_be_read_is_kept_as_it_is_and_history_is_not_sent() {
+    for bad in [&[0xff, 0xfe, 0x00][..], b"not a key", &[b'a'; 63][..]] {
+        let mut s = Station::new();
+        let path = s.dir.join("config").join("install-key");
+        fs::write(&path, bad).unwrap();
+        s.reopen();
+        assert_eq!(fs::read(&path).unwrap(), bad);
+        // The fake answers nothing: a request would fail the test.
+        let http = Fake::default();
+        s.core().history_press().unwrap();
+        s.pass(&http, &mut Vec::new());
+        assert!(http.keys().is_empty());
+        let v = s.view();
+        assert_eq!((v.phase.as_str(), v.note.as_str()), ("paused", words::NOTE_KEY_UNREADABLE));
+        assert_eq!(fs::read(&path).unwrap(), bad, "{bad:?}");
+    }
+}
+
+/// A key file that the system will not read (here a folder in its place): the same, not a new key.
+#[test]
+fn a_key_file_the_system_cannot_read_is_an_error_not_a_new_key() {
+    let mut s = Station::new();
+    let path = s.dir.join("config").join("install-key");
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    s.reopen();
+    let http = Fake::default();
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    assert!(http.keys().is_empty());
+    let v = s.view();
+    assert_eq!((v.phase.as_str(), v.note.as_str()), ("paused", words::NOTE_KEY_UNREADABLE));
+    assert!(path.is_dir());
+    assert!(!s.dir.join("config").join("install-key.new").exists());
+}
+
+#[test]
+fn a_new_key_is_written_whole_and_readable_only_by_this_user() {
+    let dir = Dir::new("key");
+    let config = dir.path().join("config");
+    let key = install_key(&config).unwrap();
+    assert_eq!(fs::read_to_string(config.join("install-key")).unwrap(), key);
+    assert_eq!(install_key(&config).unwrap(), key);
+    // Written beside it and renamed into place: nothing else is left in the folder.
+    let names: Vec<_> = fs::read_dir(&config).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert_eq!(names, ["install-key"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(config.join("install-key")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn a_key_that_cannot_be_kept_is_an_error_not_a_key() {
+    let dir = Dir::new("key");
+    let config = dir.path().join("config");
+    // The file the key is first written to cannot be made: a folder stands where it would be.
+    fs::create_dir_all(config.join("install-key.new")).unwrap();
+    assert_eq!(install_key(&config), Err(words::NOTE_KEY_UNSAVED.to_string()));
+    assert!(!config.join("install-key").exists());
+}
+
+/// No key file, and the folder cannot be written to: no key is used, so nothing is sent, and
+/// the next run tries again rather than each run sending under a new key.
+#[cfg(unix)]
+#[test]
+fn a_key_that_cannot_be_written_stops_history() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut s = Station::new();
+    let config = s.dir.join("config");
+    fs::remove_file(config.join("install-key")).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o555)).unwrap();
+    // A user the folder's permissions do not stop (root) cannot run this test.
+    if fs::write(config.join("probe"), "").is_ok() {
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    s.core = Mutex::new(Core::open(&config, &s.dir.join("data")).unwrap());
+    s.core().program_settings("WSJT-X", Some(ProgramSettings { my_call: Some("Q0RX".into()), my_grid: Some("EN52wa".into()), ..Default::default() }));
+    let http = Fake::default();
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(http.keys().is_empty());
+    let v = s.view();
+    assert_eq!((v.phase.as_str(), v.note.as_str()), ("paused", words::NOTE_KEY_UNSAVED));
+    assert!(!config.join("install-key").exists());
 }

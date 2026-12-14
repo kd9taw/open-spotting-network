@@ -354,8 +354,10 @@ describe("promise 5: unconfirmed, and in no live product", () => {
   it("the object answers nothing back: it takes batches and writes them, no more", () => {
     const methods = Object.getOwnPropertyNames(Heard.prototype).filter((m) => m !== "constructor").sort();
     // addHistory takes one part of the history upload and says only what became of it;
-    // clearHistoryOwner, on a removal, forgets whose a callsign's history is and answers nothing.
-    expect(methods).toEqual(["add", "addHistory", "alarm", "clearHistoryOwner"]);
+    // setHistoryAside and undoHistoryAside, on a removal and its undo, answer only how many
+    // parts they set aside or brought back; historyToRead names the stored parts a reader takes
+    // as a callsign's day, never what they hold, and no route or live product calls it.
+    expect(methods).toEqual(["add", "addHistory", "alarm", "historyToRead", "setHistoryAside", "undoHistoryAside"]);
   });
 
   it("no live product reads it: only the router and its own module name the Heard object or binding", () => {
@@ -367,6 +369,7 @@ describe("promise 5: unconfirmed, and in no live product", () => {
     // The router only passes POST /v0/heard on, and a removal to the history's owner.
     const index = readFileSync("src/index.ts", "utf8");
     expect(index.match(/\bheardRoute\b|\bHEARD\b/g)).toEqual(["heardRoute", "heardRoute"]);
-    expect(index.match(/\bclearHistoryOwnerOf\b/g)).toEqual(["clearHistoryOwnerOf", "clearHistoryOwnerOf"]);
+    expect(index.match(/\bsetHistoryAsideOf\b/g)).toEqual(["setHistoryAsideOf", "setHistoryAsideOf"]);
+    expect(index).not.toMatch(/historyToRead/);
   });
 });

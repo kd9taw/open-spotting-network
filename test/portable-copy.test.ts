@@ -46,7 +46,7 @@ beforeEach(() => {
   outcomes = new Outcomes(ctx as never, {} as never);
   env = {
     OUTCOMES: { getByName: () => outcomes },
-    HEARD: { getByName: () => ({ clearHistoryOwner: async () => {} }) },
+    HEARD: { getByName: () => ({ setHistoryAside: async () => 0, undoHistoryAside: async () => 0 }) },
     BRIDGE: { getByName: () => ({ hearsYou: async () => [] }) },
     QUERY_TOKEN: TOKEN,
   } as unknown as Env;
@@ -107,7 +107,7 @@ describe("a score request under a portable callsign", () => {
 
   it("has its copy covered by removal of the base callsign", async () => {
     await portableCall();
-    expect(await json(await call("POST", "/v0/removal", { call: "K1ABC" }))).toEqual({ outcomes: 1, stations: 0, scores: 1 });
+    expect(await json(await call("POST", "/v0/removal", { call: "K1ABC" }))).toEqual({ outcomes: 1, stations: 0, scores: 1, history: 0 });
     expect(await scores()).toEqual([]);
   });
 });
@@ -144,7 +144,7 @@ describe("a client that sends a portable callsign everywhere", () => {
 
   it("has records, station and copy all covered by removal of the base callsign", async () => {
     await sendAll();
-    expect(await json(await call("POST", "/v0/removal", { call: "K1ABC" }))).toEqual({ outcomes: 1, stations: 1, scores: 1 });
+    expect(await json(await call("POST", "/v0/removal", { call: "K1ABC" }))).toEqual({ outcomes: 1, stations: 1, scores: 1, history: 0 });
   });
 
   it("is limited under the base callsign", async () => {
@@ -158,6 +158,6 @@ describe("a client that sends a portable callsign everywhere", () => {
   it("leaves a record stored with a suffix before this change as it was", async () => {
     db.prepare("INSERT INTO outcome_rows (at, sender, record) VALUES (?, ?, ?)").all(Date.now(), "m", JSON.stringify(rec()));
     expect((await json(await call("GET", "/v0/outcomes")))[0].record.call).toBe("K1ABC/P");
-    expect(await json(await call("POST", "/v0/removal", { call: "K1ABC" }))).toEqual({ outcomes: 0, stations: 0, scores: 0 });
+    expect(await json(await call("POST", "/v0/removal", { call: "K1ABC" }))).toEqual({ outcomes: 0, stations: 0, scores: 0, history: 0 });
   });
 });

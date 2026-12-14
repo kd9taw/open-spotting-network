@@ -1,6 +1,6 @@
 // The history upload (decisions 165 and 167 e): POST /v0/heard/history takes one gzipped part
 // of a UTC day of heard batches marked hist: true, sent only when the operator presses the
-// Companion's button. Stored at heard/v1/history/<callsign>/<day>.gz in the osn-capture
+// Companion's button. Stored at heard/v1/history/<callsign>/<owner>/<day>.gz in the osn-capture
 // bucket; the same part again is answered "have it"; a longer version replaces a shorter.
 // The object runs here on node:sqlite in place of its Durable Object storage.
 import { DatabaseSync } from "node:sqlite";
@@ -36,12 +36,17 @@ const part = (lines: unknown[]) => gzipSync(lines.map((l) => (typeof l === "stri
 /** Two installs' keys: random, 128 bits or more, made by each install on its first run. */
 const KEY_A = "a".repeat(24) + "0123456789abcdef0123456789abcdef";
 const KEY_B = "b".repeat(24) + "fedcba9876543210fedcba9876543210";
+const hex = async (text: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+/** Each key's SHA-256, the folder its parts are stored in. */
+const [A, B] = [await hex(KEY_A), await hex(KEY_B)];
 
 let db: DatabaseSync;
 let objects: Map<string, Uint8Array>;
 let metadata: Map<string, unknown>;
 let env: { HEARD_ON?: string; ARCHIVE: unknown; HEARD: unknown; OUTCOMES?: unknown; QUERY_TOKEN?: string };
 let heard: InstanceType<typeof Heard>;
+/** The object's alarm, as its storage holds it. */
+let alarm: number | null;
 
 const ctx = () => ({
   storage: {
@@ -52,8 +57,8 @@ const ctx = () => ({
       },
     },
     transactionSync: <T>(f: () => T) => f(),
-    getAlarm: async () => null,
-    setAlarm: async () => undefined,
+    getAlarm: async () => alarm,
+    setAlarm: async (at: number) => void (alarm = at),
   },
 });
 
@@ -63,6 +68,7 @@ beforeEach(() => {
   db = new DatabaseSync(":memory:");
   objects = new Map();
   metadata = new Map();
+  alarm = null;
   const bucket = {
     put: async (key: string, data: Uint8Array, options?: unknown) => {
       objects.set(key, new Uint8Array(data));
@@ -82,11 +88,12 @@ const post = async (body: Uint8Array | string, query = "", headers: Record<strin
 const unzip = (key: string) => new Response(new Blob([objects.get(key)!]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
 
 describe("a part is stored once per callsign and day", () => {
-  it("a valid part is stored at heard/v1/history/<callsign>/<day>.gz, as sent", async () => {
+  it("a valid part is stored at heard/v1/history/<callsign>/<owner>/<day>.gz, as sent, its owner in its metadata", async () => {
     const lines = [batch(), batch({ band: "40m", dial: 7_074_000 })];
     expect(await post(part(lines))).toMatchObject({ status: 200, body: { result: "stored", call: "Q0TEST", day: DAY } });
-    expect([...objects.keys()]).toEqual([`heard/v1/history/Q0TEST/${DAY}.gz`]);
-    expect(await unzip(`heard/v1/history/Q0TEST/${DAY}.gz`)).toBe(lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+    expect([...objects.keys()]).toEqual([`heard/v1/history/Q0TEST/${A}/${DAY}.gz`]);
+    expect(await unzip(`heard/v1/history/Q0TEST/${A}/${DAY}.gz`)).toBe(lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+    expect((metadata.get(`heard/v1/history/Q0TEST/${A}/${DAY}.gz`) as { customMetadata: Record<string, string> }).customMetadata.owner).toBe(A);
   });
 
   it("the same part again is answered \"have it\", and nothing is written", async () => {
@@ -100,21 +107,21 @@ describe("a part is stored once per callsign and day", () => {
     await post(part([batch()]));
     const longer = [batch(), batch({ band: "40m", dial: 7_074_000 })];
     expect((await post(part(longer))).body.result).toBe("replaced");
-    expect((await unzip(`heard/v1/history/Q0TEST/${DAY}.gz`)).split("\n").filter(Boolean)).toHaveLength(2);
+    expect((await unzip(`heard/v1/history/Q0TEST/${A}/${DAY}.gz`)).split("\n").filter(Boolean)).toHaveLength(2);
     expect((await post(part([batch({ band: "15m", dial: 21_074_000 })]))).body.result).toBe("longer held");
-    expect((await unzip(`heard/v1/history/Q0TEST/${DAY}.gz`)).split("\n").filter(Boolean)).toHaveLength(2);
+    expect((await unzip(`heard/v1/history/Q0TEST/${A}/${DAY}.gz`)).split("\n").filter(Boolean)).toHaveLength(2);
   });
 
   it("a day split in parts stores each part under its number", async () => {
     expect((await post(part([batch()]), "?part=2&of=3")).status).toBe(200);
-    expect([...objects.keys()]).toEqual([`heard/v1/history/Q0TEST/${DAY}.2of3.gz`]);
+    expect([...objects.keys()]).toEqual([`heard/v1/history/Q0TEST/${A}/${DAY}.2of3.gz`]);
     for (const q of ["?part=0&of=3", "?part=4&of=3", "?part=1&of=65", "?part=x&of=2"]) expect((await post(part([batch()]), q)).status, q).toBe(400);
   });
 
   describe("a day stored again split another way", () => {
     const keys = () => ({ bucket: [...objects.keys()].sort(), held: (db.prepare("SELECT key FROM history ORDER BY key").all() as { key: string }[]).map((r) => r.key) });
     const expectDay = (splits: string[], others: string[] = []) => {
-      const want = [...others, ...splits.map((d) => `heard/v1/history/Q0TEST/${DAY}${d}.gz`)].sort();
+      const want = [...others, ...splits.map((d) => `heard/v1/history/Q0TEST/${A}/${DAY}${d}.gz`)].sort();
       expect(keys()).toEqual({ bucket: want, held: want });
     };
     const lines = (n: number) => [batch(), batch({ band: "40m", dial: 7_074_000 }), batch({ band: "15m", dial: 21_074_000 }), batch({ band: "10m", dial: 28_074_000 })].slice(0, n);
@@ -123,7 +130,7 @@ describe("a part is stored once per callsign and day", () => {
       expect((await post(part(lines(3)))).body.result).toBe("stored");
       expect((await post(part(lines(1)), "?part=1&of=2")).body.result).toBe("stored");
       expectDay(["", ".1of2"]);
-      expect((await unzip(`heard/v1/history/Q0TEST/${DAY}.gz`)).split("\n").filter(Boolean)).toHaveLength(3);
+      expect((await unzip(`heard/v1/history/Q0TEST/${A}/${DAY}.gz`)).split("\n").filter(Boolean)).toHaveLength(3);
       // Complete but still shorter: the longer day stays.
       expect((await post(part(lines(1)), "?part=2&of=2")).body.result).toBe("stored");
       expectDay(["", ".1of2", ".2of2"]);
@@ -133,7 +140,7 @@ describe("a part is stored once per callsign and day", () => {
       // Another day and another callsign are not touched.
       await post(part([batch({ slots: [{ t: DAY_S + 86_400, dec: [] }] })]));
       await post(part([batch({ call: "Q0ABC" })]), "?part=1&of=2");
-      const others = [`heard/v1/history/Q0ABC/${DAY}.1of2.gz`, "heard/v1/history/Q0TEST/2022-03-02.gz"];
+      const others = [`heard/v1/history/Q0ABC/${A}/${DAY}.1of2.gz`, `heard/v1/history/Q0TEST/${A}/2022-03-02.gz`];
       await post(part(lines(3)));
       expect((await post(part(lines(2)), "?part=1&of=2")).body.result).toBe("stored");
       expectDay(["", ".1of2"], others);
@@ -145,14 +152,14 @@ describe("a part is stored once per callsign and day", () => {
     });
 
     /** What a reader takes as the day, from the bucket's objects and their unzipped bytes. */
-    const readerDay = async () => splitToRead(await Promise.all([...objects.keys()].map(async (key) => ({ key, raw: new TextEncoder().encode(await unzip(key)).length }))));
+    const readerDay = async () => splitToRead(await Promise.all([...objects.keys()].map(async (key) => ({ key, owner: A, raw: new TextEncoder().encode(await unzip(key)).length }))), A);
 
     it("held split two ways, the day is one answer for a reader: the complete split with the most bytes unzipped", async () => {
       await post(part(lines(3)));
       await post(part(lines(1)), "?part=1&of=3");
       await post(part(lines(1)), "?part=2&of=3");
-      expect(await readerDay()).toEqual([`heard/v1/history/Q0TEST/${DAY}.gz`]);
-      expect((await unzip(`heard/v1/history/Q0TEST/${DAY}.gz`)).split("\n").filter(Boolean)).toHaveLength(3);
+      expect(await readerDay()).toEqual([`heard/v1/history/Q0TEST/${A}/${DAY}.gz`]);
+      expect((await unzip(`heard/v1/history/Q0TEST/${A}/${DAY}.gz`)).split("\n").filter(Boolean)).toHaveLength(3);
       // The third part takes the new split past the plain day's bytes: then only it is held.
       await post(part(lines(2)), "?part=3&of=3");
       expectDay([".1of3", ".2of3", ".3of3"]);
@@ -163,8 +170,8 @@ describe("a part is stored once per callsign and day", () => {
       expect((await post(part(lines(4)), "?part=1&of=3")).body.result).toBe("stored");
       expectDay(["", ".1of3"]);
       // A reader takes the complete day, not the stopped split's larger part.
-      expect(await readerDay()).toEqual([`heard/v1/history/Q0TEST/${DAY}.gz`]);
-      expect((await unzip(`heard/v1/history/Q0TEST/${DAY}.gz`)).split("\n").filter(Boolean)).toHaveLength(2);
+      expect(await readerDay()).toEqual([`heard/v1/history/Q0TEST/${A}/${DAY}.gz`]);
+      expect((await unzip(`heard/v1/history/Q0TEST/${A}/${DAY}.gz`)).split("\n").filter(Boolean)).toHaveLength(2);
       await post(part(lines(1)), "?part=2&of=3");
       expectDay(["", ".1of3", ".2of3"]);
       // Complete, and more bytes: now the plain day goes.
@@ -174,17 +181,24 @@ describe("a part is stored once per callsign and day", () => {
   });
 
   describe("the split a reader takes for a day held more than one way", () => {
-    const k = (d: string) => `heard/v1/history/Q0TEST/${DAY}${d}.gz`;
+    const k = (d: string, owner = A) => `heard/v1/history/Q0TEST/${owner}/${DAY}${d}.gz`;
+    const read = (held: { key: string; raw: number }[]) => splitToRead(held.map((h) => ({ ...h, owner: A })), A);
     it("a complete day of 1,000 B outranks a stopped 1of3 of 1,500 B", () => {
-      expect(splitToRead([{ key: k(""), raw: 1000 }, { key: k(".1of3"), raw: 1500 }])).toEqual([k("")]);
+      expect(read([{ key: k(""), raw: 1000 }, { key: k(".1of3"), raw: 1500 }])).toEqual([k("")]);
     });
     it("among complete splits, the most bytes; on a tie, the one in fewer parts", () => {
-      expect(splitToRead([{ key: k(""), raw: 1000 }, { key: k(".1of2"), raw: 600 }, { key: k(".2of2"), raw: 500 }])).toEqual([k(".1of2"), k(".2of2")]);
-      expect(splitToRead([{ key: k(".1of2"), raw: 500 }, { key: k(".2of2"), raw: 500 }, { key: k(""), raw: 1000 }])).toEqual([k("")]);
+      expect(read([{ key: k(""), raw: 1000 }, { key: k(".1of2"), raw: 600 }, { key: k(".2of2"), raw: 500 }])).toEqual([k(".1of2"), k(".2of2")]);
+      expect(read([{ key: k(".1of2"), raw: 500 }, { key: k(".2of2"), raw: 500 }, { key: k(""), raw: 1000 }])).toEqual([k("")]);
     });
     it("with no complete split, the one with the most bytes", () => {
-      expect(splitToRead([{ key: k(".1of2"), raw: 900 }, { key: k(".1of3"), raw: 700 }, { key: k(".2of3"), raw: 700 }])).toEqual([k(".1of3"), k(".2of3")]);
-      expect(splitToRead([])).toEqual([]);
+      expect(read([{ key: k(".1of2"), raw: 900 }, { key: k(".1of3"), raw: 700 }, { key: k(".2of3"), raw: 700 }])).toEqual([k(".1of3"), k(".2of3")]);
+      expect(read([])).toEqual([]);
+    });
+    it("only the given owner's parts are read: parts of two keys never mix into one split", () => {
+      const held = [{ key: k(".1of2", B), owner: B, raw: 900 }, { key: k(".2of2", B), owner: B, raw: 900 }, { key: k(".1of2"), owner: A, raw: 100 }];
+      expect(splitToRead(held, A)).toEqual([k(".1of2")]);
+      expect(splitToRead(held, B)).toEqual([k(".1of2", B), k(".2of2", B)]);
+      expect(splitToRead(held, "c".repeat(64))).toEqual([]);
     });
   });
 
@@ -223,11 +237,11 @@ describe("a part is stored once per callsign and day", () => {
       expect(await post(part(five()))).toMatchObject(BUSY);
       del.open();
       expect((await second).body.result).toBe("stored");
-      const want = [`heard/v1/history/Q0TEST/${DAY}.1of2.gz`, `heard/v1/history/Q0TEST/${DAY}.2of2.gz`];
+      const want = [`heard/v1/history/Q0TEST/${A}/${DAY}.1of2.gz`, `heard/v1/history/Q0TEST/${A}/${DAY}.2of2.gz`];
       expect({ bucket: [...objects.keys()].sort(), held: held().map((r) => r.key) }).toEqual({ bucket: want, held: want });
       // Sent again, as the 503 asks, it is taken.
       expect((await post(part(five()))).body.result).toBe("stored");
-      expect({ bucket: [...objects.keys()], held: held().map((r) => r.key) }).toEqual({ bucket: [`heard/v1/history/Q0TEST/${DAY}.gz`], held: [`heard/v1/history/Q0TEST/${DAY}.gz`] });
+      expect({ bucket: [...objects.keys()], held: held().map((r) => r.key) }).toEqual({ bucket: [`heard/v1/history/Q0TEST/${A}/${DAY}.gz`], held: [`heard/v1/history/Q0TEST/${A}/${DAY}.gz`] });
     });
 
     it("the same part twice at once is stored and charged once; the second is 503 and counted nowhere", async () => {
@@ -249,7 +263,7 @@ describe("a part is stored once per callsign and day", () => {
       expect(await post(part(five().slice(0, 2)))).toMatchObject(BUSY);
       put.open();
       await first;
-      const key = `heard/v1/history/Q0TEST/${DAY}.gz`;
+      const key = `heard/v1/history/Q0TEST/${A}/${DAY}.gz`;
       expect(held()).toEqual([{ key, hash: await sha(key) }]);
     });
 
@@ -269,7 +283,7 @@ describe("a part is stored once per callsign and day", () => {
 
   it("a callsign with a slash is stored under a name without one", async () => {
     expect((await post(part([batch({ call: "Q0TEST/P" })]))).status).toBe(200);
-    expect([...objects.keys()]).toEqual([`heard/v1/history/Q0TEST_P/${DAY}.gz`]);
+    expect([...objects.keys()]).toEqual([`heard/v1/history/Q0TEST_P/${A}/${DAY}.gz`]);
   });
 
   it("is routed from the worker, as a public POST", async () => {
@@ -292,7 +306,7 @@ describe("promise 7: the limits, and HEARD_ON off answers 503", () => {
     }
     env.HEARD = object;
     expect(objects.size).toBe(0);
-    const direct = await heard.addHistory({ call: "Q0TEST", owner: "x", key: `heard/v1/history/Q0TEST/${DAY}.gz`, hash: "x", raw: 1, gz: new Uint8Array([1]) });
+    const direct = await heard.addHistory({ call: "Q0TEST", owner: "x", key: `heard/v1/history/Q0TEST/${A}/${DAY}.gz`, hash: "x", raw: 1, gz: new Uint8Array([1]) });
     expect(direct.status).toBe(503);
     expect(objects.size).toBe(0);
   });
@@ -355,7 +369,7 @@ describe("the limits by internet address, kept only as the day's marker of it", 
     const over = await post(part([batch({ call: "Q0ABC" })]), "", from("192.0.2.7"));
     expect(over).toMatchObject({ status: 429, body: { why: `limit: ${HISTORY_PARTS_A_DAY_AN_ADDRESS} history parts a day from one address` } });
     expect(over.retryAfter).toBe(String((Date.UTC(2026, 11, 14) - NOW) / 1000));
-    expect(objects.has(`heard/v1/history/Q0ABC/${DAY}.gz`)).toBe(false);
+    expect(objects.has(`heard/v1/history/Q0ABC/${A}/${DAY}.gz`)).toBe(false);
     // Another address is not.
     expect((await post(part([batch({ call: "Q0ABC" })]), "", from("192.0.2.8"))).status).toBe(200);
     vi.setSystemTime(Date.UTC(2026, 11, 14, 0, 0, 1));
@@ -389,7 +403,7 @@ describe("the limits by internet address, kept only as the day's marker of it", 
     open();
     expect((await both).map((r) => r.status).sort()).toEqual([200, 429]);
     // Whichever request reached the object first is the one stored, and only its bytes count.
-    const [stored, ...more] = ["Q0ABC", "Q0DEF"].flatMap((call) => objects.get(`heard/v1/history/${call}/${DAY}.gz`) ?? []);
+    const [stored, ...more] = ["Q0ABC", "Q0DEF"].flatMap((call) => objects.get(`heard/v1/history/${call}/${A}/${DAY}.gz`) ?? []);
     expect(more).toEqual([]);
     expect(rows()[0]!.gz).toBe(HISTORY_BYTES_A_DAY_AN_ADDRESS - size - size / 2 + stored!.length);
   });
@@ -459,12 +473,12 @@ describe("an install key: a callsign's history belongs to the first install that
   const NOT_OWNER = { status: 409, body: { why: HISTORY_NOT_OWNER_WHY } };
   const lines = (n: number) => [batch(), batch({ band: "40m", dial: 7_074_000 }), batch({ band: "15m", dial: 21_074_000 }), batch({ band: "10m", dial: 28_074_000 })].slice(0, n);
   const as = (key: string) => ({ "osn-install-key": key });
-  const plain = `heard/v1/history/Q0TEST/${DAY}.gz`;
+  const plain = `heard/v1/history/Q0TEST/${A}/${DAY}.gz`;
   const heldLines = async (key = plain) => (await unzip(key)).split("\n").filter(Boolean).length;
   const sha256 = async (text: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
-  it("the why is a DRAFT, in plain words, short enough for the Companion to show whole", () => {
-    expect(HISTORY_NOT_OWNER_WHY).toBe("heard: this callsign's history belongs to the install that sent it first; if that was not you, ask for it to be removed");
+  it("the why is the owner's wording (2026-12-14), short enough for the Companion to show whole", () => {
+    expect(HISTORY_NOT_OWNER_WHY).toBe("heard: this callsign's history belongs to the install that sent it first; if that was not you, ask for it to be removed at openspotting.org/your-data");
     expect(HISTORY_NOT_OWNER_WHY.length).toBeLessThanOrEqual(160);
   });
 
@@ -524,7 +538,7 @@ describe("an install key: a callsign's history belongs to the first install that
     expect((await post(part(lines(1)), "", as(KEY_A))).body.result).toBe("longer held");
     expect((await post(part(lines(2)), "?part=1&of=2", as(KEY_A))).body.result).toBe("stored");
     expect((await post(part(lines(2)), "?part=2&of=2", as(KEY_A))).body.result).toBe("stored");
-    expect([...objects.keys()].sort()).toEqual([`heard/v1/history/Q0TEST/${DAY}.1of2.gz`, `heard/v1/history/Q0TEST/${DAY}.2of2.gz`]);
+    expect([...objects.keys()].sort()).toEqual([`heard/v1/history/Q0TEST/${A}/${DAY}.1of2.gz`, `heard/v1/history/Q0TEST/${A}/${DAY}.2of2.gz`]);
   });
 
   it("the server never stores the raw key: only its SHA-256, in no table, bucket object or metadata", async () => {
@@ -544,28 +558,141 @@ describe("an install key: a callsign's history belongs to the first install that
     }
   });
 
-  it("a removal on request clears the owner, so a new key can upload, and its parts replace the earlier key's", async () => {
+});
+
+describe("a removal on request sets a callsign's history aside (decision 75): deleted after 30 days, back on an undo", () => {
+  const NOT_OWNER = { status: 409, body: { why: HISTORY_NOT_OWNER_WHY } };
+  const as = (key: string) => ({ "osn-install-key": key });
+  const lines = (n: number) => [batch(), batch({ band: "40m", dial: 7_074_000 }), batch({ band: "15m", dial: 21_074_000 }), batch({ band: "10m", dial: 28_074_000 })].slice(0, n);
+  const DAY2 = "2022-03-02";
+  const nextDay = batch({ slots: [{ t: DAY_S + 86_400, dec: [] }] });
+  const at = (owner: string, day: string, d = "") => `heard/v1/history/Q0TEST/${owner}/${day}${d}.gz`;
+  const ownerOf = (key: string) => (metadata.get(key) as { customMetadata: Record<string, string> }).customMetadata.owner;
+  const aside = () => (db.prepare("SELECT key FROM history WHERE aside IS NOT NULL ORDER BY key").all() as { key: string }[]).map((r) => r.key);
+  const read = (day: string) => heard.historyToRead("Q0TEST", day);
+  const asked: string[] = [];
+  /** The owner's removal (POST) or its undo (DELETE), through the worker. */
+  const removal = async (method: "POST" | "DELETE") => {
+    const r = await worker.fetch(new Request("https://api.example/v0/removal", { method, headers: { authorization: "Bearer owner-token" }, body: JSON.stringify({ call: "q0test/p" }) }), env as never);
+    return { status: r.status, body: (await r.json()) as Record<string, unknown> };
+  };
+
+  beforeEach(() => {
     const subtle = crypto.subtle as SubtleCrypto & { timingSafeEqual?: (a: ArrayBuffer, b: ArrayBuffer) => boolean };
     subtle.timingSafeEqual ??= (a, b) => {
       const [x, y] = [a, b].map((v) => new Uint8Array(v as ArrayBuffer)) as [Uint8Array, Uint8Array];
       return x.length === y.length && x.every((v, i) => v === y[i]);
     };
-    const asked: string[] = [];
+    asked.length = 0;
     env.QUERY_TOKEN = "owner-token";
-    env.OUTCOMES = { getByName: () => ({ setAside: async (call: string) => (asked.push(call), { setAside: 0 }) }) };
-    // A squatter sends first, a longer day and a split of another day.
-    await post(part(lines(4)), "", as(KEY_B));
-    await post(part([batch({ slots: [{ t: DAY_S + 86_400, dec: [] }] })]), "", as(KEY_B));
+    env.OUTCOMES = { getByName: () => ({ setAside: async (call: string) => (asked.push(`set aside ${call}`), { outcomes: 0 }), undoSetAside: async (call: string) => (asked.push(`undo ${call}`), { outcomes: 0 }) }) };
+  });
+
+  it("a squatter's split day and whole day are set aside, never read beside the new key's parts, and an undo brings them back", async () => {
+    // Squatter B sends 2022-03-01 as 1of2 + 2of2, and a whole 2022-03-02.
+    await post(part(lines(2)), "?part=1&of=2", as(KEY_B));
+    await post(part(lines(2)), "?part=2&of=2", as(KEY_B));
+    await post(part([nextDay]), "", as(KEY_B));
+    const squatters = [at(B, DAY, ".1of2"), at(B, DAY, ".2of2"), at(B, DAY2)];
+    // B has used up the callsign's parts for today: a removal forgets that count too.
     db.prepare("UPDATE history_count SET n = ?").all(HISTORY_PARTS_A_DAY);
-    expect(await post(part(lines(1)), "", as(KEY_A))).toMatchObject(NOT_OWNER);
-    const removal = await worker.fetch(new Request("https://api.example/v0/removal", { method: "POST", headers: { authorization: "Bearer owner-token" }, body: JSON.stringify({ call: "q0test/p" }) }), env as never);
-    expect(removal.status).toBe(200);
-    expect(asked).toEqual(["Q0TEST/P"]);
-    // The real station's shorter day replaces the squatter's, and it now owns the callsign.
-    expect((await post(part(lines(1)), "", as(KEY_A))).body.result).toBe("replaced");
-    expect(await heldLines()).toBe(1);
-    expect(await post(part(lines(4)), "", as(KEY_B))).toMatchObject(NOT_OWNER);
-    // Its 2 GB counts only what it holds.
-    expect(db.prepare("SELECT SUM(gz) AS gz FROM history WHERE owner = ?").all(await sha256(KEY_A))).toEqual([{ gz: part(lines(1)).length }]);
+    expect(await removal("POST")).toMatchObject({ status: 200, body: { outcomes: 0, history: 3 } });
+    expect(asked).toEqual(["set aside Q0TEST/P"]);
+
+    // A sends 2022-03-01 as 1of2: stored beside B's parts, never over them.
+    expect((await post(part(lines(1)), "?part=1&of=2", as(KEY_A))).body.result).toBe("stored");
+    expect([...objects.keys()].sort()).toEqual([...squatters, at(A, DAY, ".1of2")].sort());
+    expect(squatters.map(ownerOf)).toEqual([B, B, B]);
+    expect(ownerOf(at(A, DAY, ".1of2"))).toBe(A);
+    expect(await Promise.all(squatters.map(async (k) => (await unzip(k)).split("\n").filter(Boolean).length))).toEqual([2, 2, 1]);
+    // Nothing of B's is readable: the day is A's one part, and B's 2022-03-02 is set aside.
+    expect(await read(DAY)).toEqual([at(A, DAY, ".1of2")]);
+    expect(await read(DAY2)).toEqual([]);
+    expect(aside()).toEqual(squatters.sort());
+    expect(await post(part(lines(1)), "", as(KEY_B))).toMatchObject(NOT_OWNER);
+
+    // The undo: B owns the callsign again, with its parts; A's part sent meanwhile is set aside
+    // in its turn (held, never read, deleted 30 days after the undo), and A is refused again.
+    expect(await removal("DELETE")).toMatchObject({ status: 200, body: { history: 3 } });
+    expect(asked).toEqual(["set aside Q0TEST/P", "undo Q0TEST/P"]);
+    expect(await read(DAY)).toEqual([at(B, DAY, ".1of2"), at(B, DAY, ".2of2")]);
+    expect(await read(DAY2)).toEqual([at(B, DAY2)]);
+    expect(aside()).toEqual([at(A, DAY, ".1of2")]);
+    expect(await post(part(lines(1)), "?part=2&of=2", as(KEY_A))).toMatchObject(NOT_OWNER);
+    expect((await post(part(lines(1)), "?part=1&of=2", as(KEY_B))).body.result).toBe("longer held");
+  });
+
+  it("what is set aside is deleted, bucket and table, 30 days after the removal, and an undo after that brings nothing back", async () => {
+    await post(part(lines(2)), "", as(KEY_B));
+    const removedAt = Date.now();
+    await removal("POST");
+    expect(alarm).not.toBeNull();
+    expect(alarm!).toBeLessThanOrEqual(removedAt + 30 * 86_400_000);
+    vi.setSystemTime(removedAt + 86_400_000);
+    await post(part(lines(1)), "", as(KEY_A));
+    // Before the 30 days are up the alarm deletes nothing.
+    vi.setSystemTime(removedAt + 30 * 86_400_000 - 1000);
+    await heard.alarm();
+    expect(objects.has(at(B, DAY))).toBe(true);
+    vi.setSystemTime(removedAt + 30 * 86_400_000 + 1000);
+    await heard.alarm();
+    expect([...objects.keys()]).toEqual([at(A, DAY)]);
+    expect((db.prepare("SELECT key FROM history").all() as { key: string }[]).map((r) => r.key)).toEqual([at(A, DAY)]);
+    // An undo now finds nothing of B's: A keeps the callsign.
+    expect(await removal("DELETE")).toMatchObject({ status: 200, body: { history: 0 } });
+    expect(await read(DAY)).toEqual([at(A, DAY)]);
+    expect(await post(part(lines(1)), "", as(KEY_B))).toMatchObject(NOT_OWNER);
+  });
+
+  it("an undo after the 30 days, before the alarm has run, still brings nothing back", async () => {
+    await post(part(lines(2)), "", as(KEY_B));
+    const removedAt = Date.now();
+    await removal("POST");
+    vi.setSystemTime(removedAt + 31 * 86_400_000);
+    expect(await removal("DELETE")).toMatchObject({ status: 200, body: { history: 0 } });
+    expect(await read(DAY)).toEqual([]);
+    expect(objects.size).toBe(0);
+  });
+
+  it("after a removal the 2 GB counts everything held for the callsign that is not set aside", async () => {
+    await post(part(lines(1)), "", as(KEY_B));
+    db.prepare("UPDATE history SET gz = ?").all(HISTORY_MAX_BYTES_A_CALL - 10);
+    await removal("POST");
+    // The same install sends again after the removal: what it held before is set aside, not counted.
+    expect((await post(part(lines(2)), "?part=1&of=2", as(KEY_B))).body.result).toBe("stored");
+    // A new owner's parts count from nothing too.
+    await removal("POST");
+    expect((await post(part(lines(2)), "?part=2&of=2", as(KEY_A))).body.result).toBe("stored");
+    // And what is held, not set aside, does count.
+    db.prepare("UPDATE history SET gz = ? WHERE aside IS NULL").all(HISTORY_MAX_BYTES_A_CALL - 10);
+    expect(await post(part(lines(3)), "", as(KEY_A))).toMatchObject({ status: 403 });
+  });
+
+  it("a part whose write ends after a removal is set aside with it, never read", async () => {
+    const bucket = env.ARCHIVE as { put: (...a: unknown[]) => Promise<void> };
+    const real = bucket.put;
+    let open!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    const called = new Promise<void>((r) => (entered = r));
+    bucket.put = async (...a) => {
+      bucket.put = real;
+      entered();
+      await gate;
+      return real(...a);
+    };
+    const sending = post(part(lines(1)), "", as(KEY_B));
+    await called;
+    await removal("POST");
+    open();
+    expect((await sending).status).toBe(200);
+    expect(await read(DAY)).toEqual([]);
+    expect(aside()).toEqual([at(B, DAY)]);
+  });
+
+  it("a removal or undo with nothing held changes nothing and answers 0", async () => {
+    expect(await removal("POST")).toMatchObject({ status: 200, body: { history: 0 } });
+    expect(await removal("DELETE")).toMatchObject({ status: 200, body: { history: 0 } });
+    expect((await post(part(lines(1)), "", as(KEY_A))).body.result).toBe("stored");
   });
 });

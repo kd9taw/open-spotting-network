@@ -5,6 +5,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::history_words;
+
 pub const ANTENNA_KINDS: [&str; 7] = ["dipole", "vertical", "yagi", "loop", "endfed", "magloop", "other"];
 pub const ANTENNA_DIRECTIONS: [&str; 3] = ["omni", "fixed", "rotatable"];
 pub const ANTENNA_MOUNTS: [&str; 2] = ["ground", "raised"];
@@ -109,17 +111,45 @@ impl Default for Settings {
 /// the server gives a callsign's history to the first key that sends it. 32 bytes from the
 /// system's random source as hex, made on the first run and kept in a file of its own beside
 /// the settings, never in `settings.json`, so the window is never given it and cannot change
-/// it. Nothing about the station, the computer or the person goes into it. If it cannot be
-/// kept, this run still uses one key throughout; the next run makes another.
-pub fn install_key(config_dir: &Path) -> String {
+/// it. Nothing about the station, the computer or the person goes into it.
+///
+/// A new key is made only when there is no key file. A file that is there but cannot be read as
+/// a key is never overwritten: a new key would lose the callsign's history to this install's own
+/// earlier uploads. That, or a new key that cannot be saved, is `Err` with the words the window
+/// shows, and no history is sent: never a key that the next run would not have.
+pub fn install_key(config_dir: &Path) -> Result<String, String> {
     let path = config_dir.join("install-key");
-    let kept = std::fs::read_to_string(&path).ok().map(|k| k.trim().to_string());
-    if let Some(key) = kept.filter(|k| k.len() == 64 && k.bytes().all(|b| b.is_ascii_hexdigit())) {
-        return key;
+    match std::fs::read(&path) {
+        Ok(bytes) => match std::str::from_utf8(&bytes).map(str::trim) {
+            Ok(key) if key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(key.to_string()),
+            _ => Err(history_words::NOTE_KEY_UNREADABLE.to_string()),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let key = new_key();
+            keep_key(config_dir, &path, &key).map_err(|_| history_words::NOTE_KEY_UNSAVED.to_string())?;
+            Ok(key)
+        }
+        Err(_) => Err(history_words::NOTE_KEY_UNREADABLE.to_string()),
     }
-    let key = new_key();
-    let _ = std::fs::create_dir_all(config_dir).and_then(|_| std::fs::write(&path, &key));
-    key
+}
+
+/// Writes the key whole or not at all: to a file beside it, readable and writable only by this
+/// user on Unix, then renamed into place.
+fn keep_key(config_dir: &Path, path: &Path, key: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::create_dir_all(config_dir)?;
+    let temp = config_dir.join("install-key.new");
+    // A file left by a run that stopped part way would keep its own permissions.
+    let _ = std::fs::remove_file(&temp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options.open(&temp).and_then(|mut f| f.write_all(key.as_bytes()).and_then(|_| f.sync_all())).and_then(|_| std::fs::rename(&temp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written
 }
 
 fn new_key() -> String {

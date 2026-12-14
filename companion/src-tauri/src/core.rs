@@ -302,8 +302,9 @@ pub struct Core {
     /// `heard_outbox.clears()` when the last batch was taken for sending.
     heard_taken_at: u64,
     history: HistoryRun,
-    /// This install's key for the history upload (`settings::install_key`). Never shown.
-    install_key: String,
+    /// This install's key for the history upload (`settings::install_key`). Never shown. `Err`
+    /// holds why there is none: then no history is sent.
+    install_key: Result<String, String>,
 }
 
 /// My callsign, my four-character locator, the decoding program, and whether its decodes come
@@ -672,6 +673,14 @@ impl Core {
             self.history.note = history_words::NOTE_SWITCHED_OFF.to_string();
             return None;
         }
+        let key = match &self.install_key {
+            Ok(key) => key.clone(),
+            Err(why) => {
+                self.history.phase = Phase::Paused;
+                self.history.note = why.clone();
+                return None;
+            }
+        };
         let station = self.read_from().and_then(|f| self.identity(f)).or_else(|| {
             let mut named: Vec<(&String, &ProgramSettings)> = self.programs.iter().collect();
             named.sort_by_key(|(name, _)| *name);
@@ -685,7 +694,7 @@ impl Core {
         };
         let ledger = std::mem::take(&mut self.history.ledger);
         self.history = HistoryRun { phase: Phase::Reading, busy: true, ledger, ..HistoryRun::default() };
-        Some(HistoryJob { url: url(&self.settings.server, "/v0/heard/history"), key: self.install_key.clone(), call, grid: grid.chars().take(4).collect(), before: self.settings.heard_from.unwrap_or(now) })
+        Some(HistoryJob { url: url(&self.settings.server, "/v0/heard/history"), key, call, grid: grid.chars().take(4).collect(), before: self.settings.heard_from.unwrap_or(now) })
     }
 
     /// The first reading is done.
