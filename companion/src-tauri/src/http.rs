@@ -47,8 +47,8 @@ impl Reply {
 pub trait Http: Send + Sync {
     /// `Err` means no reply at all: no network, no such host, a timeout.
     fn post_json(&self, url: &str, body: &str) -> Result<Reply, String>;
-    /// A gzip file as the body: one part of the history upload.
-    fn post_gzip(&self, url: &str, body: &[u8]) -> Result<Reply, String>;
+    /// A gzip file as the body: one part of the history upload, with this install's key.
+    fn post_gzip(&self, url: &str, key: &str, body: &[u8]) -> Result<Reply, String>;
 }
 
 pub struct Ureq(ureq::Agent);
@@ -69,8 +69,8 @@ impl Http for Ureq {
         reply(self.0.post(url).header("content-type", "application/json").send(body))
     }
 
-    fn post_gzip(&self, url: &str, body: &[u8]) -> Result<Reply, String> {
-        reply(self.0.post(url).header("content-type", "application/gzip").send(body))
+    fn post_gzip(&self, url: &str, key: &str, body: &[u8]) -> Result<Reply, String> {
+        reply(self.0.post(url).header("content-type", "application/gzip").header("osn-install-key", key).send(body))
     }
 }
 

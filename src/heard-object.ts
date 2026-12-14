@@ -15,7 +15,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { base } from "./gate0";
 import { HEARD_BANDS_AT_ONCE, HEARD_CALL_PER_HOUR, HEARD_IP_PER_HOUR, HEARD_MAX_BATCHES, HEARD_OFF_WHY, checkHeard, type HeardBatch, type HeardSlot } from "./heard";
-import { HISTORY_BYTES_A_DAY_AN_ADDRESS, HISTORY_MAX_BYTES_A_CALL, HISTORY_PARTS_A_DAY, HISTORY_PARTS_A_DAY_AN_ADDRESS, checkHistoryPart, splitOf, toNextDay, type HistoryAnswer, type HistoryPart } from "./heard-history";
+import { HISTORY_BYTES_A_DAY_AN_ADDRESS, HISTORY_MAX_BYTES_A_CALL, HISTORY_NOT_OWNER_WHY, HISTORY_PARTS_A_DAY, HISTORY_PARTS_A_DAY_AN_ADDRESS, checkHistoryPart, splitOf, splitToRead, toNextDay, type HistoryAnswer, type HistoryPart } from "./heard-history";
 import { MAX_BODY_BYTES, markerFor, readCapped } from "./intake";
 
 const MINUTE = 60_000;
@@ -29,6 +29,10 @@ const REPEATS_KEPT_MS = 30 * MINUTE;
 const OBJECT_MAX_CHARS = 8_000_000;
 /** Past this much held and not yet written (the bucket failing), new batches are refused. */
 const HELD_MAX_CHARS = 1_000_000_000;
+/** History set aside by a removal on request is deleted this long after it (decision 75). */
+const SET_ASIDE_KEPT_MS = 30 * DAY;
+/** At most this many keys in one bucket delete. */
+const DELETE_AT_ONCE = 1000;
 
 export { HEARD_OFF_WHY };
 
@@ -66,6 +70,26 @@ export async function heardHistoryRoute(request: Request, env: Env): Promise<Res
   return Response.json({ result: answer.result, call: got.part.call, day: got.day });
 }
 
+/** The reply's `history` on a removal or undo that could not reach the Heard object. */
+export const HISTORY_ASIDE_FAILED = "not done: the decode history could not be reached; send this request again";
+
+/**
+ * A removal on request (`set`) or its undo (src/index.ts), for `call`'s decode history: how
+ * many parts were set aside or brought back. It never fails the removal: the caller has already
+ * set the other records aside or back, a failure here is logged with no callsign and answered
+ * HISTORY_ASIDE_FAILED, and the same request sent again finishes it (both steps can be repeated
+ * without harm).
+ */
+export async function setHistoryAsideOf(env: Env, call: string, set: boolean): Promise<number | string> {
+  try {
+    const history = env.HEARD.getByName("history");
+    return await (set ? history.setHistoryAside(call) : history.undoHistoryAside(call));
+  } catch {
+    console.error(`removal: the decode history of 1 callsign was not ${set ? "set aside" : "brought back"}; the reply asks for the request to be sent again`);
+    return HISTORY_ASIDE_FAILED;
+  }
+}
+
 export class Heard extends DurableObject<Env> {
   /** Requests this hour, by `c:<callsign> <marker>` and `i:<marker>`. In memory: a restart forgives. */
   private counts = { hour: 0, n: new Map<string, number>() };
@@ -85,9 +109,15 @@ export class Heard extends DurableObject<Env> {
     sql.exec("CREATE TABLE IF NOT EXISTS pending (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, lines TEXT NOT NULL, keys TEXT NOT NULL)");
     // A random salt a day for the address marker, deleted the next day.
     sql.exec("CREATE TABLE IF NOT EXISTS salts (day INTEGER PRIMARY KEY, salt TEXT NOT NULL)");
-    // The history upload (src/heard-history.ts): every part held, and parts a day by base callsign.
-    sql.exec("CREATE TABLE IF NOT EXISTS history (key TEXT PRIMARY KEY, call TEXT NOT NULL, hash TEXT NOT NULL, raw INTEGER NOT NULL, gz INTEGER NOT NULL)");
+    // The history upload (src/heard-history.ts): every part held, with its owner (the SHA-256 of
+    // the key that sent it) and, once a removal on request has set it aside, when (decision 75).
+    sql.exec("CREATE TABLE IF NOT EXISTS history (key TEXT PRIMARY KEY, call TEXT NOT NULL, owner TEXT NOT NULL, hash TEXT NOT NULL, raw INTEGER NOT NULL, gz INTEGER NOT NULL, aside INTEGER)");
     sql.exec("CREATE INDEX IF NOT EXISTS history_call ON history (call)");
+    // Whose each base callsign's history is: the SHA-256 of the first install key that sent a
+    // part for it (never the key). A removal on request moves it to history_aside, with when,
+    // until an undo brings it back or 30 days pass.
+    sql.exec("CREATE TABLE IF NOT EXISTS history_owner (call TEXT PRIMARY KEY, owner TEXT NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS history_aside (call TEXT NOT NULL, owner TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (call, owner))");
     sql.exec("CREATE TABLE IF NOT EXISTS history_count (call TEXT NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (call, day))");
     // The same by the day's marker of the address (never the address), with bytes stored from it.
     sql.exec("CREATE TABLE IF NOT EXISTS history_addr (marker TEXT NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL, gz INTEGER NOT NULL, PRIMARY KEY (marker, day))");
@@ -206,43 +236,161 @@ export class Heard extends DurableObject<Env> {
     }
   }
 
+  /**
+   * A removal on request (decision 75): every part held for `call` is set aside, never read
+   * again and deleted 30 days from now; its owner is set aside with them, and its parts counted
+   * today are forgotten, so the next key to send owns the callsign. Answers how many parts.
+   */
+  async setHistoryAside(call: string): Promise<number> {
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    const c = base(call);
+    const owner = this.#ownerOf(c);
+    if (owner !== undefined) sql.exec("INSERT INTO history_aside (call, owner, at) VALUES (?, ?, ?) ON CONFLICT (call, owner) DO UPDATE SET at = excluded.at", c, owner, now);
+    sql.exec("DELETE FROM history_owner WHERE call = ?", c);
+    sql.exec("DELETE FROM history_count WHERE call = ?", c);
+    const n = sql.exec("UPDATE history SET aside = ? WHERE call = ? AND aside IS NULL RETURNING key", now, c).toArray().length;
+    if (n) await this.#alarmBy(now + SET_ASIDE_KEPT_MS);
+    return n;
+  }
+
+  /**
+   * The undo of a removal made by mistake, within its 30 days: the owner the latest removal set
+   * aside owns `call` again, and its parts set aside within the last 30 days come back. A key
+   * that sent parts for it since then has them set aside in its turn, from now, but is not an
+   * owner set aside: an undo sent again changes nothing. Answers how many parts came back.
+   */
+  async undoHistoryAside(call: string): Promise<number> {
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    const c = base(call);
+    // What is past its 30 days goes first, so nothing deleted late comes back.
+    await this.#dropSetAside(now);
+    const back = sql.exec<{ owner: string }>("SELECT owner FROM history_aside WHERE call = ? ORDER BY at DESC LIMIT 1", c).toArray()[0]?.owner;
+    if (back === undefined) return 0;
+    const owner = this.#ownerOf(c);
+    if (owner !== undefined && owner !== back) {
+      if (sql.exec("UPDATE history SET aside = ? WHERE call = ? AND owner = ? AND aside IS NULL RETURNING key", now, c, owner).toArray().length) await this.#alarmBy(now + SET_ASIDE_KEPT_MS);
+    }
+    sql.exec("DELETE FROM history_aside WHERE call = ? AND owner = ?", c, back);
+    sql.exec("INSERT INTO history_owner (call, owner) VALUES (?, ?) ON CONFLICT (call) DO UPDATE SET owner = excluded.owner", c, back);
+    // Only what is still within its 30 days: a part whose delete failed stays set aside.
+    return sql.exec("UPDATE history SET aside = NULL WHERE call = ? AND owner = ? AND aside >= ? RETURNING key", c, back, now - SET_ASIDE_KEPT_MS).toArray().length;
+  }
+
+  /**
+   * The stored parts a reader takes as `call`'s `day` (YYYY-MM-DD), as sent under that callsign:
+   * its current owner's parts not set aside, one split of them (splitToRead). Names only.
+   */
+  historyToRead(call: string, day: string): string[] {
+    const owner = this.#ownerOf(base(call));
+    if (owner === undefined) return [];
+    const prefix = `heard/v1/history/${call.replaceAll("/", "_")}/${owner}/${day}.`;
+    const rows = this.ctx.storage.sql
+      .exec<{ key: string; raw: number; owner: string }>("SELECT key, raw, owner FROM history WHERE call = ? AND owner = ? AND aside IS NULL", base(call), owner)
+      .toArray()
+      .filter((r) => splitOf(r.key).prefix === prefix);
+    return splitToRead(rows, owner);
+  }
+
+  #ownerOf(call: string): string | undefined {
+    return this.ctx.storage.sql.exec<{ owner: string }>("SELECT owner FROM history_owner WHERE call = ?", call).toArray()[0]?.owner;
+  }
+
+  /** Sets the alarm for `at`, unless one is set sooner. */
+  async #alarmBy(at: number) {
+    const set = await this.ctx.storage.getAlarm();
+    if (set === null || set > at) await this.ctx.storage.setAlarm(at);
+  }
+
+  /**
+   * Deletes, bucket and table, the history set aside more than 30 days ago, and sets the alarm
+   * for the next. A day being stored is left to the next alarm, a minute on; a failed delete is
+   * tried again in an hour, so a bucket that is down is not asked every minute.
+   */
+  async #dropSetAside(now: number) {
+    const sql = this.ctx.storage.sql;
+    const cut = now - SET_ASIDE_KEPT_MS;
+    sql.exec("DELETE FROM history_aside WHERE at < ?", cut);
+    const gone = sql
+      .exec<{ key: string }>("SELECT key FROM history WHERE aside < ?", cut)
+      .toArray()
+      .map((r) => r.key)
+      .filter((k) => !this.storing.has(splitOf(k).prefix));
+    const prefixes = new Set(gone.map((k) => splitOf(k).prefix));
+    for (const p of prefixes) this.storing.add(p);
+    let soonest = now + MINUTE;
+    try {
+      for (let i = 0; i < gone.length; i += DELETE_AT_ONCE) {
+        const keys = gone.slice(i, i + DELETE_AT_ONCE);
+        await this.env.ARCHIVE.delete(keys);
+        for (const k of keys) sql.exec("DELETE FROM history WHERE key = ? AND aside < ?", k, cut);
+      }
+    } catch (e) {
+      console.error("heard history: deleting set-aside parts failed:", e instanceof Error ? e.message : String(e));
+      soonest = now + HOUR;
+    } finally {
+      for (const p of prefixes) this.storing.delete(p);
+    }
+    const next = sql.exec<{ at: number | null }>("SELECT MIN(aside) AS at FROM history WHERE aside IS NOT NULL").one().at;
+    if (next !== null) await this.#alarmBy(Math.max(next + SET_ASIDE_KEPT_MS, soonest));
+  }
+
   async #storeHistory(part: HistoryPart, call: string, from: string, now: number, today: string, prefix: string, of: number): Promise<HistoryAnswer> {
     const sql = this.ctx.storage.sql;
-    const count = sql.exec<{ n: number }>("SELECT n FROM history_count WHERE call = ? AND day = ?", call, today).toArray()[0]?.n ?? 0;
-    if (count >= HISTORY_PARTS_A_DAY) return { status: 429, why: `limit: ${HISTORY_PARTS_A_DAY} history parts a day for one callsign`, retryAfter: toNextDay(now) };
     const addr = sql.exec<{ n: number; gz: number }>("SELECT n, gz FROM history_addr WHERE marker = ? AND day = ?", from, today).toArray()[0] ?? { n: 0, gz: 0 };
     if (addr.n >= HISTORY_PARTS_A_DAY_AN_ADDRESS) return { status: 429, why: `limit: ${HISTORY_PARTS_A_DAY_AN_ADDRESS} history parts a day from one address`, retryAfter: toNextDay(now) };
     if (addr.gz + part.gz.length > HISTORY_BYTES_A_DAY_AN_ADDRESS) return { status: 429, why: "limit: 2 GB of history a day from one address", retryAfter: toNextDay(now) };
-    sql.exec("DELETE FROM history_count WHERE day < ?", today);
-    sql.exec("INSERT INTO history_count (call, day, n) VALUES (?, ?, 1) ON CONFLICT (call, day) DO UPDATE SET n = n + 1", call, today);
     sql.exec("DELETE FROM history_addr WHERE day < ?", today);
     sql.exec("INSERT INTO history_addr (marker, day, n, gz) VALUES (?, ?, 1, 0) ON CONFLICT (marker, day) DO UPDATE SET n = n + 1", from, today);
+    // The callsign's history is its first key's: another key's part counts toward its own
+    // address's day only, and touches nothing the callsign holds or may send.
+    const owner = sql.exec<{ owner: string }>("SELECT owner FROM history_owner WHERE call = ?", call).toArray()[0]?.owner;
+    if (owner !== undefined && owner !== part.owner) return { status: 409, why: HISTORY_NOT_OWNER_WHY };
+    const count = sql.exec<{ n: number }>("SELECT n FROM history_count WHERE call = ? AND day = ?", call, today).toArray()[0]?.n ?? 0;
+    if (count >= HISTORY_PARTS_A_DAY) return { status: 429, why: `limit: ${HISTORY_PARTS_A_DAY} history parts a day for one callsign`, retryAfter: toNextDay(now) };
+    if (owner === undefined) sql.exec("INSERT INTO history_owner (call, owner) VALUES (?, ?)", call, part.owner);
+    sql.exec("DELETE FROM history_count WHERE day < ?", today);
+    sql.exec("INSERT INTO history_count (call, day, n) VALUES (?, ?, 1) ON CONFLICT (call, day) DO UPDATE SET n = n + 1", call, today);
 
-    const held = sql.exec<{ hash: string; raw: number; gz: number }>("SELECT hash, raw, gz FROM history WHERE key = ?", part.key).toArray()[0];
-    if (held?.hash === part.hash) return { status: 200, result: "have it" };
-    if (held && held.raw >= part.raw) return { status: 200, result: "longer held" };
-    const total = sql.exec<{ n: number | null }>("SELECT SUM(gz) AS n FROM history WHERE call = ?", call).one().n ?? 0;
-    if (total - (held?.gz ?? 0) + part.gz.length > HISTORY_MAX_BYTES_A_CALL) return { status: 403, why: "limit: 2 GB of history for one callsign, until it is looked at" };
+    // The key names the owner, so what is held there is this owner's. Set aside by a removal,
+    // it counts for nothing and is replaced (the same install sending again after a removal).
+    const held = sql.exec<{ hash: string; raw: number; gz: number; aside: number | null }>("SELECT hash, raw, gz, aside FROM history WHERE key = ?", part.key).toArray()[0];
+    const mine = held?.aside === null ? held : undefined;
+    if (mine?.hash === part.hash) return { status: 200, result: "have it" };
+    if (mine && mine.raw >= part.raw) return { status: 200, result: "longer held" };
+    // Everything held for the callsign and not set aside counts: only its owner's parts are.
+    const total = sql.exec<{ n: number | null }>("SELECT SUM(gz) AS n FROM history WHERE call = ? AND aside IS NULL", call).one().n ?? 0;
+    if (total - (mine?.gz ?? 0) + part.gz.length > HISTORY_MAX_BYTES_A_CALL) return { status: 403, why: "limit: 2 GB of history for one callsign, until it is looked at" };
     // The bytes are counted before the write, still with nothing awaited since the check, so
     // parts sent at once cannot pass the limit together; a failed write gives them back.
     sql.exec("UPDATE history_addr SET gz = gz + ? WHERE marker = ? AND day = ?", part.gz.length, from, today);
     try {
-      await this.env.ARCHIVE.put(part.key, part.gz, { customMetadata: { sha256: part.hash, at: String(now), from } });
+      await this.env.ARCHIVE.put(part.key, part.gz, { customMetadata: { sha256: part.hash, owner: part.owner, at: String(now), from } });
     } catch (e) {
       console.error("heard history: writing to the bucket failed:", e instanceof Error ? e.message : String(e));
       sql.exec("UPDATE history_addr SET gz = gz - ? WHERE marker = ? AND day = ?", part.gz.length, from, today);
       return { status: 503, why: "heard: the store could not be written; send again later" };
     }
+    // A removal while the write was under way leaves this part with no owner, or another's: it
+    // is set aside with the rest, from now, and changes nothing else.
+    const aside = this.#ownerOf(call) === part.owner ? null : now;
     sql.exec(
-      "INSERT INTO history (key, call, hash, raw, gz) VALUES (?, ?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET hash = excluded.hash, raw = excluded.raw, gz = excluded.gz",
-      part.key, call, part.hash, part.raw, part.gz.length,
+      "INSERT INTO history (key, call, owner, hash, raw, gz, aside) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET owner = excluded.owner, hash = excluded.hash, raw = excluded.raw, gz = excluded.gz, aside = excluded.aside",
+      part.key, call, part.owner, part.hash, part.raw, part.gz.length, aside,
     );
+    if (aside !== null) {
+      await this.#alarmBy(now + SET_ASIDE_KEPT_MS);
+      return { status: 200, result: "stored" };
+    }
     // The same day held split another way stays until this split has all its parts and they
     // add up to more bytes unzipped; then its parts go. A shorter upload, or one stopped part
     // way, never takes the place of a longer one. Readers take the complete split with the most
     // bytes, a split missing parts only when none is complete (splitToRead, src/heard-history.ts).
+    // Only this owner's parts not set aside are compared or deleted (the prefix names the owner):
+    // what a removal set aside stays until its 30 days are up.
     const splits = new Map<number, { keys: string[]; raw: number }>();
-    for (const r of sql.exec<{ key: string; raw: number }>("SELECT key, raw FROM history WHERE call = ? AND substr(key, 1, ?) = ?", call, prefix.length, prefix)) {
+    for (const r of sql.exec<{ key: string; raw: number }>("SELECT key, raw FROM history WHERE call = ? AND aside IS NULL AND substr(key, 1, ?) = ?", call, prefix.length, prefix)) {
       const s = splitOf(r.key);
       if (s.prefix !== prefix) continue;
       const split = splits.get(s.of) ?? { keys: [], raw: 0 };
@@ -250,8 +398,8 @@ export class Heard extends DurableObject<Env> {
       split.raw += r.raw;
       splits.set(s.of, split);
     }
-    const mine = splits.get(of)!;
-    const stale = mine.keys.length < of ? [] : [...splits].filter(([n, split]) => n !== of && split.raw < mine.raw).flatMap(([, split]) => split.keys);
+    const these = splits.get(of)!;
+    const stale = these.keys.length < of ? [] : [...splits].filter(([n, split]) => n !== of && split.raw < these.raw).flatMap(([, split]) => split.keys);
     if (stale.length) {
       try {
         await this.env.ARCHIVE.delete(stale);
@@ -260,11 +408,15 @@ export class Heard extends DurableObject<Env> {
         console.error("heard history: deleting a day's earlier parts failed:", e instanceof Error ? e.message : String(e));
       }
     }
-    return { status: 200, result: held ? "replaced" : "stored" };
+    return { status: 200, result: mine ? "replaced" : "stored" };
   }
 
-  /** Once a minute: everything held goes to the bucket as one gzipped object, then is deleted here. */
+  /**
+   * Once a minute: everything held goes to the bucket as one gzipped object, then is deleted
+   * here. First, switched on or off, the history set aside more than 30 days ago is deleted.
+   */
   async alarm(): Promise<void> {
+    await this.#dropSetAside(Date.now());
     if (!isOn(this.env)) return;
     const sql = this.ctx.storage.sql;
     const rows: { id: number; at: number; lines: string }[] = [];

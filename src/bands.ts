@@ -234,7 +234,10 @@ function fieldMax(w: Window | undefined) {
 /**
  * Everything the model reads at the decision time `now` (a quarter end), for the window
  * [now, now + 60 min). Undefined windows read as zeros, as in the study; a window that is
- * not measured is left out of the days-open share.
+ * not measured is left out of the days-open share, and so is an earlier day not held.
+ * `held` is false while a window the model always had in its fit is not held: the last two
+ * hours' and yesterday's three. Read as zeros, they say the band was dead (yesterday's would
+ * pull an open band's chance from about 0.84 to 0.46), so there is no chance without them.
  */
 export function snapshot(h: History, now: number) {
   const w = (back: number) => h.window(now - back);
@@ -248,10 +251,12 @@ export function snapshot(h: History, now: number) {
     }
     return out;
   };
+  const w1 = w(HOUR_MS), w2 = w(2 * HOUR_MS);
+  const wy = h.window(yesterday), wyn = h.window(yesterday + HOUR_MS), wyp = h.window(yesterday - HOUR_MS);
   return {
     now,
-    w0: w(0), w1: w(HOUR_MS), w2: w(2 * HOUR_MS),
-    wy: h.window(yesterday), wyn: h.window(yesterday + HOUR_MS), wyp: h.window(yesterday - HOUR_MS),
+    w0: w(0), w1, w2, wy, wyn, wyp,
+    held: [w1, w2, wy, wyn, wyp].every((x) => x !== undefined),
     sides,
     /** Earlier days' windows ending one hour from now: the model's days-open share. */
     ahead: earlier(now + HOUR_MS, MODEL_DAYS),

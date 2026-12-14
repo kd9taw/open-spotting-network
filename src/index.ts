@@ -3,7 +3,7 @@ import bandsModel from "./bands-model.json";
 import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, type Refusal } from "./intake";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
-import { heardHistoryRoute, heardRoute } from "./heard-object";
+import { heardHistoryRoute, heardRoute, setHistoryAsideOf } from "./heard-object";
 import { cardRoute, isCardPath } from "./cards";
 import { runProvisional } from "./provisional";
 import { timingId, timingRecord } from "./timing";
@@ -231,9 +231,11 @@ async function removal(request: Request, env: Env, url: URL): Promise<Response> 
   const call = typeof given === "string" ? given.trim().toUpperCase() : "";
   if (!isCall(call)) return refuse({ status: 400, why: "call: must be a callsign, at most 11 characters" });
   if (url.pathname === "/v0/export") return Response.json(await outcomes.exportCall(call));
-  const done = await (request.method === "POST" ? outcomes.setAside(call) : outcomes.undoSetAside(call));
+  const set = request.method === "POST";
+  const done = await (set ? outcomes.setAside(call) : outcomes.undoSetAside(call));
   await outcomes.writeCardsWithheld(Date.now());
-  return Response.json(done);
+  // Then the callsign's decode history (src/heard-history.ts), which never fails the removal.
+  return Response.json({ ...done, history: await setHistoryAsideOf(env, call, set) });
 }
 
 /**

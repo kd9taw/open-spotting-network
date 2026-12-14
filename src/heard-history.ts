@@ -7,15 +7,30 @@
 // on one UTC day. `?part=k&of=n` numbers the parts of a day too large for one (both 1 when
 // left out). Every line is checked as the live record is (src/heard.ts), but not held to
 // seven days, and stored rebuilt from its known fields, gzipped, at
-// heard/v1/history/<callsign>/<day>.gz (<day>.<k>of<n>.gz for a split day), a slash in the
-// callsign written as "_". The same part again is answered "have it"; a longer version of a
+// heard/v1/history/<callsign>/<owner>/<day>.gz (<day>.<k>of<n>.gz for a split day), a slash in
+// the callsign written as "_", <owner> the SHA-256 of the sending install's key (below), which
+// each object also carries in its metadata. The same part again is answered "have it"; a longer version of a
 // part replaces it, and a shorter one is not taken. A day stored split into a different number
 // of parts than before keeps its earlier parts until the new split has all its parts and they add
 // up to more bytes unzipped; then they are deleted. One request at a time stores a callsign's
 // day: another for the same day meanwhile is answered 503, to be sent again. While a day is held split more than one way, a reader takes
 // the complete split (all its parts held) with the most bytes unzipped, on a tie the one in fewer
 // parts; a split missing parts is read only when no split is complete, and then the one with the
-// most bytes (splitToRead). No other split is read as that day.
+// most bytes (splitToRead). No other split is read as that day, and only the callsign's current
+// owner's parts that are not set aside are read (the Heard object's historyToRead), so the parts
+// of two keys never mix into one split.
+//
+// Every part carries the sending install's key, the osn-install-key header: random, made by
+// the install on its first run, the same on every part it sends. The server keeps only its
+// SHA-256. A callsign's history belongs to the first key that sends a part for it: a part
+// under another key is answered 409 and never replaces, deletes or counts against what that
+// callsign holds; it counts only toward its own address's day. A removal on request
+// (/v0/removal, decision 75) sets the callsign's history aside with its other records: every
+// part held, whichever key sent it, is never read again and is deleted 30 days later, and the
+// callsign has no owner, so the next key to send owns it, its parts stored beside the earlier
+// key's, never over them. An undo within the 30 days brings back the parts and the owner the
+// latest removal set aside; parts sent meanwhile by another key are set aside in their turn,
+// from the undo.
 //
 // Checked here, with no platform in reach (test/core-portable.test.ts); the route, the limits
 // and the write are the Heard object's (src/heard-object.ts), in an instance of its own
@@ -43,9 +58,20 @@ export const HISTORY_MAX_PARTS_OF_A_DAY = 64;
 
 const DAY_MS = 86_400_000;
 
+/** The header that carries the install key. */
+export const INSTALL_KEY_HEADER = "osn-install-key";
+const INSTALL_KEY = /^[A-Za-z0-9_-]{32,128}$/;
+/**
+ * The why of a part under a key other than the callsign's owner (409), in the owner's wording
+ * of 2026-12-14. At most 160 characters, so the Companion shows it whole.
+ */
+export const HISTORY_NOT_OWNER_WHY = "heard: this callsign's history belongs to the install that sent it first; if that was not you, ask for it to be removed at openspotting.org/your-data";
+
 export interface HistoryPart {
   /** The callsign as sent. Limits count by its base. */
   call: string;
+  /** SHA-256 of the sending install's key, hex. The key itself is never kept. */
+  owner: string;
   key: string;
   /** SHA-256 of the stored text. */
   hash: string;
@@ -55,7 +81,7 @@ export interface HistoryPart {
   ip?: string;
 }
 export interface HistoryAnswer {
-  status: 200 | 403 | 429 | 503;
+  status: 200 | 403 | 409 | 429 | 503;
   result?: "stored" | "replaced" | "have it" | "longer held";
   why?: string;
   retryAfter?: number;
@@ -68,6 +94,8 @@ export interface HistoryAnswer {
 export async function checkHistoryPart(request: Request, nowS: number): Promise<{ ok: true; part: HistoryPart; day: string } | { ok: false; status: 400 | 413; why: string }> {
   const url = new URL(request.url);
   const number = (name: string) => (url.searchParams.has(name) ? Number(url.searchParams.get(name)) : 1);
+  const install = request.headers.get(INSTALL_KEY_HEADER) ?? "";
+  if (!INSTALL_KEY.test(install)) return { ok: false, status: 400, why: `${INSTALL_KEY_HEADER}: a header of 32 to 128 letters, digits, - or _, the same on every part from one install` };
   const [part, of] = [number("part"), number("of")];
   if (!Number.isInteger(part) || !Number.isInteger(of) || part < 1 || part > of || of > HISTORY_MAX_PARTS_OF_A_DAY) {
     return { ok: false, status: 400, why: `part and of: whole numbers, 1 <= part <= of <= ${HISTORY_MAX_PARTS_OF_A_DAY}` };
@@ -104,10 +132,16 @@ export async function checkHistoryPart(request: Request, nowS: number): Promise<
   }
   const bytes = new TextEncoder().encode(`${kept.join("\n")}\n`);
   const date = new Date(day! * DAY_MS).toISOString().slice(0, 10);
-  const key = `heard/v1/history/${call!.replaceAll("/", "_")}/${date}${of > 1 ? `.${part}of${of}` : ""}.gz`;
-  const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const owner = await sha256(new TextEncoder().encode(install));
+  // Under its owner's folder, so a later owner's part never lands on an earlier one's set aside.
+  const key = `heard/v1/history/${call!.replaceAll("/", "_")}/${owner}/${date}${of > 1 ? `.${part}of${of}` : ""}.gz`;
+  const hash = await sha256(bytes);
   const gz = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
-  return { ok: true, part: { call: call!, key, hash, raw: bytes.length, gz }, day: date };
+  return { ok: true, part: { call: call!, owner, key, hash, raw: bytes.length, gz }, day: date };
+}
+
+async function sha256(bytes: Uint8Array): Promise<string> {
+  return [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 /** A stored key as its day's prefix (`.../<callsign>/<day>.`) and the number of parts it is one of. */
@@ -117,13 +151,15 @@ export function splitOf(key: string): { prefix: string; of: number } {
 }
 
 /**
- * The keys a reader takes as a day held split more than one way: the complete split (all its
- * parts held) with the most bytes unzipped, on a tie the one in fewer parts; a split missing
- * parts is read only when no split is complete, and then the one with the most bytes.
+ * The keys a reader takes as a day held split more than one way, from `owner`'s parts only (the
+ * callsign's current owner): the complete split (all its parts held) with the most bytes
+ * unzipped, on a tie the one in fewer parts; a split missing parts is read only when no split is
+ * complete, and then the one with the most bytes.
  */
-export function splitToRead(held: { key: string; raw: number }[]): string[] {
+export function splitToRead(held: { key: string; raw: number; owner: string }[], owner: string): string[] {
   const splits = new Map<number, { keys: string[]; raw: number }>();
   for (const h of held) {
+    if (h.owner !== owner) continue;
     const { of } = splitOf(h.key);
     const split = splits.get(of) ?? { keys: [], raw: 0 };
     split.keys.push(h.key);

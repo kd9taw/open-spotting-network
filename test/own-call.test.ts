@@ -48,6 +48,7 @@ beforeEach(() => {
   asked = 0;
   env = {
     OUTCOMES: { getByName: () => outcomes },
+    HEARD: { getByName: () => ({ setHistoryAside: async () => 0, undoHistoryAside: async () => 0 }) },
     BRIDGE: { getByName: () => ({ hearsYou: async () => { asked++; return []; } }) },
     QUERY_TOKEN: TOKEN,
   } as unknown as Env;
@@ -143,7 +144,7 @@ describe("the operator's own callsign (decision 121)", () => {
 
     const copy = await owner("GET", `/v0/export?call=${BAD[0]}`);
     expect([copy.outcomes.length, copy.stations.length, copy.scores.length]).toEqual([1, 1, 1]);
-    expect(await owner("POST", "/v0/removal", { call: BAD[0] })).toEqual({ outcomes: 1, stations: 1, scores: 1 });
-    expect(await owner("DELETE", "/v0/removal", { call: BAD[0] })).toEqual({ outcomes: 1, stations: 1, scores: 1 });
+    expect(await owner("POST", "/v0/removal", { call: BAD[0] })).toEqual({ outcomes: 1, stations: 1, scores: 1, history: 0 });
+    expect(await owner("DELETE", "/v0/removal", { call: BAD[0] })).toEqual({ outcomes: 1, stations: 1, scores: 1, history: 0 });
   });
 });

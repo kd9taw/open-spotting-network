@@ -27,6 +27,12 @@ pub const NOTE_SWITCHED_OFF: &str = "Paused: \"Take part in OSN\" or \"Send what
 pub const NOTE_PAUSED: &str = "Paused. Press \"Send history\" to go on.";
 pub const NOTE_NO_STATION: &str = "Your callsign and locator are not known yet. Start WSJT-X or JTDX with My Call and My Grid set, then press \"Send history\" again.";
 pub const NOTE_NO_FILES: &str = "No ALL.TXT files were found on this computer.";
+/// The install's key file is there but cannot be read as a key: it is never overwritten.
+pub const NOTE_KEY_UNREADABLE: &str = "History cannot be sent: this install's key file (install-key, beside the settings) could not be read. It has been left as it is, and nothing was sent.";
+/// No key file, and a new key could not be saved: none is used.
+pub const NOTE_KEY_UNSAVED: &str = "History cannot be sent: this install's key could not be saved beside the settings, so nothing was sent. Check that the folder can be written to, then open the program again.";
+/// No key file, and the system's random source gave no bytes for a new key: none is made.
+pub const NOTE_KEY_UNMADE: &str = "History cannot be sent: this computer gave no random number for this install's key, so nothing was sent. Open the program again to try once more.";
 
 /// A run that stopped on the server's answer or for want of one.
 pub fn note_stopped(why: &str) -> String {

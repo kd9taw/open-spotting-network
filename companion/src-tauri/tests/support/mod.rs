@@ -42,6 +42,8 @@ pub struct Fake {
     pub seen: Mutex<Vec<(String, String)>>,
     /// Gzip bodies, as sent.
     pub seen_gz: Mutex<Vec<(String, Vec<u8>)>>,
+    /// The install key each gzip body was sent with, in order.
+    pub seen_keys: Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -67,6 +69,9 @@ impl Fake {
     pub fn gz_requests(&self) -> Vec<(String, Vec<u8>)> {
         self.seen_gz.lock().unwrap().clone()
     }
+    pub fn keys(&self) -> Vec<String> {
+        self.seen_keys.lock().unwrap().clone()
+    }
 }
 
 impl Http for Fake {
@@ -74,8 +79,9 @@ impl Http for Fake {
         self.seen.lock().unwrap().push((url.to_string(), body.to_string()));
         self.replies.lock().unwrap().pop_front().expect("a request the test did not expect")
     }
-    fn post_gzip(&self, url: &str, body: &[u8]) -> Result<Reply, String> {
+    fn post_gzip(&self, url: &str, key: &str, body: &[u8]) -> Result<Reply, String> {
         self.seen_gz.lock().unwrap().push((url.to_string(), body.to_vec()));
+        self.seen_keys.lock().unwrap().push(key.to_string());
         self.replies.lock().unwrap().pop_front().expect("a request the test did not expect")
     }
 }

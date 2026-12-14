@@ -2484,6 +2484,7 @@ name = "osn-companion"
 version = "0.3.1"
 dependencies = [
  "flate2",
+ "getrandom 0.3.4",
  "osn-outcome",
  "osn-wsjtx",
  "serde",
