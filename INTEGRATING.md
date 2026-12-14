@@ -13,6 +13,7 @@ what it built.
   on the day the server is deployed. Note the rev you built against and read the entries after it.
 - It is a practical guide, not a standard. Where it and the server disagree, the server is right.
   The server's rules are in `src/intake.ts` in the public repository.
+- Using the API means accepting its terms of use: <https://openspotting.org/terms>.
 - Questions: hello@openspotting.org.
 
 The rest of this file is addressed to the agent doing the work.
