@@ -2,7 +2,9 @@
 // 155). The cron reads the quarter's capture rows from the bridge through
 // captureList and captureGet only, and keeps everything in the bucket under bands/:
 // quarter tallies for 26 hours, window figures for KEEP_DAYS days and an hour, and
-// now.json. The request reads now.json and is kept at the edge until the next is due.
+// now.json. An earlier window the forecast reads that the bucket lacks, as through the
+// first day, is built from the capture's older rows the same way and kept. The request
+// reads now.json and is kept at the edge until the next is due.
 
 import {
   FEATURES, HOUR_MS, KEEP_DAYS, MODEL_DAYS, DAY_MS, FIELD_CODE, NOW_BANDS, QUARTER_MS,
@@ -13,6 +15,14 @@ import { ATTRIBUTION } from "./intake";
 import { DOMINANCE, FLOOR } from "./stats";
 
 export type { Model } from "./bands";
+/**
+ * The most quarters of the capture one run reads: the five a first run reads for its own
+ * window. Earlier windows are built only with what the run's own quarters leave, so a fresh
+ * store gives a chance from its seventh run. Measured locally (Node) from the busiest hours
+ * of the capture of 4 to 13 Dec: 11 to 18 s of CPU a run while windows are built, against
+ * the cron's 30 s limit; 5.4 s for a run that builds none.
+ */
+export const QUARTERS_PER_RUN = 5;
 /** Past this age the document is not "now": three quarters, so two missed runs in a row. */
 export const STALE_MS = 45 * 60_000;
 /** `best` names no band whose chance of being open next hour is under this. */
@@ -36,7 +46,7 @@ export interface Capture {
 /**
  * The stored document: per cell, whether it is open now (null when the hour is not a
  * measure), the chance it is open in the next 60 minutes (null likewise, and while a
- * window the model reads is not held, as in the first day after the cron starts), on how many
+ * window the model reads is not held, as in the first runs after the cron starts), on how many
  * earlier days it was open in the hour ending at this time, and how many were measured.
  */
 export interface BandsDoc {
@@ -76,6 +86,9 @@ export function windowEnds(now: number): number[] {
   return [...new Set(ends)];
 }
 
+/** The earlier windows snapshot() must hold for a chance, newest first: the last two hours', then yesterday's three. */
+const heldEnds = (now: number) => [now - HOUR_MS, now - 2 * HOUR_MS, now - 22 * HOUR_MS, now - 23 * HOUR_MS, now - 24 * HOUR_MS];
+
 /** One quarter from the capture rows stored in [end - 15 min, end). */
 async function quarterFromCapture(capture: Capture, end: number): Promise<Quarter> {
   const q = newQuarter(end);
@@ -95,12 +108,14 @@ async function quarterFromCapture(capture: Capture, end: number): Promise<Quarte
 export async function refreshBands(at: number, d: { bucket: Bucket; capture: Capture; model: Model }): Promise<BandsDoc> {
   if (d.model.features.join() !== FEATURES.join()) throw new Error("bands: the model's features are not this code's");
   const now = Math.floor(at / QUARTER_MS) * QUARTER_MS;
+  let read = 0;
   const quarters: Quarter[] = [];
   for (const end of [now - 4 * QUARTER_MS, now - 3 * QUARTER_MS, now - 2 * QUARTER_MS, now - QUARTER_MS, now]) {
     const kept = end === now ? null : await d.bucket.get(qKey(end));
     let q: Quarter;
     if (kept) q = quarterFromJson(await kept.json<QuarterJson>());
     else {
+      read++;
       q = await quarterFromCapture(d.capture, end);
       // A quarter with no row at all is a hole, not a quiet quarter: it is not kept. Nor is
       // the newest, whose last rows may reach the capture after this run: the next rebuilds it.
@@ -121,6 +136,7 @@ export async function refreshBands(at: number, d: { bucket: Bucket; capture: Cap
       if (o) windows.set(e, windowFromJson(await o.json<WindowJson>()));
     }),
   );
+  await buildMissing(d, now, windows, new Map(quarters.map((q) => [q.end, q])), QUARTERS_PER_RUN - read);
   const sides = new Map(quarters.map((q) => [q.end, quarterSides(q)]));
   const history: History = { window: (e) => windows.get(e), sides: (e) => sides.get(e) };
   const doc = buildDoc(d.model, history, now);
@@ -131,6 +147,47 @@ export async function refreshBands(at: number, d: { bucket: Bucket; capture: Cap
   await d.bucket.delete(qKey(now - QUARTERS_KEPT_MS - QUARTER_MS));
   await d.bucket.delete(wKey(now - WINDOWS_KEPT_MS - QUARTER_MS));
   return doc;
+}
+
+/**
+ * Builds each window of heldEnds(now) missing from `windows` from its four quarters, as the
+ * run builds its own: a quarter kept in the bucket, or else read from the capture and kept,
+ * at most `budget` read. A window is kept only when it is a measure: one with a hole in the
+ * capture would read the hole as a closed band, so it stays missing and next stays null. A
+ * failure leaves its window missing and is logged; it never stops the run.
+ */
+async function buildMissing(d: { bucket: Bucket; capture: Capture }, now: number, windows: Map<number, Window>, known: Map<number, Quarter>, budget: number): Promise<void> {
+  for (const end of heldEnds(now)) {
+    if (windows.has(end)) continue;
+    try {
+      const four: Quarter[] = [];
+      // Newest first: as the runs move on, the oldest quarters of a window not yet built are no longer needed.
+      for (const qEnd of [end, end - QUARTER_MS, end - 2 * QUARTER_MS, end - 3 * QUARTER_MS]) {
+        let q = known.get(qEnd);
+        if (!q) {
+          const kept = await d.bucket.get(qKey(qEnd));
+          if (kept) q = quarterFromJson(await kept.json<QuarterJson>());
+          else {
+            if (budget <= 0) break;
+            budget--;
+            q = await quarterFromCapture(d.capture, qEnd);
+            if (q.rows.length) await d.bucket.put(qKey(qEnd), JSON.stringify(quarterToJson(q)));
+          }
+          known.set(qEnd, q);
+        }
+        // A quarter with no row is a hole: the window cannot be a measure.
+        if (!q.rows.length) break;
+        four.push(q);
+      }
+      if (four.length < 4) continue;
+      const w = windowOf(end, four);
+      if (!w.measured) continue;
+      await d.bucket.put(wKey(end), JSON.stringify(windowToJson(w)));
+      windows.set(end, w);
+    } catch (e) {
+      console.error(`bands: building the window ending ${new Date(end).toISOString()} failed:`, e instanceof Error ? e.message : String(e));
+    }
+  }
 }
 
 /** The cells the model knows, and any open now; each with its figures. */
