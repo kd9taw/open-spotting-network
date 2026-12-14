@@ -66,6 +66,21 @@
           "pass": true,
           "before": 7.9,
           "after": 5.8
+        },
+        "provisional": {
+          "10-29": {
+            "figure": 1.8,
+            "n": 140,
+            "pass": true,
+            "runs": 2
+          },
+          "30+": {
+            "figure": 1.2,
+            "n": 60,
+            "pass": false,
+            "runs": 7,
+            "why": "too few to judge"
+          }
         }
       },
       "floors": {
@@ -75,7 +90,11 @@
           0.85
         ],
         "direction": 0.8,
-        "dayNight": 0.8
+        "dayNight": 0.8,
+        "provisional": [
+          2.5,
+          2
+        ]
       }
     }
   },

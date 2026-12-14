@@ -223,7 +223,8 @@ export async function daily(env = process.env, now = Date.now()) {
     log(`hour tables, runs and figures: ${mb(bytesIn - was)}, ${took()}`);
 
     step = "provisional figures";
-    // As the day closed: judged against the day's own figures (the design's section 4).
+    // As they stand when this run reads them, which can be some hours after the day closed (the
+    // cron keeps counting): judged against the day's own figures (the design's section 4).
     const figures = await retry(() => bucket.get(PROVISIONAL_KEY));
     let provisional = null;
     try {

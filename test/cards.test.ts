@@ -109,8 +109,9 @@ const meta = {
         direction: { figure: 0.91, n: 400, pass: true, held: 364, runs: 1 },
         dayNight: { figure: 0.86, n: 150, pass: true, held: 129, runs: 3 },
         atOtherEnd: { figure: 0.266, n: 600, pass: true, before: 7.9, after: 5.8 },
+        provisional: { "10-29": { figure: 1.8, n: 140, pass: true, runs: 2 }, "30+": { figure: 1.2, n: 60, pass: false, runs: 7, why: "too few to judge" } },
       },
-      floors: { nextDayCut: 0.1, coverage: [0.75, 0.85], direction: 0.8, dayNight: 0.8 },
+      floors: { nextDayCut: 0.1, coverage: [0.75, 0.85], direction: 0.8, dayNight: 0.8, provisional: [2.5, 2] },
     },
   },
 };
@@ -293,6 +294,14 @@ describe("promise 3: the three GETs answer per their schemas, with credit, CORS 
     expect(valid(cardSchema, { ...cardExample, status: "ranked" })).toBe(false);
     expect(valid(atSchema, { ...atExample, sending: 2.1 })).toBe(false);
     expect(valid(checkSchema, { ...checkExample, wspr: { ...checkExample.wspr, licence: "CC BY 4.0" } })).toBe(false);
+    // The provisional check: by receivers, 10-29 and 30+ only, each a check with no other key.
+    const ft8 = checkExample.modes.FT8;
+    const provisional = (p: unknown) => ({ ...checkExample, modes: { FT8: { ...ft8, checks: { ...ft8.checks, provisional: p } } } });
+    expect(ft8.checks.provisional).toBeDefined();
+    expect(valid(checkSchema, provisional({ ...ft8.checks.provisional, "50+": ft8.checks.provisional["30+"] }))).toBe(false);
+    expect(valid(checkSchema, provisional({ "10-29": ft8.checks.provisional["10-29"] }))).toBe(false);
+    expect(valid(checkSchema, provisional({ ...ft8.checks.provisional, "30+": { ...ft8.checks.provisional["30+"], call: "Q1DX" } }))).toBe(false);
+    expect(valid(checkSchema, { ...checkExample, modes: { FT8: { ...ft8, floors: { ...ft8.floors, provisional: [2.5] } } } })).toBe(false);
   });
 });
 

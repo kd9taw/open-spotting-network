@@ -194,6 +194,9 @@ describe("the daily run's cards and the WSPR hearing check, as files", () => {
       writeFileSync(join(cwd, "capture", `${(START + h * 3600 + 120) * 1000}.gz`), gzipSync(rows.map((r) => JSON.stringify(spot(r))).join("\n") + "\n"));
     }
     writeFileSync(join(cwd, "withheld.txt"), `${calls[4]!.toLowerCase()}\n`);
+    // A run before it judged 100 provisional figures at 10-29 receivers and none at 30+.
+    mkdirSync(join(cwd, "data", "pairs", "runs", "FT8"), { recursive: true });
+    writeFileSync(join(cwd, "data", "pairs", "runs", "FT8", "2026-12-04.json"), JSON.stringify({ provisional: [{ sum: 180, n: 100 }, { sum: 0, n: 0 }] }));
     const out = run(["day", DAY, "capture", "data/pairs", "data/bucket", "--withheld", "withheld.txt"]);
     expect(out).not.toMatch(CALL);
     const printed = JSON.parse(out);
@@ -207,6 +210,12 @@ describe("the daily run's cards and the WSPR hearing check, as files", () => {
     const meta = readFileSync(join(v1, "meta.json"), "utf8");
     expect(meta).not.toMatch(CALL);
     expect(JSON.parse(meta)).toMatchObject({ v: 1, asOf: START + 86400, modes: { FT8: { checks: { nextDay: expect.any(Object) } } } });
+    // The provisional check is published beside the others, per mode: by receivers, with its floors.
+    expect(JSON.parse(meta).modes.FT8.checks.provisional).toEqual({
+      "10-29": { figure: 1.8, n: 100, pass: true, runs: 2 },
+      "30+": { figure: null, n: 0, pass: false, runs: 2, why: TEXT.tooFew },
+    });
+    expect(JSON.parse(meta).modes.FT8.floors.provisional).toEqual([2.5, 2.0]);
     // What GET /v0/cards/check gives from it fits its schema.
     expect(valid(checkSchema, { v: 1, asOf: START + 86400, stale: false, modes: JSON.parse(meta).modes, wspr: null, credit: CREDIT, attribution: ATTRIBUTION })).toBe(true);
     // The open dataset's part: area tables, no callsign.
@@ -217,8 +226,8 @@ describe("the daily run's cards and the WSPR hearing check, as files", () => {
     expect(frozen.stations).toBe(calls.length);
     for (const c of calls) expect(stationOf(frozen, c), c).toBeGreaterThanOrEqual(0);
     expect(stationOf(frozen, "Q9NONE")).toBe(-1);
-    // No provisional figures were given to judge, and no run before it judged any.
-    expect(frozen.header.provisionalHeld).toEqual([TEXT.tooFew, TEXT.tooFew]);
+    // No provisional figures were given to judge; the run before judged enough at 10-29 only.
+    expect(frozen.header.provisionalHeld).toEqual([null, TEXT.tooFew]);
   }, 120_000);
 
   it("wspr-check: its own file, labelled CC BY-NC, no callsign, and nothing added to the cards", () => {

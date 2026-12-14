@@ -29,7 +29,7 @@
 //   checks, no callsign); the area tables, <bucket>/areas/v1/<day>.json (no callsign);
 //   <bucket>/cards/v1/frozen/<mode>.json, the offsets the server's 15-minute cron applies to
 //   newcomers' spots, in src/frozen.ts's lines (private: it holds callsigns), with the result of
-//   the provisional check: the cron's provisional figures as the day closed (cardsRun's
+//   the provisional check: the cron's provisional figures as the run read them (cardsRun's
 //   `provisional`) against the day's own, by receivers (2.5 dB at 10-29, 2.0 dB at 30+, 100
 //   judged, pooled as the other checks; their items kept in the run's file under <pairs>/runs);
 //   and the day's figures by station, <pairs>/figures/<mode>/<day>.json.gz (private: those over their
@@ -345,7 +345,7 @@ export function cardsRun(day, { pairsDir = "data/pairs", bucketDir = "data/bucke
     };
   });
   const built = B.buildCards(modes, { asOf: end, withheld });
-  // The provisional check (the design's section 4): the cron's figures as the day closed
+  // The provisional check (the design's section 4): the cron's figures as the run read them
   // (`provisional`, cards/v1/provisional.json) against this run's, its result in each mode's
   // frozen file, where the cron reads it.
   const provisionalChecks = {};
@@ -360,8 +360,21 @@ export function cardsRun(day, { pairsDir = "data/pairs", bucketDir = "data/bucke
   writeFile(`${bucketDir}/areas/v1/${day}.json`, JSON.stringify({ v: 1, asOf: end, areas: built.areas }));
   // The offsets the 15-minute cron applies to newcomers (src/provisional.ts): private, as the hour tables are.
   for (const [mode, f] of Object.entries(built.frozen)) writeFile(`${bucketDir}/${S.frozenKey(mode)}`, F.frozenText(f));
-  // Last: the meta file names the run in force (src/card-shape.ts).
-  const meta = { v: 1, asOf: end, set, modes: Object.fromEntries(daily.map((d) => [d.mode, { fit: d.fit, judged: d.judged, checks: d.checks, floors: d.floors }])) };
+  // Last: the meta file names the run in force (src/card-shape.ts). GET /v0/cards/check
+  // publishes each mode's checks from it, the provisional check beside the others.
+  const meta = {
+    v: 1,
+    asOf: end,
+    set,
+    modes: Object.fromEntries(
+      daily.map((d) => {
+        const p = provisionalChecks[d.mode];
+        if (!p) return [d.mode, { fit: d.fit, judged: d.judged, checks: d.checks, floors: d.floors }];
+        const checks = { ...d.checks, provisional: { "10-29": p[0], "30+": p[1] } };
+        return [d.mode, { fit: d.fit, judged: d.judged, checks, floors: { ...d.floors, provisional: [...B.PROVISIONAL_FLOORS] } }];
+      }),
+    ),
+  };
   writeFile(`${bucketDir}/${S.META_KEY}`, JSON.stringify(meta));
   return { ...built.counts, shards: built.shards.size, areas: built.areas.length, dir: `${v1}/${set}`, provisional: provisionalChecks };
 }

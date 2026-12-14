@@ -390,7 +390,7 @@ export const PROVISIONAL_MIN = 100;
 
 /**
  * The provisional check's items for one mode (the design's section 4): each provisional figure
- * the cron held as the day closed, against the daily figure (sending, over its minimum) for the
+ * the cron held when the run read them, against the daily figure (sending, over its minimum) for the
  * same station-band once the day is fitted, by receivers, 10-29 and 30+. Figures held back are
  * judged too: that is how a held-back figure earns its showing. A file that counted nothing
  * from `since` (the judged day's start, Unix seconds) is not judged: the run before judged it.

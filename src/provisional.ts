@@ -216,7 +216,12 @@ export class Provisional {
     }
   }
 
-  /** The quarters, by their end, still to count through `last`: from the one after the last counted, an hour of them at most. */
+  /**
+   * The quarters, by their end, still to count through `last`: from the one after the last
+   * counted, CATCH_UP (4, an hour) at most. That limit is the CPU ceiling: each quarter's pass
+   * takes about 2 s on the busiest real quarter measured, so 4 is about 8 s, some 10 s at worst,
+   * inside the cron's 30 s limit; older quarters are skipped.
+   */
   pending(last: number): number[] {
     const from = Math.max(this.state.through ? this.state.through + QUARTER_MS : last, last - (CATCH_UP - 1) * QUARTER_MS);
     const ends: number[] = [];
