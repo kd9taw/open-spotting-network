@@ -2,8 +2,10 @@
 // fresh bucket, against capture rows on disk, and fails if a run runs out of memory. The
 // bound is V8's old-space cap (--max-old-space-size); Workers give an isolate 128 MB in
 // all, so the bound is set well under it.
-//   node tools/bands/heap-check.mjs <repo> <capture dir> <first run, ISO> <runs> <bound MB>
-// The capture dir holds <at>.gz rows as tools/fetch-capture.mjs writes them. Each run's
+//   node tools/bands/heap-check.mjs <repo> <capture dir> <first run, ISO> <runs> <bound MB> [cards dir]
+// The capture dir holds <at>.gz rows as tools/fetch-capture.mjs writes them. With a cards dir
+// (files named by their key, URI-encoded: the frozen offsets, and a provisional state if any),
+// each run is the whole cron: the bands run, then the provisional figures in the same request. Each run's
 // peak is the most heap in use, all spaces, before any of its garbage collections (V8's
 // --trace-gc; "no GC" when it had none): it includes the young generation, which the
 // old-space cap does not. CPU is workerd's own, from /proc where there is one.
@@ -17,7 +19,7 @@ import { build } from "esbuild";
 import { default as workerdPath } from "workerd";
 const workerd = typeof workerdPath === "string" ? workerdPath : workerdPath.default;
 
-const [repo, dir, firstIso, runsS, boundS] = process.argv.slice(2);
+const [repo, dir, firstIso, runsS, boundS, cardsDir] = process.argv.slice(2);
 const runs = Number(runsS), bound = Number(boundS), Q = 900_000;
 if (!repo || !dir || !Number.isFinite(Date.parse(firstIso)) || !(runs > 0) || !(bound > 0)) {
   console.error("usage: node tools/bands/heap-check.mjs <repo> <capture dir> <first run, ISO> <runs> <bound MB>");
@@ -25,6 +27,8 @@ if (!repo || !dir || !Number.isFinite(Date.parse(firstIso)) || !(runs > 0) || !(
 }
 const ats = readdirSync(dir).filter((f) => /^\d+\.gz$/.test(f)).map((f) => Number(f.slice(0, -3))).sort((a, b) => a - b);
 const bucket = new Map();
+if (cardsDir) for (const f of readdirSync(cardsDir)) bucket.set(decodeURIComponent(f), readFileSync(join(cardsDir, f)));
+const STATE = "cards/v1/provisional-state.json";
 
 const server = createServer(async (req, res) => {
   const u = new URL(req.url, "http://x");
@@ -53,6 +57,7 @@ const tmp = mkdtempSync(join(tmpdir(), "heap-check-"));
 const src = resolve(repo, "src");
 writeFileSync(join(tmp, "entry.ts"), `
 import { refreshBands } from ${JSON.stringify(join(src, "bands-now.ts"))};
+import { runProvisional } from ${JSON.stringify(join(src, "provisional.ts"))};
 import model from ${JSON.stringify(join(src, "bands-model.json"))};
 const B = ${JSON.stringify(B)};
 const capture = {
@@ -61,7 +66,7 @@ const capture = {
 };
 const k = (key: string) => B + "/b/" + encodeURIComponent(key);
 const bucket = {
-  async get(key: string) { const r = await fetch(k(key)); if (!r.ok) return null; const t = await r.text(); return { json: async <T>() => JSON.parse(t) as T }; },
+  async get(key: string) { const r = await fetch(k(key)); if (!r.ok) return null; return { json: <T>() => r.json() as Promise<T>, arrayBuffer: () => r.arrayBuffer() }; },
   async put(key: string, v: string) { await fetch(k(key), { method: "PUT", body: v }); },
   async delete(key: string) { await fetch(k(key), { method: "DELETE" }); },
 };
@@ -69,7 +74,9 @@ export default {
   async fetch(req: Request) {
     const t = Number(new URL(req.url).searchParams.get("t"));
     const doc = await refreshBands(t, { bucket, capture, model: model as any });
-    return Response.json({ cells: doc.cells.length, next: doc.cells.filter((c) => c[2] !== null).length });
+    const out = { cells: doc.cells.length, next: doc.cells.filter((c) => c[2] !== null).length };
+    if (${JSON.stringify(Boolean(cardsDir))}) await runProvisional(bucket, capture, t);
+    return Response.json(out);
   },
 };
 `);
@@ -127,7 +134,8 @@ for (let i = 1; i <= runs; i++, t += Q) {
   }
   const cpu1 = cpuTicks();
   const cpu = cpu0 !== null && cpu1 !== null ? `cpu ${((cpu1 - cpu0) / 100).toFixed(1)} s` : "cpu ?";
-  console.log(`run ${i} ${new Date(t).toISOString()} peak ${gcPeak ? `${gcPeak.toFixed(1)} MB` : "no GC"} ${cpu} wall ${((Date.now() - started) / 1000).toFixed(1)} s ${result}`);
+  const state = cardsDir ? ` state ${((bucket.get(STATE)?.length ?? 0) / 1e6).toFixed(2)} MB` : "";
+  console.log(`run ${i} ${new Date(t).toISOString()} peak ${gcPeak ? `${gcPeak.toFixed(1)} MB` : "no GC"} ${cpu} wall ${((Date.now() - started) / 1000).toFixed(1)} s${state} ${result}`);
   if (wd.exitCode !== null) break;
 }
 wd.kill();

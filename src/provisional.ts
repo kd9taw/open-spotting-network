@@ -40,6 +40,17 @@ const CATCH_UP = 4;
 const SHRINK = 5, MIN_CELL = 10;
 /** A newcomer not heard for this long is dropped, should the daily run stop. */
 const KEEP_S = 8 * 86400;
+/**
+ * What the state keeps at most, both modes together: newcomers, the receivers their closed
+ * pair-hours have counted (each newcomer-band's distinct receivers), and newcomer reports of
+ * open hours. Over a limit, the newcomers heard by most receivers are kept whole and the rest
+ * dropped (a count in the log), so a kept figure is always the one it would be with no limit,
+ * and a dropped newcomer has none. One run holds at most twice the reports and newcomers:
+ * reaching that, it drops to the limits at once. On the capture of 11-13 Dec 2026 a day held at
+ * most 9,200 newcomers, 700,000 receivers and 70,400 open reports before its daily run.
+ */
+export const LIMITS = { newcomers: 20_000, receivers: 1_500_000, reports: 150_000 };
+export type Limits = typeof LIMITS;
 const QUARTER_S = 900, QUARTER_MS = QUARTER_S * 1000;
 const BAND_INDEX = new Map<string, number>(BANDS.map((b, i) => [b, i]));
 
@@ -165,9 +176,9 @@ function find(f: Offsets, s: string): number | undefined {
  * from the capture, and stores the state and the figures. Nothing when the daily run has left
  * no frozen offsets.
  */
-export async function runProvisional(bucket: CardsBucket, capture: Capture, at: number): Promise<void> {
+export async function runProvisional(bucket: CardsBucket, capture: Capture, at: number, limits: Limits = LIMITS): Promise<void> {
   const last = Math.floor(at / QUARTER_MS) * QUARTER_MS - QUARTER_MS;
-  const p = await openProvisional(bucket, last);
+  const p = await openProvisional(bucket, last, limits);
   if (!p) return;
   for (const end of p.pending(last)) {
     const sink = p.quarter(end)!;
@@ -182,7 +193,7 @@ export async function runProvisional(bucket: CardsBucket, capture: Capture, at: 
  * mode's file is read and indexed before the next is fetched, so only one is ever in memory as
  * bytes, and never as text or parsed JSON (src/frozen.ts).
  */
-export async function openProvisional(bucket: CardsBucket, now: number): Promise<Provisional | null> {
+export async function openProvisional(bucket: CardsBucket, now: number, limits: Limits = LIMITS): Promise<Provisional | null> {
   const frozen = new Map<string, Offsets>();
   for (const mode of MODES) {
     const o = await bucket.get(frozenKey(mode));
@@ -191,7 +202,7 @@ export async function openProvisional(bucket: CardsBucket, now: number): Promise
   if (!frozen.size) return null;
   const s = await bucket.get(STATE_KEY);
   const state: StateJson = s ? await s.json<StateJson>() : { v: 1, through: 0, closedBefore: 0, modes: {} };
-  return new Provisional(bucket, frozen, state, now);
+  return new Provisional(bucket, frozen, state, now, limits);
 }
 
 export class Provisional {
@@ -201,11 +212,17 @@ export class Provisional {
   private hours = new Map<string, Map<number, Hour>>();
   /** Each call as given: its station, or null when that is no callsign. */
   private names = new Map<string, string | null>();
+  private limits: Limits;
+  /** What is held now against the limits, the most reports held this run, and newcomers dropped. */
+  private held = { newcomers: 0, receivers: 0, reports: 0 };
+  private peakReports = 0;
+  private dropped = 0;
 
-  constructor(bucket: CardsBucket, frozen: Map<string, Offsets>, state: StateJson, now: number) {
+  constructor(bucket: CardsBucket, frozen: Map<string, Offsets>, state: StateJson, now: number, limits: Limits) {
     this.bucket = bucket;
     this.frozen = frozen;
     this.state = state;
+    this.limits = limits;
     for (const [mode, m] of Object.entries(state.modes)) {
       this.hours.set(mode, new Map(Object.entries(m.open).map(([h, o]) => [Number(h), hourIn(o)])));
       const f = frozen.get(mode);
@@ -214,6 +231,71 @@ export class Provisional {
       for (const [call, nc] of Object.entries(m.calls))
         if (stationOf(f, call) >= 0 || f.withheld.has(call) !== (nc === "withheld") || (nc !== "withheld" && nc.last < now / 1000 - KEEP_S)) delete m.calls[call];
     }
+    this.count();
+  }
+
+  /** What the state holds against the limits, from scratch. */
+  private count() {
+    const held = { newcomers: 0, receivers: 0, reports: 0 };
+    for (const m of Object.values(this.state.modes))
+      for (const nc of Object.values(m.calls)) {
+        if (nc === "withheld") continue;
+        held.newcomers++;
+        for (const acc of Object.values(nc.b)) held.receivers += acc.r.length;
+      }
+    for (const byHour of this.hours.values()) for (const h of byHour.values()) held.reports += h.reports.length / 5;
+    this.held = held;
+    this.peakReports = Math.max(this.peakReports, held.reports);
+  }
+
+  /**
+   * Back within the limits: newcomers by how much they have been heard (receivers of closed
+   * pair-hours, all bands, and reports of open hours), most first, each kept whole if it still
+   * fits all three limits and dropped with its open reports if not.
+   */
+  private prune() {
+    const open = new Map<string, number>();
+    for (const [mode, byHour] of this.hours)
+      for (const h of byHour.values())
+        for (let i = 0; i < h.reports.length; i += 5) {
+          const k = `${mode} ${h.reports[i] as string}`;
+          open.set(k, (open.get(k) ?? 0) + 1);
+        }
+    const all: { mode: string; call: string; receivers: number; reports: number; rank: number }[] = [];
+    for (const [mode, m] of Object.entries(this.state.modes))
+      for (const [call, nc] of Object.entries(m.calls)) {
+        if (nc === "withheld") continue;
+        let receivers = 0;
+        for (const acc of Object.values(nc.b)) receivers += acc.r.length;
+        const reports = open.get(`${mode} ${call}`) ?? 0;
+        all.push({ mode, call, receivers, reports, rank: receivers + reports });
+      }
+    all.sort((a, b) => b.rank - a.rank || (a.call < b.call ? -1 : a.call > b.call ? 1 : a.mode < b.mode ? -1 : 1));
+    const L = this.limits;
+    let n = 0, r = 0, o = 0;
+    const drop = all.filter((x) => {
+      if (n + 1 > L.newcomers || r + x.receivers > L.receivers || o + x.reports > L.reports) return true;
+      n++, (r += x.receivers), (o += x.reports);
+      return false;
+    });
+    if (!drop.length) return;
+    this.dropped += drop.length;
+    for (const x of drop) delete this.state.modes[x.mode]!.calls[x.call];
+    for (const [mode, byHour] of this.hours) {
+      const calls = this.state.modes[mode]?.calls ?? {};
+      for (const h of byHour.values()) {
+        const R = h.reports, kept: (string | number)[] = [];
+        for (let j = 0; j + 4 < R.length; j += 5) if (typeof calls[R[j] as string] === "object") kept.push(R[j]!, R[j + 1]!, R[j + 2]!, R[j + 3]!, R[j + 4]!);
+        h.reports = kept;
+      }
+    }
+    this.count();
+  }
+
+  /** Within the limits: dropping the least heard when over one. */
+  private within() {
+    const L = this.limits, H = this.held;
+    if (H.newcomers > L.newcomers || H.receivers > L.receivers || H.reports > L.reports) this.prune();
   }
 
   /**
@@ -251,6 +333,7 @@ export class Provisional {
         this.state.through = end;
         this.state.closedBefore = Math.max(closed, Math.floor((end / 1000 - QUARTER_S) / 3600) * 3600);
         this.close();
+        this.within();
       },
     };
   }
@@ -279,13 +362,16 @@ export class Provisional {
     c[1]++;
     if (si !== undefined) return;
     if (f.withheld.has(s)) return void (m.calls[s] = "withheld");
+    // One run holds at most twice the limits: there it drops back to them, least heard first.
+    if (this.held.reports >= 2 * this.limits.reports || this.held.newcomers >= 2 * this.limits.newcomers) this.prune();
     let nc = m.calls[s];
     if (nc === "withheld") return;
-    if (!nc) m.calls[s] = nc = { f: {}, b: {}, last: hour };
+    if (!nc) (m.calls[s] = nc = { f: {}, b: {}, last: hour }), this.held.newcomers++;
     nc.last = Math.max(nc.last, hour);
     const field = Math.floor(sg / 100);
     nc.f[field] = (nc.f[field] ?? 0) + 1;
     h.reports.push(s, b, hash(r), snr - H, cell);
+    this.peakReports = Math.max(this.peakReports, ++this.held.reports);
   }
 
   /** Closed hours' pairs become pair-hours: each the mean of what is left of its reports. */
@@ -298,14 +384,15 @@ export class Provisional {
           const nc = calls[call];
           if (!nc || nc === "withheld") continue;
           for (const [band, byR] of byBand) {
-            const acc = (nc.b[band] ??= { sum: 0, n: 0, r: [] });
+            const acc: BandAcc = (nc.b[band] ??= { sum: 0, n: 0, r: [] });
             for (const [r, [sum, k]] of byR) {
               acc.sum += sum / k;
               acc.n++;
-              if (!acc.r.includes(r)) acc.r.push(r);
+              if (!acc.r.includes(r)) acc.r.push(r), this.held.receivers++;
             }
           }
         }
+        this.held.reports -= h.reports.length / 5;
         byHour.delete(hour);
       }
   }
@@ -351,6 +438,8 @@ export class Provisional {
   /** Stores the sums and open hours for the next run, and the figures for the cards. */
   async save(): Promise<void> {
     if (!this.state.through) return;
+    // Counts only: never a callsign.
+    if (this.dropped) console.log(JSON.stringify({ msg: "provisional-limit", dropped: this.dropped, ...this.held, peakReports: this.peakReports }));
     for (const [mode, m] of Object.entries(this.state.modes)) m.open = Object.fromEntries([...(this.hours.get(mode) ?? [])].map(([h, o]) => [h, hourOut(o)]));
     await this.bucket.put(STATE_KEY, JSON.stringify(this.state));
     await this.bucket.put(PROVISIONAL_KEY, JSON.stringify(this.doc()));

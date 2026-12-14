@@ -487,3 +487,95 @@ describe("the nits", () => {
     expect(JSON.parse(bucket.held.get(P.STATE_KEY) as string).through).toBe(END + 8 * Q);
   });
 });
+
+describe("the state's limits: what one run holds and what the state keeps are bounded", () => {
+  /** Known senders heard by 12 receivers (their paths take part), and each newcomer by its own count of receivers. */
+  const crowd = (heard: Record<string, number>) => [
+    ...known.flatMap((s) => receivers(12).map((r) => spot(s, r, -10))),
+    ...Object.entries(heard).flatMap(([c, k]) => receivers(30).slice(0, k).map((r) => spot(c, r, -4))),
+  ];
+  const HEARD = { Q9AA: 12, Q9BB: 11, Q9CC: 10, Q9DD: 9, Q9EE: 3 };
+  const NONE = { newcomers: Infinity, receivers: Infinity, reports: Infinity };
+  /** The provisional part of the cron alone, with the given limits. */
+  const run = (spots: Spot[], limits: typeof P.LIMITS, at = END + Q + 1_000, rows = captureOf(spots)) => {
+    env = { ARCHIVE: archive, CARDS: bucket, BRIDGE: { getByName: () => fakeBridge(rows) }, OUTCOMES: { getByName: () => ({}) } } as unknown as Env;
+    return P.runProvisional(bucket, fakeBridge(rows), at, limits);
+  };
+  const doc = () => JSON.parse(bucket.held.get(P.PROVISIONAL_KEY) as string) as import("../src/provisional").ProvisionalDoc;
+  const state = () => JSON.parse(bucket.held.get(P.STATE_KEY) as string) as { modes: Record<string, { calls: Record<string, unknown>; open: Record<string, { reports: unknown[] }> }> };
+  const openReports = () => Object.values(state().modes).reduce((a, m) => a + Object.values(m.open).reduce((b, o) => b + o.reports.length / 5, 0), 0);
+  const forget = () => (bucket.held.delete(P.STATE_KEY), bucket.held.delete(P.PROVISIONAL_KEY));
+  /** The figures with no limit, from the same runs, for comparison. */
+  async function unlimited(runs: [Spot[], number][]) {
+    for (const [spots, at] of runs) await run(spots, NONE, at);
+    const d = doc();
+    forget();
+    return d;
+  }
+  const logged = (log: { mock: { calls: unknown[][] } }) =>
+    log.mock.calls.map((c) => String(c[0])).filter((l) => l.includes("provisional-limit")).map((l) => JSON.parse(l) as Record<string, number>);
+
+  it("over the newcomer limit, those heard by most receivers are kept, the rest dropped, with a count in the log and no callsign", async () => {
+    const free = await unlimited([[crowd(HEARD), END + Q + 1_000]]);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await run(crowd(HEARD), { ...P.LIMITS, newcomers: 3 });
+    expect(Object.keys(state().modes.FT8!.calls).sort()).toEqual(["Q9AA", "Q9BB", "Q9CC"]);
+    expect(Object.keys(doc().stations).sort()).toEqual(["Q9AA", "Q9BB", "Q9CC"]);
+    // Never a wrong figure: each kept newcomer's figures are those it has with no limit.
+    for (const c of ["Q9AA", "Q9BB", "Q9CC"]) expect(doc().stations[c]).toEqual(free.stations[c]);
+    const lines = logged(log);
+    expect(lines).toEqual([expect.objectContaining({ msg: "provisional-limit", dropped: 2, newcomers: 3 })]);
+    expect(log.mock.calls.map((c) => String(c[0])).join("\n")).not.toMatch(/Q9/);
+    log.mockRestore();
+  });
+  it("a dropped newcomer gets no figure: none, as a station nobody has heard", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    await run(crowd(HEARD), { ...P.LIMITS, newcomers: 3 });
+    vi.mocked(console.log).mockRestore();
+    const { body } = await card("Q9DD");
+    expect(body.status).toBe("none");
+    expect(body.bands).toEqual([]);
+    expect(valid(cardSchema, body)).toBe(true);
+    expect((await card("Q9AA")).body.status).toBe("provisional");
+  });
+  it("over the receivers limit once an hour closes: the most-heard kept whole, their figures as with no limit", async () => {
+    const runs: [Spot[], number][] = [[crowd(HEARD), END + Q + 1_000], [[], END + 2 * Q + 1_000]];
+    const free = await unlimited(runs);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    await run(runs[0]![0], { ...P.LIMITS, receivers: 23 }, runs[0]![1]);
+    expect(Object.keys(state().modes.FT8!.calls)).toHaveLength(5);
+    await run([], { ...P.LIMITS, receivers: 23 }, runs[1]![1]);
+    vi.mocked(console.log).mockRestore();
+    expect(Object.keys(state().modes.FT8!.calls).sort()).toEqual(["Q9AA", "Q9BB"]);
+    expect(doc().stations).toEqual({ Q9AA: free.stations.Q9AA, Q9BB: free.stations.Q9BB });
+  });
+  it("over the reports limit: the state keeps at most the limit, and one run never holds more than twice it", async () => {
+    const free = await unlimited([[crowd(HEARD), END + Q + 1_000]]);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await run(crowd(HEARD), { ...P.LIMITS, reports: 20 });
+    expect(openReports()).toBeLessThanOrEqual(20);
+    const [line] = logged(log);
+    log.mockRestore();
+    expect(line).toMatchObject({ msg: "provisional-limit" });
+    expect(line!.peakReports).toBeGreaterThan(20);
+    expect(line!.peakReports).toBeLessThanOrEqual(40);
+    expect(doc().stations.Q9AA).toEqual(free.stations.Q9AA);
+  });
+  it("a realistic share of newcomers: the same figures as with no limit, and nothing logged", async () => {
+    const spots = [...quarter("Q9NEW", 12), ...quarter("Q9TWO", 15)];
+    const runs: [Spot[], number][] = [[spots, END + Q + 1_000], [[], END + 2 * Q + 1_000]];
+    const free = await unlimited(runs);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    for (const [s, at] of runs) await run(s, P.LIMITS, at);
+    expect(logged(log)).toEqual([]);
+    log.mockRestore();
+    expect(doc()).toEqual(free);
+    expect(Object.keys(doc().stations).sort()).toEqual(["Q9NEW", "Q9TWO"]);
+  });
+  it("the limits are above a real day's need (measured on the capture of 11-13 Dec 2026)", () => {
+    // The most a real day held, both modes, by the end of the day before its daily run.
+    expect(P.LIMITS.newcomers).toBeGreaterThanOrEqual(2 * 9_000);
+    expect(P.LIMITS.receivers).toBeGreaterThanOrEqual(1.5 * 700_000);
+    expect(P.LIMITS.reports).toBeGreaterThanOrEqual(2 * 70_000);
+  });
+});
