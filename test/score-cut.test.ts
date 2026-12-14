@@ -256,7 +256,7 @@ describe("the dB sent with a score request", () => {
     const r = await call("POST", "/v0/score", ask(["QA1XYZ", "K1ABC"]));
     expect(await r.text()).toBe(
       `{"v":1,"asOf":${nowS()},"ttl":120,"me":null,"scores":[{"call":"QA1XYZ","p":null,"show":false},{"call":"K1ABC","p":null,"show":false}],` +
-      `"attribution":"Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE."}`,
+      `"attribution":"Data from the Open Spotting Network (openspotting.org). Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE."}`,
     );
     const r2 = await call("POST", "/v0/score", ask([{ call: "QA1XYZ", snr: -12 }, { call: "K1ABC", snr: 3 }]));
     expect(await r2.text()).toBe(await (await call("POST", "/v0/score", ask(["QA1XYZ", "K1ABC"]))).text());

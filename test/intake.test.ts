@@ -479,7 +479,7 @@ describe("a score request", () => {
     expect(scoreReply(r.request, 1_800_000_000, [{ h: 0.4, basis: "own" }, null]).reply).toEqual({
       v: 1, asOf: 1_800_000_000, ttl: 120, me: null,
       scores: [{ call: "K1ABC", p: null, show: false }, { call: "QA1XYZ", p: null, show: false }],
-      attribution: "Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE.",
+      attribution: "Data from the Open Spotting Network (openspotting.org). Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE.",
     });
   });
 
