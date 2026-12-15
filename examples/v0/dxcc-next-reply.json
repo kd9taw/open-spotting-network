@@ -1,0 +1,85 @@
+{
+  "v": 1,
+  "asOf": 1797346800,
+  "nextAsOf": 1797350400,
+  "field": "EN",
+  "band": null,
+  "window": 60,
+  "modes": [
+    "FT8",
+    "FT4"
+  ],
+  "measured": true,
+  "floor": 0.05,
+  "cut": "2026-12-12T00:00:00Z",
+  "nextWhy": null,
+  "entities": [
+    {
+      "id": 291,
+      "name": "UNITED STATES OF AMERICA",
+      "bands": [
+        {
+          "band": "40m",
+          "heard": true,
+          "next": 0.97,
+          "usual": 7,
+          "days": 7
+        },
+        {
+          "band": "20m",
+          "heard": true,
+          "next": 0.98,
+          "usual": 7,
+          "days": 7
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "name": "CANADA",
+      "bands": [
+        {
+          "band": "20m",
+          "heard": true,
+          "next": 0.9,
+          "usual": 7,
+          "days": 7
+        }
+      ]
+    },
+    {
+      "id": 230,
+      "name": "FEDERAL REPUBLIC OF GERMANY",
+      "bands": [
+        {
+          "band": "40m",
+          "heard": false,
+          "next": 0.12,
+          "usual": 1,
+          "days": 7
+        },
+        {
+          "band": "20m",
+          "heard": true,
+          "next": 0.71,
+          "usual": 6,
+          "days": 7
+        }
+      ]
+    },
+    {
+      "id": 248,
+      "name": "ITALY",
+      "bands": [
+        {
+          "band": "15m",
+          "heard": false,
+          "next": 0.41,
+          "usual": 3,
+          "days": 7
+        }
+      ]
+    }
+  ],
+  "attribution": "Data from the Open Spotting Network (openspotting.org). Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE."
+}

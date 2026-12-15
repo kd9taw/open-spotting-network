@@ -42,8 +42,8 @@ export const FIELD_CODE = /^[A-R]{2}$/;
 export const cellOf = (band: number, from: number, to: number) => (band * FIELDS + from) * FIELDS + to;
 export const cellParts = (cell: number) => ({ band: Math.floor(cell / (FIELDS * FIELDS)), from: Math.floor(cell / FIELDS) % FIELDS, to: cell % FIELDS });
 
-/** FNV-1a, 32 bits, of the station as decision 124 counts it. */
-function stationId(call: string): number {
+/** FNV-1a, 32 bits, of the station as decision 124 counts it (also the DXCC tally's, src/dxcc.ts). */
+export function stationId(call: string): number {
   const s = station(call);
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193);
@@ -315,7 +315,7 @@ export interface Model {
   cut: string;
 }
 
-export function chance(m: Model, x: number[]): number {
+export function chance(m: Pick<Model, "trees">, x: ArrayLike<number>): number {
   let sum = 0;
   for (const t of m.trees) {
     let i = 0;

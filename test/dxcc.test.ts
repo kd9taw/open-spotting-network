@@ -1,0 +1,679 @@
+// DXCC entities heard from a field, and the chance each is heard there in the next hour:
+// the hourly tally on its own cron trigger and GET /v0/dxcc/next. Every callsign here is
+// made up (Q0 prefix).
+import { readFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { DxModel, FieldDoc, Hour } from "../src/dxcc";
+
+vi.mock("cloudflare:workers", () => ({
+  DurableObject: class {
+    constructor(public ctx: unknown, public env: unknown) {}
+  },
+}));
+vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sockets in tests"); } }));
+
+const D = await import("../src/dxcc");
+const X = await import("../src/dxcc-next");
+const B = await import("../src/bands");
+const { default: worker } = await import("../src/index");
+const { ATTRIBUTION, PUBLIC } = await import("../src/intake");
+const { WITHHELD_KEY } = await import("../src/card-shape");
+const { default: example } = await import("../examples/v0/dxcc-next-reply.json");
+const { default: schema } = await import("../schema/v0/dxcc-next-reply.schema.json");
+const { default: golden } = await import("./dxcc-golden.json");
+const { default: realModel } = await import("../src/dxcc-model.json");
+const { default: entities } = await import("../src/dxcc-entities.json");
+const { valid } = await import("./json-schema");
+
+const Q = B.QUARTER_MS, H = B.HOUR_MS, DAY = B.DAY_MS;
+/** A whole hour on a test day: the hour the tests' figures are "as of". */
+const END = Date.UTC(2026, 11, 10, 12, 0);
+const DXCC_CRON = "7,22,37,52 * * * *";
+
+type Spot = { band: string; mode: string; senderCall: string; receiverCall: string; senderGrid: string; receiverGrid: string; senderDxcc: number; snrDb: number; rxTime: number };
+const spot = (band: string, entity: number, to: string, sender: string, receiver: string, extra: Partial<Spot> = {}): Spot =>
+  ({ band, mode: "FT8", senderCall: sender, receiverCall: receiver, senderGrid: "AA00", receiverGrid: to, senderDxcc: entity, snrDb: -10, rxTime: 0, ...extra });
+
+const EN = B.fieldIndex("EN"), JO = B.fieldIndex("JO"), FN = B.fieldIndex("FN");
+const band = (b: string) => B.NOW_BANDS.indexOf(b as never);
+const K = (field: number, b: string, entity: number) => D.keyOf(field, band(b), entity);
+
+/** What one hour holds: entity 291 on 20m and 40m and entity 230 on 20m heard in EN; entity 230 in JO. */
+function hourSpots(): Spot[] {
+  return [
+    spot("20m", 291, "EN52", "Q0AA", "Q0RA"),
+    spot("20m", 291, "EN52", "Q0AA", "Q0RB"), // the same station again: one
+    spot("20m", 291, "EN52", "Q0AA/P", "Q0RA"), // portable: still the same station
+    spot("20m", 291, "EN61", "Q0AB", "Q0RC"),
+    spot("40m", 291, "EN52", "Q0AA", "Q0RA"),
+    spot("20m", 230, "EN52", "Q0DA", "Q0RA"),
+    spot("20m", 230, "JO22", "Q0DA", "Q0RD"),
+  ];
+}
+
+/** The bridge's capture rows: one every four minutes through [from, to), the spots spread over them. */
+function captureOf(spots: Spot[], from = END - H, to = END) {
+  const rows: { at: number; data: Uint8Array }[] = [];
+  const times: number[] = [];
+  for (let at = from + 60_000; at < to; at += 240_000) times.push(at);
+  times.forEach((at, i) => {
+    const part = spots.filter((_, j) => j % times.length === i);
+    rows.push({ at, data: gzipSync(part.map((s) => JSON.stringify(s)).join("\n")) });
+  });
+  return rows;
+}
+/** The capture of every hour ending in (from, to]: `each(hourEnd)` spots each hour. */
+const hours = (from: number, to: number, each: (e: number) => Spot[] = hourSpots, skip: (e: number) => boolean = () => false) => {
+  const rows: { at: number; data: Uint8Array }[] = [];
+  for (let e = from + H; e <= to; e += H) if (!skip(e)) rows.push(...captureOf(each(e), e - H, e));
+  return rows;
+};
+
+function fakeBridge(rows: { at: number; data: Uint8Array }[]) {
+  const got: number[] = [];
+  const calls: string[] = [];
+  return {
+    got, calls,
+    captureList: async (after: number, limit: number) => (calls.push("captureList"), rows.filter((r) => r.at > after).sort((a, b) => a.at - b.at).slice(0, limit).map((r) => ({ at: r.at, spots: 0, bytes: r.data.length }))),
+    captureGet: async (at: number) => (calls.push("captureGet"), got.push(at), rows.find((r) => r.at === at)?.data ?? null),
+  };
+}
+/** Quarters a run tallied from the capture: each starts with a list from its quarter's start. */
+const counting = (rows: { at: number; data: Uint8Array }[]) => {
+  const b = fakeBridge(rows);
+  const quarters: number[] = [];
+  return {
+    quarters,
+    captureList: (after: number, limit: number) => ((after + 1) % Q === 0 && quarters.push(after + 1 + Q), b.captureList(after, limit)),
+    captureGet: b.captureGet,
+  };
+};
+
+function fakeBucket() {
+  const held = new Map<string, string>();
+  const reads: string[] = [];
+  return {
+    held, reads,
+    async get(key: string) {
+      reads.push(key);
+      const v = held.get(key);
+      return v === undefined ? null : { json: async () => JSON.parse(v), text: async () => v };
+    },
+    async put(key: string, value: string) { held.set(key, value); },
+    async delete(key: string | string[]) { for (const k of [key].flat()) held.delete(k); },
+  };
+}
+function fakeCache() {
+  const held = new Map<string, { body: string; init: ResponseInit }>();
+  return {
+    held,
+    async match(key: Request | string) {
+      const e = held.get(typeof key === "string" ? key : key.url);
+      return e ? new Response(e.body, e.init) : undefined;
+    },
+    async put(key: Request | string, r: Response) {
+      held.set(typeof key === "string" ? key : key.url, { body: await r.text(), init: { status: r.status, headers: [...r.headers] } });
+    },
+  };
+}
+
+/** A model of one tree: heard in the last hour gives 0.88 next hour, not heard 0.12. Every field. */
+const tiny = (o: Partial<DxModel> = {}): DxModel => ({
+  features: [...D.INPUTS], cut: "2026-12-10T00:00:00Z", modes: ["FT8", "FT4"], fields: null,
+  baseline: { coef: [0, 0, 0], intercept: 0 },
+  trees: [{ f: [D.INPUTS.indexOf("n1")], t: [0.5], l: [~0], r: [~1], v: [-2, 2] }],
+  ...o,
+});
+
+/** An hour as the hourly step stores it, from counts given by key. */
+function hourWith(end: number, n: [number, number][], measured = true): Hour {
+  const h: Hour = { end, measured, n: new Map(), r: new Map(), g: new Map(), ga: new Map(), fa: new Map() };
+  if (!measured) return h;
+  for (const [k, c] of n) {
+    const { field, band: b, entity } = D.keyParts(k);
+    h.n.set(k, c);
+    h.r.set(field * 16 + b, (h.r.get(field * 16 + b) ?? 0) + 1);
+    h.g.set(b * 1024 + entity, (h.g.get(b * 1024 + entity) ?? 0) + c);
+    h.ga.set(entity, (h.ga.get(entity) ?? 0) + c);
+    h.fa.set(field * 1024 + entity, (h.fa.get(field * 1024 + entity) ?? 0) + c);
+  }
+  return h;
+}
+/** Stores hours as earlier runs would have: the hourly files, and the run's record of them and of the cells heard. */
+function storeHours(b: { held: Map<string, string> }, hs: Hour[]) {
+  const state = JSON.parse(b.held.get("dxcc/state.json") ?? '{"v":1,"hours":[],"known":[]}') as { v: 1; hours: number[]; known: number[] };
+  const known = new Map<number, number>();
+  for (let i = 0; i < state.known.length; i += 2) known.set(state.known[i]!, state.known[i + 1]!);
+  for (const h of hs) {
+    b.held.set(`dxcc/h/${h.end}.json`, JSON.stringify(D.hourToJson(h)));
+    state.hours.push(h.end);
+    D.updateKnown(known, h);
+  }
+  b.held.set("dxcc/state.json", JSON.stringify({ ...state, known: [...known].flat() }));
+}
+/** The hours the forecast for the hour after `e` must hold: the last 24 and the one before. */
+const heldHours = (e: number) => Array.from({ length: 25 }, (_, i) => e - i * H);
+
+let bucket: ReturnType<typeof fakeBucket>, cache: ReturnType<typeof fakeCache>, bridge: ReturnType<typeof fakeBridge>, env: Env;
+beforeEach(() => {
+  bucket = fakeBucket();
+  cache = fakeCache();
+  bridge = fakeBridge(captureOf(hourSpots()));
+  (globalThis as { caches?: unknown }).caches = { default: cache };
+  env = { ARCHIVE: bucket, CARDS: fakeBucket(), BRIDGE: { getByName: () => bridge } } as unknown as Env;
+});
+const run = (at: number, model: DxModel = tiny(), capture: Parameters<typeof X.refreshDxcc>[1]["capture"] = bridge, b = bucket) =>
+  X.refreshDxcc(at, { bucket: b, capture, model });
+const fieldDoc = (f: string, b = bucket) => JSON.parse(b.held.get(`dxcc/next/${f}.json`) ?? "null") as FieldDoc | null;
+const row = (doc: FieldDoc | null, b: string, entity: number) => doc?.rows.find((r) => r[0] === b && r[1] === entity);
+const get = (query: string) => worker.fetch(new Request(`https://api.openspotting.org/v0/dxcc/next${query}`), env);
+
+describe("its own cron trigger, hourly, never in the way of bands (owner's answer 2)", () => {
+  const tick = (at: number, cron: string) => worker.scheduled!({ scheduledTime: at, cron, noRetry() {} } as never, env);
+
+  it("the published configuration has both crons, the DXCC one 7 minutes after each quarter, and names nothing secret", () => {
+    const text = readFileSync("wrangler.jsonc", "utf8");
+    const config = JSON.parse(text.replace(/^\s*\/\/.*$/gm, "")) as { triggers?: { crons?: string[] }; vars: Record<string, string> };
+    expect(config.triggers?.crons).toEqual(["*/15 * * * *", DXCC_CRON]);
+    expect(X.DXCC_CRON).toBe(DXCC_CRON);
+    expect(config.vars).not.toHaveProperty("CLIENT_CONTACT");
+  });
+
+  it("the scheduled handler runs the DXCC run on its cron and the bands run on the other, neither on the other's", async () => {
+    await tick(END + 7 * 60_000, DXCC_CRON);
+    const keys = [...bucket.held.keys()];
+    expect(keys.some((k) => k.startsWith("dxcc/"))).toBe(true);
+    expect(keys.some((k) => k.startsWith("bands/"))).toBe(false);
+    const other = fakeBucket();
+    env = { ...env, ARCHIVE: other } as unknown as Env;
+    await tick(END + 2_000, "*/15 * * * *");
+    expect([...other.held.keys()].some((k) => k.startsWith("dxcc/"))).toBe(false);
+    expect([...other.held.keys()].some((k) => k.startsWith("bands/"))).toBe(true);
+  });
+
+  it("a DXCC run that throws is an exception in the cron's outcome and changes nothing under bands/", async () => {
+    bucket.held.set("bands/now.json", "{\"kept\":1}");
+    const put = bucket.put;
+    bucket.put = async (k: string, v: string) => { if (k.startsWith("dxcc/")) throw new Error("bucket down"); return put(k, v); };
+    await expect(tick(END + 7 * 60_000, DXCC_CRON)).rejects.toThrow("bucket down");
+    expect([...bucket.held.keys()]).toEqual(["bands/now.json"]);
+    expect(bucket.held.get("bands/now.json")).toBe("{\"kept\":1}");
+  });
+
+  it("reads the capture through captureList and captureGet only, and no more than QUARTERS_PER_RUN quarters a run, the first after a long gap included", async () => {
+    const rows = hours(END - 30 * H, END + 2 * H);
+    for (const t of [END, END + Q, END + 2 * Q, END + 30 * H]) {
+      const capture = counting(rows);
+      await run(t + 7 * 60_000, tiny(), capture);
+      expect(capture.quarters.length, new Date(t).toISOString()).toBeLessThanOrEqual(X.QUARTERS_PER_RUN);
+      expect(capture.quarters.length).toBeGreaterThan(0);
+    }
+    const b = fakeBridge(rows);
+    await run(END + 7 * 60_000, tiny(), b, fakeBucket());
+    expect(new Set(b.calls)).toEqual(new Set(["captureList", "captureGet"]));
+  });
+
+  it("builds the figures once an hour, on the clock hour: asOf is a whole hour and nextAsOf an hour later; a run at :22 leaves them be", async () => {
+    await run(END + 7 * 60_000);
+    const doc = fieldDoc("EN")!;
+    expect(doc.asOf).toBe(END / 1000);
+    expect(doc.asOf % 3600).toBe(0);
+    const before = bucket.held.get("dxcc/next/EN.json");
+    await run(END + 22 * 60_000);
+    expect(bucket.held.get("dxcc/next/EN.json")).toBe(before);
+    vi.useFakeTimers({ now: END + 9 * 60_000, toFake: ["Date"] });
+    try {
+      const body = (await (await get("?field=EN")).json()) as { asOf: number; nextAsOf: number; window: number };
+      expect(body.nextAsOf).toBe(body.asOf + 3600);
+      expect(body.window).toBe(60);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("the tally: distinct stations, by area and entity (owner's answers 1 and 4)", () => {
+  /** The hour ending END from the given spots, through the run. */
+  const tallied = async (spots: Spot[], withheld?: string[]) => {
+    bucket = fakeBucket();
+    if (withheld) bucket.held.set(WITHHELD_KEY, JSON.stringify({ v: 1, at: 0, calls: withheld }));
+    bridge = fakeBridge(captureOf(spots));
+    await run(END + 7 * 60_000);
+    return D.hourFromJson(JSON.parse(bucket.held.get(`dxcc/h/${END}.json`)!));
+  };
+
+  it("two reports of one station in an hour count once, and the same station with a portable suffix too", async () => {
+    const h = await tallied(hourSpots());
+    expect(h.measured).toBe(true);
+    expect(h.n.get(K(EN, "20m", 291))).toBe(2); // Q0AA (three ways) and Q0AB
+    expect(h.n.get(K(EN, "40m", 291))).toBe(1);
+    expect(h.r.get(EN * 16 + band("20m"))).toBe(3); // Q0RA, Q0RB, Q0RC
+  });
+
+  it("counts FT8 and FT4 together, and nothing else: no entity, a band outside the 11, another mode, no receiver locator", async () => {
+    const h = await tallied([
+      spot("20m", 291, "EN52", "Q0AA", "Q0RA"),
+      spot("20m", 291, "EN52", "Q0FT", "Q0RA", { mode: "FT4" }), // counted
+      spot("20m", 291, "EN52", "Q0NS", "Q0RA", { senderGrid: "" }), // no sender locator: counted
+      spot("20m", 0, "EN52", "Q0ZE", "Q0RA"),
+      spot("20m", undefined as unknown as number, "EN52", "Q0UN", "Q0RA"),
+      spot("2m", 291, "EN52", "Q0VH", "Q0RA"),
+      spot("20m", 291, "EN52", "Q0CW", "Q0RA", { mode: "CW" }),
+      spot("20m", 291, "", "Q0NR", "Q0RA"),
+      spot("20m", 291, "52", "Q0BR", "Q0RA"),
+    ]);
+    expect(h.n.get(K(EN, "20m", 291))).toBe(3);
+    expect([...h.n.keys()]).toEqual([K(EN, "20m", 291)]);
+    expect(D.DXCC_MODES).toEqual(["FT8", "FT4"]);
+  });
+
+  it("g, ga and fa count distinct stations across fields and bands, not sums of n", async () => {
+    const h = await tallied(hourSpots());
+    expect(h.g.get(band("20m") * 1024 + 291)).toBe(2); // Q0AA and Q0AB, both in EN
+    expect(h.g.get(band("20m") * 1024 + 230)).toBe(1); // Q0DA, heard in EN and in JO
+    expect(h.ga.get(291)).toBe(2); // Q0AA on two bands is one station
+    expect(h.ga.get(230)).toBe(1);
+    expect(h.fa.get(EN * 1024 + 291)).toBe(2);
+    expect(h.fa.get(JO * 1024 + 230)).toBe(1);
+  });
+
+  it("a station on the removals list counts toward no entity, as a sender or as a receiver", async () => {
+    const h = await tallied(hourSpots(), ["Q0AB", "Q0RD"]);
+    expect(h.n.get(K(EN, "20m", 291))).toBe(1); // Q0AB gone
+    expect(h.n.has(K(JO, "20m", 230))).toBe(false); // heard only by Q0RD
+    expect(h.g.get(band("20m") * 1024 + 291)).toBe(1);
+    expect(h.r.get(EN * 16 + band("20m"))).toBe(2);
+    // Any form of the call is the same station.
+    const p = await tallied(hourSpots(), ["Q0AA/P"]);
+    expect(p.n.has(K(EN, "40m", 291))).toBe(false);
+  });
+
+  it("a removal reaches a quarter tallied before it: the hour is made without the station", async () => {
+    // Fifteen spots, one a row: Q0AB's (the tenth) is stored in the quarter ending END - 15 min.
+    const spots = Array.from({ length: 15 }, (_, j) => spot("20m", 291, "EN52", j === 9 ? "Q0AB" : "Q0AA", "Q0RA"));
+    const rows = captureOf(spots);
+    await run(END - Q + 7 * 60_000, tiny(), fakeBridge(rows)); // tallies the quarter ending END - 15 min
+    expect(bucket.held.has(`dxcc/q/${END - Q}.json`)).toBe(true);
+    bucket.held.set(WITHHELD_KEY, JSON.stringify({ v: 1, at: 0, calls: ["Q0AB"] }));
+    const capture = counting(rows);
+    await run(END + 7 * 60_000, tiny(), capture);
+    expect(capture.quarters).not.toContain(END - Q); // the stored quarter, not the capture
+    expect(D.hourFromJson(JSON.parse(bucket.held.get(`dxcc/h/${END}.json`)!)).n.get(K(EN, "20m", 291))).toBe(1);
+  });
+
+  it("the eight neighbours wrap in longitude and stop at the poles", () => {
+    const f = (c: string) => B.fieldIndex(c);
+    expect(D.neighbours(f("EN")).map(B.fieldCode).sort()).toEqual(["DM", "DN", "DO", "EM", "EO", "FM", "FN", "FO"]);
+    expect(D.neighbours(f("AJ")).map(B.fieldCode).sort()).toEqual(["AI", "AK", "BI", "BJ", "BK", "RI", "RJ", "RK"]);
+    expect(D.neighbours(f("JR")).map(B.fieldCode).sort()).toEqual(["IQ", "IR", "JQ", "KQ", "KR"]);
+    expect(D.neighbours(f("JA")).map(B.fieldCode).sort()).toEqual(["IA", "IB", "JB", "KA", "KB"]);
+  });
+
+  it("no hourly file holds a station hash; quarter files over 2 hours old and hourly files over 35 days old are deleted", async () => {
+    storeHours(bucket, [hourWith(END - 35 * DAY - H, [[K(EN, "20m", 291), 1]])]);
+    bridge = fakeBridge(hours(END - 4 * H, END + 3 * H));
+    for (let t = END - 3 * H; t <= END + 3 * H; t += Q) await run(t + 7 * 60_000);
+    const hashes = ["Q0AA", "Q0AB", "Q0DA", "Q0RA", "Q0RB", "Q0RC", "Q0RD"].map(B.stationId);
+    for (const [k, v] of bucket.held) {
+      if (!k.startsWith("dxcc/h/")) continue;
+      const nums = JSON.stringify(JSON.parse(v)).match(/\d+/g)!.map(Number);
+      for (const h of hashes) expect(nums, k).not.toContain(h);
+    }
+    // A quarter is kept 2 hours, or until its hour is made (a cold start's catch-up may leave one hour part-way).
+    const last = END + 3 * H;
+    for (const k of bucket.held.keys()) {
+      const q = /^dxcc\/q\/(\d+)\.json$/.exec(k);
+      if (!q || Number(q[1]) > last - 2 * H) continue;
+      const hourEnd = Math.ceil(Number(q[1]) / H) * H;
+      expect(bucket.held.has(`dxcc/h/${hourEnd}.json`), k).toBe(false);
+    }
+    expect(bucket.held.has(`dxcc/h/${END - 35 * DAY - H}.json`)).toBe(false);
+  }, 30_000);
+});
+
+describe("measured and null: a hole is never \"not heard\"", () => {
+  it("an hour with a gap in the capture is stored unmeasured, and the reply says measured false and lists nothing as heard or not", async () => {
+    // No row in the hour's third quarter.
+    bridge = fakeBridge(captureOf(hourSpots()).filter((r) => r.at < END - 2 * Q || r.at >= END - Q));
+    await run(END + 7 * 60_000);
+    expect(D.hourFromJson(JSON.parse(bucket.held.get(`dxcc/h/${END}.json`)!)).measured).toBe(false);
+    const doc = fieldDoc("EN");
+    expect(doc?.measured ?? false).toBe(false);
+    for (const r of doc?.rows ?? []) {
+      expect(r[2]).toBeNull();
+      expect(r[3]).toBeNull();
+    }
+    vi.useFakeTimers({ now: END + 9 * 60_000, toFake: ["Date"] });
+    try {
+      const body = (await (await get("?field=EN")).json()) as { measured: boolean; entities: { bands: { heard: unknown; next: unknown }[] }[] };
+      expect(body.measured).toBe(false);
+      for (const e of body.entities) for (const b of e.bands) expect([b.heard, b.next]).toEqual([null, null]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("next is null while any of the hours the forecast reads is not held or not a measure, and comes back when they are", async () => {
+    const c = K(EN, "20m", 291);
+    const all = heldHours(END).map((e) => hourWith(e, [[c, 1]]));
+    storeHours(bucket, all.slice(1));
+    await run(END + 7 * 60_000, tiny());
+    expect(row(fieldDoc("EN"), "20m", 291)?.[3]).toBeCloseTo(0.88, 2);
+    for (const missing of [END - H, END - 2 * H, END - 22 * H, END - 23 * H, END - 24 * H]) {
+      const b = fakeBucket();
+      storeHours(b, all.slice(1).filter((h) => h.end !== missing));
+      if (missing === END - 2 * H) storeHours(b, [hourWith(missing, [], false)]); // held but not a measure
+      await run(END + 7 * 60_000, tiny(), fakeBridge(captureOf(hourSpots())), b);
+      const r = row(fieldDoc("EN", b), "20m", 291);
+      expect(r?.[2], new Date(missing).toISOString()).toBe(true);
+      expect(r?.[3], new Date(missing).toISOString()).toBeNull();
+    }
+  });
+
+  it("with one earlier day held, share is that day's and nd is 1; a day held and not heard counts as not heard; a day with a hole is out of usual and days", async () => {
+    const c = K(EN, "20m", 291);
+    const read = (hs: Hour[]) => async (e: number) => hs.find((h) => h.end === e);
+    const base = heldHours(END).map((e) => hourWith(e, e === END - 23 * H ? [[c, 1]] : []));
+    const t = await D.buildTable([c], read(base), END, { fields: null });
+    const x = (name: string) => t.X[D.INPUTS.indexOf(name as never)];
+    expect(t.held).toBe(true);
+    expect(x("nd")).toBe(1);
+    expect(x("share")).toBe(1);
+    const quiet = await D.buildTable([c], read(base.map((h) => (h.end === END - 23 * H ? hourWith(h.end, []) : h))), END, { fields: null });
+    expect(quiet.X[D.INPUTS.indexOf("share")]).toBe(0);
+    expect(quiet.X[D.INPUTS.indexOf("nd")]).toBe(1);
+    // usual: the hour ending END on earlier days; the day before has a hole, the one before that heard it.
+    const u = await D.buildTable([c], read([...base.filter((h) => h.end !== END - DAY), hourWith(END - DAY, [], false), hourWith(END - 2 * DAY, [[c, 1]])]), END, { fields: null });
+    expect(u.days).toBe(1);
+    expect(u.usual[0]).toBe(1);
+  });
+
+  it("from a fresh bucket and a capture holding the last 26 hours, next appears within the stated runs and equals what a server that ran all along gives", async () => {
+    const rows = hours(END - 27 * H, END + 12 * H);
+    const along = fakeBucket();
+    for (let t = END - 26 * H; t < END; t += Q) await run(t + 7 * 60_000, tiny(), fakeBridge(rows), along);
+    let first: number | null = null;
+    for (let k = 0; k < X.RUNS_TO_NEXT + 4; k++) {
+      const t = END + k * Q + 7 * 60_000;
+      await run(t, tiny(), fakeBridge(rows), bucket);
+      await run(t, tiny(), fakeBridge(rows), along);
+      const fresh = fieldDoc("EN"), ran = fieldDoc("EN", along);
+      if (row(fresh, "20m", 291)?.[3] == null) continue;
+      first ??= k + 1;
+      expect(fresh, `run ${k + 1}`).toEqual(ran);
+    }
+    expect(first).not.toBeNull();
+    expect(first!).toBeLessThanOrEqual(X.RUNS_TO_NEXT);
+  }, 60_000);
+});
+
+describe("the model: the server's numbers are the fitted model's", () => {
+  it("every input is what the study defines, read from hours up to the one ending at asOf only", async () => {
+    // EN 20m 291 is the cell; FN and DN are neighbours; JO is not.
+    const c = K(EN, "20m", 291);
+    const hs: Hour[] = [];
+    for (const e of heldHours(END)) {
+      const ago = (END - e) / H;
+      const n: [number, number][] = [];
+      if (ago === 0) n.push([c, 3], [K(FN, "20m", 291), 2], [B.fieldIndex("DN") * 16384 + band("20m") * 1024 + 291, 1], [K(JO, "20m", 291), 7], [K(EN, "40m", 291), 4]);
+      if (ago === 1) n.push([c, 1]);
+      if (ago === 2) n.push([c, 2]);
+      if (ago === 22) n.push([c, 5]);
+      if (ago === 23) n.push([c, 6], [K(FN, "20m", 291), 1]);
+      if (ago === 24) n.push([c, 7]);
+      if (ago >= 3 && ago <= 12) n.push([K(JO, "15m", 291), 1]); // 291 heard anywhere in 10 more hours, on 15m
+      hs.push(hourWith(e, n));
+    }
+    // Day k = 2 (the hour after END, two days back) heard nothing; k = 3 heard it; k = 4 has a hole.
+    hs.push(hourWith(END + H - 2 * DAY, []), hourWith(END + H - 3 * DAY, [[c, 1]]), hourWith(END + H - 4 * DAY, [], false));
+    const keys = [c, K(FN, "20m", 291), B.fieldIndex("DN") * 16384 + band("20m") * 1024 + 291, K(JO, "20m", 291), K(EN, "40m", 291), K(JO, "15m", 291)].sort((a, b) => a - b);
+    const t = await D.buildTable(keys, async (e) => hs.find((h) => h.end === e), END, { fields: null });
+    const i = [...t.rows].indexOf(keys.indexOf(c));
+    const x = Object.fromEntries(D.INPUTS.map((n, j) => [n, t.X[i * D.INPUTS.length + j]]));
+    expect(x).toEqual({
+      n1: 3, n2: 1, n3: 2, yd: 6, ydp: 7, ydn: 5, tr: 2,
+      g1: 3 + 2 + 1 + 7, gyd: 6 + 1, gtr: 3 + 2 + 1 + 7 - 1,
+      ga1: 3 + 2 + 1 + 7 + 4, gayd: 6 + 1,
+      r1: 1, band: band("20m"), hod: 12,
+      share: 2 / 3, nd: 3,
+      nb1: 2 + 1, nbyd: 1, nbshare: 1 / 3,
+      fa1: 3 + 4, fashare: 2 / 3,
+      ga24: 15 / 24, gb24: 5 / 24,
+    });
+  });
+
+  it("the server's trees give LightGBM's own chances", () => {
+    const m = realModel as DxModel;
+    expect(m.features).toEqual([...D.INPUTS]);
+    expect(golden.rows.length).toBeGreaterThan(20);
+    for (const g of golden.rows) expect(B.chance(m, g.x)).toBeCloseTo(g.p, 6);
+  });
+
+  it("the shipped model says what it counted and where it was tested", () => {
+    const m = realModel as DxModel;
+    expect(m.modes).toEqual(["FT8", "FT4"]);
+    expect(Date.parse(m.cut)).toBeGreaterThan(0);
+    expect(m.fields === null || m.fields.every((f) => B.FIELD_CODE.test(f))).toBe(true);
+    expect(m.baseline.coef).toHaveLength(3);
+  });
+
+  it("a model whose input list differs from the code's makes the run throw", async () => {
+    await expect(run(END + 7 * 60_000, tiny({ features: [...D.INPUTS].reverse() }))).rejects.toThrow(/features/);
+  });
+
+  it("a field outside the model's tested fields gets heard, usual and days, and a null next", async () => {
+    storeHours(bucket, heldHours(END).slice(1).map((e) => hourWith(e, [[K(EN, "20m", 291), 1], [K(JO, "20m", 230), 1]])));
+    await run(END + 7 * 60_000, tiny({ fields: ["JO"] }));
+    expect(row(fieldDoc("EN"), "20m", 291)).toEqual(["20m", 291, true, null, 1, 1]);
+    expect(row(fieldDoc("JO"), "20m", 230)?.[3]).toBeCloseTo(0.88, 2);
+  });
+});
+
+describe("GET /v0/dxcc/next: by chance only; no station, no count, no rarity, no contact", () => {
+  /** A stored hour of figures for EN, as the hourly step writes them. */
+  const store = (rows: FieldDoc["rows"], asOf = END / 1000, o: Partial<FieldDoc> = {}) => {
+    const doc: FieldDoc = { v: 1, asOf, measured: true, cut: "2026-12-10T00:00:00Z", modes: ["FT8", "FT4"], nextWhy: null, rows, ...o };
+    bucket.held.set("dxcc/next/EN.json", JSON.stringify(doc));
+    bucket.held.set("dxcc/next.json", JSON.stringify({ v: 1, asOf, measured: true, cut: doc.cut, modes: doc.modes, nextWhy: null, fields: ["EN"] }));
+  };
+  beforeEach(() => {
+    vi.useFakeTimers({ now: END + 9 * 60_000, toFake: ["Date"] });
+    return () => vi.useRealTimers();
+  });
+  type Reply = { entities: { id: number; name: string | null; bands: { band: string; next: number | null; heard: boolean | null }[] }[] } & Record<string, unknown>;
+  const body = async (q: string) => (await (await get(q)).json()) as Reply;
+
+  it("is a public GET, in api-changes.json with a surface hash", () => {
+    expect(PUBLIC["/v0/dxcc/next"]).toBe("GET");
+    const changes = JSON.parse(readFileSync("api-changes.json", "utf8")) as { entries: { applies: string[]; surface: string | null; title: string }[] };
+    const e = changes.entries.find((x) => x.applies.includes("GET /v0/dxcc/next"));
+    expect(e?.surface).toMatch(/^sha256:/);
+    expect(e?.title).toMatch(/^DRAFT/);
+  });
+
+  it("orders entities by their highest next, an entity with none after, ties by id; bands in wavelength order", async () => {
+    store([
+      ["20m", 230, true, 0.4, 1, 3], ["40m", 230, false, 0.9, 2, 3],
+      ["20m", 291, true, 0.9, 3, 3], ["10m", 291, false, 0.1, 0, 3],
+      ["20m", 100, true, null, 1, 3],
+      ["15m", 5, false, 0.7, 0, 3],
+    ]);
+    const r = await body("?field=EN");
+    expect(r.entities.map((e) => e.id)).toEqual([230, 291, 5, 100]);
+    expect(r.entities[0]!.bands.map((b) => b.band)).toEqual(["40m", "20m"]);
+    expect(r.entities[1]!.bands.map((b) => b.band)).toEqual(["20m", "10m"]);
+  });
+
+  it("with band given, lists only that band, ordered by its next", async () => {
+    store([["20m", 230, true, 0.4, 1, 3], ["40m", 230, false, 0.9, 2, 3], ["20m", 291, true, 0.9, 3, 3]]);
+    const r = await body("?field=EN&band=20m");
+    expect(r.band).toBe("20m");
+    expect(r.entities.map((e) => [e.id, e.bands.map((b) => b.band)])).toEqual([[291, ["20m"]], [230, ["20m"]]]);
+  });
+
+  it("lists a band if and only if it was heard or its next is at least the floor; an entity with no band listed is absent", async () => {
+    storeHours(bucket, heldHours(END).slice(1).map((e) => hourWith(e, [[K(EN, "15m", 5), 1]])));
+    await run(END + 7 * 60_000, tiny({ trees: [{ f: [D.INPUTS.indexOf("n1")], t: [0.5], l: [~0], r: [~1], v: [-3.5, 2] }] }));
+    const doc = fieldDoc("EN")!;
+    // 15m 5: not heard this hour, heard the hour before, chance 0.03 (< 0.05): absent.
+    expect(row(doc, "15m", 5)).toBeUndefined();
+    expect(row(doc, "20m", 291)?.[2]).toBe(true);
+    expect(D.NEXT_FLOOR).toBe(0.05);
+    const r = await body("?field=EN");
+    expect(r.floor).toBe(0.05);
+    expect(r.entities.some((e) => e.id === 5)).toBe(false);
+  });
+
+  it("names each entity from the ADIF enumeration, null for a number it lacks", async () => {
+    store([["20m", 291, true, 0.9, 3, 3], ["20m", 1000, true, 0.5, 3, 3]]);
+    const r = await body("?field=EN");
+    expect(r.entities.find((e) => e.id === 291)?.name).toBe("UNITED STATES OF AMERICA");
+    expect(r.entities.find((e) => e.id === 1000)?.name).toBeNull();
+  });
+
+  it("the entity names are the ADIF 3.1.8 enumeration, with its source, deleted flags and the DRAFT credit", () => {
+    expect(entities.source).toMatch(/ADIF Specification 3\.1\.8/);
+    expect(entities.source).toMatch(/adif\.org/);
+    expect(entities.read).toBe("2026-12-15");
+    expect(entities.entities.length).toBe(402);
+    expect(entities.entities.filter((e) => e[2] === true).length).toBe(62);
+    expect(entities.entities.find((e) => e[0] === 1)).toEqual([1, "CANADA", false]);
+    expect(D.NAMES_CREDIT).toBe(
+      "DXCC entity codes and names from the ADIF Specification 3.1.8 (adif.org), DXCC Entity Code Enumeration. DXCC is a programme of the American Radio Relay League (ARRL); the DXCC List is ARRL's.",
+    );
+  });
+
+  it("says which modes were counted, gives attribution exactly and no credit key", async () => {
+    store([["20m", 291, true, 0.9, 3, 3]]);
+    const r = await body("?field=EN");
+    expect(r.modes).toEqual(["FT8", "FT4"]);
+    expect(r.attribution).toBe(ATTRIBUTION);
+    expect(r).not.toHaveProperty("credit");
+    expect(valid(schema, r)).toBe(true);
+  });
+
+  it("the example matches the schema, and the schema refuses a count, a callsign and any extra key", () => {
+    expect(valid(schema, example)).toBe(true);
+    const e0 = (example as Reply).entities[0]!;
+    const withBand = (extra: object) => ({ ...example, entities: [{ ...e0, bands: [{ ...e0.bands[0], ...extra }] }] });
+    expect(valid(schema, withBand({ senders: 2 }))).toBe(false);
+    expect(valid(schema, withBand({ count: 2 }))).toBe(false);
+    expect(valid(schema, { ...example, entities: [{ ...e0, call: "Q0TEST" }] })).toBe(false);
+    expect(valid(schema, { ...example, stations: 3 })).toBe(false);
+    expect(valid(schema, { ...example, entities: [{ ...e0, id: 0 }] })).toBe(false);
+  });
+
+  it("no key or description in the schema, and no string in the example, says rare, wanted, needed, work or QSO", () => {
+    const words = /\b(rare|rarity|wanted|needed|work|workable|worked|working|QSO)\b/i;
+    const strings: string[] = [];
+    const walk = (v: unknown) => {
+      if (typeof v === "string") strings.push(v);
+      else if (Array.isArray(v)) v.forEach(walk);
+      else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) (strings.push(k), walk(x));
+    };
+    walk(schema);
+    walk(example);
+    for (const s of strings) expect(s).not.toMatch(words);
+  });
+
+  it("takes field and band in small letters; a bad one is 400 with a why", async () => {
+    store([["20m", 291, true, 0.9, 3, 3]]);
+    expect((await body("?field=en&band=20M")).field).toBe("EN");
+    for (const q of ["", "?field=", "?field=ZZ", "?field=EN52", "?field=EN&band=2m", "?field=EN&band=x"]) {
+      const r = await get(q);
+      expect(r.status, q).toBe(400);
+      expect(((await r.json()) as { why: string }).why).toMatch(/field|band/);
+    }
+  });
+
+  it("is kept at the edge until the next figures are due", async () => {
+    store([["20m", 291, true, 0.9, 3, 3]]);
+    const r = await get("?field=EN");
+    expect(r.status).toBe(200);
+    expect(r.headers.get("access-control-allow-origin")).toBe("*");
+    const age = Number(/public, max-age=(\d+)/.exec(r.headers.get("cache-control") ?? "")?.[1]);
+    // asOf END, now END + 9 min: due at END + 60 min, plus 9 minutes.
+    expect(age).toBe(60 * 60);
+    const reads = bucket.reads.length;
+    expect((await get("?field=en")).status).toBe(200);
+    expect(bucket.reads.length).toBe(reads);
+  });
+
+  it("a field with nothing heard in the hours held gets an empty list", async () => {
+    store([["20m", 291, true, 0.9, 3, 3]]);
+    const r = await body("?field=JO");
+    expect(r.entities).toEqual([]);
+    expect(r.field).toBe("JO");
+  });
+
+  it("503 with no-store when there are no figures, when they are over 75 minutes old, and when a field's figures are older than the hour's", async () => {
+    const refused = async (why: RegExp) => {
+      const r = await get("?field=EN");
+      expect(r.status).toBe(503);
+      expect(r.headers.get("cache-control")).toBe("no-store");
+      expect(((await r.json()) as { why: string }).why).toMatch(why);
+    };
+    await refused(/no/);
+    store([["20m", 291, true, 0.9, 3, 3]], END / 1000 - 3600);
+    vi.setSystemTime(END + 16 * 60_000); // asOf END - 1 h: 76 minutes old
+    await refused(/out of date/);
+    store([["20m", 291, true, 0.9, 3, 3]]);
+    bucket.held.set("dxcc/next.json", JSON.stringify({ ...JSON.parse(bucket.held.get("dxcc/next.json")!), asOf: END / 1000 + 3600 }));
+    vi.setSystemTime(END + H + 9 * 60_000);
+    await refused(/.+/);
+  });
+});
+
+describe("the live grade, stored privately; next withheld by itself when the stored edge is at or under zero", () => {
+  const c = K(EN, "20m", 291);
+  const gradeOf = (day: string) => JSON.parse(bucket.held.get(`dxcc/grade/${day}.json`) ?? "null");
+
+  it("the last hour's stored chances and this hour's tally give the stored sums; graded once; an unmeasured hour is not graded", async () => {
+    bucket.held.set("dxcc/last.json", JSON.stringify({ v: 1, asOf: (END - H) / 1000, cut: tiny().cut, keys: [c, K(EN, "40m", 291)], p: [0.9, 0.2], b: [0.6, 0.5] }));
+    await run(END + 7 * 60_000);
+    const g = gradeOf("2026-12-10").cuts[tiny().cut];
+    // Both heard in the hour ending END.
+    expect(g.cells).toBe(2);
+    expect(g.heard).toBe(2);
+    expect(g.model).toBeCloseTo(0.1 ** 2 + 0.8 ** 2, 9);
+    expect(g.base).toBeCloseTo(0.4 ** 2 + 0.5 ** 2, 9);
+    expect(g.hours).toEqual([END / 1000]);
+    // The hourly step again for the same hour: nothing counted twice.
+    bucket.held.delete("dxcc/next.json");
+    bucket.held.set("dxcc/last.json", JSON.stringify({ v: 1, asOf: (END - H) / 1000, cut: tiny().cut, keys: [c], p: [0.9], b: [0.6] }));
+    await run(END + 22 * 60_000);
+    expect(gradeOf("2026-12-10").cuts[tiny().cut].cells).toBe(2);
+    // An unmeasured hour.
+    const b = fakeBucket();
+    b.held.set("dxcc/last.json", JSON.stringify({ v: 1, asOf: (END - H) / 1000, cut: tiny().cut, keys: [c], p: [0.9], b: [0.6] }));
+    await run(END + 7 * 60_000, tiny(), fakeBridge(captureOf(hourSpots()).filter((r) => r.at < END - 2 * Q)), b);
+    expect(b.held.has("dxcc/grade/2026-12-10.json")).toBe(false);
+  });
+
+  it("withholds every next, saying why, when the trailing 7 days' stored edge is at or under zero, and gives it when above", async () => {
+    storeHours(bucket, heldHours(END).slice(1).map((e) => hourWith(e, [[c, 1]])));
+    const sums = (model: number, base: number) => JSON.stringify({ v: 1, cuts: { [tiny().cut]: { hours: [1], cells: 100, heard: 10, model, base, bins: [] } } });
+    bucket.held.set("dxcc/grade/2026-12-08.json", sums(5, 5));
+    await run(END + 7 * 60_000);
+    let doc = fieldDoc("EN")!;
+    expect(row(doc, "20m", 291)?.[3]).toBeNull();
+    expect(row(doc, "20m", 291)?.[2]).toBe(true);
+    expect(doc.nextWhy).toMatch(/.+/);
+    bucket.held.set("dxcc/grade/2026-12-08.json", sums(4, 5));
+    bucket.held.delete("dxcc/next.json");
+    await run(END + 22 * 60_000);
+    doc = fieldDoc("EN")!;
+    expect(row(doc, "20m", 291)?.[3]).toBeCloseTo(0.88, 2);
+    expect(doc.nextWhy).toBeNull();
+    // A grade of another model's cut does not count.
+    bucket.held.set("dxcc/grade/2026-12-08.json", JSON.stringify({ v: 1, cuts: { "2020-01-01T00:00:00Z": { hours: [1], cells: 100, heard: 10, model: 9, base: 5, bins: [] } } }));
+    bucket.held.delete("dxcc/next.json");
+    await run(END + 37 * 60_000);
+    expect(fieldDoc("EN")!.nextWhy).toBeNull();
+  });
+
+  it("no route serves the grade", async () => {
+    for (const p of ["/v0/dxcc/check", "/v0/dxcc/grade"]) expect(PUBLIC[p]).toBeUndefined();
+  });
+});

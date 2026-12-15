@@ -133,7 +133,7 @@ describe("the 15-minute cron (promise 1)", () => {
   it("is set to run every 15 minutes in the published configuration, and names nothing secret", () => {
     const text = readFileSync("wrangler.jsonc", "utf8");
     const config = JSON.parse(text.replace(/^\s*\/\/.*$/gm, "")) as { triggers?: { crons?: string[] } };
-    expect(config.triggers?.crons).toEqual(["*/15 * * * *"]);
+    expect(config.triggers?.crons?.[0]).toBe("*/15 * * * *");
   });
 
   it("builds the document from the quarter's capture rows and stores it under bands/", async () => {

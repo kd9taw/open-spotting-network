@@ -1,0 +1,197 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/dxcc-next-reply.schema.json",
+  "title": "GET /v0/dxcc/next reply",
+  "description": "DRAFT. For one Maidenhead field: each DXCC entity and band heard there in the last 60 minutes, or with at least a floor chance of being heard there in the next 60. Built once an hour, on the clock hour, from PSK Reporter's live feed, for the modes in modes only: an entity on the air in another mode is not counted. Heard means at least one station of the entity was reported on the band by at least one receiver in the field. The figures are about receivers in the field: they do not say that any station will hear you or that a contact will be made. An entity is the ADIF country number PSK Reporter gives the sending station; one wrong report upstream can show an entity as heard for an hour. Area and entity figures only: never a callsign, a locator or a count. Stations removed from OSN at their request are not counted. A program's own notices come from comparing replies against its own thresholds; the server sends none. DXCC entity codes and names from the ADIF Specification 3.1.8 (adif.org), DXCC Entity Code Enumeration. DXCC is a programme of the American Radio Relay League (ARRL); the DXCC List is ARRL's.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "asOf",
+    "nextAsOf",
+    "field",
+    "band",
+    "window",
+    "modes",
+    "measured",
+    "floor",
+    "cut",
+    "nextWhy",
+    "entities",
+    "attribution"
+  ],
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "asOf": {
+      "description": "Unix time in whole seconds, a whole UTC hour: heard covers the 60 minutes ending here, next the 60 minutes starting here.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "nextAsOf": {
+      "description": "Unix time in whole seconds when the hour next covers ends, 3600 after asOf. The next figures appear a few minutes after it; the reply is kept until then.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "field": {
+      "description": "The field asked for, in capitals.",
+      "$ref": "#/$defs/field"
+    },
+    "band": {
+      "description": "The band asked for, or null for all.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/bandName"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "window": {
+      "description": "Minutes each figure covers.",
+      "const": 60
+    },
+    "modes": {
+      "description": "The modes counted, together. Show them wherever the figures are shown.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "enum": [
+          "FT8",
+          "FT4"
+        ]
+      }
+    },
+    "measured": {
+      "description": "False when the server's capture of the feed had a hole in the hour ending at asOf: then no band is listed as heard or not, and there is no next.",
+      "type": "boolean"
+    },
+    "floor": {
+      "description": "A band of an entity is listed when heard is true or next is at least this. A band not listed was not heard in the hour and has a lower chance, or was never heard from the field in the last 7 days.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "cut": {
+      "description": "The forecast was fitted on hours before this time, ISO 8601 UTC.",
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+    },
+    "nextWhy": {
+      "description": "Null; or why every next in this reply is null although the hour was measured: the server checks its forecast against what is then heard, and stops giving it while over the last 7 days it did no better than the simple forecast it is checked against.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1
+    },
+    "entities": {
+      "description": "Every entity with at least one listed band, in order of its highest next (with band given, that band's), highest first; an entity with no next after those with one; ties by id. The order says nothing else about an entity.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "bands"
+        ],
+        "properties": {
+          "id": {
+            "description": "The ADIF country number PSK Reporter gives the sending station.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1023
+          },
+          "name": {
+            "description": "The entity's name as the ADIF Specification 3.1.8 gives it; null for a number it lacks.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          },
+          "bands": {
+            "description": "By band in wavelength order.",
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/band"
+            }
+          }
+        }
+      }
+    },
+    "attribution": {
+      "description": "The credit OSN's terms of use and PSK Reporter ask for. Show it wherever the figures are shown, exactly as sent.",
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "$defs": {
+    "field": {
+      "type": "string",
+      "pattern": "^[A-R]{2}$"
+    },
+    "bandName": {
+      "enum": [
+        "160m",
+        "80m",
+        "60m",
+        "40m",
+        "30m",
+        "20m",
+        "17m",
+        "15m",
+        "12m",
+        "10m",
+        "6m"
+      ]
+    },
+    "band": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "band",
+        "heard",
+        "next",
+        "usual",
+        "days"
+      ],
+      "properties": {
+        "band": {
+          "$ref": "#/$defs/bandName"
+        },
+        "heard": {
+          "description": "Whether at least one station of the entity was heard on the band by a receiver in the field in the 60 minutes ending at asOf; null when measured is false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "next": {
+          "description": "The chance, 0 to 1 in hundredths, that at least one is heard there in the 60 minutes from asOf; null when measured is false, while the server does not hold every earlier hour the forecast reads (the last 24 and the one before), in a field the forecast's test did not cover, and when nextWhy says why.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "usual": {
+          "description": "On how many of the earlier days counted in days it was heard there in the 60 minutes ending at this time of day.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "days": {
+          "description": "How many earlier days, of the last 28, were measured at this time of day.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 28
+        }
+      }
+    }
+  }
+}
