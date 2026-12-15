@@ -51,14 +51,18 @@ is seeded as heavy as the run's own busiest hour, so the figures lean high:
 | the real busiest hour | 66 MB (64 ran out, 1 of 3) | 34 MB (32 ran out, 3 of 3) |
 | the made-up 1.5 times hour | 100 MB (96 ran out, 3 of 3) | 50 MB (48 ran out, 3 of 3) |
 
-Under 64 MB the 1.5 times hour passed 10 of 10. A run that holds its quarters while it reads the
-earlier windows runs out there; one that only holds every earlier window whole does not. The
-DXCC runs pass at 32 MB on either hour.
+Under 64 MB the 1.5 times hour passed 10 of 10. The DXCC runs pass at 32 MB on either hour.
+
+What the 64 MB check catches: a run that holds its quarters while it reads the earlier windows
+runs out. What it does not: a run that again holds those 32 windows whole, closed cells
+included, still passes.
 
 The cap limits V8's old space only. The total heap also holds the young generation and what is
 not yet collected, so it can peak above the cap, and a pass does not by itself prove that a run
-fits the isolate's 128 MB. The most total heap in use before a collection, over nine runs each
-(three tries; how far it grows depends on the cap):
+fits the isolate's 128 MB. The peaks `heap-check.mjs` prints are of the total heap: the most in
+use before any collection in a run, from V8's `--trace-gc`. Before and after the lighter run,
+measured the same way (steady state, every model held, three tries of three runs; how far the
+heap grows depends on the cap):
 
 | Total heap peaks | Before, 112 MB cap | Now, 112 MB cap | Now, 64 MB cap |
 | --- | --- | --- | --- |
