@@ -658,7 +658,7 @@ describe("GET /v0/dxcc/next: by chance only; no station, no count, no rarity, no
     expect(r.entities.find((e) => e.id === 1000)?.name).toBeNull();
   });
 
-  it("the entity names are the ADIF 3.1.8 enumeration, with its source, deleted flags and the DRAFT credit", () => {
+  it("the entity names are the ADIF 3.1.8 enumeration, with its source, deleted flags and the credit note", () => {
     expect(entities.source).toMatch(/ADIF Specification 3\.1\.8/);
     expect(entities.source).toMatch(/adif\.org/);
     expect(entities.read).toBe("2026-12-15");
@@ -811,7 +811,7 @@ describe("the live grade, stored privately; next withheld by itself when the sto
     let doc = fieldDoc("EN")!;
     expect(row(doc, "20m", 291)?.[3]).toBeNull();
     expect(row(doc, "20m", 291)?.[2]).toBe(true);
-    expect(doc.nextWhy).toMatch(/.+/);
+    expect(doc.nextWhy).toBe("withheld by the server: over the last 7 days the forecast did no better than the simple forecast it is checked against.");
     bucket.held.set("dxcc/grade/2026-12-08.json", sums(4, 5));
     bucket.held.delete("dxcc/next.json");
     await run(END + 22 * 60_000);

@@ -58,7 +58,7 @@ const GRADE_DAYS = 7;
 
 /** Wording: why every next is null although the hour was measured. */
 export const TEXT = {
-  nextWithheld: "DRAFT: withheld by the server: over the last 7 days the forecast did no better than the simple forecast it is checked against.",
+  nextWithheld: "withheld by the server: over the last 7 days the forecast did no better than the simple forecast it is checked against.",
   noFigures: "no entity figures yet",
   outOfDate: "the entity figures are out of date",
   rebuilding: "the entity figures for this hour are still being written",

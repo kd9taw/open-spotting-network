@@ -335,8 +335,8 @@
     {
       "rev": 48, "date": "2026-12-15", "kind": "notice", "applies": ["GET /v0/dxcc/next", "GET /v0/reach"],
       "title": "GET /v0/dxcc/next and GET /v0/reach are no longer drafts",
-      "what": "The owner approved the shape and every text of GET /v0/dxcc/next (rev 46) and GET /v0/reach (rev 47) as the server answers them. The DRAFT marks are gone from those entries and from schema/v0/dxcc-next-reply.schema.json and reach-reply.schema.json. Nothing in either reply changes. Not about the server.",
-      "do": "Nothing.",
+      "what": "The owner approved the shape and every text of GET /v0/dxcc/next (rev 46) and GET /v0/reach (rev 47) as the server answers them. The DRAFT marks are gone from those entries and from schema/v0/dxcc-next-reply.schema.json and reach-reply.schema.json. One reply value changes: in GET /v0/dxcc/next, nextWhy, when the server withholds its forecast, loses its leading \"DRAFT: \" and reads \"withheld by the server: over the last 7 days the forecast did no better than the simple forecast it is checked against.\" from the server's next deploy. Nothing else in either reply changes.",
+      "do": "Nothing, for a program that shows nextWhy as sent or treats any string as withheld. One that matched the old text should match the new.",
       "effective": null, "sunset": null, "surface": "sha256:506c1888784531f2b9a828d667012c4402de3e3d1d37fd8b49a7cd0dcd6f3447"
     }
   ]
