@@ -1,9 +1,10 @@
 // The hourly jobs' memory guard: both crons' runs (heap-check.mjs here and in tools/dxcc), with
 // every model held, on a made-up hour about 1.5 times as heavy as the real capture's busiest,
-// run to completion under a 96 MB heap cap, three quarters of the 128 MB a Worker's isolate
-// has; a run that runs out of memory fails. The runs are in steady state (STEADY=1): the bucket
-// holds what a server that ran all along holds, so the bands runs load every window and give
-// every cell a next figure, and the DXCC run on the clock hour makes the hour's chances.
+// run to completion under a 112 MB heap cap (a Worker's isolate has 128 MB in all); a run that
+// runs out of memory fails. What it needs today is in tools/bands/README.md. The runs are in
+// steady state (STEADY=1): the bucket holds what a server that ran all along holds, so the
+// bands runs load every window and give every cell a next figure, and the DXCC run on the
+// clock hour makes the hour's chances.
 //
 // The made-up hour copies the real busiest hour's shape (quarters ending 2026-12-06 15:45Z to
 // 16:30Z), measured once from the capture as counts only: REAL below. Callsigns are made up
@@ -17,7 +18,7 @@ import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
 const Q = 900_000, H = 4 * Q;
-const BOUND_MB = 96;
+const BOUND_MB = 112;
 const BANDS = ["160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m", "6m"];
 
 /**

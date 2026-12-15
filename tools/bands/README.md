@@ -23,18 +23,22 @@ quarters. On the real capture (measured 2026-12-15, with the DXCC trees a Text m
 own as `wrangler.jsonc` ships them): from 2026-12-13T16:30Z, 10 runs pass under 48 MB; from
 2026-12-06T16:30Z, the first run holds 45 to 46 MB after a full collection and runs out under
 48 MB in 8 attempts of 8 (the tree before the Text module, 5 of 6), so 48 MB is not a bound
-there. Under 64 MB every run passes from either start, also with every model held.
+there. Under 64 MB every run passes from either start, also with every model held, but only
+from a fresh bucket: in steady state, as the live server runs, 64 MB is not a bound for the
+busiest real hour (below).
 
 The growth check (since 2026-12-15): `hourly-memory.test.ts` runs both crons' runs (this
 folder's heap-check and `tools/dxcc/heap-check.mjs`), every model held, on a made-up hour
 about 1.5 times the real busiest (quarters to 6 Dec 16:30Z: up to 597,230 spots, 4,509
 senders, 5,756 receivers, 8,358 cells a quarter), and fails if a run runs out of memory under
-the cap in its `BOUND_MB`. The runs are in steady state (`STEADY=1`), as on a server that has
-run all along: every window the bands runs read is in the bucket, so the model gives every
-cell a next figure, and the DXCC run on the clock hour makes its hour and the chances. From a
-fresh bucket the bands runs give none, and need less memory.
+a 112 MB cap, the bound (the isolate has 128 MB in all). The runs are in steady state
+(`STEADY=1`), as on a server that has run all along: every window the bands runs read is in
+the bucket, so the model gives every cell a next figure, and the DXCC run on the clock hour
+makes its hour and the chances. From a fresh bucket the bands runs give none, and need less
+memory.
 
-Measured 2026-12-15, steady state, every model held, three runs a time:
+Measured 2026-12-15, steady state, every model held, three bands runs a try. Every earlier
+window is seeded as heavy as the run's own busiest hour, so the figures lean high:
 
 - the real busiest hour: the bands runs pass from 66 MB (at 64 MB, 2 of 4 tries ran out);
   the DXCC runs from 32 MB;
