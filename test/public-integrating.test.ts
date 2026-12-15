@@ -1,12 +1,12 @@
 // Keeps INTEGRATING.md true: the JSON it shows goes through the server's own validation,
 // and the limits it states are the server's.
 import { describe, expect, it } from "vitest";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { CALL_PER_HOUR, IP_PER_HOUR, MAX_BODY_BYTES, MAX_RECORDS, MAX_TARGETS, SCORES_PER_HOUR, STATIONS_PER_HOUR, checkOutcome, checkScore, scoreReply } from "../src/intake";
-import { NOW_BANDS } from "../src/bands";
+import { MAX_GAP_MS, NOW_BANDS } from "../src/bands";
 import { NEXT_FLOOR } from "../src/dxcc";
 import { DXCC_CRON, STALE_MS as DXCC_STALE_MS, dxccNext } from "../src/dxcc-next";
-import { MAX_OFFSET, STALE_MS as REACH_STALE_MS, reachRoute } from "../src/reach";
+import { MAX_OFFSET, STALE_MS as REACH_STALE_MS, reachReply, reachRoute, type ReachDoc } from "../src/reach";
 import { FLOOR } from "../src/stats";
 import reachExample from "../examples/v0/reach-reply.json";
 import dxccExample from "../examples/v0/dxcc-next-reply.json";
@@ -77,12 +77,12 @@ describe("INTEGRATING.md", () => {
   it("shows requests the two forecasts take, and names ones they refuse", async () => {
     const empty = { get: async () => null } as never;
     const cache = { match: async () => undefined, put: async () => {} };
-    const ask = async (path: string) => {
+    const get = async (path: string) => {
       const url = `https://api.openspotting.org${path}`;
       const d = { bucket: empty, cache, now: 0 };
-      const r = path.startsWith("/v0/reach") ? await reachRoute(new Request(url), { ...d, models: () => Promise.reject(new Error("not read")) }) : await dxccNext(new URL(url), d);
-      return r.status;
+      return path.startsWith("/v0/reach") ? await reachRoute(new Request(url), { ...d, models: () => Promise.reject(new Error("not read")) }) : await dxccNext(new URL(url), d);
     };
+    const ask = async (path: string) => (await get(path)).status;
     const shown = [...guide.matchAll(/`GET (\/v0\/(?:reach|dxcc\/next)\?[^`]+)`/g)].map((m) => m[1]!);
     expect(shown).toEqual(["/v0/reach?square=EN52&band=20m", "/v0/reach?square=EN52&band=20m&offset=3", "/v0/dxcc/next?field=EN", "/v0/dxcc/next?field=EN&band=20m"]);
     for (const path of shown) expect(await ask(path), path).toBe(503);
@@ -94,5 +94,30 @@ describe("INTEGRATING.md", () => {
       "/v0/reach?square=EN52&band=20m&band=20m", "/v0/reach?square=EN52&band=20m&offset=%2B3", "/v0/reach?square=EN52&band=20m&offset=2.55", "/v0/reach?square=EN52&band=20m&offset=31",
       "/v0/dxcc/next", "/v0/dxcc/next?field=EN52", "/v0/dxcc/next?field=EN&band=20M", "/v0/dxcc/next?field=EN&app=yourlogger/1.2.3", "/v0/dxcc/next?field=EN&field=EN",
     ]) expect(await ask(path), path).toBe(400);
+    // "Wait 60 seconds before the first retry, as Retry-After says", and the body's two keys.
+    for (const path of ["/v0/reach?square=EN52&band=20m", "/v0/dxcc/next?field=EN"]) {
+      const r = await get(path);
+      expect(r.headers.get("retry-after")).toBe("60");
+      expect(await r.json()).toEqual({ why: expect.any(String), asOf: null });
+    }
+    expect(guide.replace(/\s+/g, " ")).toContain("Wait 60 seconds before the first retry, as `Retry-After` says");
+  });
+
+  // The route answers 200 with no field after an hour-long gap, and nothing in the reply says so.
+  it("says an empty fields list may be a gap in the server's record", () => {
+    const gap: ReachDoc = { v: 1, asOf: 1_797_300_000, measured: false, held: true, bands: {} };
+    const reply = reachReply(gap, {} as never, "EN52", "20m", null);
+    expect(reply.fields).toEqual([]);
+    expect(valid(reachSchema, reply)).toBe(true);
+    const flat = guide.replace(/\s+/g, " ");
+    expect(flat).toContain("a long gap can empty the list, a shorter one can drop fields, and the status is 200 all the same");
+    expect(MAX_GAP_MS).toBe(5 * 60_000);
+    expect(flat).toContain("a gap of more than five minutes in the hour before `asOf`");
+  });
+
+  it("names only files that exist", () => {
+    const named = [...guide.matchAll(/(?:schema|examples)\/v0\/[\w.\/-]*\w/g)].map((m) => m[0]);
+    expect(named).toContain("schema/v0/card-reply.schema.json");
+    for (const f of named) expect(existsSync(f), f).toBe(true);
   });
 });
