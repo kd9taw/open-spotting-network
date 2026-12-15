@@ -210,7 +210,7 @@ export class BandStore {
   /** The second of the newest spot the ring dropped for room. */
   private shortUntil = -Infinity;
   // For `dxccHeard` only, in ms. `through`: every report handed on up to then is held.
-  // `wholeFrom`: the first batch after the last hole between batches. `missedAt`: see `missed`.
+  // `wholeFrom`: the first batch after the last hole between batches, or the last row reloaded. `missedAt`: see `missed`.
   private through = -Infinity;
   private wholeFrom = -Infinity;
   private missedAt = -Infinity;
@@ -248,10 +248,15 @@ export class BandStore {
   load(): Promise<void> {
     const reload = Promise.resolve().then(() => this.reload());
     const built = reload
-      .catch(() => {
-        this.knownFrom = Infinity;
-        this.through = -Infinity;
-      })
+      .then(
+        // The rows do not say which batches were lost between them, so the record is called
+        // whole only from the last one; the feed's next connection then moves that on.
+        () => void (this.wholeFrom = this.through),
+        () => {
+          this.knownFrom = Infinity;
+          this.through = -Infinity;
+        },
+      )
       .then(() => this.build(this.newestRow ?? 0));
     this.ready = built.catch(() => {});
     return built.then(() => reload);
@@ -505,7 +510,7 @@ export class BandStore {
     };
   }
 
-  /** Reports may have been lost up to now: the feed has just been connected, or a batch was dropped. */
+  /** Reports may have been lost up to now: the feed has just been connected, or a batch was dropped or not stored. */
   missed(): void {
     this.missedAt = this.o.now();
   }

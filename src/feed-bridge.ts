@@ -179,7 +179,10 @@ export class FeedBridge extends DurableObject<Env> {
         // Not waited for, so the next batch is not held up by the measure.
         this.ctx.storage.sync().then(() => done(Date.now() - doneAt), () => done(null));
       })
-      .catch((e) => this.event("error", `store: ${e instanceof Error ? e.message : String(e)}`))
+      .catch((e) => {
+        this.event("error", `store: ${e instanceof Error ? e.message : String(e)}`);
+        this.store.missed();
+      })
       .finally(() => void this.waiting--);
   }
 

@@ -306,6 +306,34 @@ describe("what is not known is said", () => {
     expect((await body()).since).toBe(at);
   });
 
+  it("a batch the store failed to keep is a hole", async () => {
+    await run(30 * MINUTE);
+    vi.spyOn(inside().store, "add").mockRejectedValueOnce(new Error("disk full"));
+    later(30_000);
+    await batch(spot(230));
+    const at = nowS();
+    await run(MINUTE);
+    const r = await body();
+    expect(r.entities).toEqual([]); // the lost batch's
+    expect(r.since).toBe(at);
+  });
+
+  it("a restart forgets no earlier loss: until the feed is connected again nothing is called whole, then only from there", async () => {
+    await run(30 * MINUTE);
+    for (let i = 0; i < 5; i++) inside().handOn([other()]); // the fifth is dropped
+    await inside().storing;
+    await run(5 * MINUTE);
+    later(10_000);
+    await start();
+    const r = await body();
+    expect(r.entities).toEqual([]);
+    expect(r.since).toBe(r.asOf);
+    inside().store.missed(); // as a connection does
+    const back = nowS();
+    await run(MINUTE);
+    expect((await body()).since).toBe(back);
+  });
+
   it("reports the memory had no room for are a hole", async () => {
     let now = START;
     const rows = { insert: (at: number) => at, oldest: () => undefined, delete: () => {}, totalBytes: () => 0, after: () => undefined };
