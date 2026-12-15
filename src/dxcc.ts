@@ -61,6 +61,23 @@ export function neighbours(f: number): number[] {
   return out;
 }
 
+/** What GET /v0/dxcc/heard covers: the feed passes on one receiver's report of one station about once in 20 minutes, so a shorter window would miss stations still heard. */
+export const HEARD_WINDOW_S = 25 * 60;
+/** One entity on one band in a receiver field: when last heard (Unix seconds), and whether by more than one station. */
+export interface EntityHeard {
+  band: string;
+  entity: number;
+  last: number;
+  several: boolean;
+}
+/**
+ * Every field's entities heard in the last 25 minutes (src/dxcc-heard.ts), with the second the
+ * reports run to and the second the record is whole from; or why there are none.
+ */
+export type HeardTally =
+  | { state: "ready"; asOf: number; since: number; fields: Map<number, EntityHeard[]> }
+  | { state: "cold" | "stale"; asOf: number | null };
+
 export interface DxSpot {
   band: string;
   mode: string;

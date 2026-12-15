@@ -87,7 +87,7 @@ const fieldKey = (f: string) => `dxcc/next/${f}.json`;
 const gradeKey = (day: string) => `dxcc/grade/${day}.json`;
 const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
-const NAMES = new Map<number, string>(entityList.entities.map((e) => [e[0] as number, e[1] as string]));
+export const NAMES = new Map<number, string>(entityList.entities.map((e) => [e[0] as number, e[1] as string]));
 
 interface State {
   v: 1;
@@ -146,7 +146,7 @@ async function readJson<T>(bucket: ReadBucket, key: string): Promise<T | null> {
  * until they are out of date (STALE_MS), then 503. They were made without every station removed
  * when they were made; blanking them on a failed read would hide every field and remove nobody.
  */
-async function removals(bucket: Bucket): Promise<Set<number>> {
+export async function removals(bucket: ReadBucket): Promise<Set<number>> {
   const list = await readJson<{ calls?: unknown }>(bucket, WITHHELD_KEY);
   if (!list || !Array.isArray(list.calls) || !list.calls.every((c) => typeof c === "string")) throw new Error("dxcc: the removals list is not readable");
   return new Set((list.calls as string[]).map(stationId));
@@ -387,15 +387,22 @@ export function dxccReply(doc: FieldDoc, field: string, band: string | null): Dx
   };
 }
 
-/** GET /v0/dxcc/next?field=XX[&band=20m]. Kept at the edge, per field and band, until the next figures are due. */
-export async function dxccNext(url: URL, d: { bucket: ReadBucket; cache: Pick<Cache, "match" | "put">; now: number }): Promise<Response> {
+/** The field, in capitals, and band a request names; or the 400 it gets. GET /v0/dxcc/heard takes the same two. */
+export function fieldAndBand(url: URL): { field: string; band: string | null } | Response {
   const keys = [...url.searchParams.keys()];
   if (keys.some((k) => !READ.includes(k)) || new Set(keys).size !== keys.length) return Response.json({ why: TEXT.params }, { status: 400 });
   const raw = url.searchParams.get("field") ?? "";
   if (!FIELD.test(raw)) return Response.json({ why: TEXT.field }, { status: 400 });
-  const field = raw.toUpperCase();
   const band = url.searchParams.get("band");
   if (band !== null && !NOW_BANDS.includes(band as never)) return Response.json({ why: TEXT.band }, { status: 400 });
+  return { field: raw.toUpperCase(), band };
+}
+
+/** GET /v0/dxcc/next?field=XX[&band=20m]. Kept at the edge, per field and band, until the next figures are due. */
+export async function dxccNext(url: URL, d: { bucket: ReadBucket; cache: Pick<Cache, "match" | "put">; now: number }): Promise<Response> {
+  const asked = fieldAndBand(url);
+  if (asked instanceof Response) return asked;
+  const { field, band } = asked;
   const key = new Request(new URL(`/v0/dxcc/next?field=${field}${band ? `&band=${band}` : ""}`, url.origin));
   const kept = await d.cache.match(key);
   if (kept) return kept;
