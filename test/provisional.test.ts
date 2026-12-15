@@ -456,8 +456,10 @@ describe("fix 4 (b): the cron's provisional files are in the cards' bucket, neve
   it("frozen offsets, state and figures are read from and written to env.CARDS; env.ARCHIVE holds only bands/", async () => {
     archive.held.set(C.frozenKey("FT8"), P.frozenText(frozen()));
     await cron(quarter("Q9NEW", 12));
-    expect([...archive.held.keys()].filter((k) => !k.startsWith("bands/"))).toEqual([C.frozenKey("FT8")]);
-    expect(archive.puts.filter((k) => !k.startsWith("bands/"))).toEqual([]);
+    // bands/ and reach/ (GET /v0/reach's counts, test/reach.test.ts) are the bands run's own.
+    const own = (k: string) => k.startsWith("bands/") || k.startsWith("reach/");
+    expect([...archive.held.keys()].filter((k) => !own(k))).toEqual([C.frozenKey("FT8")]);
+    expect(archive.puts.filter((k) => !own(k))).toEqual([]);
     expect(bucket.puts.sort()).toEqual([P.PROVISIONAL_KEY, P.STATE_KEY].sort());
   });
 });

@@ -145,7 +145,8 @@ describe("the 15-minute cron (promise 1)", () => {
     // Every row of the hour was read, from the bridge's capture and nowhere else.
     expect(bridge.got.length).toBe(captureOf(hourSpots()).length);
     // The window ending END - Q is not kept: this capture starts at END - H, so its oldest quarter has no row.
-    expect([...bucket.held.keys()].filter((k) => !before.has(k)).sort()).toEqual([
+    // reach/ is GET /v0/reach's step after bands (test/reach.test.ts).
+    expect([...bucket.held.keys()].filter((k) => !before.has(k) && !k.startsWith("reach/")).sort()).toEqual([
       ...[3, 2, 1].map((k) => `bands/q/${END - k * Q}.json`), "bands/now.json", `bands/w/${END}.json`,
     ].sort());
     const stored = JSON.parse(bucket.held.get("bands/now.json")!) as BandsDoc;

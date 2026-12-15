@@ -3,6 +3,8 @@
 // bound is V8's old-space cap (--max-old-space-size); Workers give an isolate 128 MB in
 // all, so the bound is set well under it.
 //   node tools/bands/heap-check.mjs <repo> <capture dir> <first run, ISO> <runs> <bound MB> [cards dir]
+// Each run also stores GET /v0/reach's inputs (src/reach.ts), with its trees held as the Worker
+// holds them; the inputs' size is printed. A repo without src/reach.ts runs as before.
 // The capture dir holds <at>.gz rows as tools/fetch-capture.mjs writes them. With a cards dir
 // (files named by their key, URI-encoded: the frozen offsets, and a provisional state if any),
 // each run is the whole cron: the bands run, then the provisional figures in the same request. Each run's
@@ -11,7 +13,7 @@
 // old-space cap does not. CPU is workerd's own, from /proc where there is one.
 // Nothing here reaches a server: the capture and the bucket are served from this process.
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -59,6 +61,11 @@ writeFileSync(join(tmp, "entry.ts"), `
 import { refreshBands } from ${JSON.stringify(join(src, "bands-now.ts"))};
 import { runProvisional } from ${JSON.stringify(join(src, "provisional.ts"))};
 import model from ${JSON.stringify(join(src, "bands-model.json"))};
+${existsSync(join(src, "reach.ts")) ? `// Held as the Worker holds them: GET /v0/reach's trees are loaded in every isolate.
+import { reachModels } from ${JSON.stringify(join(src, "reach.ts"))};
+import reachField from ${JSON.stringify(join(src, "reach-model.json"))};
+import reachOffset from ${JSON.stringify(join(src, "reach-offset-model.json"))};
+const held = reachModels(reachField as any, reachOffset as any);` : ""}
 const B = ${JSON.stringify(B)};
 const capture = {
   async captureList(after: number, limit: number) { return (await fetch(B + "/list?after=" + after + "&limit=" + limit)).json(); },
@@ -135,7 +142,9 @@ for (let i = 1; i <= runs; i++, t += Q) {
   const cpu1 = cpuTicks();
   const cpu = cpu0 !== null && cpu1 !== null ? `cpu ${((cpu1 - cpu0) / 100).toFixed(1)} s` : "cpu ?";
   const state = cardsDir ? ` state ${((bucket.get(STATE)?.length ?? 0) / 1e6).toFixed(2)} MB` : "";
-  console.log(`run ${i} ${new Date(t).toISOString()} peak ${gcPeak ? `${gcPeak.toFixed(1)} MB` : "no GC"} ${cpu} wall ${((Date.now() - started) / 1000).toFixed(1)} s${state} ${result}`);
+  // The reach step's inputs (src/reach.ts), stored by the same run after bands/now.json.
+  const reach = bucket.get(`reach/in/${Math.floor(t / Q) * Q / 1000}.json`);
+  console.log(`run ${i} ${new Date(t).toISOString()} peak ${gcPeak ? `${gcPeak.toFixed(1)} MB` : "no GC"} ${cpu} wall ${((Date.now() - started) / 1000).toFixed(1)} s reach ${reach ? `${(reach.length / 1e3).toFixed(0)} KB` : "none"}${state} ${result}`);
   if (wd.exitCode !== null) break;
 }
 wd.kill();

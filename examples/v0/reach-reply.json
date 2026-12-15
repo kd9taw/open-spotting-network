@@ -1,0 +1,29 @@
+{
+  "v": 1,
+  "asOf": 1797300000,
+  "nextAsOf": 1797300900,
+  "square": "EN52",
+  "band": "20m",
+  "mode": "FT8",
+  "window": 60,
+  "offset": 3,
+  "floor": 5,
+  "fields": [
+    {
+      "field": "FN",
+      "chance": 0.81,
+      "receivers": 212
+    },
+    {
+      "field": "JO",
+      "chance": 0.34,
+      "receivers": 96
+    },
+    {
+      "field": "PM",
+      "chance": 0.02,
+      "receivers": null
+    }
+  ],
+  "attribution": "Data from the Open Spotting Network (openspotting.org). Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE."
+}
