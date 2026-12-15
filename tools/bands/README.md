@@ -54,3 +54,15 @@ is seeded as heavy as the run's own busiest hour, so the figures lean high:
 Under 64 MB the 1.5 times hour passed 10 of 10. A run that holds its quarters while it reads the
 earlier windows runs out there; one that only holds every earlier window whole does not. The
 DXCC runs pass at 32 MB on either hour.
+
+The cap limits V8's old space only. The total heap also holds the young generation and what is
+not yet collected, so it can peak above the cap, and a pass does not by itself prove that a run
+fits the isolate's 128 MB. The most total heap in use before a collection, over nine runs each
+(three tries; how far it grows depends on the cap):
+
+| Total heap peaks | Before, 112 MB cap | Now, 112 MB cap | Now, 64 MB cap |
+| --- | --- | --- | --- |
+| the real busiest hour | 89 to 121 MB | 80 to 106 MB | 74 to 81 MB |
+| the made-up 1.5 times hour | 109 to 133 MB | 105 to 122 MB | 86 to 93 MB |
+
+Other runs of the code before, on the 1.5 times hour under 112 MB, peaked at 128 to 135 MB.
