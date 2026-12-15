@@ -13,6 +13,13 @@
 // along holds them: then a run on the clock hour is the whole hourly step over 7 days of
 // hours. Each run's peak is the most heap in use, all spaces, before any of its garbage
 // collections (V8's --trace-gc; "no GC" when it had none). CPU is workerd's own, from /proc.
+// With STEADY=1 instead (no hours dir), the bucket starts as on a server that has run all
+// along: every hour the first run's hourly step reads (inputHours and usualHours of its clock
+// hour, src/dxcc.ts) held, each the hour the first run makes itself from the capture, and the
+// three quarters before its own kept; so the first run, on the clock hour, makes its hour and
+// gives the hour's figures. With STEADY_VARIANTS=<n> the held hours take turns among n
+// copies of that hour whose entities are renumbered, so more cells are known (heard in the last
+// 7 days) than one hour gives, as on a server whose hours differ.
 // The bucket holds an empty removals list; with REMOVE_AT=<run> a made-up station is put on it
 // before that run, so the runs from there are the rebuild a removal starts.
 // Nothing here reaches a server: the capture and the bucket are served from this process.
@@ -48,6 +55,34 @@ if (hoursDir) {
     D.updateKnown(known, D.hourFromJson(JSON.parse(text)));
   }
   D.knownKeys(known, Math.floor(first / 3_600_000) * 3_600_000);
+  bucket.set("dxcc/state.json", Buffer.from(JSON.stringify({ v: 1, hours, known: [...known].flat() })));
+  console.log(`seeded ${hours.length} hours, ${known.size} known cells`);
+}
+if (process.env.STEADY === "1" && !hoursDir) {
+  const D = await loadTs(resolve(repo, "src/dxcc.ts")), Bn = await loadTs(resolve(repo, "src/bands.ts"));
+  const H = 3_600_000, end = Math.floor(Date.parse(firstIso) / H) * H;
+  const qs = [];
+  for (const qEnd of [end - 3 * Q, end - 2 * Q, end - Q, end]) {
+    const q = D.newDxQuarter(qEnd);
+    for (const at of ats.filter((a) => a >= qEnd - Q && a < qEnd)) D.addDxRow(q, at, await Bn.rowSpots(readFileSync(join(dir, `${at}.gz`))), new Set());
+    qs.push(D.dxQuarterToJson(q));
+  }
+  for (const q of qs.slice(0, 3)) bucket.set(`dxcc/q/${q.end}.json`, Buffer.from(JSON.stringify(q)));
+  const maker = D.hourMaker(end, new Set());
+  for (const q of qs) maker.add(q);
+  const hour = D.hourToJson(maker.done());
+  if (!hour.measured) throw new Error("seed: the first run's hour is not a measure");
+  const hours = [...new Set([...D.inputHours(end), ...D.usualHours(end)])].filter((e) => e !== end).sort((a, b) => a - b);
+  // Every count but r is keyed by something times 1024 plus the sender's entity, 1 to 1023.
+  const renumber = (flat, m) => flat.map((x, i) => (i % 2 ? x : x - (x % 1024) + ((x % 1024) - 1 + m * 211) % 1023 + 1));
+  const variants = Math.max(1, Number(process.env.STEADY_VARIANTS ?? 1));
+  const known = new Map();
+  hours.forEach((e, i) => {
+    const m = i % variants, h = m ? { ...hour, end: e, n: renumber(hour.n, m), g: renumber(hour.g, m), ga: renumber(hour.ga, m), fa: renumber(hour.fa, m) } : { ...hour, end: e };
+    bucket.set(`dxcc/h/${e}.json`, Buffer.from(JSON.stringify(h)));
+    D.updateKnown(known, D.hourFromJson(h));
+  });
+  D.knownKeys(known, end);
   bucket.set("dxcc/state.json", Buffer.from(JSON.stringify({ v: 1, hours, known: [...known].flat() })));
   console.log(`seeded ${hours.length} hours, ${known.size} known cells`);
 }

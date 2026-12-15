@@ -26,11 +26,19 @@ own as `wrangler.jsonc` ships them): from 2026-12-13T16:30Z, 10 runs pass under 
 there. Under 64 MB every run passes from either start, also with every model held.
 
 The growth check (since 2026-12-15): `hourly-memory.test.ts` runs both crons' runs (this
-folder's heap-check and `tools/dxcc/heap-check.mjs`), every model held, on a made-up hour at
-least 1.5 times the real busiest (quarters to 6 Dec 16:30Z: up to 597,230 spots, 4,509
-senders, 5,756 receivers, 8,358 cells a quarter; 7,405 senders, 6,999 receivers, 12,383
-cells in the hour), and fails if either runs out of memory under a 96 MB cap, three quarters
-of the isolate's 128 MB. The real hour's bound above stays 64 MB. Measured 2026-12-15 on that
-made-up hour: the bands runs pass from a 79 MB cap (78 runs out of memory), the DXCC runs
-from 32 MB, so the bands runs have about 17 MB to spare under 96. Proved: 18 MB more held in
-the cron still passes; 20 MB fails. About 50 s locally.
+folder's heap-check and `tools/dxcc/heap-check.mjs`), every model held, on a made-up hour
+about 1.5 times the real busiest (quarters to 6 Dec 16:30Z: up to 597,230 spots, 4,509
+senders, 5,756 receivers, 8,358 cells a quarter), and fails if a run runs out of memory under
+the cap in its `BOUND_MB`. The runs are in steady state (`STEADY=1`), as on a server that has
+run all along: every window the bands runs read is in the bucket, so the model gives every
+cell a next figure, and the DXCC run on the clock hour makes its hour and the chances. From a
+fresh bucket the bands runs give none, and need less memory.
+
+Measured 2026-12-15, steady state, every model held, three runs a time:
+
+- the real busiest hour: the bands runs pass from 66 MB (at 64 MB, 2 of 4 tries ran out);
+  the DXCC runs from 32 MB;
+- the made-up 1.5 times hour: the bands runs pass from 100 MB (98 MB ran out, 3 of 3 tries);
+  the DXCC runs at 32 MB too;
+- under 96 MB the bands runs pass on an hour 1.4 times the real one (3 of 3; at 94 MB it ran
+  out) and run out at 1.5; under 112 MB they pass at 1.5 (3 of 3).

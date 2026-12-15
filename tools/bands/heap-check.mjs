@@ -9,6 +9,11 @@
 // With HOLD_MODELS=1 every model the Worker loads on use (GET /v0/reach's trees and the DXCC
 // trees) is loaded before the first run and held, as in an isolate that has served /v0/reach
 // and run the DXCC step.
+// With STEADY=1 each run starts as on a server that has run all along: before it, every window
+// it reads (src/bands-now.ts's windowEnds) is put in the bucket, if not there yet, as the window
+// the run itself makes from its own hour, and the quarters the run before it kept (the run's
+// own hour's first three) likewise. So no window is built, the model gives every cell a next
+// figure, and only the newest quarters are read from the capture.
 // The capture dir holds <at>.gz rows as tools/fetch-capture.mjs writes them. With a cards dir
 // (files named by their key, URI-encoded: the frozen offsets, and a provisional state if any),
 // the provisional figures that follow the bands run have offsets to work from; without one they
@@ -36,6 +41,43 @@ const ats = readdirSync(dir).filter((f) => /^\d+\.gz$/.test(f)).map((f) => Numbe
 const bucket = new Map();
 if (cardsDir) for (const f of readdirSync(cardsDir)) bucket.set(decodeURIComponent(f), readFileSync(join(cardsDir, f)));
 const STATE = "cards/v1/provisional-state.json";
+
+/** The server's own functions under Node, bundled, for STEADY=1. */
+async function serverFns() {
+  const out = mkdtempSync(join(tmpdir(), "heap-check-seed-"));
+  writeFileSync(join(out, "seed.ts"), `export { windowEnds } from ${JSON.stringify(resolve(repo, "src/bands-now.ts"))};
+export { newQuarter, addRow, rowSpots, windowOf, windowToJson, quarterToJson } from ${JSON.stringify(resolve(repo, "src/bands.ts"))};`);
+  await build({ entryPoints: [join(out, "seed.ts")], bundle: true, format: "esm", platform: "node", outfile: join(out, "seed.mjs"), logLevel: "error" });
+  const fns = await import(join(out, "seed.mjs"));
+  rmSync(out, { recursive: true, force: true });
+  return fns;
+}
+const S = process.env.STEADY === "1" ? await serverFns() : null;
+const quarters = new Map();
+/** The quarter ending at `end` from the capture on disk, as the server tallies it. */
+async function quarterAt(end) {
+  if (!quarters.has(end)) {
+    const q = S.newQuarter(end);
+    for (const at of ats.filter((a) => a >= end - Q && a < end)) S.addRow(q, at, await S.rowSpots(readFileSync(join(dir, `${at}.gz`))));
+    quarters.set(end, q);
+  }
+  return quarters.get(end);
+}
+/** Before the run at `now`: the windows it reads and the quarters the last run kept, where missing. */
+async function seed(now) {
+  for (const end of [now - 4 * Q, now - 3 * Q, now - 2 * Q]) {
+    const key = `bands/q/${end}.json`;
+    if (!bucket.has(key)) bucket.set(key, Buffer.from(JSON.stringify(S.quarterToJson(await quarterAt(end)))));
+  }
+  const own = JSON.stringify(S.windowToJson(S.windowOf(now, await Promise.all([3, 2, 1, 0].map((k) => quarterAt(now - k * Q))))));
+  const rest = own.slice(own.indexOf(","));
+  if (!own.startsWith(`{"end":${now},`)) throw new Error("seed: a window's JSON no longer starts with its end");
+  for (const end of S.windowEnds(now)) {
+    const key = `bands/w/${end}.json`;
+    if (end !== now && !bucket.has(key)) bucket.set(key, Buffer.from(`{"end":${end}${rest}`));
+  }
+  for (const end of [...quarters.keys()]) if (end < now - 4 * Q) quarters.delete(end);
+}
 
 const server = createServer(async (req, res) => {
   const u = new URL(req.url, "http://x");
@@ -135,6 +177,7 @@ function cpuTicks() {
 
 let failed = false, t = Date.parse(firstIso) + 1_000;
 for (let i = 1; i <= runs; i++, t += Q) {
+  if (S) await seed(Math.floor(t / Q) * Q);
   gcPeak = 0;
   const started = Date.now(), cpu0 = cpuTicks();
   let result;

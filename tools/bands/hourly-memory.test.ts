@@ -1,15 +1,16 @@
 // The hourly jobs' memory guard: both crons' runs (heap-check.mjs here and in tools/dxcc), with
 // every model held, on a made-up hour about 1.5 times as heavy as the real capture's busiest,
 // run to completion under a 96 MB heap cap, three quarters of the 128 MB a Worker's isolate
-// has; a run that runs out of memory fails. The real hour's own bound stays 64 MB
-// (tools/bands/README.md); this catches growth before the isolate's limit does.
+// has; a run that runs out of memory fails. The runs are in steady state (STEADY=1): the bucket
+// holds what a server that ran all along holds, so the bands runs load every window and give
+// every cell a next figure, and the DXCC run on the clock hour makes the hour's chances.
 //
 // The made-up hour copies the real busiest hour's shape (quarters ending 2026-12-06 15:45Z to
 // 16:30Z), measured once from the capture as counts only: REAL below. Callsigns are made up
 // (Q0 prefix). Four quarters, one per quarter of the clock hour, in rows of 20,000 spots (the
 // bridge's most a row), so every quarter the runs read is as heavy as these.
 import { spawnSync } from "node:child_process";
-import { linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -32,14 +33,14 @@ const REAL = {
 const SHARE = [20_821, 83_747, 19_493, 398_441, 123_336, 595_356, 181_765, 370_683, 111_598, 270_599, 1_299];
 
 // The made-up hour's sizes: stations in all and a quarter, fields, and how they meet.
-const SENDERS = 11_120, Q_SENDERS = 6_800, RECEIVERS = 10_560, Q_RECEIVERS = 8_700;
+const SENDERS = 11_170, Q_SENDERS = 6_850, RECEIVERS = 10_560, Q_RECEIVERS = 8_700;
 const S_FIELDS = 160, R_FIELDS = 156;
 /**
  * A sender field's bands; the receiver fields a sender field reaches on a band in a quarter; of
  * them, each sender's; the receivers that hear a sender in each, out of the first SPREAD + PER
  * of the field's on that band.
  */
-const FIELD_BANDS = 4, LIST = 20, PICKS = 16, PER = 10, SPREAD = 20;
+const FIELD_BANDS = 4, LIST = 22, PICKS = 16, PER = 9, SPREAD = 20;
 /** Of the receiver fields a sender field reaches, how many change from one quarter to the next. */
 const ROT = 4;
 /** Senders who keep their band all hour. */
@@ -63,33 +64,60 @@ const cum: number[] = [];
 SHARE.reduce((a, b, i) => (cum[i] = a + b / total), 0);
 const pickBand = (u: number) => cum.findIndex((c) => u < c);
 const fieldName = (f: number) => String.fromCharCode(65 + Math.floor(f / 18), 65 + (f % 18));
-// Sender fields spread over the map; receiver fields likewise, on another stride.
-const sField = (s: number) => (s % S_FIELDS) * 2 % 324;
+// The fields: first those of the cells the bands model knows (src/bands-model.json), most cells
+// first, as the real busiest hour's fields are; then others, to make up the count.
+const modelCells: number[] = JSON.parse(readFileSync("src/bands-model.json", "utf8")).cells;
+const knownTo = new Map<number, number[]>();
+const fromCount = new Map<number, number>(), toCount = new Map<number, number>();
+for (const c of modelCells) {
+  const b = Math.floor(c / (324 * 324)), from = Math.floor(c / 324) % 324, to = c % 324;
+  fromCount.set(from, (fromCount.get(from) ?? 0) + 1);
+  toCount.set(to, (toCount.get(to) ?? 0) + 1);
+  (knownTo.get(from * 16 + b) ?? knownTo.set(from * 16 + b, []).get(from * 16 + b)!).push(to);
+}
+const fieldList = (counts: Map<number, number>, n: number, stride: number) => {
+  const out = [...counts].sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(([f]) => f).slice(0, n);
+  for (let f = 0; out.length < n; f = (f + stride) % 324) if (!out.includes(f)) out.push(f);
+  return out;
+};
+const S_LIST = fieldList(fromCount, S_FIELDS, 7), R_LIST = fieldList(toCount, R_FIELDS, 11);
+/** Sender `s`'s place in S_LIST: most senders in the model's fields, as in the real hour, where the other fields' cells are too thin to be open. */
+const KNOWN_FIELDS = fromCount.size, IN_KNOWN = 0.88;
+const sIndex = (s: number) => (rng(7e6 + s)() < IN_KNOWN ? s % KNOWN_FIELDS : KNOWN_FIELDS + (s % (S_FIELDS - KNOWN_FIELDS)));
+const sField = (s: number) => S_LIST[sIndex(s)]!;
 const rFieldOf: number[] = [], rBands: number[][] = [];
 for (let r = 0; r < RECEIVERS; r++) {
   const g = rng(1e6 + r);
-  rFieldOf.push((Math.floor(g() * R_FIELDS) * 2 + 1) % 324);
+  rFieldOf.push(R_LIST[Math.floor(g() * R_FIELDS)]!);
   const bs = new Set<number>();
   while (bs.size < 2) bs.add(pickBand(g()));
   rBands.push([...bs]);
 }
-/** A sender's entity: one a field, and a second for half the senders of every other field. */
-const sEntity = (s: number) => 1 + (s % 2 === 0 && Math.floor(s / S_FIELDS) % 2 ? S_FIELDS + (s % S_FIELDS) / 2 : s % S_FIELDS);
-const fieldBands = Array.from({ length: S_FIELDS }, (_, f) => {
-  const g = rng(6e6 + f), bs = new Set<number>();
+/** A sender's entity: one a field, and a second for half the senders of two fields in three. */
+const sEntity = (s: number) => {
+  const i = sIndex(s);
+  return 1 + (i % 3 !== 0 && Math.floor(s / S_FIELDS) % 2 ? S_FIELDS + i : i);
+};
+/** A sender field's bands: in the model's fields, those it knows the most cells on. */
+const fieldBands = S_LIST.map((f, i) => {
+  const g = rng(6e6 + i), known = [...knownTo].filter(([k]) => Math.floor(k / 16) === f).sort((a, b) => b[1].length - a[1].length).map(([k]) => k % 16);
+  const bs = new Set<number>(known.slice(0, FIELD_BANDS));
   while (bs.size < FIELD_BANDS) bs.add(pickBand(g()));
   return [...bs];
 });
 const longLists = new Map<number, number[]>();
-/** The receiver fields sender field `f` reaches on band `b` in quarter `v`: a window on a longer list. */
+/**
+ * The receiver fields sender field `f` reaches on band `b` in quarter `v`: a window on a longer
+ * list, whose first make cells the model knows, where it knows any.
+ */
 function reached(f: number, b: number, v: number): number[] {
   const k = f * 16 + b;
   let l = longLists.get(k);
   if (!l) {
     const g = rng(3e6 + k);
-    l = [];
+    l = (knownTo.get(k) ?? []).filter((rf) => R_LIST.includes(rf)).slice(0, LIST);
     while (l.length < LIST + 4 * ROT) {
-      const rf = (Math.floor(g() * R_FIELDS) * 2 + 1) % 324;
+      const rf = R_LIST[Math.floor(g() * R_FIELDS)]!;
       if (!l.includes(rf)) l.push(rf);
     }
     longLists.set(k, l);
@@ -112,7 +140,7 @@ function quarterSpots(v: number, emit: (s: number, r: number, b: number, rf: num
     const s = (v * shiftS + i) % SENDERS;
     const stable = rng(4e6 + s)() < STABLE;
     const g = rng(5e6 + s * 8 + (stable ? 0 : v + 1));
-    const bs = fieldBands[s % S_FIELDS]!, b = bs[Math.floor(g() * bs.length)]!, l = reached(s % S_FIELDS, b, v);
+    const bs = fieldBands[sIndex(s)]!, b = bs[Math.floor(g() * bs.length)]!, l = reached(sField(s), b, v);
     const fs = new Set<number>();
     while (fs.size < PICKS) fs.add(l[Math.floor(g() * l.length)]!);
     for (const rf of fs) {
@@ -189,16 +217,23 @@ it("the made-up hour is about 1.5 times the real busiest hour, by stations, cell
 });
 
 const check = (tool: string, first: number, runs: number) =>
-  spawnSync(process.execPath, [tool, ".", capture, new Date(first).toISOString(), String(runs), String(BOUND_MB)], { encoding: "utf8", env: { ...process.env, HOLD_MODELS: "1" } });
+  // DXCC: 5 renumbered copies of the hour, so about 1.5 times the cells the real server knew
+  // over 7 days (103,162 on 13 Dec) are known.
+  spawnSync(process.execPath, [tool, ".", capture, new Date(first).toISOString(), String(runs), String(BOUND_MB)], { encoding: "utf8", env: { ...process.env, HOLD_MODELS: "1", STEADY: "1", STEADY_VARIANTS: "5" } });
 
 it(`the bands runs, every model held, complete under a ${BOUND_MB} MB heap cap`, () => {
   const r = check("tools/bands/heap-check.mjs", BANDS_FIRST, BANDS_RUNS);
   expect(r.status, r.stdout + r.stderr).toBe(0);
-  expect(r.stdout.match(/^run \d+ .* reach \d+ KB \{"cells":\d+,"next":\d+\}$/gm), r.stdout).toHaveLength(BANDS_RUNS);
+  // Every cell has a next figure: the model ran for each.
+  const docs = [...r.stdout.matchAll(/^run \d+ .* reach \d+ KB \{"cells":(\d+),"next":(\d+)\}$/gm)];
+  expect(docs, r.stdout).toHaveLength(BANDS_RUNS);
+  for (const [, cells, next] of docs) expect(Number(next), r.stdout).toBe(Number(cells));
 }, 300_000);
 
 it(`the DXCC runs, every model held, complete under a ${BOUND_MB} MB heap cap`, () => {
   const r = check("tools/dxcc/heap-check.mjs", DXCC_FIRST, DXCC_RUNS);
   expect(r.status, r.stdout + r.stderr).toBe(0);
-  expect(r.stdout.match(/^run \d+ .*"quarters":9,/gm), r.stdout).toHaveLength(DXCC_RUNS);
+  // The first run, on the clock hour, makes the hour and its chances.
+  expect(r.stdout, r.stdout).toMatch(/^run 1 .*"made":1,"asOf":\d+,"chances":[1-9]\d*\}$/m);
+  expect(r.stdout.match(/^run \d+ /gm), r.stdout).toHaveLength(DXCC_RUNS);
 }, 300_000);
