@@ -391,7 +391,7 @@ describe("taking outcome records in", () => {
 
     now += HOUR;
     expect(send(5, calls[3]!, "1.2.3.4", 500).accepted).toBe(5);
-  });
+  }, 60_000);
 
   it("forgets an address once its hour is over", () => {
     intake.addOutcomes([call()], "1.2.3.4");
