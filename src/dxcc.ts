@@ -143,8 +143,9 @@ export interface Hour {
 /**
  * Makes one hour from its four quarters, one at a time: `add` each (stored JSON), then
  * `done`. The hour is a measure only when all four are there and no gap between capture rows
- * (or at either end) is over MAX_GAP_MS, the rule bands/now uses. Stations on the removals
- * list are dropped here too, so a removal reaches quarters tallied before it.
+ * (or at either end) is over MAX_GAP_MS, the rule bands/now uses. Senders on the removals
+ * list are dropped here too; a quarter does not keep which receiver heard a sender, so when
+ * the list gains a station the cron drops its quarters and tallies them again (src/dxcc-next.ts).
  */
 export function hourMaker(end: number, withheld: ReadonlySet<number>) {
   const s = new Map<number, Set<number>>(), r = new Map<number, Set<number>>();

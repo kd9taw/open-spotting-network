@@ -5,17 +5,27 @@
 // budget of quarters. Once an hour, on the clock hour, it makes the hour's counts and writes
 // one document per field. Everything is kept in the bucket under dxcc/:
 //
-//   dxcc/q/<end>.json       station hashes by key, one quarter; kept 2 hours, or until its hour is made
+//   dxcc/q/<end>.json       station hashes by key, one quarter; kept 2 hours, then until its hour is made
 //   dxcc/h/<end>.json       counts only, one hour; kept 35 days
-//   dxcc/state.json         which hours are held, and when each cell was last heard
+//   dxcc/state.json         which hours are held, when each cell was last heard, and the removals they were made under
 //   dxcc/last.json          the last hour's chances, for the live grade
 //   dxcc/next/<FIELD>.json  the served figures, one field; dxcc/next.json, written last
 //   dxcc/grade/<day>.json   the live grade's sums, private; never deleted
 //
 // The request reads one field's document and is kept at the edge until the next is due.
+//
+// Stations under a removal never count. A quarter keeps senders by key, not which receiver
+// heard each, and an hourly file keeps counts only, so when the list gains a station every
+// file made before is dropped (quarters, hourly files, the known cells, the field documents,
+// the last chances) and made again from the capture the bridge still holds (7 days), a few
+// quarters a run, as at a cold start: the hour itself in the first run. What is lost: hours before the capture are
+// made again as not a measure, so `days` counts only the days since the capture began and
+// climbs back over the next 3 weeks; `next` is null until the 25 hours it reads are made again
+// (RUNS_TO_NEXT); the hour after the change is not graded. Replies already kept at the edge
+// keep until their max-age (at most 69 minutes), as any reply made before a removal.
 
 import { DAY_MS, FIELD_CODE, HOUR_MS, NOW_BANDS, QUARTER_MS, chance, fieldCode, fieldIndex, stationId } from "./bands";
-import type { Bucket, Capture } from "./bands-now";
+import type { Bucket as ReadBucket, Capture } from "./bands-now";
 import { quarterRows } from "./bands-now";
 import { WITHHELD_KEY } from "./card-shape";
 import {
@@ -73,6 +83,8 @@ interface State {
   hours: number[];
   /** [key, hour index last heard] repeated. */
   known: number[];
+  /** The removals the held hours were made under, as station hashes, sorted; absent for none. */
+  rm?: number[];
 }
 interface Last {
   v: 1;
@@ -97,35 +109,74 @@ interface Grade {
   cuts: Record<string, GradeSums>;
 }
 
+/** The bucket as R2 serves it: the cron also lists and deletes many keys at once. */
+interface Bucket extends ReadBucket {
+  delete(keys: string | string[]): Promise<void>;
+  list(o: { prefix: string; limit: number; cursor?: string }): Promise<{ objects: { key: string }[]; truncated: boolean; cursor?: string }>;
+}
+/** R2's most keys a list or delete takes. */
+const PAGE = 1000;
+
 interface Deps {
   bucket: Bucket;
   capture: Capture;
   model: DxModel;
 }
 
-async function readJson<T>(bucket: Bucket, key: string): Promise<T | null> {
+async function readJson<T>(bucket: ReadBucket, key: string): Promise<T | null> {
   const o = await bucket.get(key);
   return o ? o.json<T>() : null;
 }
 
-/** The removals list the Worker keeps for the report cards (decision 170 (6)), as station hashes. */
+/**
+ * The removals list the Worker keeps for the report cards (decision 170 (6)), as station hashes.
+ * Missing is unreadable: the run throws and writes nothing, so the figures already served stay
+ * until they are out of date (STALE_MS), then 503. They were made without every station removed
+ * when they were made; blanking them on a failed read would hide every field and remove nobody.
+ */
 async function removals(bucket: Bucket): Promise<Set<number>> {
   const list = await readJson<{ calls?: unknown }>(bucket, WITHHELD_KEY);
-  if (!list) return new Set();
-  if (!Array.isArray(list.calls) || !list.calls.every((c) => typeof c === "string")) throw new Error("dxcc: the removals list is not readable");
+  if (!list || !Array.isArray(list.calls) || !list.calls.every((c) => typeof c === "string")) throw new Error("dxcc: the removals list is not readable");
   return new Set((list.calls as string[]).map(stationId));
+}
+
+/** Every key under `prefix`, in pages, deleted. */
+async function deleteAll(bucket: Bucket, prefix: string): Promise<void> {
+  let cursor: string | undefined;
+  do {
+    const page = await bucket.list({ prefix, limit: PAGE, ...(cursor ? { cursor } : {}) });
+    if (page.objects.length) await bucket.delete(page.objects.map((o) => o.key));
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+}
+
+/**
+ * Drops every figure made while a station now on the removals list counted. The served index
+ * goes first, so the route says there are no figures until the hour is made again.
+ */
+async function forget(bucket: Bucket): Promise<void> {
+  await bucket.delete([NEXT_KEY, LAST_KEY]);
+  await deleteAll(bucket, "dxcc/next/");
+  await deleteAll(bucket, "dxcc/h/");
+  await deleteAll(bucket, "dxcc/q/");
 }
 
 /**
  * The run for the quarter ending at or before `at`. Throws when the model's inputs are not
- * this code's, or when the removals list cannot be read (nothing is counted then).
+ * this code's, or when the removals list is missing or cannot be read (nothing is counted then).
  */
 export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: number; made: number[]; asOf: number | null; chances: number }> {
   if (d.model.features.join() !== INPUTS.join()) throw new Error("dxcc: the model's features are not this code's");
   const now = Math.floor(at / QUARTER_MS) * QUARTER_MS;
   const withheld = await removals(d.bucket);
   const budget = { left: QUARTERS_PER_RUN, read: 0 };
-  const state = (await readJson<State>(d.bucket, STATE_KEY)) ?? { v: 1, hours: [], known: [] };
+  let state = (await readJson<State>(d.bucket, STATE_KEY)) ?? { v: 1, hours: [], known: [] };
+  // A station removed since the held hours were made: they are all made again without it.
+  const made = new Set(state.rm ?? []);
+  if ([...withheld].some((id) => !made.has(id))) {
+    await forget(d.bucket);
+    state = { v: 1, hours: [], known: [] };
+  }
   const held = new Set(state.hours);
   const known = new Map<number, number>();
   for (let i = 0; i + 1 < state.known.length; i += 2) known.set(state.known[i]!, state.known[i + 1]!);
@@ -133,7 +184,7 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
   // This run's own quarter first, so a run is never without it.
   await quarter(d, now, withheld, budget);
   const end = Math.floor(now / HOUR_MS) * HOUR_MS;
-  const made: number[] = [];
+  const madeNow: number[] = [];
   for (const e of [...new Set([...inputHours(end), ...usualHours(end)])]) {
     if (held.has(e)) continue;
     const h = await makeHour(d, e, withheld, budget);
@@ -144,8 +195,7 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
     await d.bucket.put(hKey(e), JSON.stringify(hourToJson(h)));
     held.add(e);
     updateKnown(known, h);
-    made.push(e);
-    if (e <= now - QUARTERS_KEPT_MS) for (let k = 0; k < 4; k++) await d.bucket.delete(qKey(e - k * QUARTER_MS));
+    madeNow.push(e);
   }
 
   let asOf: number | null = null, chances = 0;
@@ -154,18 +204,25 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
     if (!index || index.asOf < end / 1000) ({ asOf, chances } = await hourly(d, end, held, known));
   }
 
-  // A quarter is kept 2 hours, then deleted once its hour is made.
-  for (let q = now - QUARTERS_KEPT_MS; q > now - QUARTERS_KEPT_MS - HOUR_MS; q -= QUARTER_MS) {
-    if (held.has(Math.ceil(q / HOUR_MS) * HOUR_MS)) await d.bucket.delete(qKey(q));
-  }
   for (const e of [...held]) {
     if (e > end - HOURS_KEPT_MS) continue;
     await d.bucket.delete(hKey(e));
     held.delete(e);
   }
+  // A quarter is kept 2 hours, then until its hour is made: swept on every run, oldest first,
+  // one listing, so a quarter whose hour was made during an outage, or is no longer read, goes too.
+  const wanted = new Set([...inputHours(end), ...usualHours(end)]);
+  const quarters = await d.bucket.list({ prefix: "dxcc/q/", limit: PAGE });
+  const old = quarters.objects.map((o) => o.key).filter((k) => {
+    const q = Number(k.slice("dxcc/q/".length, -".json".length));
+    const e = Math.ceil(q / HOUR_MS) * HOUR_MS;
+    return q <= now - QUARTERS_KEPT_MS && (held.has(e) || !wanted.has(e));
+  });
+  if (old.length) await d.bucket.delete(old);
   knownKeys(known, end); // drops what is past the known hours
-  await d.bucket.put(STATE_KEY, JSON.stringify({ v: 1, hours: [...held].sort((a, b) => a - b), known: [...known].flat() } satisfies State));
-  return { quarters: budget.read, made, asOf, chances };
+  const rm = [...withheld].sort((a, b) => a - b);
+  await d.bucket.put(STATE_KEY, JSON.stringify({ v: 1, hours: [...held].sort((a, b) => a - b), known: [...known].flat(), ...(rm.length ? { rm } : {}) } satisfies State));
+  return { quarters: budget.read, made: madeNow, asOf, chances };
 }
 
 /** The stored quarter ending at `end`, or tallied from the capture and stored while the budget lasts. */
@@ -218,7 +275,9 @@ async function hourly(d: Deps, end: number, held: Set<number>, known: Map<number
     g.cuts[last.cut] = addGrade(g.cuts[last.cut], end, last, (k) => t.heard[at.get(k) ?? -1] === 1);
     if (g.cuts[last.cut]!.hours.length !== before) await d.bucket.put(gradeKey(day), JSON.stringify(g));
   }
-  // Withheld by itself when the stored live edge of the last 7 days is at or under zero.
+  // Withheld by itself when the stored live edge of the last 7 days is at or under zero. With no
+  // grade yet for this model's cut (a new model, the first hours) the edge is null and next is
+  // given: the model passed its held-out check before it shipped, and grading starts next hour.
   const sums: (GradeSums | undefined)[] = [];
   for (let k = 0; k < GRADE_DAYS; k++) sums.push((await readJson<Grade>(d.bucket, gradeKey(utcDay(end - k * DAY_MS)))) ?.cuts[d.model.cut]);
   const live = edgeOf(sums);
@@ -289,7 +348,7 @@ export function dxccReply(doc: FieldDoc, field: string, band: string | null): Dx
 }
 
 /** GET /v0/dxcc/next?field=XX[&band=20m]. Kept at the edge, per field and band, until the next figures are due. */
-export async function dxccNext(url: URL, d: { bucket: Bucket; cache: Pick<Cache, "match" | "put">; now: number }): Promise<Response> {
+export async function dxccNext(url: URL, d: { bucket: ReadBucket; cache: Pick<Cache, "match" | "put">; now: number }): Promise<Response> {
   const field = (url.searchParams.get("field") ?? "").toUpperCase();
   if (!FIELD_CODE.test(field)) return Response.json({ why: TEXT.field }, { status: 400 });
   const asked = url.searchParams.get("band");

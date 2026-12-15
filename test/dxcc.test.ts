@@ -90,11 +90,15 @@ const counting = (rows: { at: number; data: Uint8Array }[]) => {
   };
 };
 
+/** The removals list as the Worker writes it. */
+const removalsList = (calls: string[], at = 0) => JSON.stringify({ v: 1, at, calls });
+/** A bucket as R2 serves it, holding an empty removals list unless told otherwise. */
 function fakeBucket() {
-  const held = new Map<string, string>();
+  const held = new Map<string, string>([[WITHHELD_KEY, removalsList([])]]);
   const reads: string[] = [];
+  const lists: { prefix: string; limit: number }[] = [];
   return {
-    held, reads,
+    held, reads, lists,
     async get(key: string) {
       reads.push(key);
       const v = held.get(key);
@@ -102,6 +106,14 @@ function fakeBucket() {
     },
     async put(key: string, value: string) { held.set(key, value); },
     async delete(key: string | string[]) { for (const k of [key].flat()) held.delete(k); },
+    async list(o: { prefix?: string; limit?: number; cursor?: string } = {}) {
+      const prefix = o.prefix ?? "", limit = Math.min(o.limit ?? 1000, 1000);
+      lists.push({ prefix, limit: o.limit ?? Infinity });
+      const keys = [...held.keys()].filter((k) => k.startsWith(prefix) && (!o.cursor || k > o.cursor)).sort();
+      const page = keys.slice(0, limit);
+      const truncated = keys.length > limit;
+      return { objects: page.map((key) => ({ key })), truncated, ...(truncated ? { cursor: page.at(-1)! } : {}) };
+    },
   };
 }
 function fakeCache() {
@@ -197,7 +209,7 @@ describe("its own cron trigger, hourly, never in the way of bands (owner's answe
     const put = bucket.put;
     bucket.put = async (k: string, v: string) => { if (k.startsWith("dxcc/")) throw new Error("bucket down"); return put(k, v); };
     await expect(tick(END + 7 * 60_000, DXCC_CRON)).rejects.toThrow("bucket down");
-    expect([...bucket.held.keys()]).toEqual(["bands/now.json"]);
+    expect([...bucket.held.keys()].filter((k) => k !== WITHHELD_KEY)).toEqual(["bands/now.json"]);
     expect(bucket.held.get("bands/now.json")).toBe("{\"kept\":1}");
   });
 
@@ -239,7 +251,7 @@ describe("the tally: distinct stations, by area and entity (owner's answers 1 an
   /** The hour ending END from the given spots, through the run. */
   const tallied = async (spots: Spot[], withheld?: string[]) => {
     bucket = fakeBucket();
-    if (withheld) bucket.held.set(WITHHELD_KEY, JSON.stringify({ v: 1, at: 0, calls: withheld }));
+    if (withheld) bucket.held.set(WITHHELD_KEY, removalsList(withheld));
     bridge = fakeBridge(captureOf(spots));
     await run(END + 7 * 60_000);
     return D.hourFromJson(JSON.parse(bucket.held.get(`dxcc/h/${END}.json`)!));
@@ -291,17 +303,82 @@ describe("the tally: distinct stations, by area and entity (owner's answers 1 an
     expect(p.n.has(K(EN, "40m", 291))).toBe(false);
   });
 
-  it("a removal reaches a quarter tallied before it: the hour is made without the station", async () => {
-    // Fifteen spots, one a row: Q0AB's (the tenth) is stored in the quarter ending END - 15 min.
-    const spots = Array.from({ length: 15 }, (_, j) => spot("20m", 291, "EN52", j === 9 ? "Q0AB" : "Q0AA", "Q0RA"));
+  it("a removal reaches a quarter tallied before it, as sender or as receiver: the quarter is tallied again and the hour made without the station", async () => {
+    // Fifteen spots, one a row: Q0AB's and Q0RD's (the tenth and eleventh) are stored in the quarter ending END - 15 min.
+    const spots = Array.from({ length: 15 }, (_, j) => (j === 10 ? spot("20m", 230, "JO22", "Q0DA", "Q0RD") : spot("20m", 291, "EN52", j === 9 ? "Q0AB" : "Q0AA", "Q0RA")));
     const rows = captureOf(spots);
     await run(END - Q + 7 * 60_000, tiny(), fakeBridge(rows)); // tallies the quarter ending END - 15 min
     expect(bucket.held.has(`dxcc/q/${END - Q}.json`)).toBe(true);
-    bucket.held.set(WITHHELD_KEY, JSON.stringify({ v: 1, at: 0, calls: ["Q0AB"] }));
+    bucket.held.set(WITHHELD_KEY, removalsList(["Q0AB", "Q0RD"]));
     const capture = counting(rows);
     await run(END + 7 * 60_000, tiny(), capture);
-    expect(capture.quarters).not.toContain(END - Q); // the stored quarter, not the capture
-    expect(D.hourFromJson(JSON.parse(bucket.held.get(`dxcc/h/${END}.json`)!)).n.get(K(EN, "20m", 291))).toBe(1);
+    expect(capture.quarters).toContain(END - Q); // tallied again under the new list
+    const h = D.hourFromJson(JSON.parse(bucket.held.get(`dxcc/h/${END}.json`)!));
+    expect(h.n.get(K(EN, "20m", 291))).toBe(1);
+    expect(h.n.has(K(JO, "20m", 230))).toBe(false);
+  });
+
+  it("a removal reaches every figure made before it: held hours are made again without the station, and nothing made with it is served meanwhile", async () => {
+    const c = K(JO, "20m", 230); // heard only by Q0RD
+    // An hour on an earlier day, before the capture, made while Q0RD counted.
+    storeHours(bucket, [hourWith(END - 10 * DAY, [[c, 1], [K(EN, "20m", 291), 1]])]);
+    const rows = hours(END - 4 * H, END + 4 * H);
+    for (let t = END - 3 * H; t <= END; t += Q) await run(t + 7 * 60_000, tiny(), fakeBridge(rows));
+    expect(row(fieldDoc("JO"), "20m", 230)?.[2]).toBe(true);
+    expect(row(fieldDoc("EN"), "20m", 291)?.[5]).toBe(1); // the earlier day counts in days
+    bucket.held.set(WITHHELD_KEY, removalsList(["Q0RD"], 1));
+    const withIt = () => [...bucket.held].filter(([k, v]) => k.startsWith("dxcc/") && !k.startsWith("dxcc/q/") && !k.startsWith("dxcc/grade/") && (
+      k.startsWith("dxcc/h/") ? D.hourFromJson(JSON.parse(v) as never).n.has(c)
+      : k === "dxcc/state.json" ? (JSON.parse(v) as { known: number[] }).known.filter((_, i) => i % 2 === 0).includes(c)
+      : k === "dxcc/last.json" ? (JSON.parse(v) as { keys: number[] }).keys.includes(c)
+      : k === "dxcc/next/JO.json" ? !!row(JSON.parse(v) as FieldDoc, "20m", 230)
+      : false)).map(([k]) => k);
+    for (let t = END + Q; t <= END + 4 * H; t += Q) {
+      await run(t + 7 * 60_000, tiny(), fakeBridge(rows));
+      const at = new Date(t).toISOString();
+      expect(withIt(), at).toEqual([]);
+      vi.useFakeTimers({ now: t + 9 * 60_000, toFake: ["Date"] });
+      try {
+        cache.held.clear();
+        if (t === END + Q) expect((await get("?field=EN")).status, "the hour made again in the first run").toBe(200);
+        const r = await get("?field=JO");
+        if (r.status === 200) expect(((await r.json()) as { entities: { id: number }[] }).entities.map((e) => e.id), at).not.toContain(230);
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+    // The hours are made again: this hour heard from EN, and the earlier day, before the capture, now not a measure.
+    expect(row(fieldDoc("EN"), "20m", 291)?.[2]).toBe(true);
+    const earlier = bucket.held.get(`dxcc/h/${END - 10 * DAY}.json`);
+    if (earlier) expect(D.hourFromJson(JSON.parse(earlier)).measured).toBe(false);
+  }, 60_000);
+
+  it("the removals list written again unchanged, or with a station taken off it, makes nothing again", async () => {
+    bucket.held.set(WITHHELD_KEY, removalsList(["Q0ZZ", "Q0RD"]));
+    await run(END + 7 * 60_000);
+    expect(bucket.held.has(`dxcc/h/${END}.json`)).toBe(true);
+    for (const calls of [["Q0RD", "Q0ZZ"], ["Q0ZZ"]]) {
+      bucket.held.set(WITHHELD_KEY, removalsList(calls, 86_400));
+      const r = await run(END + 22 * 60_000);
+      expect(r.made, calls.join()).not.toContain(END);
+      expect(bucket.held.has(`dxcc/h/${END}.json`)).toBe(true);
+      expect(bucket.held.has("dxcc/next.json")).toBe(true);
+    }
+  });
+
+  it("with no removals list the run counts nothing and changes nothing, as with an unreadable one", async () => {
+    await run(END + 7 * 60_000);
+    const before = new Map(bucket.held);
+    for (const list of [null, "{\"v\":1}", "{\"v\":1,\"calls\":[3]}"]) {
+      if (list === null) bucket.held.delete(WITHHELD_KEY);
+      else bucket.held.set(WITHHELD_KEY, list);
+      await expect(run(END + 22 * 60_000), String(list)).rejects.toThrow(/removals/);
+      const after = new Map(bucket.held);
+      after.delete(WITHHELD_KEY);
+      const was = new Map(before);
+      was.delete(WITHHELD_KEY);
+      expect(after).toEqual(was);
+    }
   });
 
   it("the eight neighbours wrap in longitude and stop at the poles", () => {
@@ -332,6 +409,30 @@ describe("the tally: distinct stations, by area and entity (owner's answers 1 an
     }
     expect(bucket.held.has(`dxcc/h/${END - 35 * DAY - H}.json`)).toBe(false);
   }, 30_000);
+
+  it("every run sweeps the quarter files over 2 hours old whose hour is made or no longer read, after the runs stopped for hours too, in one bounded listing", async () => {
+    const rows = hours(END - 4 * H, END + 6 * H);
+    for (let t = END - Q; t <= END; t += Q) await run(t + 7 * 60_000, tiny(), fakeBridge(rows));
+    expect(bucket.held.has(`dxcc/q/${END}.json`)).toBe(true);
+    bucket.held.set(`dxcc/q/${END - 30 * DAY}.json`, JSON.stringify({ end: END - 30 * DAY, rows: [], s: [], r: [] })); // left by an outage long ago
+    // The runs stop for five hours.
+    const now = END + 5 * H;
+    bucket.lists.length = 0;
+    await run(now + 7 * 60_000, tiny(), fakeBridge(rows));
+    const state = JSON.parse(bucket.held.get("dxcc/state.json")!) as { hours: number[] };
+    const wanted = new Set([...D.inputHours(now), ...D.usualHours(now)]);
+    for (const k of bucket.held.keys()) {
+      const q = /^dxcc\/q\/(\d+)\.json$/.exec(k);
+      if (!q || Number(q[1]) > now - 2 * H) continue;
+      const hourEnd = Math.ceil(Number(q[1]) / H) * H;
+      expect(state.hours.includes(hourEnd) || !wanted.has(hourEnd), k).toBe(false);
+    }
+    expect(bucket.held.has(`dxcc/q/${END}.json`)).toBe(false);
+    expect(bucket.held.has(`dxcc/q/${END - 30 * DAY}.json`)).toBe(false);
+    const qLists = bucket.lists.filter((l) => l.prefix === "dxcc/q/");
+    expect(qLists).toHaveLength(1);
+    expect(qLists[0]!.limit).toBeLessThanOrEqual(1000);
+  });
 });
 
 describe("measured and null: a hole is never \"not heard\"", () => {

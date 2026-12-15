@@ -9,6 +9,8 @@
 // along holds them: then a run on the clock hour is the whole hourly step over 7 days of
 // hours. Each run's peak is the most heap in use, all spaces, before any of its garbage
 // collections (V8's --trace-gc; "no GC" when it had none). CPU is workerd's own, from /proc.
+// The bucket holds an empty removals list; with REMOVE_AT=<run> a made-up station is put on it
+// before that run, so the runs from there are the rebuild a removal starts.
 // Nothing here reaches a server: the capture and the bucket are served from this process.
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -26,7 +28,8 @@ if (!repo || !dir || !Number.isFinite(Date.parse(firstIso)) || !(runs > 0) || !(
   process.exit(2);
 }
 const ats = readdirSync(dir).filter((f) => /^\d+\.gz$/.test(f)).map((f) => Number(f.slice(0, -3))).sort((a, b) => a - b);
-const bucket = new Map();
+const bucket = new Map([["removals/v1/cards-withheld.json", Buffer.from(JSON.stringify({ v: 1, at: 0, calls: [] }))]]);
+const removeAt = Number(process.env.REMOVE_AT ?? 0);
 if (hoursDir) {
   // As the runs would have left them: the hourly files, and the record of them and of the cells heard.
   const D = await loadTs(resolve(repo, "src/dxcc.ts"));
@@ -64,6 +67,19 @@ const server = createServer(async (req, res) => {
     return send(200, JSON.stringify(ats.slice(lo, lo + limit).map((at) => ({ at }))));
   }
   if (u.pathname.startsWith("/c/")) return send(200, readFileSync(join(dir, `${u.pathname.slice(3)}.gz`)));
+  if (u.pathname === "/blist") {
+    const prefix = u.searchParams.get("prefix"), limit = Number(u.searchParams.get("limit")), cursor = u.searchParams.get("cursor") ?? "";
+    const keys = [...bucket.keys()].filter((k) => k.startsWith(prefix) && k > cursor).sort();
+    const page = keys.slice(0, Math.min(limit, 1000));
+    const truncated = keys.length > page.length;
+    return send(200, JSON.stringify({ objects: page.map((key) => ({ key })), truncated, ...(truncated ? { cursor: page.at(-1) } : {}) }));
+  }
+  if (u.pathname === "/bdel") {
+    const parts = [];
+    for await (const p of req) parts.push(p);
+    for (const key of JSON.parse(Buffer.concat(parts).toString())) bucket.delete(key);
+    return send(200);
+  }
   const key = decodeURIComponent(u.pathname.slice(3));
   if (req.method === "PUT") {
     const parts = [];
@@ -91,7 +107,10 @@ const k = (key: string) => B + "/b/" + encodeURIComponent(key);
 const bucket = {
   async get(key: string) { const r = await fetch(k(key)); if (!r.ok) return null; return { json: <T>() => r.json() as Promise<T>, arrayBuffer: () => r.arrayBuffer() }; },
   async put(key: string, v: string) { await fetch(k(key), { method: "PUT", body: v }); },
-  async delete(key: string) { await fetch(k(key), { method: "DELETE" }); },
+  async delete(key: string | string[]) { await fetch(B + "/bdel", { method: "POST", body: JSON.stringify([key].flat()) }); },
+  async list(o: { prefix: string; limit: number; cursor?: string }) {
+    return (await fetch(B + "/blist?prefix=" + encodeURIComponent(o.prefix) + "&limit=" + o.limit + (o.cursor ? "&cursor=" + encodeURIComponent(o.cursor) : ""))).json();
+  },
 };
 export default {
   async fetch(req: Request) {
@@ -142,6 +161,7 @@ function cpuTicks() {
 
 let failed = false, t = Date.parse(firstIso) + 7 * 60_000;
 for (let i = 1; i <= runs; i++, t += Q) {
+  if (i === removeAt) bucket.set("removals/v1/cards-withheld.json", Buffer.from(JSON.stringify({ v: 1, at: 1, calls: ["Q0ZZ"] })));
   gcPeak = 0;
   const started = Date.now(), cpu0 = cpuTicks();
   let result;
