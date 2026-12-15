@@ -252,7 +252,7 @@ on_tx(t, to, band, mode, score)                a transmission addressed to a sta
 on_decode(t, from, snr, to_me, band)           the radio decoded a message from a station
 on_sign_off(t, from, band, mode)               the station sent the operator RR73, RRR or 73
 on_logged(qso_time, call, band, mode)          a contact went into the log; qso_time is when it ended
-on_band_click(t, call, band, mode, surface, rule, score)   only for a program with a spot list
+on_band_click(...)                             withdrawn: never call it
 tick(now) -> records                           every few seconds; each settled record, once
 has_fresh_reply(record, reply_times)           the 180-second rule below
 ```
@@ -291,13 +291,11 @@ reads WSJT-X's UDP messages can use `crates/osn-wsjtx`, which feeds the library 
 10. `call` is the operator's plain callsign. `me` is the first four characters of the locator.
 11. **The 180-second rule.** Keep a call record only if a successful score request was made at a
     time `r` with `r <= t <= r + 180`. Drop every other call record: the server could not use it. So
-    with no connection, calls make no records. Band-change records are exempt.
+    with no connection, calls make no records.
 
-A band-change record (`kind: "qsy"`) is only for a program with a spot list. The operator clicks a
-station to go to its band, and the radio had not decoded that station on that band in the 120
-seconds before. `t` is the click. `decoded` says whether a decode followed within 300 seconds, `ok`
-whether a contact followed within 900. It settles when logged, or at `t + 900`. A program with no
-such list sends none.
+**Do not make band-change records.** `kind: "qsy"`, a record of a click on a station in a list, was
+withdrawn on 2026-12-15 (rev 49 of `api-changes.json`). The server still answers one as it did, and
+stores it nowhere. Never call `on_band_click`, and drop any such record still in the queue.
 
 **A record.** Schema `schema/v0/outcome-request.schema.json`, example
 `examples/v0/outcome-request.json`.
@@ -309,15 +307,13 @@ such list sends none.
 
 What the server checks in each field (the schema states the same rules):
 
-- `v`: 1. `kind`: `call` or `qsy`. `call`, `dx`: callsigns. `mode`: `FT8` or `FT4`. `app`: 1 to 40
-  printable ASCII characters. `band`: 1 to 8. `me`: exactly four characters.
+- `v`: 1. `kind`: `call` (`qsy` is withdrawn). `call`, `dx`: callsigns. `mode`: `FT8` or `FT4`.
+  `app`: 1 to 40 printable ASCII characters. `band`: 1 to 8. `me`: exactly four characters.
 - `t`: whole seconds since 1970, at most 7 days old and at most 600 seconds ahead.
 - `snr`: null or a whole number from -40 to 60. `snrAge`: null or a whole number from 0 to 600.
   `ntx`: a whole number from 2 to 500. `init`: `me`, `cq` or `tail`.
 - `p`: null or a number from 0 to 1. `shown`: null, true or false. `ok`, `logged`: true or false,
   and `logged` true requires `ok` true.
-- `qsy` only: `surface` and `rule`, 1 to 24 printable characters each, and `decoded`, true or false.
-  A `qsy` record has no `snr`, `snrAge`, `ntx` or `init`.
 
 **How the server pairs a record.** It looks for its own kept copy of a score reply made in the 180
 seconds before `t`, for the same callsign, the same `band` text and the same `mode`, that includes
@@ -327,6 +323,7 @@ station must have been among the `targets`.
 **Check.** Every file in `examples/v0/cases/` passes. To run a case: make a tracker from `station`;
 apply `events` in the order listed; on `scoreReply` remember its `t`; on `tick` take the settled
 records, apply the 180-second rule, and compare them with `expect` as JSON, in order.
+A port without band changes skips every `bandClick` event and every `qsy` record in `expect`.
 `examples/v0/README.md` describes each event.
 
 ### Task D. Queue and upload records

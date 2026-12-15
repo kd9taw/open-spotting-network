@@ -117,7 +117,12 @@ describe("the public examples", () => {
 });
 
 describe("the schemas agree with the server's validation", () => {
-  const [call, , qsy] = outcomeRequest.records as [Record<string, unknown>, unknown, Record<string, unknown>];
+  const [call] = outcomeRequest.records as [Record<string, unknown>];
+  // Withdrawn, and in no example; the server still answers one, so the schema still takes it.
+  const qsy: Record<string, unknown> = {
+    v: 1, kind: "qsy", call: "Q0TEST", app: "example-logger/1.0", t: call.t, band: "17m", mode: "FT8", me: "EN52", dx: "Q2DX",
+    surface: "spots", rule: "nearRx", p: null, shown: null, ok: false, logged: false, decoded: true,
+  };
   const station = stationRequest as Record<string, unknown>;
   const score = scoreRequest as Record<string, unknown>;
   const drop = (o: Record<string, unknown>, key: string) => Object.fromEntries(Object.entries(o).filter(([k]) => k !== key));

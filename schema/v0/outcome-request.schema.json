@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/outcome-request.schema.json",
   "title": "POST /v0/outcome request",
-  "description": "A batch of outcome records. Each record is checked on its own: good ones are kept and bad ones are listed in the reply. Keys other than records are ignored at this level only.",
+  "description": "A batch of outcome records. Each record is checked on its own: good call records are kept and bad ones are listed in the reply; a band-change record is withdrawn, and a good one is accepted and not kept. Keys other than records are ignored at this level only.",
   "type": "object",
   "required": ["records"],
   "properties": {
@@ -55,13 +55,14 @@
       "then": { "properties": { "ok": { "const": true } } }
     },
     "qsyRecord": {
-      "description": "One band change: the operator clicked a station on a list to go to its band, without having just decoded it there.",
+      "deprecated": true,
+      "description": "Withdrawn on 2026-12-15: no program should start sending this record. The server still answers one as before and stores it nowhere. It said that the operator clicked a station on a list to go to its band, without having just decoded it there.",
       "type": "object",
       "additionalProperties": false,
       "required": ["v", "kind", "call", "app", "t", "band", "mode", "me", "dx", "surface", "rule", "ok", "logged", "decoded"],
       "properties": {
         "v": { "description": "Record version; always 1.", "const": 1 },
-        "kind": { "description": "Record type: a band change.", "const": "qsy" },
+        "kind": { "description": "Record type: a band change (withdrawn).", "const": "qsy" },
         "call": { "$ref": "#/$defs/ownCallsign", "description": "The operator's own callsign, without prefix or suffix where possible." },
         "app": { "$ref": "#/$defs/text40", "description": "The sending program and its version, as name/version; 1 to 40 printable ASCII characters." },
         "t": { "description": "Unix time in whole seconds of the click. The server refuses a time more than 7 days old or more than 600 seconds ahead of its clock; a schema cannot check that.", "type": "integer", "minimum": 0, "maximum": 9007199254740991 },

@@ -57,18 +57,34 @@ fn play(case: &Value) -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn every_case_gives_exactly_the_records_it_expects() {
+fn cases() -> Vec<(String, Value)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/v0/cases");
     let mut names: Vec<_> = fs::read_dir(&dir).expect("examples/v0/cases").map(|f| f.unwrap().path()).collect();
     names.sort();
     assert!(names.len() >= 20, "the cases are missing from {}", dir.display());
-    let failed: Vec<String> = names
-        .iter()
-        .filter_map(|path| {
-            let case: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
-            play(&case).err().map(|why| format!("{}: {why}", path.file_name().unwrap().to_string_lossy()))
-        })
-        .collect();
+    names.iter().map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap())).collect()
+}
+
+#[test]
+fn every_case_gives_exactly_the_records_it_expects() {
+    let failed: Vec<String> = cases().iter().filter_map(|(name, case)| play(case).err().map(|why| format!("{name}: {why}"))).collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Band changes are withdrawn: a program that makes none skips `bandClick` events and `qsy`
+/// records, as examples/v0/README.md says, and must pass every case all the same.
+#[test]
+fn every_case_holds_without_the_band_changes() {
+    let mut skipped = 0;
+    for (name, mut case) in cases() {
+        let events = case["events"].as_array_mut().unwrap();
+        let all = events.len();
+        events.retain(|e| e["event"] != "bandClick");
+        skipped += all - events.len();
+        for e in events.iter_mut().filter(|e| e["event"] == "tick") {
+            e["expect"].as_array_mut().unwrap().retain(|r| r["kind"] != "qsy");
+        }
+        assert_eq!(play(&case), Ok(()), "{name}");
+    }
+    assert!(skipped >= 4);
 }

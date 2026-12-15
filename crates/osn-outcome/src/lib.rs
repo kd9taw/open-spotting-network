@@ -31,11 +31,11 @@ pub const CQ_ANSWER_S: u64 = 120;
 /// Being addressed counts towards "they started it" only if the latest time was this recent
 /// when I first transmit to them (decision 110).
 pub const ADDRESSED_FRESH_S: u64 = 300;
-/// Test B: no decode of the station in this long before the click.
+/// Band changes (withdrawn, see [`QsyRecord`]): no decode of the station in this long before the click.
 pub const QSY_UNHEARD_S: u64 = 120;
-/// Test B: a decode within this long of the click counts as hearing the station.
+/// Band changes (withdrawn, see [`QsyRecord`]): a decode within this long of the click counts as hearing the station.
 pub const QSY_DECODE_S: u64 = 300;
-/// Test B: a contact within this long of the click counts.
+/// Band changes (withdrawn, see [`QsyRecord`]): a contact within this long of the click counts.
 pub const QSY_CONTACT_S: u64 = 900;
 
 /// Who started it.
@@ -84,6 +84,8 @@ pub struct CallRecord {
     pub logged: bool,
 }
 
+/// A band change. Withdrawn on 2026-12-15: do not make or send one. The server still answers
+/// one as before and stores it nowhere. Kept so that programs built on this version still compile.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QsyRecord {
@@ -114,6 +116,7 @@ pub struct QsyRecord {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Record {
     Call(CallRecord),
+    /// Withdrawn: see [`QsyRecord`]. Made only after [`Tracker::on_band_click`].
     Qsy(QsyRecord),
 }
 
@@ -314,6 +317,9 @@ impl Tracker {
 
     /// The operator clicked a station on a list or alert, to go to its band. It becomes a
     /// band-change event only if my radio had not just decoded that station there.
+    ///
+    /// Withdrawn on 2026-12-15: do not call this. It is the only thing that makes a
+    /// [`QsyRecord`], which the server no longer stores.
     #[allow(clippy::too_many_arguments)]
     pub fn on_band_click(&mut self, t: u64, call: &str, band: &str, mode: &str, surface: &str, rule: &str, score: Option<Score>) {
         let dx = base_call(call);

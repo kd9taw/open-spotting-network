@@ -2,7 +2,7 @@
 // else throws, so a schema cannot quietly use a keyword this does not check.
 export type Schema = Record<string, unknown>;
 const KNOWN = new Set([
-  "$schema", "$id", "$defs", "$ref", "title", "description", "type", "enum", "const", "required", "properties",
+  "$schema", "$id", "$defs", "$ref", "title", "description", "deprecated", "type", "enum", "const", "required", "properties",
   "additionalProperties", "items", "minimum", "maximum", "minLength", "maxLength", "pattern", "minItems", "maxItems", "oneOf", "if", "then", "multipleOf",
 ]);
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);

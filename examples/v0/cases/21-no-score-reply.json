@@ -1,5 +1,5 @@
 {
-  "proves": "With no score reply at all, a call makes no record. A band-change record does not need one.",
+  "proves": "With no score reply at all, a call makes no record. A band-change record does not need one. Band-change records were withdrawn on 2026-12-15: no program should start sending them.",
   "station": {
     "call": "Q0TEST",
     "locator": "EN52",

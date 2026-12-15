@@ -1,5 +1,5 @@
 {
-  "proves": "A click on a station my radio decoded there in the last two minutes is not a band change: no record.",
+  "proves": "A click on a station my radio decoded there in the last two minutes is not a band change: no record. Band-change records were withdrawn on 2026-12-15: no program should start sending them.",
   "station": {
     "call": "Q0TEST",
     "locator": "EN52",

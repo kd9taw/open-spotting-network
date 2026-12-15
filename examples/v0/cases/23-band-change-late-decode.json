@@ -1,5 +1,5 @@
 {
-  "proves": "A decode more than five minutes after the click is too late to count as heard, but a contact within fifteen minutes still counts and settles the record at once.",
+  "proves": "A decode more than five minutes after the click is too late to count as heard, but a contact within fifteen minutes still counts and settles the record at once. Band-change records were withdrawn on 2026-12-15: no program should start sending them.",
   "station": {
     "call": "Q0TEST",
     "locator": "EN52",
