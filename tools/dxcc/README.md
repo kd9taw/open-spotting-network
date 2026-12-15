@@ -62,10 +62,12 @@ Measured on the real capture, 64 MB cap, every run passed (CPU is workerd's own)
 every field's figures, and what it does to score requests in the same isolate. Measured
 2026-12-15 on the real busiest 30 minutes (to 6 Dec 16:30Z: 1,190,120 spots), 64 MB cap:
 
-- A pass: 25 ms of CPU (the first 41 ms), 13,161 entity-and-band cells in 104 fields. 100 passes
-  in a row set off no garbage collection and left resident memory where it was. The bridge makes
+- A pass: 25 ms of CPU (the first 41 ms), 13,161 entity-and-band cells in 104 fields; 62 ms (the
+  first 97 ms) with the machine busy with other work. 100 passes in a row left resident memory
+  where it was, and the heap peaked no higher than while the memory was filled. The bridge makes
   at most one a minute, whatever is asked and by how many.
-- It does not yield, so a score request that comes during one waits for it. One asked every 5 ms:
+- It does not yield, so a score request that comes during one waits for it. One asked every 5 ms (the
+  quieter run):
 
 | Beside the score requests | Median | 99% | Longest |
 | --- | --- | --- | --- |
