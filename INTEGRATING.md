@@ -294,7 +294,7 @@ reads WSJT-X's UDP messages can use `crates/osn-wsjtx`, which feeds the library 
     with no connection, calls make no records.
 
 **Do not make band-change records.** `kind: "qsy"`, a record of a click on a station in a list, was
-withdrawn on 2026-12-15 (rev 49 of `api-changes.json`). The server still answers one as it did, and
+withdrawn on 2026-12-15 (rev 50 of `api-changes.json`). The server still answers one as it did, and
 stores it nowhere. Never call `on_band_click`, and drop any such record still in the queue.
 
 **A record.** Schema `schema/v0/outcome-request.schema.json`, example

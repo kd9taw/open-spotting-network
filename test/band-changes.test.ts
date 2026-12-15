@@ -17,6 +17,9 @@ vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sock
 
 const { Outcomes } = await import("../src/outcomes");
 const { default: worker } = await import("../src/index");
+const { FeedBridge } = await import("../src/feed-bridge");
+const { refreshDxcc } = await import("../src/dxcc-next");
+const { INPUTS, keyParts } = await import("../src/dxcc");
 
 const subtle = crypto.subtle as SubtleCrypto & { timingSafeEqual?: (a: ArrayBuffer, b: ArrayBuffer) => boolean };
 subtle.timingSafeEqual ??= (a, b) => {
@@ -287,5 +290,56 @@ describe("the band-change rows stored before", () => {
     await outcomes.alarm(); // makes the index
     const plan = db.prepare("EXPLAIN QUERY PLAN SELECT id FROM outcome_rows WHERE record ->> 'kind' = 'qsy' LIMIT 1000").all() as { detail: string }[];
     expect(plan.map((p) => p.detail).join("\n")).toMatch(/USING (COVERING )?INDEX outcome_rows_qsy/);
+  });
+
+  // Both leave out the stations on the removals list, which this object writes: all they take from it.
+  it("gone or not, give the same GET /v0/dxcc/heard and the same DXCC run", async () => {
+    storeOld(qsy());
+    await outcomes.setAside("Q0BBB"); // a removed operator who sent nothing but a band change
+    const spot = (senderCall: string, senderDxcc: number) =>
+      ({ sq: senderDxcc, freqHz: 14074000, band: "20m", mode: "FT8", snrDb: -10, rxTime: nowS() - 60, senderCall, senderGrid: "JN58", senderDxcc, receiverCall: "Q0RA", receiverGrid: "EN52", receiverDxcc: 291 });
+    const spots = [spot("Q0AAA", 230), spot("Q0BBB", 248)];
+    const gz = new Uint8Array(await new Response(new Blob([spots.map((x) => JSON.stringify(x)).join("\n")]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
+
+    const both = async () => {
+      const held = new Map<string, string>();
+      const bucket = {
+        put: async (k: string, v: string) => void held.set(k, v),
+        get: async (k: string) => (held.has(k) ? { json: async () => JSON.parse(held.get(k)!) } : null),
+        delete: async (ks: string | string[]) => [ks].flat().forEach((k) => held.delete(k)),
+        list: async ({ prefix }: { prefix: string }) => ({ objects: [...held.keys()].filter((k) => k.startsWith(prefix)).sort().map((key) => ({ key })), truncated: false }),
+      };
+      (outcomes as unknown as { env: unknown }).env = { ARCHIVE: bucket };
+      await outcomes.writeCardsWithheld(Date.now());
+      // The feed's own object, on a database of its own.
+      const feedDb = new DatabaseSync(":memory:"), kv = new Map<string, unknown>();
+      const sql = { databaseSize: 0, exec(query: string, ...b: unknown[]) {
+        const rows = feedDb.prepare(query).all(...(b.map((x) => (x instanceof ArrayBuffer ? new Uint8Array(x) : x)) as never[])) as Record<string, unknown>[];
+        return { toArray: () => rows, one: () => rows[0]!, [Symbol.iterator]: () => rows[Symbol.iterator]() };
+      } };
+      const feed = new FeedBridge({
+        storage: { sql, kv: { get: (k: string) => kv.get(k), put: (k: string, v: unknown) => void kv.set(k, v) }, sync: async () => {}, getAlarm: async () => null, setAlarm: async () => {} },
+        blockConcurrencyWhile: (f: () => Promise<void>) => f(),
+      } as never, { ARCHIVE: bucket } as never);
+      const inside = feed as unknown as { storing: Promise<void>; handOn(s: unknown[]): void };
+      await inside.storing;
+      inside.handOn(spots);
+      await inside.storing;
+      const reply = await worker.fetch(new Request("https://api.example/v0/dxcc/heard?field=EN"), { ...env, BRIDGE: { getByName: () => feed } } as never);
+      const heard = { status: reply.status, text: await reply.text() };
+      const capture = { captureList: async (after: number) => [{ at: Date.now() - 12 * 60_000 }].filter((r) => r.at > after), captureGet: async () => gz.buffer };
+      const run = await refreshDxcc(Date.now(), { bucket, capture, model: { features: [...INPUTS], trees: [] } } as never);
+      return { heard, run, files: [...held].sort() };
+    };
+    const before = await both();
+    expect(kinds()).toEqual([["qsy", 1]]);
+    await outcomes.alarm();
+    expect(kinds()).toEqual([]);
+    expect(await both()).toEqual(before);
+    // What was compared holds figures, and the removed station is in neither.
+    expect(before.heard.status).toBe(200);
+    expect((JSON.parse(before.heard.text) as { entities: { id: number }[] }).entities.map((e) => e.id)).toEqual([230]);
+    const tallied = before.files.filter(([k]) => k.startsWith("dxcc/q/")).map(([, v]) => JSON.parse(v) as { s: number[] }).filter((q) => q.s.length);
+    expect(tallied.map((q) => [keyParts(q.s[0]!).entity, q.s.length])).toEqual([[230, 3]]); // one key, one station
   });
 });

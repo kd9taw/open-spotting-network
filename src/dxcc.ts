@@ -61,6 +61,23 @@ export function neighbours(f: number): number[] {
   return out;
 }
 
+/** What GET /v0/dxcc/heard covers: the feed passes on one receiver's report of one station about once in 20 minutes, so a shorter window would miss stations still heard. */
+export const HEARD_WINDOW_S = 25 * 60;
+/** One entity on one band in a receiver field: when last heard (Unix seconds), and whether by more than one station. */
+export interface EntityHeard {
+  band: string;
+  entity: number;
+  last: number;
+  several: boolean;
+}
+/**
+ * Every field's entities heard in the last 25 minutes (src/dxcc-heard.ts), with the second the
+ * reports run to and the second the record is whole from; or why there are none.
+ */
+export type HeardTally =
+  | { state: "ready"; asOf: number; since: number; fields: Map<number, EntityHeard[]> }
+  | { state: "cold" | "stale"; asOf: number | null };
+
 export interface DxSpot {
   band: string;
   mode: string;
@@ -236,12 +253,13 @@ export function knownKeys(known: Map<number, number>, end: number): number[] {
 export const requiredHours = (end: number) => [end, end - HOUR_MS, end - 2 * HOUR_MS, end - 22 * HOUR_MS, end - 23 * HOUR_MS, end - 24 * HOUR_MS];
 /**
  * Every hour the inputs for the hour after `end` read, in the order a cold start builds them:
- * the required ones first, the rest of the last day, then the earlier days' shares.
+ * the required ones first, the rest of the last day, then the earlier days' shares, the
+ * oldest first, as it is the first to leave the capture.
  */
 export function inputHours(end: number): number[] {
   const out = requiredHours(end);
   for (let k = 3; k <= 21; k++) out.push(end - k * HOUR_MS);
-  for (let k = 2; k <= SHARE_DAYS; k++) out.push(end + HOUR_MS - k * DAY_MS);
+  for (let k = SHARE_DAYS; k >= 2; k--) out.push(end + HOUR_MS - k * DAY_MS);
   return out;
 }
 /** The hours `usual` and `days` read: the hour ending at this time on each earlier day. */

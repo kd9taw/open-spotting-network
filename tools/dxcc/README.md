@@ -44,13 +44,37 @@ hours dir (replay.mjs's output) the bucket starts with those hours, as after 7 d
 
 Measured on the real capture, 64 MB cap, every run passed (CPU is workerd's own):
 
-- From a fresh bucket at the busiest hours (6 Dec 14:00Z on), QUARTERS_PER_RUN 9: 24 runs,
-  CPU 3.9 to 8.8 s while earlier hours are built (8.8 s the hourly run that first gives
-  chances), under 1.1 s after. Chances from run 13, the hour 3 hours after the start. At 5
-  quarters a run: 2.7 to 4.9 s, chances later.
+- From a fresh bucket, QUARTERS_PER_RUN 5, 13 Dec 15:00Z on, 32 runs: CPU 2.6 to 5.8 s in the
+  runs that build an earlier hour, 1.1 to 1.5 s in the hourly runs that build none, 4.2 to
+  5.2 s in the two that also made the last hour a chance needed. Chances from run 25, 6 hours
+  after the start. From 6 Dec 14:00Z, 5 runs: 1.0 to 4.5 s. At 9 quarters a run the same two
+  starts took 5.2 to 10.2 s and 7.2 to 11.2 s, with chances from run 13.
+- The live server takes about 3 times that: on 15 Dec 2026, at 9 quarters a run, 27.6 s for a
+  run that built earlier hours and 29.3 s for one that also gave the hour's figures, against
+  the cron's limit of 30 s; 1.4 to 8 s once caught up. At 5, about 15 s is expected.
 - With 224 hours held (13 Dec 15:00Z, 103,162 known cells): the hourly run 2.3 to 2.7 s, 70,700
   cells given a chance; the other runs 0.9 to 1.1 s.
 - Storage: an hourly file about 0.19 MB (43 MB for 224 hours, so about 160 MB for 35 days);
   the state 1.5 MB; 145 field documents an hour, 0.9 MB in all, the largest 28 kB.
 - R2 writes: about 145 field documents and 10 other files an hour, some 115,000 Class A
   operations a month. The R2 price page was not re-read for this.
+
+## The pass behind GET /v0/dxcc/heard
+
+`node heard-check.mjs <repo> <capture dir> <end ISO> <bound MB>` fills the feed bridge's memory
+(`src/band-store.ts`) with 30 minutes of capture in workerd and measures the pass that makes
+every field's figures, and what it does to score requests in the same isolate. Measured
+2026-12-15 on the real busiest 30 minutes (to 6 Dec 16:30Z: 1,190,120 spots), 64 MB cap:
+
+- A pass: 25 ms of CPU (the first 41 ms), 13,161 entity-and-band cells in 104 fields; 62 ms (the
+  first 97 ms) with the machine busy with other work. 100 passes in a row left resident memory
+  where it was, and the heap peaked no higher than while the memory was filled. The bridge makes
+  at most one a minute, whatever is asked and by how many.
+- It does not yield, so a score request that comes during one waits for it. One asked every 5 ms (the
+  quieter run):
+
+| Beside the score requests | Median | 99% | Longest |
+| --- | --- | --- | --- |
+| nothing | 0.8 ms | 1.6 ms | 7.5 ms |
+| a pass every second (60 times the real rate) | 0.8 ms | 25 ms | 43 ms |
+| a batch taken every second (30 times the real rate), as the bridge always has | 0.9 ms | 121 ms | 150 ms |

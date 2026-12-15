@@ -7,6 +7,8 @@
 // The capture is one gzip row of spots per batch. Each spot is held under its row's second,
 // so replaying the capture through this class gives the window the server held.
 
+import { NOW_BANDS, fieldIndex, stationId } from "./bands";
+import { HEARD_WINDOW_S, type EntityHeard, type HeardTally } from "./dxcc";
 import { base } from "./gate0";
 import { cell, hearsYou, summarise, type Curves, type Heard, type Summary } from "./live-score";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
@@ -88,6 +90,7 @@ const RELOAD_WAIT_MS = 10_000;
 const LOCATOR = /^[A-R]{2}\d{2}/i;
 
 export const HOT_MS = 25 * 60_000;
+const FIELD = /^[A-R]{2}/i;
 const KEEP_MS = 7 * 24 * 3600_000;
 /**
  * Seconds kept past the window. A request may be asked at a second just before the newest
@@ -206,6 +209,11 @@ export class BandStore {
   private knownFrom = Infinity;
   /** The second of the newest spot the ring dropped for room. */
   private shortUntil = -Infinity;
+  // For `dxccHeard` only, in ms. `through`: every report handed on up to then is held.
+  // `wholeFrom`: the first batch after the last hole between batches, or the last row reloaded. `missedAt`: see `missed`.
+  private through = -Infinity;
+  private wholeFrom = -Infinity;
+  private missedAt = -Infinity;
 
   constructor(private o: BandStoreOptions) {
     this.captureBytes = o.rows.totalBytes();
@@ -240,7 +248,15 @@ export class BandStore {
   load(): Promise<void> {
     const reload = Promise.resolve().then(() => this.reload());
     const built = reload
-      .catch(() => void (this.knownFrom = Infinity))
+      .then(
+        // The rows do not say which batches were lost between them, so the record is called
+        // whole only from the last one; the feed's next connection then moves that on.
+        () => void (this.wholeFrom = this.through),
+        () => {
+          this.knownFrom = Infinity;
+          this.through = -Infinity;
+        },
+      )
       .then(() => this.build(this.newestRow ?? 0));
     this.ready = built.catch(() => {});
     return built.then(() => reload);
@@ -267,6 +283,7 @@ export class BandStore {
         this.hotFrom = this.held;
       }
       this.take(row.at, await gunzipSpots(row.data));
+      this.reached(row.at);
     }
     // No row in the last 25 minutes: the pictures read nothing.
     if (!hot && hotAt !== Infinity) this.hotFrom = this.held;
@@ -364,7 +381,10 @@ export class BandStore {
       );
     }
     this.forget(now);
-    if (spots.length > 0) this.trim(now);
+    if (spots.length > 0) {
+      this.reached(handedAt);
+      this.trim(now);
+    }
     if (this.o.snapshot && this.newestRow !== null && this.knownFrom !== Infinity && now - this.savedAt >= SNAPSHOT_MS) {
       this.savedAt = now;
       await this.saveSnapshot();
@@ -488,6 +508,89 @@ export class BandStore {
         senderDxcc: this.senderDxcc[i]!, ...common(i),
       })),
     };
+  }
+
+  /** Reports may have been lost up to now: the feed has just been connected, or a batch was dropped or not stored. */
+  missed(): void {
+    this.missedAt = this.o.now();
+  }
+
+  /** Every report handed on up to `at` is held; a hole of over STALE_MS before it means the record starts again. */
+  private reached(at: number): void {
+    if (at - this.through > STALE_MS) this.wholeFrom = at;
+    this.through = at;
+  }
+
+  /**
+   * Which DXCC entities receivers in each field heard in the last 25 minutes, by band, and when
+   * last. One pass over the columns for all fields together, so its work does not grow with how
+   * many ask; the bridge runs it at most once a minute. It does not yield: between yields a
+   * batch could move the ring or renumber the names. Counted as in src/dxcc.ts: FT8 and FT4, the
+   * 11 bands, entities 1 to 1023, and no report whose sender or receiver is in `withheld`
+   * (station hashes). No figures while a reload is under way or the newest batch is over 90
+   * seconds old.
+   */
+  async dxccHeard(withheld: ReadonlySet<number>): Promise<HeardTally> {
+    const settled = await settlesWithin(this.ready, 0);
+    if (!settled || this.through === -Infinity) return { state: "cold", asOf: null };
+    const asOf = Math.floor(this.through / 1000), start = asOf - HEARD_WINDOW_S;
+    if (this.o.now() - this.through > STALE_MS) return { state: "stale", asOf };
+
+    // By the columns' own numbers: the band's place in NOW_BANDS, -1 off the list; and the modes counted.
+    const bandOf = new Int8Array(256).fill(-1), counted = new Uint8Array(256);
+    NOW_BANDS.forEach((b, i) => void (bandOf[this.kinds.find(b) ?? 256] = i));
+    for (const m of INPUT_MODES) counted[this.kinds.find(m) ?? 256] = 1;
+    // Each locator's field and each callsign's station, worked out once: -1 not yet, -2 not counted.
+    const fieldOf = new Int16Array(this.names.size).fill(-1);
+    const stations = new Float64Array(this.names.size).fill(-1);
+    const stationAt = (id: number) => {
+      let s = stations[id]!;
+      if (s === -1) {
+        const name = this.names.name(id), hash = stationId(name);
+        stations[id] = s = !name || withheld.has(hash) ? -2 : hash;
+      }
+      return s;
+    };
+    // By field * 16 + band, then entity: the cell's place in the lists below, plus one.
+    const places: (Uint32Array | undefined)[] = [];
+    const last: number[] = [], receiver: number[] = [], several: boolean[] = [];
+    for (let k = 0; k < this.count; k++) {
+      const i = (this.first + k) % this.size;
+      const heard = Math.min(this.rxTime[i]!, asOf), entity = this.senderDxcc[i]!;
+      if (heard <= start || entity < 1 || entity > 1023 || !counted[this.mode[i]!]) continue;
+      const band = bandOf[this.band[i]!]!;
+      if (band < 0) continue;
+      const grid = this.receiverGrid[i]!;
+      let field = fieldOf[grid]!;
+      if (field === -1) {
+        const name = this.names.name(grid);
+        fieldOf[grid] = field = FIELD.test(name) ? fieldIndex(name.toUpperCase()) : -2;
+      }
+      if (field === -2) continue;
+      const r = stationAt(this.receiver[i]!);
+      if (r === -2 || stationAt(this.sender[i]!) === -2) continue;
+      const cells = (places[field * 16 + band] ??= new Uint32Array(1024));
+      const c = cells[entity]! - 1;
+      if (c < 0) {
+        cells[entity] = last.push(heard);
+        receiver.push(r);
+        several.push(false);
+      } else {
+        if (heard > last[c]!) last[c] = heard;
+        if (receiver[c] !== r) several[c] = true;
+      }
+    }
+    const fields = new Map<number, EntityHeard[]>();
+    places.forEach((cells, key) => {
+      const field = key >> 4, of = fields.get(field) ?? [];
+      fields.set(field, of);
+      cells!.forEach((n, entity) => {
+        if (n) of.push({ band: NOW_BANDS[key & 15]!, entity, last: last[n - 1]!, several: several[n - 1]! });
+      });
+    });
+    // Whole from the latest of: the window's start, the last hole, the last loss, and the last report the ring had no room for.
+    const whole = Math.max(Math.ceil(Math.max(this.wholeFrom, this.missedAt) / 1000), this.shortUntil + 1);
+    return { state: "ready", asOf, since: Math.min(asOf, Math.max(start, whole)), fields };
   }
 
   /**

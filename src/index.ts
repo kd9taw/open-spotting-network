@@ -2,6 +2,7 @@ import { bandsNow, refreshBands, type Model } from "./bands-now";
 import bandsModel from "./bands-model.json";
 import { DXCC_CRON, dxccNext, refreshDxcc } from "./dxcc-next";
 import type { DxModel } from "./dxcc";
+import { dxccHeard } from "./dxcc-heard";
 import { reachModels, reachRoute, type ReachModel, type ReachModels } from "./reach";
 import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, type Refusal } from "./intake";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
@@ -120,7 +121,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
     return new Response("Not found", { status: 404 });
 }
 
-/** What clients send in and ask for. None of it reaches the bridge. */
+/** What clients send in and ask for. Of it the bridge is given only what a score request or GET /v0/dxcc/heard needs. */
 async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   if (["/v0/removal", "/v0/removals", "/v0/export"].includes(url.pathname)) return removal(request, env, url);
   if (url.pathname === "/v0/versions" || url.pathname.startsWith("/v0/versions/")) return versions(request, env, url);
@@ -131,6 +132,11 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   if (url.pathname === "/v0/dxcc/next") {
     if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
     return dxccNext(url, { bucket: env.ARCHIVE, cache: caches.default, now: Date.now() });
+  }
+  // How long ago each entity was last heard in a field: from the bridge's memory (src/dxcc-heard.ts).
+  if (url.pathname === "/v0/dxcc/heard") {
+    if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
+    return dxccHeard(url, { bridge: env.BRIDGE.getByName("feed"), cache: caches.default, now: Date.now() });
   }
   // Who may hear a square, by field: areas and counts only (src/reach.ts).
   if (url.pathname === "/v0/reach") return reachRoute(request, { bucket: env.ARCHIVE, cache: caches.default, now: Date.now(), models: reachTrees });
