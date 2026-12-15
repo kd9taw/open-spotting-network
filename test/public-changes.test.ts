@@ -59,6 +59,8 @@ describe("api-changes.json", () => {
     expect(KINDS).toContain(e.kind);
     for (const field of [e.title, e.what, e.do]) expect(field.trim().length).toBeGreaterThan(0);
     if (e.effective !== null) expect(e.effective).toMatch(DATE);
+    // The server cannot do something before the entry describing it was written.
+    if (e.effective !== null) expect(e.effective >= e.date, `effective ${e.effective} before date ${e.date}`).toBe(true);
     if (e.sunset !== null) expect(e.sunset).toMatch(DATE);
     // A sunset belongs to a deprecation, and a deprecation needs one.
     expect(e.sunset !== null).toBe(e.kind === "deprecated");
