@@ -1,5 +1,8 @@
 import { bandsNow, refreshBands, type Model } from "./bands-now";
 import bandsModel from "./bands-model.json";
+import { DXCC_CRON, dxccNext, refreshDxcc } from "./dxcc-next";
+import type { DxModel } from "./dxcc";
+import dxccModel from "./dxcc-model.json";
 import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, type Refusal } from "./intake";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
@@ -48,6 +51,8 @@ export default {
   // The quarter after 00:00Z also writes the report cards' withheld list, before the daily run.
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
     const at = controller.scheduledTime, capture = env.BRIDGE.getByName("feed");
+    // Its own trigger, 7 minutes after each quarter: the DXCC entity figures (src/dxcc-next.ts), alone.
+    if (controller.cron === DXCC_CRON) return void (await refreshDxcc(at, { bucket: env.ARCHIVE, capture, model: dxccModel as DxModel }));
     const first = await Promise.allSettled([
       refreshBands(at, { bucket: env.ARCHIVE, capture, model: bandsModel as Model }),
       at % 86_400_000 < 15 * 60_000 && env.OUTCOMES.getByName("log").writeCardsWithheld(at),
@@ -102,6 +107,10 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   if (url.pathname === "/v0/bands/now") {
     if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
     return bandsNow(url, { bucket: env.ARCHIVE, cache: caches.default, now: Date.now() });
+  }
+  if (url.pathname === "/v0/dxcc/next") {
+    if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
+    return dxccNext(url, { bucket: env.ARCHIVE, cache: caches.default, now: Date.now() });
   }
   // The station report card: read from the daily run's shards (src/cards.ts).
   // The cards' own bucket (osn-cards), apart from the capture.

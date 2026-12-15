@@ -1,0 +1,491 @@
+// DXCC entities heard from a Maidenhead field, and the chance each is heard there in the next
+// hour. Built from capture rows only, once an hour on the clock hour. An entity is the ADIF
+// country number PSK Reporter's feed gives the sender; nothing here looks anything up from a
+// callsign. Stations are counted under a 32-bit hash (decision 124's station rule, as
+// src/bands.ts counts them); only counts by area and entity leave a quarter's tally, and only
+// heard-or-not, chances and day counts leave this file for the reply.
+//
+// The same code serves the Worker's cron (src/dxcc-next.ts) and the fitting tools that
+// replay the capture (tools/dxcc/), so the inputs the trees were fitted on are the ones the
+// server computes.
+
+import { DAY_MS, HOUR_MS, MAX_GAP_MS, NOW_BANDS, QUARTER_MS, fieldIndex, stationId, type Tree } from "./bands";
+
+/** What is counted: FT8 and FT4 together, as the study measured (the owner's answer of 15 Dec). */
+export const DXCC_MODES = ["FT8", "FT4"];
+/**
+ * DRAFT (the owner's answer of 15 Dec: names shipped as factual data, this credit as a draft).
+ * The entity names in src/dxcc-entities.json are the ADIF 3.1.8 DXCC_Entity_Code enumeration,
+ * from https://adif.org.uk/318/resources, read 2026-12-15 (tools/dxcc/entities.mjs). The
+ * credit goes in the schema's description and the API docs.
+ */
+export const NAMES_CREDIT =
+  "DXCC entity codes and names from the ADIF Specification 3.1.8 (adif.org), DXCC Entity Code Enumeration. DXCC is a programme of the American Radio Relay League (ARRL); the DXCC List is ARRL's.";
+/** A band of an entity is listed when heard, or when its chance next hour is at least this. */
+export const NEXT_FLOOR = 0.05;
+/** A cell is known, and gets figures, when heard in the field in the hours ending in the last 168. */
+export const KNOWN_HOURS = 168;
+/** Earlier days the days-heard shares read (`share`, `nbshare`, `fashare`), as fitted. */
+export const SHARE_DAYS = 7;
+/** Earlier days `usual` and `days` read. */
+export const USUAL_DAYS = 28;
+/** `ga24` and `gb24` need at least this many of the last 24 hours measured. */
+export const MIN_24 = 18;
+/** Counts are capped here, as in the study. */
+const CAP = 65535;
+
+/** The inputs, in the trees' order: the study's V3 (F3 in its model.py). */
+export const INPUTS = [
+  "n1", "n2", "n3", "yd", "ydp", "ydn", "g1", "gyd", "ga1", "gayd", "r1", "band", "hod", "share", "nd", "tr", "gtr",
+  "nb1", "nbyd", "nbshare", "fa1", "fashare",
+  "ga24", "gb24",
+] as const;
+
+const BAND_INDEX = new Map<string, number>(NOW_BANDS.map((b, i) => [b, i]));
+const FIELD = /^[A-R]{2}/i;
+
+/** One receiver field, band and sender entity: (field * 16 + band) * 1024 + entity. */
+export const keyOf = (field: number, band: number, entity: number) => (field * 16 + band) * 1024 + entity;
+export const keyParts = (k: number) => ({ field: Math.floor(k / 16384), band: Math.floor(k / 1024) % 16, entity: k % 1024 });
+
+/** The fields around one: longitude wraps, latitude stops at the poles. */
+export function neighbours(f: number): number[] {
+  const lon = Math.floor(f / 18), lat = f % 18;
+  const out: number[] = [];
+  for (const dl of [-1, 0, 1]) {
+    for (const da of [-1, 0, 1]) {
+      if ((dl === 0 && da === 0) || lat + da < 0 || lat + da > 17) continue;
+      out.push(((lon + dl + 18) % 18) * 18 + lat + da);
+    }
+  }
+  return out;
+}
+
+export interface DxSpot {
+  band: string;
+  mode: string;
+  senderCall: string;
+  receiverCall: string;
+  receiverGrid: string;
+  senderDxcc: number;
+}
+
+/** One quarter hour's capture rows, [end - 15 min, end): stations by key, as hashes. */
+export interface DxQuarter {
+  end: number;
+  /** When each row was stored, ms. */
+  rows: number[];
+  /** Senders by key (field, band, entity). */
+  s: Map<number, Set<number>>;
+  /** Receivers by field * 16 + band. */
+  r: Map<number, Set<number>>;
+}
+export const newDxQuarter = (end: number): DxQuarter => ({ end, rows: [], s: new Map(), r: new Map() });
+const put = (m: Map<number, Set<number>>, k: number, v: number) => {
+  const s = m.get(k);
+  if (s) s.add(v);
+  else m.set(k, new Set([v]));
+};
+
+/**
+ * Adds one capture row's spots. Counted: FT8 or FT4, on the 11 bands, a receiver locator, a
+ * sender entity 1 to 1023 and both callsigns. A spot either of whose stations is on the
+ * removals list (`withheld`, station hashes) is not counted at all.
+ */
+export function addDxRow(q: DxQuarter, at: number, spots: Iterable<DxSpot>, withheld: ReadonlySet<number>): void {
+  q.rows.push(at);
+  for (const x of spots) {
+    if (x.mode !== "FT8" && x.mode !== "FT4") continue;
+    const band = BAND_INDEX.get(x.band);
+    if (band === undefined) continue;
+    const e = x.senderDxcc;
+    if (!Number.isInteger(e) || e < 1 || e > 1023) continue;
+    if (typeof x.senderCall !== "string" || !x.senderCall || typeof x.receiverCall !== "string" || !x.receiverCall) continue;
+    if (typeof x.receiverGrid !== "string" || !FIELD.test(x.receiverGrid)) continue;
+    const s = stationId(x.senderCall), r = stationId(x.receiverCall);
+    if (withheld.has(s) || withheld.has(r)) continue;
+    const f = fieldIndex(x.receiverGrid.slice(0, 2).toUpperCase());
+    put(q.s, keyOf(f, band, e), s);
+    put(q.r, f * 16 + band, r);
+  }
+}
+
+export interface DxQuarterJson {
+  end: number;
+  rows: number[];
+  /** [key, count, hash x count] repeated, senders then receivers. */
+  s: number[];
+  r: number[];
+}
+const flatSets = (m: Map<number, Set<number>>) => {
+  const out: number[] = [];
+  for (const [k, s] of m) out.push(k, s.size, ...s);
+  return out;
+};
+export const dxQuarterToJson = (q: DxQuarter): DxQuarterJson => ({ end: q.end, rows: q.rows, s: flatSets(q.s), r: flatSets(q.r) });
+
+/** One hour's counts: distinct stations, never a station. */
+export interface Hour {
+  end: number;
+  measured: boolean;
+  /** Distinct senders by key (field, band, entity). */
+  n: Map<number, number>;
+  /** Distinct receivers by field * 16 + band. */
+  r: Map<number, number>;
+  /** Distinct senders by band * 1024 + entity, over all fields. */
+  g: Map<number, number>;
+  /** Distinct senders by entity, over all fields and bands. */
+  ga: Map<number, number>;
+  /** Distinct senders by field * 1024 + entity, over all bands. */
+  fa: Map<number, number>;
+}
+
+/**
+ * Makes one hour from its four quarters, one at a time: `add` each (stored JSON), then
+ * `done`. The hour is a measure only when all four are there and no gap between capture rows
+ * (or at either end) is over MAX_GAP_MS, the rule bands/now uses. Senders on the removals
+ * list are dropped here too; a quarter does not keep which receiver heard a sender, so when
+ * the list gains a station the cron drops its quarters and tallies them again (src/dxcc-next.ts).
+ */
+export function hourMaker(end: number, withheld: ReadonlySet<number>) {
+  const s = new Map<number, Set<number>>(), r = new Map<number, Set<number>>();
+  const rows: number[] = [];
+  const ends = new Set<number>();
+  const merge = (into: Map<number, Set<number>>, flat: number[]) => {
+    for (let i = 0; i + 1 < flat.length; ) {
+      const k = flat[i]!, c = flat[i + 1]!;
+      for (let j = i + 2; j < i + 2 + c; j++) if (!withheld.has(flat[j]!)) put(into, k, flat[j]!);
+      i += 2 + c;
+    }
+  };
+  return {
+    add(q: DxQuarterJson) {
+      if (q.end <= end - HOUR_MS || q.end > end) return;
+      ends.add(q.end);
+      rows.push(...q.rows);
+      merge(s, q.s);
+      merge(r, q.r);
+    },
+    done(): Hour {
+      const h: Hour = { end, measured: false, n: new Map(), r: new Map(), g: new Map(), ga: new Map(), fa: new Map() };
+      let measured = [0, 1, 2, 3].every((k) => ends.has(end - k * QUARTER_MS));
+      if (measured) {
+        let last = end - HOUR_MS;
+        for (const at of [...rows.sort((a, b) => a - b), end]) {
+          if (at - last > MAX_GAP_MS) measured = false;
+          last = Math.max(last, at);
+        }
+      }
+      if (!measured) return h;
+      h.measured = true;
+      const g = new Map<number, Set<number>>(), ga = new Map<number, Set<number>>(), fa = new Map<number, Set<number>>();
+      for (const [k, set] of s) {
+        if (!set.size) continue;
+        const { field, band, entity } = keyParts(k);
+        h.n.set(k, Math.min(set.size, CAP));
+        for (const id of set) {
+          put(g, band * 1024 + entity, id);
+          put(ga, entity, id);
+          put(fa, field * 1024 + entity, id);
+        }
+      }
+      for (const [k, set] of r) if (set.size) h.r.set(k, Math.min(set.size, CAP));
+      for (const [m, into] of [[g, h.g], [ga, h.ga], [fa, h.fa]] as const) for (const [k, set] of m) into.set(k, Math.min(set.size, CAP));
+      return h;
+    },
+  };
+}
+
+export interface HourJson {
+  v: 1;
+  end: number;
+  measured: boolean;
+  /** [key, count] repeated. No station hash. */
+  n: number[];
+  r: number[];
+  g: number[];
+  ga: number[];
+  fa: number[];
+}
+const flatCounts = (m: Map<number, number>) => [...m].flat();
+const counts = (a: number[] | undefined) => {
+  const m = new Map<number, number>();
+  for (let i = 0; a && i + 1 < a.length; i += 2) m.set(a[i]!, a[i + 1]!);
+  return m;
+};
+export const hourToJson = (h: Hour): HourJson => ({ v: 1, end: h.end, measured: h.measured, n: flatCounts(h.n), r: flatCounts(h.r), g: flatCounts(h.g), ga: flatCounts(h.ga), fa: flatCounts(h.fa) });
+export const hourFromJson = (j: HourJson): Hour => ({ end: j.end, measured: j.measured, n: counts(j.n), r: counts(j.r), g: counts(j.g), ga: counts(j.ga), fa: counts(j.fa) });
+
+/** Known cells: the last hour (hour index, ms / HOUR_MS) each key was heard. */
+export function updateKnown(known: Map<number, number>, h: Hour): void {
+  const at = h.end / HOUR_MS;
+  for (const [k, c] of h.n) if (c > 0 && (known.get(k) ?? -Infinity) < at) known.set(k, at);
+}
+/** The keys heard in the hours ending in the KNOWN_HOURS up to `end`, sorted; older ones are dropped from `known`. */
+export function knownKeys(known: Map<number, number>, end: number): number[] {
+  const from = end / HOUR_MS - (KNOWN_HOURS - 1);
+  const out: number[] = [];
+  for (const [k, at] of known) {
+    if (at < from) known.delete(k);
+    else if (at <= end / HOUR_MS) out.push(k);
+  }
+  return out.sort((a, b) => a - b);
+}
+
+/** The hours (their ends) whose hours must be held and a measure for a chance, beside MIN_24 of the last 24. */
+export const requiredHours = (end: number) => [end, end - HOUR_MS, end - 2 * HOUR_MS, end - 22 * HOUR_MS, end - 23 * HOUR_MS, end - 24 * HOUR_MS];
+/**
+ * Every hour the inputs for the hour after `end` read, in the order a cold start builds them:
+ * the required ones first, the rest of the last day, then the earlier days' shares.
+ */
+export function inputHours(end: number): number[] {
+  const out = requiredHours(end);
+  for (let k = 3; k <= 21; k++) out.push(end - k * HOUR_MS);
+  for (let k = 2; k <= SHARE_DAYS; k++) out.push(end + HOUR_MS - k * DAY_MS);
+  return out;
+}
+/** The hours `usual` and `days` read: the hour ending at this time on each earlier day. */
+export const usualHours = (end: number) => Array.from({ length: USUAL_DAYS }, (_, i) => end - (i + 1) * DAY_MS);
+
+/** Every cell's figures for the hour after `end`. */
+export interface Table {
+  end: number;
+  /** The hour ending at `end` is a measure. */
+  measured: boolean;
+  /** Every hour the inputs read is held and a measure: a chance can be given. */
+  held: boolean;
+  keys: number[];
+  /** Per cell: heard in the hour ending at `end` (meaningful only when measured). */
+  heard: Uint8Array;
+  /** Per cell: on how many of `days` earlier days it was heard in the hour ending at this time. */
+  usual: Uint8Array;
+  days: number;
+  /** The cells (indexes into keys) with inputs: those in the fields asked for, when measured and held. */
+  rows: Int32Array;
+  /** rows.length x INPUTS.length. */
+  X: Float64Array;
+}
+
+/**
+ * The inputs for each known cell, for the hour after `end`. Every input reads hours ending
+ * at or before `end` only. Each hour is read once, through `read`, and let go before the next.
+ * An hour not held or not a measure is left out of the shares; `held` says whether every
+ * hour the trees always had in their fit is there.
+ */
+export async function buildTable(
+  keys: number[], read: (end: number) => Promise<Hour | undefined>, end: number, o: { fields: ReadonlySet<number> | null },
+): Promise<Table> {
+  const n = keys.length;
+  const index = new Map(keys.map((k, i) => [k, i]));
+  const fld = new Int32Array(n), bnd = new Int32Array(n), ent = new Int32Array(n);
+  keys.forEach((k, i) => {
+    const p = keyParts(k);
+    fld[i] = p.field;
+    bnd[i] = p.band;
+    ent[i] = p.entity;
+  });
+  const nb = new Int32Array(n * 8).fill(-1);
+  for (let i = 0; i < n; i++) neighbours(fld[i]!).forEach((f, j) => void (nb[i * 8 + j] = index.get(keyOf(f, bnd[i]!, ent[i]!)) ?? -1));
+
+  const H = HOUR_MS;
+  const slots = new Map<number, Float64Array>();
+  const req = requiredHours(end);
+  let heldAll = true, measured = false;
+  const g = new Map<number, Float64Array>(), ga = new Map<number, Float64Array>();
+  const r1 = new Float64Array(n), fa1 = new Float64Array(n);
+  const hours24 = new Set(Array.from({ length: 24 }, (_, k) => end - k * H));
+  const cntA = new Uint8Array(1024), cntB = new Uint8Array(16 * 1024);
+  let m24 = 0;
+  const shareEnds = new Set(Array.from({ length: SHARE_DAYS }, (_, k) => end + H - (k + 1) * DAY_MS));
+  const share = new Uint8Array(n), nbShare = new Uint8Array(n), faShare = new Uint8Array(n);
+  let nd = 0;
+  const usualEnds = new Set(usualHours(end));
+  const usual = new Uint8Array(n);
+  let days = 0;
+  const heard = new Uint8Array(n);
+
+  const ends = [...new Set([...req, ...hours24, ...shareEnds, ...usualEnds])].sort((a, b) => b - a);
+  for (const e of ends) {
+    const h = await read(e);
+    const ok = h?.measured === true;
+    if (req.includes(e) && !ok) heldAll = false;
+    if (!ok) continue;
+    const nOf = (i: number) => h.n.get(keys[i]!) ?? 0;
+    if (e === end) {
+      measured = true;
+      for (let i = 0; i < n; i++) {
+        heard[i] = nOf(i) > 0 ? 1 : 0;
+        r1[i] = h.r.get(fld[i]! * 16 + bnd[i]!) ?? 0;
+        fa1[i] = h.fa.get(fld[i]! * 1024 + ent[i]!) ?? 0;
+      }
+    }
+    if (req.includes(e)) {
+      const a = new Float64Array(n);
+      for (let i = 0; i < n; i++) a[i] = nOf(i);
+      slots.set(e, a);
+    }
+    if (e === end || e === end - H || e === end - 23 * H) {
+      const a = new Float64Array(n), b = new Float64Array(n);
+      for (let i = 0; i < n; i++) {
+        a[i] = h.g.get(bnd[i]! * 1024 + ent[i]!) ?? 0;
+        b[i] = h.ga.get(ent[i]!) ?? 0;
+      }
+      g.set(e, a);
+      ga.set(e, b);
+    }
+    if (hours24.has(e)) {
+      m24++;
+      for (const [k, c] of h.ga) if (c > 0 && k < 1024) cntA[k]!++;
+      for (const [k, c] of h.g) if (c > 0 && k < 16 * 1024) cntB[k]!++;
+    }
+    if (shareEnds.has(e)) {
+      nd++;
+      const hv = new Uint8Array(n);
+      for (let i = 0; i < n; i++) hv[i] = nOf(i) > 0 ? 1 : 0;
+      for (let i = 0; i < n; i++) {
+        share[i]! += hv[i]!;
+        let any = 0;
+        for (let j = 0; j < 8; j++) {
+          const x = nb[i * 8 + j]!;
+          if (x >= 0 && hv[x]) any = 1;
+        }
+        nbShare[i]! += any;
+        faShare[i]! += (h.fa.get(fld[i]! * 1024 + ent[i]!) ?? 0) > 0 ? 1 : 0;
+      }
+    }
+    if (usualEnds.has(e)) {
+      days++;
+      for (let i = 0; i < n; i++) if (nOf(i) > 0) usual[i]!++;
+    }
+  }
+  const held = heldAll && m24 >= MIN_24;
+
+  const want: number[] = [];
+  if (measured && held) for (let i = 0; i < n; i++) if (!o.fields || o.fields.has(fld[i]!)) want.push(i);
+  const NF = INPUTS.length;
+  const X = new Float64Array(want.length * NF);
+  if (want.length) {
+    const N = (back: number) => slots.get(end - back * H)!;
+    const n1 = N(0), n2 = N(1), n3 = N(2), ydn = N(22), yd = N(23), ydp = N(24);
+    const nbSum = (a: Float64Array, i: number) => {
+      let s = 0;
+      for (let j = 0; j < 8; j++) {
+        const x = nb[i * 8 + j]!;
+        if (x >= 0) s += a[x]!;
+      }
+      return s;
+    };
+    const hod = (((end / H) % 24) + 24) % 24;
+    want.forEach((i, w) => {
+      const x = [
+        n1[i]!, n2[i]!, n3[i]!, yd[i]!, ydp[i]!, ydn[i]!,
+        g.get(end)![i]!, g.get(end - 23 * H)![i]!, ga.get(end)![i]!, ga.get(end - 23 * H)![i]!,
+        r1[i]!, bnd[i]!, hod, nd ? share[i]! / nd : 0, nd, n1[i]! - n2[i]!, g.get(end)![i]! - g.get(end - H)![i]!,
+        nbSum(n1, i), nbSum(yd, i), nd ? nbShare[i]! / nd : 0, fa1[i]!, nd ? faShare[i]! / nd : 0,
+        cntA[ent[i]!]! / m24, cntB[bnd[i]! * 1024 + ent[i]!]! / m24,
+      ];
+      X.set(x, w * NF);
+    });
+  }
+  return { end, measured, held, keys, heard, usual, days, rows: Int32Array.from(want), X };
+}
+
+/** Gradient-boosted trees as tools/dxcc/convert.py writes them, read by src/bands.ts's chance(). */
+export interface DxModel {
+  /** The input names in order; must equal INPUTS. */
+  features: string[];
+  trees: Tree[];
+  /** The fit's cut, ISO time: fitted on hours before it. */
+  cut: string;
+  /** The modes counted when it was fitted and checked. */
+  modes: string[];
+  /** The fields its held-out check covered and passed; null for every field. */
+  fields: string[] | null;
+  /** The simple forecast it is graded against live: logistic of heard last hour, heard yesterday, days share. */
+  baseline: { coef: number[]; intercept: number };
+}
+
+/** The simple forecast for one row of inputs. */
+export function baselineChance(m: DxModel, x: ArrayLike<number>): number {
+  const [a, b, c] = m.baseline.coef as [number, number, number];
+  const z = m.baseline.intercept + a * (x[0]! > 0 ? 1 : 0) + b * (x[3]! > 0 ? 1 : 0) + c * x[13]!;
+  return 1 / (1 + Math.exp(-z));
+}
+
+/** One field's stored figures: [band, entity, heard, next, usual, days] for each listed cell. */
+export interface FieldDoc {
+  v: 1;
+  /** Unix seconds, a whole UTC hour. */
+  asOf: number;
+  measured: boolean;
+  cut: string;
+  modes: string[];
+  /** Null; or why every next is null although the hour was measured (the live grade). */
+  nextWhy: string | null;
+  rows: [band: string, entity: number, heard: boolean | null, next: number | null, usual: number, days: number][];
+}
+
+/**
+ * Each field's document from the table: a cell is listed when heard in the hour or its chance
+ * next hour is at least NEXT_FLOOR. `p` holds the chance for each of table.rows, or is null
+ * when none is given.
+ */
+export function fieldDocs(t: Table, p: ArrayLike<number> | null, o: { cut: string; modes: string[]; nextWhy: string | null }): Map<number, FieldDoc> {
+  const next = new Float64Array(t.keys.length).fill(NaN);
+  if (p) t.rows.forEach((i, w) => void (next[i] = Math.round(p[w]! * 100) / 100));
+  const docs = new Map<number, FieldDoc>();
+  t.keys.forEach((k, i) => {
+    const { field, band, entity } = keyParts(k);
+    let doc = docs.get(field);
+    if (!doc) docs.set(field, (doc = { v: 1, asOf: t.end / 1000, measured: t.measured, cut: o.cut, modes: o.modes, nextWhy: o.nextWhy, rows: [] }));
+    const heard = t.measured ? t.heard[i] === 1 : null;
+    const nx = Number.isNaN(next[i]!) ? null : next[i]!;
+    if (heard === true || (nx !== null && nx >= NEXT_FLOOR)) doc.rows.push([NOW_BANDS[band]!, entity, heard, nx, t.usual[i]!, t.days]);
+  });
+  return docs;
+}
+
+/** The live grade's running sums for one model (by its cut), one UTC day. */
+export interface GradeSums {
+  /** Hours graded, Unix seconds of their ends: none is counted twice. */
+  hours: number[];
+  cells: number;
+  heard: number;
+  /** Sums of squared error: the trees', and the simple forecast's on the same rows. */
+  model: number;
+  base: number;
+  /** By tenth of the chance said: [cells, chance said, heard]. */
+  bins: [number, number, number][];
+}
+
+/** Adds one hour: the chances stored for it and whether each cell was heard in it. */
+export function addGrade(g: GradeSums | undefined, hourEnd: number, last: { keys: number[]; p: number[]; b: number[] }, heard: (key: number) => boolean): GradeSums {
+  const s: GradeSums = g ?? { hours: [], cells: 0, heard: 0, model: 0, base: 0, bins: Array.from({ length: 10 }, () => [0, 0, 0]) };
+  if (s.hours.includes(hourEnd / 1000)) return s;
+  s.hours.push(hourEnd / 1000);
+  if (s.bins.length !== 10) s.bins = Array.from({ length: 10 }, () => [0, 0, 0]);
+  last.keys.forEach((k, i) => {
+    const y = heard(k) ? 1 : 0, p = last.p[i]!, b = last.b[i]!;
+    s.cells++;
+    s.heard += y;
+    s.model += (p - y) ** 2;
+    s.base += (b - y) ** 2;
+    const bin = s.bins[Math.min(9, Math.floor(p * 10))]!;
+    bin[0]++;
+    bin[1] += p;
+    bin[2] += y;
+  });
+  return s;
+}
+
+/** The edge of the trees over the simple forecast across the sums given; null with nothing graded. */
+export function edgeOf(sums: (GradeSums | undefined)[]): { cells: number; edge: number | null } {
+  let cells = 0, model = 0, base = 0;
+  for (const s of sums) {
+    if (!s) continue;
+    cells += s.cells;
+    model += s.model;
+    base += s.base;
+  }
+  return { cells, edge: cells > 0 && base > 0 ? 1 - model / base : null };
+}
