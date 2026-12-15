@@ -18,7 +18,7 @@
 // old-space cap does not. CPU is workerd's own, from /proc where there is one.
 // Nothing here reaches a server: the capture and the bucket are served from this process.
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -82,16 +82,22 @@ const env = { ARCHIVE: bucket, CARDS: bucket, BRIDGE: { getByName: () => capture
 export default {
   async fetch(req: Request) {
     const t = Number(new URL(req.url).searchParams.get("t"));
-${process.env.HOLD_MODELS === "1" ? `    if (!held.length) held.push(...(await Promise.all([${["dxcc-model.json", "reach-model.json", "reach-offset-model.json"].map((f) => `import(${JSON.stringify(join(src, f))})`).join(", ")}])));` : ""}
+${process.env.HOLD_MODELS === "1" ? `    if (!held.length) held.push(...(await Promise.all([${["dxcc-model.json", "reach-model.json", "reach-offset-model.json"].map((f) => `import(${JSON.stringify(join(src, f))})`).join(", ")}])).map((m: any) => (typeof m.default === "string" ? JSON.parse(m.default) : m)));` : ""}
     await worker.scheduled({ scheduledTime: t, cron: "*/15 * * * *" } as any, env as any, {} as any);
     return new Response("ok");
   },
 };
 `);
-await build({ entryPoints: [join(tmp, "entry.ts")], bundle: true, format: "esm", external: ["cloudflare:*"], outfile: join(tmp, "worker.mjs"), logLevel: "error" });
+// As wrangler ships them: each file wrangler.jsonc's rules make a Text module (the DXCC trees) is a
+// module of its own here too, imported as its text, not part of the script.
+const config = JSON.parse(readFileSync(resolve(repo, "wrangler.jsonc"), "utf8").replace(/^\s*\/\/.*$/gm, ""));
+const texts = (config.rules ?? []).filter((r) => r.type === "Text").flatMap((r) => r.globs.map((g) => g.replace(/^\*\*\//, "")));
+const asText = { name: "text-modules", setup(b) { b.onResolve({ filter: /\.json$/ }, (a) => (texts.includes(a.path.split("/").pop()) ? { path: `./${a.path.split("/").pop()}`, external: true } : undefined)); } };
+for (const f of texts) copyFileSync(join(src, f), join(tmp, f));
+await build({ entryPoints: [join(tmp, "entry.ts")], bundle: true, format: "esm", external: ["cloudflare:*"], plugins: [asText], outfile: join(tmp, "worker.mjs"), logLevel: "error" });
 writeFileSync(join(tmp, "config.capnp"), `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
-  services = [ (name = "main", worker = (modules = [(name = "worker.mjs", esModule = embed "worker.mjs")], compatibilityDate = "2025-01-01", globalOutbound = "net")),
+  services = [ (name = "main", worker = (modules = [(name = "worker.mjs", esModule = embed "worker.mjs")${texts.map((f) => `, (name = "${f}", text = embed "${f}")`).join("")}], compatibilityDate = "2025-01-01", globalOutbound = "net")),
                (name = "net", network = (allow = ["private", "local"])) ],
   v8Flags = ["--max-old-space-size=${bound}", "--trace-gc"],
   sockets = [ (name = "http", address = "127.0.0.1:0", http = (), service = "main") ]

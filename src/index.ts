@@ -65,9 +65,12 @@ export default {
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
     const at = controller.scheduledTime, capture = env.BRIDGE.getByName("feed");
     // Its own trigger, 7 minutes after each quarter: the DXCC entity figures (src/dxcc-next.ts), alone.
-    // Its trees are imported here only, never at load: every isolate loads this module.
+    // Its trees are imported here only, never at load: every isolate loads this module. They are
+    // a Text module (wrangler.jsonc's rules), so not script source in every isolate: the import
+    // gives the file's text, parsed for this run only.
     if (controller.cron === DXCC_CRON) {
-      const model = (await import("./dxcc-model.json")).default as DxModel;
+      const { default: text } = (await import("./dxcc-model.json")) as unknown as { default: string };
+      const model = JSON.parse(text) as DxModel;
       return void (await refreshDxcc(at, { bucket: env.ARCHIVE, capture, model }));
     }
     const first = await Promise.allSettled([

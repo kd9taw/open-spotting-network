@@ -22,7 +22,10 @@ const { WITHHELD_KEY } = await import("../src/card-shape");
 const { default: example } = await import("../examples/v0/dxcc-next-reply.json");
 const { default: schema } = await import("../schema/v0/dxcc-next-reply.schema.json");
 const { default: golden } = await import("./dxcc-golden.json");
-const { default: realModel } = await import("../src/dxcc-model.json");
+// wrangler.jsonc ships the trees as a Text module (so they are not script source in every isolate):
+// importing the file gives its text, and vitest.config.ts serves it the same way.
+const { default: modelText } = (await import("../src/dxcc-model.json")) as unknown as { default: string };
+const realModel = JSON.parse(modelText) as DxModel;
 const { default: entities } = await import("../src/dxcc-entities.json");
 const { valid } = await import("./json-schema");
 
@@ -561,15 +564,20 @@ describe("the model: the server's numbers are the fitted model's", () => {
     });
   });
 
+  it("the trees load as the file's text, as the Worker gets them, and parse to the model", () => {
+    expect(typeof modelText).toBe("string");
+    expect(modelText).toBe(readFileSync("src/dxcc-model.json", "utf8"));
+  });
+
   it("the server's trees give LightGBM's own chances", () => {
-    const m = realModel as DxModel;
+    const m = realModel;
     expect(m.features).toEqual([...D.INPUTS]);
     expect(golden.rows.length).toBeGreaterThan(20);
     for (const g of golden.rows) expect(B.chance(m, g.x)).toBeCloseTo(g.p, 6);
   });
 
   it("the shipped model says what it counted and where it was tested", () => {
-    const m = realModel as DxModel;
+    const m = realModel;
     expect(m.modes).toEqual(["FT8", "FT4"]);
     expect(Date.parse(m.cut)).toBeGreaterThan(0);
     expect(m.fields === null || m.fields.every((f) => B.FIELD_CODE.test(f))).toBe(true);

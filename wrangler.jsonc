@@ -2,6 +2,9 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "osn-phase0",
   "main": "src/index.ts",
+  // The DXCC trees (1.27 MB) are read by the DXCC cron step only: shipped as a Text module of their
+  // own, imported on use and parsed there, so they are not script source held in every isolate.
+  "rules": [{ "type": "Text", "globs": ["**/dxcc-model.json"], "fallthrough": true }],
   "compatibility_date": "2026-12-01",
   // The service's address. The account's default workers.dev address is off.
   "routes": [{ "pattern": "api.openspotting.org", "custom_domain": true }],

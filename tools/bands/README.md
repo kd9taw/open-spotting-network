@@ -19,4 +19,8 @@ Needs Python with numpy, pandas, scikit-learn and lightgbm 4.7.
 own scheduled handler, loaded as the Worker is, from a fresh bucket in workerd under a heap cap
 and fails if a run runs out of memory.
 `heap-check.test.ts` runs it in the tests on a made-up capture as busy as the busiest
-quarters; on the real capture from 2026-12-06T16:30Z, 10 runs pass under 48 MB.
+quarters. On the real capture (measured 2026-12-15, with the DXCC trees a Text module of their
+own as `wrangler.jsonc` ships them): from 2026-12-13T16:30Z, 10 runs pass under 48 MB; from
+2026-12-06T16:30Z, the first run holds 45 to 46 MB after a full collection and runs out under
+48 MB in 8 attempts of 8 (the tree before the Text module, 5 of 6), so 48 MB is not a bound
+there. Under 64 MB every run passes from either start, also with every model held.
