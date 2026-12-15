@@ -1,7 +1,7 @@
 // Keeps INTEGRATING.md true: the JSON it shows goes through the server's own validation,
 // and the limits it states are the server's.
 import { describe, expect, it } from "vitest";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { CALL_PER_HOUR, IP_PER_HOUR, MAX_BODY_BYTES, MAX_RECORDS, MAX_TARGETS, SCORES_PER_HOUR, STATIONS_PER_HOUR, checkOutcome, checkScore, scoreReply } from "../src/intake";
 import { MAX_GAP_MS, NOW_BANDS } from "../src/bands";
 import { NEXT_FLOOR } from "../src/dxcc";
@@ -118,6 +118,6 @@ describe("INTEGRATING.md", () => {
   it("names only files that exist", () => {
     const named = [...guide.matchAll(/(?:schema|examples)\/v0\/[\w.\/-]*\w/g)].map((m) => m[0]);
     expect(named).toContain("schema/v0/card-reply.schema.json");
-    for (const f of named) expect(existsSync(f), f).toBe(true);
+    for (const f of named) expect(() => readFileSync(f), f).not.toThrow();
   });
 });
