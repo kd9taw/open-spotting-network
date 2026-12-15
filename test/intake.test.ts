@@ -260,7 +260,7 @@ describe("taking outcome records in", () => {
   it("stores good records and says which were refused and why", () => {
     const got = intake.addOutcomes([call(), call({ dx: "K1ABC", ntx: 1 }), qsy()], "1.2.3.4");
     expect(got).toEqual({ accepted: 2, refused: [{ i: 1, why: expect.stringMatching(/^ntx: /) }] });
-    expect(rows.held.map((r) => r.record.kind)).toEqual(["call", "qsy"]);
+    expect(rows.held.map((r) => r.record.kind)).toEqual(["call"]); // a band change is accepted and not stored
     expect(rows.held[0]!.at).toBe(now);
   });
 
@@ -277,8 +277,8 @@ describe("taking outcome records in", () => {
     expect(intake.addOutcomes([call()], "1.2.3.4")).toEqual({ accepted: 1, refused: [], repeats: [0] });
     expect(rows.held).toHaveLength(1);
     // A difference in any field makes a different record.
-    intake.addOutcomes([call({ ntx: 9 }), call({ band: "40m" }), call({ call: "Q9ZZZ" }), qsy({ t: call().t, band: "20m" })], "1.2.3.4");
-    expect(rows.held).toHaveLength(5);
+    intake.addOutcomes([call({ ntx: 9 }), call({ band: "40m" }), call({ call: "Q9ZZZ" })], "1.2.3.4");
+    expect(rows.held).toHaveLength(4);
   });
 
   // Nothing proves a callsign, so anyone can send under anyone's. These three keep a

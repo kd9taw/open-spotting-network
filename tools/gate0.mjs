@@ -77,10 +77,9 @@ Records set aside:
 Callsigns sent from more than 3 places in one day (kept, listed to look at):
 ${r.manyPlaces.map((m) => `  ${m.call} on ${m.day}: ${m.places} places`).join("\n") || "  none"}
 
-Test B, band changes: ${r.testB.events} events from ${r.testB.users} users, ${pct(r.testB.okRate)} logged a contact, ${pct(r.testB.decodedRate)} decoded${r.testB.thin ? " (too thin to judge: fewer than 300 events or 15 users)" : ""}
-${Object.entries(r.testB.rules).map(([rule, x]) => `  ${rule.padEnd(12)} ${x.events} events, ${pct(x.okRate)} contact, ${pct(x.decodedRate)} decoded`).join("\n")}`);
+The test on band changes (Test B) was dropped on 2026-12-15 because the records carried no score. No result of it was published.`);
 
-/** A made-up trial: 30 users, a score that knows more than the operator's ears, half of it shown, a quarter resting on area reports, a few band changes. */
+/** A made-up trial: 30 users, a score that knows more than the operator's ears, half of it shown, a quarter resting on area reports, and a few band changes, as an old export may hold, which count for nothing. */
 function demo() {
   let x = 7;
   // mulberry32: a plain LCG in doubles loses its low bits past 2^53 and repeats.

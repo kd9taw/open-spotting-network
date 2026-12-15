@@ -39,6 +39,8 @@ const CALLS_PER_PAGE = 2000;
 /** Score copies looked at at once by notesFor: a page of calls can span days of copies. */
 const COPIES_PER_PAGE = 5000;
 const FINGERPRINTS_PER_REPLY = 500;
+/** At most this many stored band-change rows are deleted by one alarm. */
+const BAND_CHANGES_PER_ALARM = 1000;
 /** An operator's number is drawn from the unused ones up to twice the count so far, and at least this. */
 const OPERATOR_NUMBERS_MIN = 100;
 /** An owner's call refused. */
@@ -190,6 +192,8 @@ export class Outcomes extends DurableObject<Env> {
     // of calls can be matched to by theirs (notesFor), each a range of an index, not a scan.
     sql.exec("CREATE INDEX IF NOT EXISTS outcome_rows_t ON outcome_rows (record ->> 't')");
     sql.exec("CREATE INDEX IF NOT EXISTS score_rows_at ON score_rows (at)");
+    // The band-change rows alone, so that the hourly look for them (dropBandChanges) reads no others.
+    sql.exec("CREATE INDEX IF NOT EXISTS outcome_rows_qsy ON outcome_rows (id) WHERE record ->> 'kind' = 'qsy'");
 
     const rows: IntakeRows = {
       insertOutcome: (at, r, from) => {
@@ -235,6 +239,7 @@ export class Outcomes extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    this.dropBandChanges();
     this.dropSetAside();
     this.ctx.storage.sql.exec("DELETE FROM program_days WHERE day < ?", utcDay(Date.now() - PROGRAM_DAYS_KEPT * DAY_MS));
     const next = this.intake.sweep();
@@ -605,6 +610,17 @@ export class Outcomes extends DurableObject<Env> {
     };
   }
 
+  /**
+   * Deletes the band-change records (kind "qsy") stored before they were withdrawn on
+   * 2026-12-15. Looked for on every alarm, since code from before that, running around a
+   * deploy or after a rollback, stores them again. Nothing else refers to these rows.
+   */
+  private dropBandChanges() {
+    const gone = this.ctx.storage.sql.exec(
+      "DELETE FROM outcome_rows WHERE id IN (SELECT id FROM outcome_rows WHERE record ->> 'kind' = 'qsy' LIMIT ?) RETURNING id", BAND_CHANGES_PER_ALARM).toArray();
+    if (gone.length) this.forgetOperators();
+  }
+
   /** Deletes what has been set aside for 30 days, and the requests that set it aside. */
   private dropSetAside() {
     const sql = this.ctx.storage.sql;
@@ -619,8 +635,12 @@ export class Outcomes extends DurableObject<Env> {
       `UPDATE chain_rows SET row = NULL WHERE gone = 1 AND row IS NOT NULL AND NOT EXISTS (
          SELECT 1 FROM outcome_rows o WHERE o.id = chain_rows.id AND o.at >= chain_rows.hour AND o.at < chain_rows.hour + ?)`,
       HOUR_MS);
-    if (sql.exec("DELETE FROM set_aside WHERE at < ? RETURNING call", cut).toArray().length === 0) return;
-    // Decision 119: an operator's number is forgotten with the last of their records.
+    if (sql.exec("DELETE FROM set_aside WHERE at < ? RETURNING call", cut).toArray().length > 0) this.forgetOperators();
+  }
+
+  /** Decision 119: an operator's number is forgotten with the last of their records. */
+  private forgetOperators() {
+    const sql = this.ctx.storage.sql;
     const left = new Set(sql.exec<{ call: string }>("SELECT DISTINCT record ->> 'call' AS call FROM outcome_rows").toArray().map((r) => r.call));
     for (const o of sql.exec<{ version: string; call: string }>("SELECT version, call FROM chain_operators").toArray()) {
       if (!left.has(o.call)) sql.exec("DELETE FROM chain_operators WHERE version = ? AND call = ?", o.version, o.call);
@@ -714,12 +734,13 @@ export class Outcomes extends DurableObject<Env> {
     return got;
   }
 
-  /** Each record counted by its own `app`; a body refused whole is counted once. */
+  /** Each record but a band change counted by its own `app`; a body refused whole is counted once. */
   private countRecords(kind: Kind, records: unknown, got: AddResult, userAgent: string | null) {
     if (!Array.isArray(records) || (got.error && got.error.status !== 429)) return this.count(kind, programOf(undefined, userAgent), resultOf(got.error!), false);
     const refused = new Map(got.refused.map((r) => [r.i, r.why]));
     const repeats = new Set(got.repeats);
     records.forEach((r, i) => {
+      if (fieldOf(r, "kind") === "qsy") return; // withdrawn: no trace of one is kept
       const why = refused.get(i);
       const result = why !== undefined ? resultOf(why) : repeats.has(i) ? "repeat" : "accepted";
       this.count(kind, programOf(fieldOf(r, "app"), userAgent), result, isTest(fieldOf(r, "call")));

@@ -57,6 +57,7 @@ interface Common {
   logged: boolean;
 }
 export type CallOutcome = Common & { kind: "call"; snr: number | null; snrAge: number | null; ntx: number; init: "me" | "cq" | "tail" };
+/** A band change: withdrawn on 2026-12-15. Still answered, and stored nowhere. */
 export type QsyOutcome = Common & { kind: "qsy"; surface: string; rule: string; decoded: boolean };
 export type Outcome = CallOutcome | QsyOutcome;
 
@@ -482,6 +483,9 @@ export class Intake {
         out.error = { status: 429, why: over };
         return;
       }
+      // Withdrawn on 2026-12-15: accepted, so a program that still sends it is done with it,
+      // but neither stored nor counted.
+      if (got.record.kind === "qsy") return void out.accepted++;
       if (!store(got.record as Outcome)) (out.repeats ??= []).push(i);
       rows.bump(sender, hour);
       rows.bump(address, hour);

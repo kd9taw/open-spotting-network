@@ -1,7 +1,9 @@
 // The Gate 0 analysis (docs/gate-0-proposal.md; decisions 11 to 16, 20, 21, 28, 29, 31, 32,
 // 34, 37, 40, 43, 112, 116, 117 and 118). Pure functions over what GET /v0/outcomes and GET /v0/scores return.
+// The test on band changes (Test B) was dropped on 2026-12-15 because the records carried no
+// score. No result of it was published.
 // Only type imports from ./intake, so tools can load this file under plain Node.
-import type { CallOutcome, Outcome, QsyOutcome, ScoreNote, StoredOutcome } from "./intake";
+import type { CallOutcome, Outcome, ScoreNote, StoredOutcome } from "./intake";
 
 export interface StoredNote {
   id: number;
@@ -123,10 +125,6 @@ export interface Result {
   leaveOneOut: { pass: boolean; worst: { user: string; skill: number; lower: number } | null };
   bands: { band: string; attempts: number; okRate: number; scoreBrier: number; baselineBrier: number }[];
   manyPlaces: { call: string; day: string; places: number }[];
-  testB: {
-    events: number; users: number; okRate: number; decodedRate: number; thin: boolean;
-    rules: Record<string, { events: number; okRate: number; decodedRate: number }>;
-  };
   /** Decision 112: call records (after decision 43) by the `init` rule their program used. */
   rules: Record<InitRule, number>;
   /**
@@ -198,7 +196,7 @@ function judgeReading(
 ): Omit<Result, "rules" | "readings"> {
   // Decision 118 (the owner, 2026-12-07): the size is tested on `counted`, the count before
   // the marker cap, and the verdict judged on `graded`, the calls left after it.
-  const { kept, conflicting, notCounted, noNote, noScore, disagree, attempts, counted, graded } = countCalls(outcomes, notes, o.since, counts);
+  const { conflicting, notCounted, noNote, noScore, disagree, attempts, counted, graded } = countCalls(outcomes, notes, o.since, counts);
   const coverage = attempts.length / (attempts.length + noScore);
 
   const gate = judge(graded, (a) => a.ok);
@@ -254,7 +252,6 @@ function judgeReading(
     leaveOneOut: { pass: looPass, worst },
     bands,
     manyPlaces: manyPlaces(outcomes),
-    testB: testB(kept.filter((r): r is QsyOutcome => r.kind === "qsy")),
   };
 }
 
@@ -465,18 +462,6 @@ function manyPlaces(outcomes: StoredOutcome[]): Result["manyPlaces"] {
   return [...places]
     .filter(([, set]) => set.size > MANY_PLACES)
     .map(([key, set]) => ({ call: key.split(" ")[0]!, day: key.split(" ")[1]!, places: set.size }));
-}
-
-/** Test B, reported simply: success and decode rates, overall and per admission rule. */
-function testB(list: QsyOutcome[]): Result["testB"] {
-  const rates = (xs: QsyOutcome[]) => ({ events: xs.length, okRate: mean(xs.map((r) => +r.ok)), decodedRate: mean(xs.map((r) => +r.decoded)) });
-  const users = new Set(list.map((r) => base(r.call))).size;
-  return {
-    ...rates(list), users,
-    // Decision 15: too thin to judge below 300 events from 15 users.
-    thin: list.length < 300 || users < 15,
-    rules: Object.fromEntries([...group(list, (r) => r.rule)].map(([rule, xs]) => [rule, rates(xs)])),
-  };
 }
 
 const sigmoid = (z: number) => 1 / (1 + Math.exp(-z));

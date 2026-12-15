@@ -402,17 +402,18 @@ describe("the reports beside the verdict", () => {
     expect(analyse(outcomes.slice(1), notes).manyPlaces).toEqual([]);
   });
 
-  it("reports band changes (test B) apart from calls", () => {
-    const qsy = (over: Partial<QsyOutcome>): QsyOutcome => ({
-      v: 1, kind: "qsy", call: "W9XYZ", app: "test", t: T0, band: "17m", mode: "FT8", me: "EN52", dx: "QA1XYZ",
-      surface: "needed", rule: "near", p: null, shown: null, ok: false, logged: false, decoded: true, ...over,
-    });
-    const r = analyse([stored(qsy({ ok: true, logged: true }), 1), stored(qsy({ t: T0 + 60, rule: "continent", decoded: false }), 2)], []);
-    expect(r.testB).toMatchObject({ events: 2, users: 1, okRate: 0.5, decodedRate: 0.5, thin: true });
-    expect(r.testB.rules).toEqual({ near: { events: 1, okRate: 1, decodedRate: 1 }, continent: { events: 1, okRate: 0, decodedRate: 0 } });
-    expect(r.gate.attempts).toBe(0);
-    const two = analyse([stored(qsy({}), 1), stored(qsy({ call: "W9XYZ/P", t: T0 + 60 }), 2)], []);
-    expect(two.testB.users).toBe(1);
+  // Withdrawn on 2026-12-15: an export made before may still hold some.
+  it("leaves band changes out, and reports nothing on them", () => {
+    const qsy: QsyOutcome = {
+      v: 1, kind: "qsy", call: "W9XYZ", app: "test", t: T0, band: "20m", mode: "FT8", me: "EN52", dx: "QA1XYZ",
+      surface: "needed", rule: "near", p: null, shown: null, ok: true, logged: true, decoded: true,
+    };
+    const calls = [1, 2, 3].map((i) => stored(call({ t: T0 + i * 600, ok: i !== 2, logged: false }), i));
+    const notes = calls.map((s, i) => note(s.record.t, [{ call: "QA1XYZ", p: 0.2 * (i + 1), show: false }], {}, i + 1));
+    const r = analyse([...calls, stored(qsy, 4), stored({ ...qsy, t: T0 + 600 }, 5)], notes);
+    expect(r.gate.attempts).toBe(3);
+    expect(r).toEqual(analyse(calls, notes));
+    expect(r).not.toHaveProperty("testB");
   });
 });
 
