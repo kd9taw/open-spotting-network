@@ -1,0 +1,42 @@
+{
+  "fresh bucket": {
+    "writes": 163,
+    "stored": "fa974e2ad59fc03680af23d3d1db8e7e0f08cfa63b4f33a95d275f1cfc6f9307",
+    "replies": "4651381802c434465fc1a760422067dc33096c76a0423b1dad8dd22904e03346"
+  },
+  "over two days": {
+    "writes": 1828,
+    "stored": "f83e9bca70054bf7bd975edff7225b098287a66881fee377b6563c04bb6bfc16",
+    "replies": "11150c70670c3dffd6ac9d520ce7d23b0645bc960963abb78b906516580294a0"
+  },
+  "a hole": {
+    "writes": 199,
+    "stored": "25001aacc86f0653f338009d50815bcf71b5f266c55ef08e55908788b00dacba",
+    "replies": "3ed62d48c979ed8ea8cf49975a747de6e0843e1a111612399d7919bc7eab9a4e"
+  },
+  "a missing quarter": {
+    "writes": 189,
+    "stored": "e4954f67a4e10d2460f413b33a4f7437e1447fd81ef70ac1374b9f8516ca6358",
+    "replies": "f0b99ebbe90e806eb6426603738350577613d5f8cf4bd5c61e75fd611525426d"
+  },
+  "late rows": {
+    "writes": 206,
+    "stored": "f245765ce99ae1746878217d183decd2db375374d303b70c8be37bcbac4eda72",
+    "replies": "0a04f1206f158c58d34065be9cb7d79e154dfeb8e064ad36b3d823eb68379d1c"
+  },
+  "a station removed": {
+    "writes": 207,
+    "stored": "4001c99531e32b90e69bed5fa46e386f1ad8eaec4ed062377c7da94f6b595360",
+    "replies": "e00accb7001e23ab84f7c0d4624582fc3c2200b520cdea68a02c934e8c32fe44"
+  },
+  "an operation failing while windows are built": {
+    "operations": 58,
+    "failed": 52,
+    "stored": "06da43098d6c3dd275b02b7c22731004a84a25e74f668c99649bf8b5b13d1ffb"
+  },
+  "an operation failing in steady state": {
+    "operations": 52,
+    "failed": 52,
+    "stored": "d77c7dce54218af49816cbc8cf440b09f8b5d49d538d035ce5706322f82bf53d"
+  }
+}

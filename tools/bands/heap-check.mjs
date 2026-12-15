@@ -14,6 +14,8 @@
 // the run itself makes from its own hour, and the quarters the run before it kept (the run's
 // own hour's first three) likewise. So no window is built, the model gives every cell a next
 // figure, and only the newest quarters are read from the capture.
+// With PUT_LOG=<file> every write and deletion is a line there, in order (what was written by its
+// SHA-256 and length), so two trees' runs can be compared with cmp.
 // The capture dir holds <at>.gz rows as tools/fetch-capture.mjs writes them. With a cards dir
 // (files named by their key, URI-encoded: the frozen offsets, and a provisional state if any),
 // the provisional figures that follow the bands run have offsets to work from; without one they
@@ -23,7 +25,8 @@
 // old-space cap does not. CPU is workerd's own, from /proc where there is one.
 // Nothing here reaches a server: the capture and the bucket are served from this process.
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -59,7 +62,7 @@ async function quarterAt(end) {
   if (!quarters.has(end)) {
     const q = S.newQuarter(end);
     for (const at of ats.filter((a) => a >= end - Q && a < end)) S.addRow(q, at, await S.rowSpots(readFileSync(join(dir, `${at}.gz`))));
-    quarters.set(end, q);
+    quarters.set(end, S.quarterToJson(q));
   }
   return quarters.get(end);
 }
@@ -67,7 +70,7 @@ async function quarterAt(end) {
 async function seed(now) {
   for (const end of [now - 4 * Q, now - 3 * Q, now - 2 * Q]) {
     const key = `bands/q/${end}.json`;
-    if (!bucket.has(key)) bucket.set(key, Buffer.from(JSON.stringify(S.quarterToJson(await quarterAt(end)))));
+    if (!bucket.has(key)) bucket.set(key, Buffer.from(JSON.stringify(await quarterAt(end))));
   }
   const own = JSON.stringify(S.windowToJson(S.windowOf(now, await Promise.all([3, 2, 1, 0].map((k) => quarterAt(now - k * Q))))));
   const rest = own.slice(own.indexOf(","));
@@ -79,6 +82,7 @@ async function seed(now) {
   for (const end of [...quarters.keys()]) if (end < now - 4 * Q) quarters.delete(end);
 }
 
+const log = (line) => process.env.PUT_LOG && appendFileSync(process.env.PUT_LOG, `${line}\n`);
 const server = createServer(async (req, res) => {
   const u = new URL(req.url, "http://x");
   const send = (code, body = "") => res.writeHead(code, { "content-length": Buffer.byteLength(body) }).end(body);
@@ -93,10 +97,12 @@ const server = createServer(async (req, res) => {
   if (req.method === "PUT") {
     const parts = [];
     for await (const p of req) parts.push(p);
-    bucket.set(key, Buffer.concat(parts));
+    const body = Buffer.concat(parts);
+    bucket.set(key, body);
+    log(`put ${key} ${createHash("sha256").update(body).digest("hex")} ${body.length}`);
     return send(200);
   }
-  if (req.method === "DELETE") return bucket.delete(key), send(200);
+  if (req.method === "DELETE") return log(`delete ${key}`), bucket.delete(key), send(200);
   return bucket.has(key) ? send(200, bucket.get(key)) : send(404);
 });
 await new Promise((ok) => server.listen(0, "127.0.0.1", ok));

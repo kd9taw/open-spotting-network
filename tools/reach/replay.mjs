@@ -61,6 +61,8 @@ function keep(at, s) {
 }
 
 const quarters = new Map();
+/** The finished ones, in the stored form the server's code reads. */
+const packed = new Map();
 const finished = new Set();
 let spots = 0;
 const t0 = Date.now();
@@ -85,12 +87,14 @@ console.log(`files ${files.length} spots ${spots} counted ${n} in ${((Date.now()
 function finish(end) {
   if (finished.has(end)) return;
   finished.add(end);
+  packed.set(end, B.quarterToJson(quarters.get(end)));
+  quarters.delete(end);
   if (end >= from && end <= to) {
-    const four = [0, 1, 2, 3].map((k) => quarters.get(end - k * Q));
+    const four = [0, 1, 2, 3].map((k) => packed.get(end - k * Q));
     writeFileSync(`${out}/w/${end}.json`, JSON.stringify(B.windowToJson(B.windowOf(end, four))));
-    const newest = quarters.get(end);
+    const newest = packed.get(end);
     writeFileSync(`${out}/s/${end}.json`, JSON.stringify(newest ? [...B.quarterSides(newest)].map(([c, [s]]) => [c, s]).flat() : []));
     writeFileSync(`${out}/c/${end}.json`, JSON.stringify(R.fieldCounts(four.filter(Boolean), end)));
   }
-  for (const e of [...quarters.keys()]) if (e <= end - 3 * Q) quarters.delete(e);
+  for (const e of [...packed.keys()]) if (e <= end - 3 * Q) packed.delete(e);
 }

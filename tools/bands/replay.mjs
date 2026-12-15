@@ -25,6 +25,8 @@ const files = readdirSync(dir)
   .filter((at) => at >= from - 4 * Q && at < to)
   .sort((a, b) => a - b);
 const quarters = new Map();
+/** The finished ones, in the stored form the server's code reads. */
+const packed = new Map();
 const finished = new Set();
 let spots = 0;
 const t0 = Date.now();
@@ -49,10 +51,12 @@ console.log(`files ${files.length} spots ${spots} in ${((Date.now() - t0) / 1000
 function finish(end) {
   if (finished.has(end)) return;
   finished.add(end);
+  packed.set(end, B.quarterToJson(quarters.get(end)));
+  quarters.delete(end);
   if (end >= from && end <= to) {
-    const w = B.windowOf(end, [0, 1, 2, 3].map((k) => quarters.get(end - k * Q)));
+    const w = B.windowOf(end, [0, 1, 2, 3].map((k) => packed.get(end - k * Q)));
     writeFileSync(`${out}/w/${end}.json`, JSON.stringify(B.windowToJson(w)));
-    writeFileSync(`${out}/q/${end}.json`, JSON.stringify([...B.quarterSides(quarters.get(end))].flat(2)));
+    writeFileSync(`${out}/q/${end}.json`, JSON.stringify([...B.quarterSides(packed.get(end))].flat(2)));
   }
-  for (const e of [...quarters.keys()]) if (e <= end - 3 * Q) quarters.delete(e);
+  for (const e of [...packed.keys()]) if (e <= end - 3 * Q) packed.delete(e);
 }

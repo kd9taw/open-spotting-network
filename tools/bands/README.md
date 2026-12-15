@@ -24,25 +24,33 @@ own as `wrangler.jsonc` ships them): from 2026-12-13T16:30Z, 10 runs pass under 
 2026-12-06T16:30Z, the first run holds 45 to 46 MB after a full collection and runs out under
 48 MB in 8 attempts of 8 (the tree before the Text module, 5 of 6), so 48 MB is not a bound
 there. Under 64 MB every run passes from either start, also with every model held, but only
-from a fresh bucket: in steady state, as the live server runs, 64 MB is not a bound for the
-busiest real hour (below).
+from a fresh bucket. Those figures are the code's before the same day's lighter run (below).
+
+`PUT_LOG=<file>` lists what the runs store, in order, by hash: two trees' lists over the same
+capture compare with `cmp`. `test/bands-same.test.ts` holds what is stored and replied to a
+record made before the lighter run.
 
 The growth check (since 2026-12-15): `hourly-memory.test.ts` runs both crons' runs (this
 folder's heap-check and `tools/dxcc/heap-check.mjs`), every model held, on a made-up hour
 about 1.5 times the real busiest (quarters to 6 Dec 16:30Z: up to 597,230 spots, 4,509
 senders, 5,756 receivers, 8,358 cells a quarter), and fails if a run runs out of memory under
-a 112 MB cap, the bound (the isolate has 128 MB in all). The runs are in steady state
+a 64 MB cap, the bound (the isolate has 128 MB in all). The runs are in steady state
 (`STEADY=1`), as on a server that has run all along: every window the bands runs read is in
 the bucket, so the model gives every cell a next figure, and the DXCC run on the clock hour
 makes its hour and the chances. From a fresh bucket the bands runs give none, and need less
 memory.
 
-Measured 2026-12-15, steady state, every model held, three bands runs a try. Every earlier
-window is seeded as heavy as the run's own busiest hour, so the figures lean high:
+The lighter run (2026-12-15): a run holds its quarters as they are stored, merges the hour a
+cell at a time, and lets the quarters go before it reads the earlier windows, one after another;
+of the 32 read only for whether a cell was open it holds the open cells. Measured that day,
+steady state, every model held, three bands runs a try, three tries a cap. Every earlier window
+is seeded as heavy as the run's own busiest hour, so the figures lean high:
 
-- the real busiest hour: the bands runs pass from 66 MB (at 64 MB, 2 of 4 tries ran out);
-  the DXCC runs from 32 MB;
-- the made-up 1.5 times hour: the bands runs pass from 100 MB (98 MB ran out, 3 of 3 tries);
-  the DXCC runs at 32 MB too;
-- under 96 MB the bands runs pass on an hour 1.4 times the real one (3 of 3; at 94 MB it ran
-  out) and run out at 1.5; under 112 MB they pass at 1.5 (3 of 3).
+| Smallest cap that passes | Before | Now |
+| --- | --- | --- |
+| the real busiest hour | 66 MB (64 ran out, 1 of 3) | 34 MB (32 ran out, 3 of 3) |
+| the made-up 1.5 times hour | 100 MB (96 ran out, 3 of 3) | 50 MB (48 ran out, 3 of 3) |
+
+Under 64 MB the 1.5 times hour passed 10 of 10. A run that holds its quarters while it reads the
+earlier windows runs out there; one that only holds every earlier window whole does not. The
+DXCC runs pass at 32 MB on either hour.

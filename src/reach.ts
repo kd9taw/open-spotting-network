@@ -8,7 +8,7 @@
 // trees on it. The same code serves the fit and its held-out check (tools/reach/), so what
 // was checked is what runs.
 
-import { DAY_MS, HOUR_MS, NOW_BANDS, QUARTER_MS, cellParts, chance, fieldCode, fieldIndex, type Quarter, type Tree, type Window } from "./bands";
+import { DAY_MS, HOUR_MS, NOW_BANDS, QUARTER_MS, cellParts, chance, fieldCode, fieldIndex, type QuarterJson, type Tree, type Window } from "./bands";
 import type { Bucket } from "./bands-now";
 import { ATTRIBUTION } from "./intake";
 import { FLOOR } from "./stats";
@@ -73,7 +73,7 @@ export interface FieldCounts {
  * the quarters ending in the hour to `now`. Read before the run lets its quarters go; only
  * counts leave here, no station hash.
  */
-export function fieldCounts(quarters: Quarter[], now: number): FieldCounts {
+export function fieldCounts(quarters: QuarterJson[], now: number): FieldCounts {
   const sets = new Map<number, [Set<number>, Set<number>]>();
   const add = (k: number, id: number, newest: boolean) => {
     let s = sets.get(k);
@@ -84,11 +84,11 @@ export function fieldCounts(quarters: Quarter[], now: number): FieldCounts {
   for (const q of quarters) {
     if (q.end <= now - HOUR_MS || q.end > now) continue;
     const newest = q.end === now;
-    for (const [cell, t] of q.cells) {
+    for (const [cell, s, r] of q.cells) {
       const { band, from, to } = cellParts(cell);
       // Senders under 2 * band * FIELDS + from, receivers under the odd keys.
-      for (const id of t.s.keys()) add(2 * (band * FIELDS + from), id, newest);
-      for (const id of t.r.keys()) add(2 * (band * FIELDS + to) + 1, id, newest);
+      for (let i = 0; i < s.length; i += 2) add(2 * (band * FIELDS + from), s[i]!, newest);
+      for (let i = 0; i < r.length; i += 2) add(2 * (band * FIELDS + to) + 1, r[i]!, newest);
     }
   }
   const byBand = new Map<number, [number[], number[]]>();
@@ -170,7 +170,7 @@ export async function storeReach(bucket: Bucket, now: number, window: Window, ye
 }
 
 /** Counting that never throws: a failure is returned, so the run stores bands first. */
-export function tryFieldCounts(quarters: Quarter[], now: number): FieldCounts | Error {
+export function tryFieldCounts(quarters: QuarterJson[], now: number): FieldCounts | Error {
   try {
     return fieldCounts(quarters, now);
   } catch (e) {

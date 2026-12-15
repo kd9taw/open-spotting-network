@@ -8,8 +8,8 @@
 
 import {
   FEATURES, HOUR_MS, KEEP_DAYS, MODEL_DAYS, DAY_MS, FIELD_CODE, NOW_BANDS, QUARTER_MS,
-  addRow, cellParts, chance, features, fieldCode, fieldIndex, newQuarter, quarterFromJson, quarterSides, quarterToJson, rowSpots, snapshot, windowFromJson, windowOf, windowToJson,
-  type History, type Model, type Quarter, type QuarterJson, type SpotLike, type Window, type WindowJson,
+  addRow, cellParts, chance, features, fieldCode, fieldIndex, newQuarter, openCellsFromJson, quarterSides, quarterToJson, rowSpots, snapshot, windowFromJson, windowOf, windowToJson,
+  type History, type Model, type QuarterJson, type SpotLike, type Window, type WindowJson,
 } from "./bands";
 import { ATTRIBUTION } from "./intake";
 import { storeReach, tryFieldCounts } from "./reach";
@@ -88,7 +88,7 @@ export function windowEnds(now: number): number[] {
 }
 
 /** The earlier windows snapshot() must hold for a chance, newest first: the last two hours', then yesterday's three. */
-const heldEnds = (now: number) => [now - HOUR_MS, now - 2 * HOUR_MS, now - 22 * HOUR_MS, now - 23 * HOUR_MS, now - 24 * HOUR_MS];
+export const heldEnds = (now: number) => [now - HOUR_MS, now - 2 * HOUR_MS, now - 22 * HOUR_MS, now - 23 * HOUR_MS, now - 24 * HOUR_MS];
 
 /** Each capture row stored in [end - 15 min, end), its spots, in order (also the provisional figures', src/provisional.ts). */
 export async function quarterRows(capture: Capture, end: number, each: (at: number, spots: SpotLike[]) => void): Promise<void> {
@@ -105,10 +105,10 @@ export async function quarterRows(capture: Capture, end: number, each: (at: numb
 }
 
 /** One quarter from the capture rows stored in [end - 15 min, end). */
-async function quarterFromCapture(capture: Capture, end: number): Promise<Quarter> {
+async function quarterFromCapture(capture: Capture, end: number): Promise<QuarterJson> {
   const q = newQuarter(end);
   await quarterRows(capture, end, (at, spots) => addRow(q, at, spots));
-  return q;
+  return quarterToJson(q);
 }
 
 /**
@@ -116,19 +116,19 @@ async function quarterFromCapture(capture: Capture, end: number): Promise<Quarte
  * many were read from the capture. A function of its own so that none is held past the
  * caller's use.
  */
-async function ownQuarters(d: { bucket: Bucket; capture: Capture }, now: number): Promise<{ quarters: Quarter[]; read: number }> {
+async function ownQuarters(d: { bucket: Bucket; capture: Capture }, now: number): Promise<{ quarters: QuarterJson[]; read: number }> {
   let read = 0;
-  const quarters: Quarter[] = [];
+  const quarters: QuarterJson[] = [];
   for (const end of [now - 4 * QUARTER_MS, now - 3 * QUARTER_MS, now - 2 * QUARTER_MS, now - QUARTER_MS, now]) {
     const kept = end === now ? null : await d.bucket.get(qKey(end));
-    let q: Quarter;
-    if (kept) q = quarterFromJson(await kept.json<QuarterJson>());
+    let q: QuarterJson;
+    if (kept) q = await kept.json<QuarterJson>();
     else {
       read++;
       q = await quarterFromCapture(d.capture, end);
       // A quarter with no row at all is a hole, not a quiet quarter: it is not kept. Nor is
       // the newest, whose last rows may reach the capture after this run: the next rebuilds it.
-      if (q.rows.length && end !== now) await d.bucket.put(qKey(end), JSON.stringify(quarterToJson(q)));
+      if (q.rows.length && end !== now) await d.bucket.put(qKey(end), JSON.stringify(q));
     }
     if (q.rows.length) quarters.push(q);
   }
@@ -148,19 +148,21 @@ export async function refreshBands(at: number, d: { bucket: Bucket; capture: Cap
   // came: stored again from the whole quarter, so the hour-old windows read count them.
   await keepWindow(d.bucket, windowOf(now - QUARTER_MS, quarters));
 
-  const windows = new Map<number, Window>([[now, window]]);
-  await Promise.all(
-    windowEnds(now).filter((e) => e !== now).map(async (e) => {
-      const o = await d.bucket.get(wKey(e));
-      if (o) windows.set(e, windowFromJson(await o.json<WindowJson>()));
-    }),
-  );
   // From here on only the quarters' sides are read, and an isolate has 128 MB in all: the
-  // quarters go before the earlier windows are built.
+  // quarters go before the earlier windows are read or built.
   const sides = new Map(quarters.map((q) => [q.end, quarterSides(q)]));
   // GET /v0/reach's counts by field (src/reach.ts), while the quarters are held; stored last.
   const counts = tryFieldCounts(quarters, now);
   quarters.length = 0;
+  // One at a time, so one window's JSON is in memory at once. Figures are read from those of
+  // heldEnds alone (snapshot and storeReach); of the other days, only whether a cell was open.
+  const windows = new Map<number, Window>([[now, window]]);
+  const figures = new Set(heldEnds(now));
+  for (const e of windowEnds(now)) {
+    if (e === now) continue;
+    const o = await d.bucket.get(wKey(e));
+    if (o) windows.set(e, (figures.has(e) ? windowFromJson : openCellsFromJson)(await o.json<WindowJson>()));
+  }
   await buildMissing(d, now, windows, { left: QUARTERS_PER_RUN - read });
   const history: History = { window: (e) => windows.get(e), sides: (e) => sides.get(e) };
   const doc = buildDoc(d.model, history, now);
@@ -189,7 +191,7 @@ async function keepWindow(bucket: Bucket, w: Window): Promise<boolean> {
 
 /**
  * Builds each window of heldEnds(now) missing from `windows` from its four quarters, as the
- * run builds its own, one window at a time: the busiest quarters are about 10 MB each in
+ * run builds its own, one window at a time: the busiest quarters are some 3 MB each in
  * memory, so a run holds no more than one window's four. A window is kept only when it is a
  * measure: one with a hole in the capture would read the hole as a closed band, so it stays
  * missing and next stays null. A failure leaves its window missing and is logged; it never
@@ -214,17 +216,17 @@ async function buildMissing(d: { bucket: Bucket; capture: Capture }, now: number
  * its own so its quarters are let go when it returns.
  */
 async function builtWindow(d: { bucket: Bucket; capture: Capture }, end: number, budget: { left: number }): Promise<Window | undefined> {
-  const four: Quarter[] = [];
+  const four: QuarterJson[] = [];
   // Newest first: as the runs move on, the oldest quarters of a window not yet built are no longer needed.
   for (const qEnd of [end, end - QUARTER_MS, end - 2 * QUARTER_MS, end - 3 * QUARTER_MS]) {
     const kept = await d.bucket.get(qKey(qEnd));
-    let q: Quarter;
-    if (kept) q = quarterFromJson(await kept.json<QuarterJson>());
+    let q: QuarterJson;
+    if (kept) q = await kept.json<QuarterJson>();
     else {
       if (budget.left <= 0) return undefined;
       budget.left--;
       q = await quarterFromCapture(d.capture, qEnd);
-      if (q.rows.length) await d.bucket.put(qKey(qEnd), JSON.stringify(quarterToJson(q)));
+      if (q.rows.length) await d.bucket.put(qKey(qEnd), JSON.stringify(q));
     }
     // A quarter with no row is a hole: the window cannot be a measure.
     if (!q.rows.length) return undefined;

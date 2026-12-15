@@ -65,7 +65,7 @@ interface Tally {
   r: Map<number, number>;
 }
 
-/** The capture rows stored in one quarter hour, [end - 15 min, end), tallied by cell. */
+/** The capture rows stored in one quarter hour, [end - 15 min, end), tallied by cell; held as QuarterJson once whole. */
 export interface Quarter {
   end: number;
   /** When each row was stored, ms. */
@@ -107,6 +107,7 @@ export async function rowSpots(data: Uint8Array): Promise<SpotLike[]> {
   return out;
 }
 
+/** A whole quarter, as the bucket keeps it and as a run holds it: about half the memory of its Maps. */
 export interface QuarterJson {
   end: number;
   rows: number[];
@@ -114,13 +115,10 @@ export interface QuarterJson {
   cells: [number, number[], number[]][];
 }
 const flat = (m: Map<number, number>) => [...m].flat();
-const unflat = (a: number[]) => {
-  const m = new Map<number, number>();
-  for (let i = 0; i + 1 < a.length; i += 2) m.set(a[i]!, a[i + 1]!);
-  return m;
+const addFlat = (m: Map<number, number>, a: number[]) => {
+  for (let i = 0; i + 1 < a.length; i += 2) bump(m, a[i]!, a[i + 1]!);
 };
 export const quarterToJson = (q: Quarter): QuarterJson => ({ end: q.end, rows: q.rows, cells: [...q.cells].map(([c, t]) => [c, flat(t.s), flat(t.r)]) });
-export const quarterFromJson = (j: QuarterJson): Quarter => ({ end: j.end, rows: j.rows, cells: new Map(j.cells.map(([c, s, r]) => [c, { s: unflat(s), r: unflat(r) }])) });
 
 /** One cell over a window: distinct senders and receivers, and whether it meets the floor. */
 export interface Figure {
@@ -143,24 +141,30 @@ function side(m: Map<number, number>, reports: number): boolean {
   return top <= DOMINANCE * reports;
 }
 
-/** The window ending at `end` from its four quarters (any missing makes it unmeasured). */
-export function windowOf(end: number, quarters: (Quarter | undefined)[]): Window {
+/** The window ending at `end` from its four quarters, in their stored form (any missing makes it unmeasured). */
+export function windowOf(end: number, quarters: (QuarterJson | undefined)[]): Window {
   const start = end - HOUR_MS;
-  const held = quarters.filter((q): q is Quarter => q !== undefined && q.end > start && q.end <= end);
-  const merged = new Map<number, Tally>();
-  for (const q of held) {
-    for (const [cell, t] of q.cells) {
-      let m = merged.get(cell);
-      if (!m) merged.set(cell, (m = { s: new Map(), r: new Map() }));
-      for (const [k, n] of t.s) bump(m.s, k, n);
-      for (const [k, n] of t.r) bump(m.r, k, n);
-    }
-  }
+  const held = quarters.filter((q): q is QuarterJson => q !== undefined && q.end > start && q.end <= end);
+  // One cell is merged at a time, in the order the cells first appear, so no whole hour of
+  // stations is held: where each quarter keeps each cell, and one pair of Maps used again.
+  const at = held.map((q) => new Map(q.cells.map(([cell], i) => [cell, i])));
   const cells = new Map<number, Figure>();
-  for (const [cell, t] of merged) {
-    let reports = 0;
-    for (const n of t.s.values()) reports += n;
-    cells.set(cell, { s: t.s.size, r: t.r.size, open: side(t.s, reports) && side(t.r, reports) });
+  const s = new Map<number, number>(), r = new Map<number, number>();
+  for (const q of held) {
+    for (const [cell] of q.cells) {
+      if (cells.has(cell)) continue;
+      s.clear();
+      r.clear();
+      held.forEach((h, k) => {
+        const i = at[k]!.get(cell);
+        if (i === undefined) return;
+        addFlat(s, h.cells[i]![1]);
+        addFlat(r, h.cells[i]![2]);
+      });
+      let reports = 0;
+      for (const n of s.values()) reports += n;
+      cells.set(cell, { s: s.size, r: r.size, open: side(s, reports) && side(r, reports) });
+    }
   }
   const ends = new Set(held.map((q) => q.end));
   let measured = [0, 1, 2, 3].every((k) => ends.has(end - k * QUARTER_MS));
@@ -187,10 +191,20 @@ export function windowFromJson(j: WindowJson): Window {
   for (let i = 0; i + 3 < j.cells.length; i += 4) cells.set(j.cells[i]!, { s: j.cells[i + 1]!, r: j.cells[i + 2]!, open: j.cells[i + 3] === 1 });
   return { end: j.end, measured: j.measured, cells };
 }
+/**
+ * A window's open cells alone, about a quarter of them, for the earlier days of which only
+ * whether a cell was open is read. Never to be stored, nor read for figures: its closed cells
+ * are missing.
+ */
+export function openCellsFromJson(j: WindowJson): Window {
+  const cells = new Map<number, Figure>();
+  for (let i = 0; i + 3 < j.cells.length; i += 4) if (j.cells[i + 3] === 1) cells.set(j.cells[i]!, { s: j.cells[i + 1]!, r: j.cells[i + 2]!, open: true });
+  return { end: j.end, measured: j.measured, cells };
+}
 
 /** Distinct senders and receivers by cell in one quarter: the model's 15-minute inputs. */
-export function quarterSides(q: Quarter): Map<number, [number, number]> {
-  return new Map([...q.cells].map(([c, t]) => [c, [t.s.size, t.r.size]]));
+export function quarterSides(q: QuarterJson): Map<number, [number, number]> {
+  return new Map(q.cells.map(([c, s, r]) => [c, [s.length / 2, r.length / 2]]));
 }
 
 /** What the features read: windows and quarters by end time, undefined when not held. */
