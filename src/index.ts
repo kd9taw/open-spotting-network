@@ -2,7 +2,6 @@ import { bandsNow, refreshBands, type Model } from "./bands-now";
 import bandsModel from "./bands-model.json";
 import { DXCC_CRON, dxccNext, refreshDxcc } from "./dxcc-next";
 import type { DxModel } from "./dxcc";
-import dxccModel from "./dxcc-model.json";
 import { reachModels, reachRoute, type ReachModel, type ReachModels } from "./reach";
 import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, type Refusal } from "./intake";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
@@ -21,11 +20,15 @@ const HOUR_MS = 3600_000;
 // them and kept in the isolate, never at load, since every isolate loads this module, the cron's
 // and each Durable Object's included. Checked as they load: a model whose features are not the
 // code's fails every reach request (test/reach.test.ts checks the shipped ones).
+// A failed load is not kept, so the next request tries again.
 let reach: Promise<ReachModels> | undefined;
 const reachTrees = () =>
-  (reach ??= Promise.all([import("./reach-model.json"), import("./reach-offset-model.json")]).then(([field, offset]) =>
-    reachModels(field.default as ReachModel, offset.default as ReachModel),
-  ));
+  (reach ??= Promise.all([import("./reach-model.json"), import("./reach-offset-model.json")])
+    .then(([field, offset]) => reachModels(field.default as ReachModel, offset.default as ReachModel))
+    .catch((e: unknown) => {
+      reach = undefined;
+      throw e;
+    }));
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -62,7 +65,11 @@ export default {
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
     const at = controller.scheduledTime, capture = env.BRIDGE.getByName("feed");
     // Its own trigger, 7 minutes after each quarter: the DXCC entity figures (src/dxcc-next.ts), alone.
-    if (controller.cron === DXCC_CRON) return void (await refreshDxcc(at, { bucket: env.ARCHIVE, capture, model: dxccModel as DxModel }));
+    // Its trees are imported here only, never at load: every isolate loads this module.
+    if (controller.cron === DXCC_CRON) {
+      const model = (await import("./dxcc-model.json")).default as DxModel;
+      return void (await refreshDxcc(at, { bucket: env.ARCHIVE, capture, model }));
+    }
     const first = await Promise.allSettled([
       refreshBands(at, { bucket: env.ARCHIVE, capture, model: bandsModel as Model }),
       at % 86_400_000 < 15 * 60_000 && env.OUTCOMES.getByName("log").writeCardsWithheld(at),

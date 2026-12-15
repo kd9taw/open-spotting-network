@@ -152,10 +152,11 @@ async function deleteAll(bucket: Bucket, prefix: string): Promise<void> {
 
 /**
  * Drops every figure made while a station now on the removals list counted. The served index
- * goes first, so the route says there are no figures until the hour is made again.
+ * goes first, so the route says there are no figures until the hour is made again, and the state
+ * with it, so a run that fails after this leaves no held hours behind (the next forgets again).
  */
 async function forget(bucket: Bucket): Promise<void> {
-  await bucket.delete([NEXT_KEY, LAST_KEY]);
+  await bucket.delete([NEXT_KEY, LAST_KEY, STATE_KEY]);
   await deleteAll(bucket, "dxcc/next/");
   await deleteAll(bucket, "dxcc/h/");
   await deleteAll(bucket, "dxcc/q/");

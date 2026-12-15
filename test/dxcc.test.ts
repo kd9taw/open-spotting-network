@@ -366,6 +366,21 @@ describe("the tally: distinct stations, by area and entity (owner's answers 1 an
     }
   });
 
+  it("a run that fails after forgetting for a removal leaves no state behind it", async () => {
+    await run(END + 7 * 60_000);
+    expect(bucket.held.has("dxcc/state.json")).toBe(true);
+    bucket.held.set(WITHHELD_KEY, removalsList(["Q0RD"], 86_400));
+    const put = bucket.put;
+    bucket.put = async () => { throw new Error("the bucket is down"); };
+    try {
+      await expect(run(END + 22 * 60_000)).rejects.toThrow("the bucket is down");
+    } finally {
+      bucket.put = put;
+    }
+    expect(bucket.held.has(`dxcc/h/${END}.json`)).toBe(false);
+    expect(bucket.held.has("dxcc/state.json")).toBe(false);
+  });
+
   it("with no removals list the run counts nothing and changes nothing, as with an unreadable one", async () => {
     await run(END + 7 * 60_000);
     const before = new Map(bucket.held);

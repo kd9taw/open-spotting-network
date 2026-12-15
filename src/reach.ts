@@ -39,6 +39,7 @@ export const WHY = {
   params: "only square, band and offset are read, each once",
   none: "no reach figures yet",
   stale: "the reach figures are out of date",
+  models: "the reach figures cannot be made just now",
 };
 
 export interface ReachModel {
@@ -309,7 +310,14 @@ export async function reachRoute(request: Request, d: { bucket: Bucket; cache: P
   if (!doc) return unavailable(WHY.none);
   if (d.now - doc.asOf * 1000 > STALE_MS) return unavailable(WHY.stale);
   const age = Math.min(900, Math.max(60, Math.round((doc.asOf * 1000 + QUARTER_MS + 60_000 - d.now) / 1000)));
-  const reply = Response.json(reachReply(doc, await d.models(), square, band, offset), { headers: { "cache-control": `public, max-age=${age}` } });
+  let models: ReachModels;
+  try {
+    models = await d.models();
+  } catch (e) {
+    console.error("reach: the models cannot be used", e);
+    return unavailable(WHY.models);
+  }
+  const reply = Response.json(reachReply(doc, models, square, band, offset), { headers: { "cache-control": `public, max-age=${age}` } });
   await d.cache.put(key, reply.clone());
   return reply;
 }
