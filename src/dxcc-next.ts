@@ -28,14 +28,18 @@ import { ATTRIBUTION } from "./intake";
 
 /** The trigger: 7 minutes after each quarter hour, when the quarter's capture rows are all stored. */
 export const DXCC_CRON = "7,22,37,52 * * * *";
-/** The most quarters of the capture one run reads, its own included. */
-export const QUARTERS_PER_RUN = 5;
+/**
+ * The most quarters of the capture one run reads, its own included: two hours a run while
+ * earlier hours are built. Measured in workerd (tools/dxcc/README.md): at 5, from 2.7 to
+ * 4.9 s of CPU a run on the busiest real quarters, against the trigger's own 30 s.
+ */
+export const QUARTERS_PER_RUN = 9;
 /**
  * The most runs, the first included, before a fresh server whose capture holds the last day
- * gives a chance: the 25 hours the inputs need, at QUARTERS_PER_RUN quarters a run, then the
- * next clock hour.
+ * gives a chance: the 25 hours the inputs need, at QUARTERS_PER_RUN quarters a run (about 12
+ * runs), then the next clock hour. Measured: 13 in test/dxcc.test.ts. About 4 hours.
  */
-export const RUNS_TO_NEXT = 30;
+export const RUNS_TO_NEXT = 16;
 /** Past this the hour forecast is over and the next figures are over 7 minutes late. */
 export const STALE_MS = 75 * 60_000;
 const QUARTERS_KEPT_MS = 2 * HOUR_MS;
@@ -116,7 +120,7 @@ async function removals(bucket: Bucket): Promise<Set<number>> {
  * The run for the quarter ending at or before `at`. Throws when the model's inputs are not
  * this code's, or when the removals list cannot be read (nothing is counted then).
  */
-export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: number; made: number[]; asOf: number | null }> {
+export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: number; made: number[]; asOf: number | null; chances: number }> {
   if (d.model.features.join() !== INPUTS.join()) throw new Error("dxcc: the model's features are not this code's");
   const now = Math.floor(at / QUARTER_MS) * QUARTER_MS;
   const withheld = await removals(d.bucket);
@@ -144,10 +148,10 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
     if (e <= now - QUARTERS_KEPT_MS) for (let k = 0; k < 4; k++) await d.bucket.delete(qKey(e - k * QUARTER_MS));
   }
 
-  let asOf: number | null = null;
+  let asOf: number | null = null, chances = 0;
   if (held.has(end)) {
     const index = await readJson<NextIndex>(d.bucket, NEXT_KEY);
-    if (!index || index.asOf < end / 1000) asOf = await hourly(d, end, held, known);
+    if (!index || index.asOf < end / 1000) ({ asOf, chances } = await hourly(d, end, held, known));
   }
 
   // A quarter is kept 2 hours, then deleted once its hour is made.
@@ -161,7 +165,7 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
   }
   knownKeys(known, end); // drops what is past the known hours
   await d.bucket.put(STATE_KEY, JSON.stringify({ v: 1, hours: [...held].sort((a, b) => a - b), known: [...known].flat() } satisfies State));
-  return { quarters: budget.read, made, asOf };
+  return { quarters: budget.read, made, asOf, chances };
 }
 
 /** The stored quarter ending at `end`, or tallied from the capture and stored while the budget lasts. */
@@ -191,7 +195,7 @@ async function makeHour(d: Deps, end: number, withheld: ReadonlySet<number>, bud
 }
 
 /** The hourly step: figures for the hour after `end`, the last hour graded, every field's document. */
-async function hourly(d: Deps, end: number, held: Set<number>, known: Map<number, number>): Promise<number> {
+async function hourly(d: Deps, end: number, held: Set<number>, known: Map<number, number>): Promise<{ asOf: number; chances: number }> {
   const keys = knownKeys(known, end);
   const read = async (e: number) => (held.has(e) ? hourFromJsonOrUndefined(await readJson<HourJson>(d.bucket, hKey(e))) : undefined);
   const fields = d.model.fields ? new Set(d.model.fields.map(fieldIndex)) : null;
@@ -229,7 +233,7 @@ async function hourly(d: Deps, end: number, held: Set<number>, known: Map<number
   for (const [f, doc] of docs) await d.bucket.put(fieldKey(fieldCode(f)), JSON.stringify(doc));
   const index: NextIndex = { v: 1, asOf: end / 1000, measured: t.measured, cut: d.model.cut, modes: d.model.modes, nextWhy, fields: [...docs.keys()].map(fieldCode).sort() };
   await d.bucket.put(NEXT_KEY, JSON.stringify(index));
-  return end / 1000;
+  return { asOf: end / 1000, chances: nextWhy ? 0 : t.rows.length };
 }
 const hourFromJsonOrUndefined = (j: HourJson | null) => (j ? hourFromJson(j) : undefined);
 

@@ -97,7 +97,7 @@ export default {
   async fetch(req: Request) {
     const t = Number(new URL(req.url).searchParams.get("t"));
     const r = await refreshDxcc(t, { bucket, capture, model: model as any });
-    return Response.json({ quarters: r.quarters, made: r.made.length, asOf: r.asOf });
+    return Response.json({ quarters: r.quarters, made: r.made.length, asOf: r.asOf, chances: r.chances });
   },
 };
 `);
@@ -156,7 +156,9 @@ for (let i = 1; i <= runs; i++, t += Q) {
   const cpu1 = cpuTicks();
   const cpu = cpu0 !== null && cpu1 !== null ? `cpu ${((cpu1 - cpu0) / 100).toFixed(1)} s` : "cpu ?";
   const sizes = (p) => [...bucket].filter(([k]) => k.startsWith(p)).reduce((n, [, v]) => n + v.length, 0) / 1e6;
-  const state = ` state ${sizes("dxcc/state").toFixed(2)} MB, quarters ${sizes("dxcc/q/").toFixed(2)} MB, hours ${sizes("dxcc/h/").toFixed(1)} MB, docs ${sizes("dxcc/next").toFixed(2)} MB`;
+  const docs = [...bucket].filter(([k]) => k.startsWith("dxcc/next/"));
+  const biggest = docs.reduce((n, [, v]) => Math.max(n, v.length), 0) / 1e3;
+  const state = ` state ${sizes("dxcc/state").toFixed(2)} MB, quarters ${sizes("dxcc/q/").toFixed(2)} MB, hours ${sizes("dxcc/h/").toFixed(1)} MB, docs ${docs.length} ${sizes("dxcc/next").toFixed(2)} MB (largest ${biggest.toFixed(0)} kB)`;
   console.log(`run ${i} ${new Date(t).toISOString()} peak ${gcPeak ? `${gcPeak.toFixed(1)} MB` : "no GC"} ${cpu} wall ${((Date.now() - started) / 1000).toFixed(1)} s${state} ${result}`);
   if (wd.exitCode !== null) break;
 }
