@@ -1,7 +1,11 @@
 // Runs the DXCC cron's runs (src/dxcc-next.ts) one after another in workerd under a JS heap
 // cap, against capture rows on disk, and fails if a run runs out of memory. The bound is V8's
 // old-space cap (--max-old-space-size); Workers give an isolate 128 MB in all, so the bound is
-// set well under it. Runs are 7 minutes after each quarter, as the trigger is.
+// set well under it. Runs are 7 minutes after each quarter, as the trigger is. Each run is the
+// Worker's own scheduled handler (src/index.ts) given the DXCC trigger, loaded as the Worker is,
+// so whatever the Worker holds from load is held here too. With HOLD_MODELS=1 every model the
+// Worker loads on use (the DXCC trees and GET /v0/reach's) is loaded before the first run and
+// held, as in an isolate that has already served /v0/reach and run the DXCC step.
 //   node tools/dxcc/heap-check.mjs <repo> <capture dir> <first quarter, ISO> <runs> <bound MB> [hours dir]
 // The capture dir holds <at>.gz rows as tools/fetch-capture.mjs writes them. From a fresh
 // bucket, or, with an hours dir (<end>.json as tools/dxcc/replay.mjs writes them), from a
@@ -57,6 +61,8 @@ async function loadTs(path) {
   return import(path);
 }
 
+/** The keys the current run stored: what it did, since the scheduled handler returns nothing. */
+let puts = [];
 const server = createServer(async (req, res) => {
   const u = new URL(req.url, "http://x");
   const send = (code, body = "") => res.writeHead(code, { "content-length": Buffer.byteLength(body) }).end(body);
@@ -85,6 +91,7 @@ const server = createServer(async (req, res) => {
     const parts = [];
     for await (const p of req) parts.push(p);
     bucket.set(key, Buffer.concat(parts));
+    puts.push(key);
     return send(200);
   }
   if (req.method === "DELETE") return bucket.delete(key), send(200);
@@ -96,8 +103,9 @@ const B = `http://127.0.0.1:${server.address().port}`;
 const tmp = mkdtempSync(join(tmpdir(), "dxcc-heap-check-"));
 const src = resolve(repo, "src");
 writeFileSync(join(tmp, "entry.ts"), `
-import { refreshDxcc } from ${JSON.stringify(join(src, "dxcc-next.ts"))};
-import model from ${JSON.stringify(join(src, "dxcc-model.json"))};
+import worker from ${JSON.stringify(join(src, "index.ts"))};
+const HOLD = ${JSON.stringify(process.env.HOLD_MODELS === "1")};
+const held: unknown[] = [];
 const B = ${JSON.stringify(B)};
 const capture = {
   async captureList(after: number, limit: number) { return (await fetch(B + "/list?after=" + after + "&limit=" + limit)).json(); },
@@ -112,15 +120,17 @@ const bucket = {
     return (await fetch(B + "/blist?prefix=" + encodeURIComponent(o.prefix) + "&limit=" + o.limit + (o.cursor ? "&cursor=" + encodeURIComponent(o.cursor) : ""))).json();
   },
 };
+const env = { ARCHIVE: bucket, CARDS: bucket, BRIDGE: { getByName: () => capture }, OUTCOMES: { getByName: () => ({ writeCardsWithheld: async () => {} }) } };
 export default {
   async fetch(req: Request) {
     const t = Number(new URL(req.url).searchParams.get("t"));
-    const r = await refreshDxcc(t, { bucket, capture, model: model as any });
-    return Response.json({ quarters: r.quarters, made: r.made.length, asOf: r.asOf, chances: r.chances });
+    if (HOLD && !held.length) held.push(...(await Promise.all([import(${JSON.stringify(join(src, "dxcc-model.json"))}), import(${JSON.stringify(join(src, "reach-model.json"))}), import(${JSON.stringify(join(src, "reach-offset-model.json"))})])));
+    await worker.scheduled({ scheduledTime: t, cron: "7,22,37,52 * * * *" } as any, env as any, {} as any);
+    return new Response("ok");
   },
 };
 `);
-await build({ entryPoints: [join(tmp, "entry.ts")], bundle: true, format: "esm", outfile: join(tmp, "worker.mjs"), logLevel: "error" });
+await build({ entryPoints: [join(tmp, "entry.ts")], bundle: true, format: "esm", external: ["cloudflare:*"], outfile: join(tmp, "worker.mjs"), logLevel: "error" });
 writeFileSync(join(tmp, "config.capnp"), `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
   services = [ (name = "main", worker = (modules = [(name = "worker.mjs", esModule = embed "worker.mjs")], compatibilityDate = "2025-01-01", globalOutbound = "net")),
@@ -163,11 +173,16 @@ let failed = false, t = Date.parse(firstIso) + 7 * 60_000;
 for (let i = 1; i <= runs; i++, t += Q) {
   if (i === removeAt) bucket.set("removals/v1/cards-withheld.json", Buffer.from(JSON.stringify({ v: 1, at: 1, calls: ["Q0ZZ"] })));
   gcPeak = 0;
+  puts = [];
   const started = Date.now(), cpu0 = cpuTicks();
   let result;
   try {
     const r = await fetch(`http://127.0.0.1:${port}/?t=${t}`);
-    result = r.ok ? JSON.stringify(await r.json()) : `HTTP ${r.status}`;
+    // Quarters tallied (each is stored, empty or not), hours made, and the hour's figures if made.
+    const last = puts.includes("dxcc/last.json") ? JSON.parse(bucket.get("dxcc/last.json")) : null;
+    const asOf = puts.includes("dxcc/next.json") ? JSON.parse(bucket.get("dxcc/next.json")).asOf : null;
+    const n = (p) => puts.filter((k) => k.startsWith(p)).length;
+    result = r.ok ? JSON.stringify({ quarters: n("dxcc/q/"), made: n("dxcc/h/"), asOf, chances: last?.p.length ?? 0 }) : `HTTP ${r.status} ${await r.text()}`;
     if (!r.ok) failed = true;
   } catch (e) {
     result = `no reply (${e.cause?.code ?? e.message}): out of memory?`;

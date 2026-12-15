@@ -6,6 +6,9 @@
 // Each run is the Worker's own scheduled handler (src/index.ts), loaded as the Worker is, so
 // whatever the Worker holds from load is held here too. A run that stores GET /v0/reach's inputs
 // (src/reach.ts) has their size printed.
+// With HOLD_MODELS=1 every model the Worker loads on use (GET /v0/reach's trees and the DXCC
+// trees) is loaded before the first run and held, as in an isolate that has served /v0/reach
+// and run the DXCC step.
 // The capture dir holds <at>.gz rows as tools/fetch-capture.mjs writes them. With a cards dir
 // (files named by their key, URI-encoded: the frozen offsets, and a provisional state if any),
 // the provisional figures that follow the bands run have offsets to work from; without one they
@@ -63,6 +66,8 @@ const src = resolve(repo, "src");
 // isolate, and its own scheduled handler: the bands run, then the provisional figures.
 writeFileSync(join(tmp, "entry.ts"), `
 import worker from ${JSON.stringify(join(src, "index.ts"))};
+const HOLD = ${JSON.stringify(process.env.HOLD_MODELS === "1")};
+const held: unknown[] = [];
 const B = ${JSON.stringify(B)};
 const capture = {
   async captureList(after: number, limit: number) { return (await fetch(B + "/list?after=" + after + "&limit=" + limit)).json(); },
@@ -78,7 +83,8 @@ const env = { ARCHIVE: bucket, CARDS: bucket, BRIDGE: { getByName: () => capture
 export default {
   async fetch(req: Request) {
     const t = Number(new URL(req.url).searchParams.get("t"));
-    await worker.scheduled({ scheduledTime: t } as any, env as any, {} as any);
+    if (HOLD && !held.length) held.push(...(await Promise.all([import(${JSON.stringify(join(src, "dxcc-model.json"))}), import(${JSON.stringify(join(src, "reach-model.json"))}), import(${JSON.stringify(join(src, "reach-offset-model.json"))})])));
+    await worker.scheduled({ scheduledTime: t, cron: "*/15 * * * *" } as any, env as any, {} as any);
     return new Response("ok");
   },
 };
