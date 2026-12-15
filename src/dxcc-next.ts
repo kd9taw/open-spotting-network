@@ -56,7 +56,7 @@ const QUARTERS_KEPT_MS = 2 * HOUR_MS;
 const HOURS_KEPT_MS = 35 * DAY_MS;
 const GRADE_DAYS = 7;
 
-/** DRAFT wording: why every next is null although the hour was measured. */
+/** Wording: why every next is null although the hour was measured. */
 export const TEXT = {
   nextWithheld: "DRAFT: withheld by the server: over the last 7 days the forecast did no better than the simple forecast it is checked against.",
   noFigures: "no entity figures yet",

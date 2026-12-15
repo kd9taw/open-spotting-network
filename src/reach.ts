@@ -31,7 +31,7 @@ const SQUARE = /^[A-Ra-r]{2}([0-9]{2})?$/;
 const OFFSET = /^-?[0-9]{1,2}(\.[0-9])?$/;
 const READ = ["square", "band", "offset"];
 
-/** DRAFT: every text a program or person reads here waits for the owner's approval. */
+/** Every text a program or person reads here. */
 export const WHY = {
   square: "square: must be a Maidenhead field or four-character locator, such as EN or EN52",
   band: `band: must be one of ${NOW_BANDS.join(", ")}`,

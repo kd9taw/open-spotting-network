@@ -615,7 +615,7 @@ describe("GET /v0/dxcc/next: by chance only; no station, no count, no rarity, no
     const changes = JSON.parse(readFileSync("api-changes.json", "utf8")) as { entries: { applies: string[]; surface: string | null; title: string }[] };
     const e = changes.entries.find((x) => x.applies.includes("GET /v0/dxcc/next"));
     expect(e?.surface).toMatch(/^sha256:/);
-    expect(e?.title).toMatch(/^DRAFT/);
+    expect(e?.title).not.toMatch(/DRAFT/);
   });
 
   it("orders entities by their highest next, an entity with none after, ties by id; bands in wavelength order", async () => {

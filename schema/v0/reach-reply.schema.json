@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/reach-reply.schema.json",
   "title": "GET /v0/reach reply",
-  "description": "DRAFT. For a station sending FT8 from one Maidenhead square on one band: for each field with a receiver reporting on the band in the last 60 minutes, the chance that at least one receiver there reports the station in the next 60, given that the station transmits and is reported by someone. Built every 15 minutes from PSK Reporter's live feed. Areas and counts only: the request takes no callsign and the reply names no station. Not the chance of a contact, and nothing about power or antennas. A field not listed had no receiver reporting on the band in the last 60 minutes.",
+  "description": "For a station sending FT8 from one Maidenhead square on one band: for each field with a receiver reporting on the band in the last 60 minutes, the chance that at least one receiver there reports the station in the next 60, given that the station transmits and is reported by someone. Built every 15 minutes from PSK Reporter's live feed. Areas and counts only: the request takes no callsign and the reply names no station. Not the chance of a contact, and nothing about power or antennas. A field not listed had no receiver reporting on the band in the last 60 minutes.",
   "type": "object",
   "additionalProperties": false,
   "required": [
