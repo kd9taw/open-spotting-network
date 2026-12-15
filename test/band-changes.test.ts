@@ -30,11 +30,14 @@ const TOKEN = "owner-token";
 let db: DatabaseSync;
 let outcomes: InstanceType<typeof Outcomes>;
 let env: Env;
+/** A fault to inject: called before each query, it may throw. */
+let fault: ((query: string) => void) | null;
 
 /** The object on the database as it stands: again after a restart or a deploy. */
 function open() {
   const sql = {
     exec(query: string, ...bindings: unknown[]) {
+      fault?.(query);
       const rows = db.prepare(query).all(...bindings) as Record<string, unknown>[];
       return { toArray: () => rows, one: () => rows[0]!, [Symbol.iterator]: () => rows[Symbol.iterator]() };
     },
@@ -57,6 +60,7 @@ beforeEach(() => {
   vi.setSystemTime(START + 10 * 60_000);
   vi.stubGlobal("caches", { default: { match: async () => undefined, put: async () => {} } });
   db = new DatabaseSync(":memory:");
+  fault = null;
   open();
 });
 afterEach(() => {
@@ -70,11 +74,11 @@ const call = (over: Record<string, unknown> = {}) => ({
   me: "EN52", dx: "Q1DX", snr: -14, snrAge: 30, ntx: 4, init: "me", p: null, shown: null, ok: true, logged: true, ...over,
 });
 const qsy = (over: Record<string, unknown> = {}) => ({
-  v: 1, kind: "qsy", call: "Q0BBB", app: "osn-companion/0.2.3", t: nowS() - 900, band: "17m", mode: "FT8",
+  v: 1, kind: "qsy", call: "Q0BBB", app: "example-logger/1.0", t: nowS() - 900, band: "17m", mode: "FT8",
   me: "EN52", dx: "Q2DX", surface: "needed", rule: "nearRx", p: null, shown: null, decoded: true, ok: false, logged: false, ...over,
 });
 const post = async (path: string, records: unknown, ip = "203.0.113.7") => {
-  const r = await worker.fetch(new Request(`https://api.example${path}`, { method: "POST", headers: { "cf-connecting-ip": ip, "user-agent": "nexus/1.2.3" }, body: JSON.stringify({ records }) }), env);
+  const r = await worker.fetch(new Request(`https://api.example${path}`, { method: "POST", headers: { "cf-connecting-ip": ip, "user-agent": "example-logger/1.0" }, body: JSON.stringify({ records }) }), env);
   return { status: r.status, text: await r.text() };
 };
 const get = async (path: string) => (await worker.fetch(new Request(`https://api.example${path}`, { headers: { authorization: `Bearer ${TOKEN}` } }), env)).text();
@@ -130,6 +134,57 @@ describe("a band-change record sent in", () => {
     for (let i = 0; i < 4; i++) expect((await post("/v0/outcome", Array.from({ length: 50 }, (_, j) => call({ call: "Q0BBB", t: nowS() - 900 - 50 * i - j })))).status).toBe(200);
     const why = "limit: 200 records an hour from one callsign at one address";
     expect(await post("/v0/outcome", [qsy()])).toEqual({ status: 429, text: JSON.stringify({ accepted: 0, refused: [{ i: 0, why }], why }) });
+  });
+});
+
+// A program that has been released cannot be changed: one that still sends these records drops
+// a whole batch answered 400, 413 or 422, its calls with it, and may stop at a refusal of "call".
+describe("a batch as released programs send it", () => {
+  // As osn-outcome writes a record: kind first, then every field, null where there is no value.
+  const written = ({ kind, ...r }: Record<string, unknown>) => ({ kind, ...r });
+  /** 50 records, the most a batch holds, with a band change at each place in `at`. */
+  const batch = (at: number[], call0 = "Q0AAA") =>
+    Array.from({ length: 50 }, (_, i) => written(at.includes(i)
+      ? qsy({ call: call0, t: nowS() - 5000 - i, surface: ["needed", "spots", "map", "pounce"][i % 4], ...(i % 2 && { p: 0.4, shown: true }), decoded: i % 3 === 0, ok: i % 3 === 1 })
+      : call({ call: call0, t: nowS() - 5000 - i, ...(i % 2 && { snr: null, snrAge: null }), ok: i % 3 === 0, logged: false })));
+  const taken = { status: 200, text: '{"accepted":50,"refused":[]}' };
+
+  it.each([["one, first", [0]], ["one, last", [49]], ["every other", Array.from({ length: 25 }, (_, i) => 2 * i)], ["all", Array.from({ length: 50 }, (_, i) => i)]])(
+    "with band changes at %s is taken whole, sent once or again, and every call is kept", async (_, at) => {
+      for (let n = 0; n < 3; n++) expect(await post("/v0/outcome", batch(at))).toEqual(taken);
+      expect(kinds()).toEqual(at.length === 50 ? [] : [["call", 50 - at.length]]);
+    });
+
+  it("never has a call refused because of the band changes sent before it or with it", async () => {
+    const all = Array.from({ length: 50 }, (_, i) => i);
+    for (let n = 0; n < 14; n++) expect(await post("/v0/outcome", batch(all))).toEqual(taken); // 700: past both limits
+    for (let n = 0; n < 4; n++) {
+      vi.setSystemTime(Date.now() + 60_000);
+      expect(await post("/v0/outcome", batch([]))).toEqual(taken);
+    }
+    expect(kinds()).toEqual([["call", 200]]);
+    // The calls have used the allowance. The band change is refused for the limit, as it was, never for "call".
+    const { status, text } = await post("/v0/outcome", batch([7]));
+    expect(status).toBe(429);
+    for (const r of (JSON.parse(text) as { refused: { why: string }[] }).refused) expect(r.why).toMatch(/^limit: /);
+  });
+
+  it("is answered, and the rest of the alarm runs, when the stored rows cannot be deleted", async () => {
+    storeOld(qsy());
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    fault = (query) => { if (/qsy/.test(query)) throw new Error("storage fault"); };
+    open(); // a deploy or a restart
+    expect(await post("/v0/outcome", batch([3]))).toEqual(taken);
+    vi.setSystemTime(START + 2 * HOUR + 60_000);
+    await outcomes.alarm();
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining("band changes"), "storage fault");
+    expect(db.prepare("SELECT COUNT(*) AS n FROM fingerprints").get()).toEqual({ n: 1 });
+    expect(await post("/v0/outcome", batch([3]))).toEqual(taken);
+    expect(kinds()).toEqual([["call", 98], ["qsy", 1]]);
+    fault = null; // and the next alarm deletes them
+    await outcomes.alarm();
+    expect(kinds()).toEqual([["call", 98]]);
+    logged.mockRestore();
   });
 });
 
@@ -228,7 +283,8 @@ describe("the band-change rows stored before", () => {
     expect(numbered()).toEqual(["Q0CCC"]);
   });
 
-  it("are found by an index of their own, not by reading every record", () => {
+  it("are found by an index of their own, not by reading every record", async () => {
+    await outcomes.alarm(); // makes the index
     const plan = db.prepare("EXPLAIN QUERY PLAN SELECT id FROM outcome_rows WHERE record ->> 'kind' = 'qsy' LIMIT 1000").all() as { detail: string }[];
     expect(plan.map((p) => p.detail).join("\n")).toMatch(/USING (COVERING )?INDEX outcome_rows_qsy/);
   });

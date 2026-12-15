@@ -192,8 +192,6 @@ export class Outcomes extends DurableObject<Env> {
     // of calls can be matched to by theirs (notesFor), each a range of an index, not a scan.
     sql.exec("CREATE INDEX IF NOT EXISTS outcome_rows_t ON outcome_rows (record ->> 't')");
     sql.exec("CREATE INDEX IF NOT EXISTS score_rows_at ON score_rows (at)");
-    // The band-change rows alone, so that the hourly look for them (dropBandChanges) reads no others.
-    sql.exec("CREATE INDEX IF NOT EXISTS outcome_rows_qsy ON outcome_rows (id) WHERE record ->> 'kind' = 'qsy'");
 
     const rows: IntakeRows = {
       insertOutcome: (at, r, from) => {
@@ -613,12 +611,22 @@ export class Outcomes extends DurableObject<Env> {
   /**
    * Deletes the band-change records (kind "qsy") stored before they were withdrawn on
    * 2026-12-15. Looked for on every alarm, since code from before that, running around a
-   * deploy or after a rollback, stores them again. Nothing else refers to these rows.
+   * deploy or after a rollback, stores them again. Nothing else refers to these rows. A fault
+   * is logged and left to the next alarm: it costs neither a request nor the rest of this one.
    */
   private dropBandChanges() {
-    const gone = this.ctx.storage.sql.exec(
-      "DELETE FROM outcome_rows WHERE id IN (SELECT id FROM outcome_rows WHERE record ->> 'kind' = 'qsy' LIMIT ?) RETURNING id", BAND_CHANGES_PER_ALARM).toArray();
-    if (gone.length) this.forgetOperators();
+    const sql = this.ctx.storage.sql;
+    try {
+      this.ctx.storage.transactionSync(() => {
+        // These rows alone, so that an hourly look for them reads no others.
+        sql.exec("CREATE INDEX IF NOT EXISTS outcome_rows_qsy ON outcome_rows (id) WHERE record ->> 'kind' = 'qsy'");
+        const gone = sql.exec(
+          "DELETE FROM outcome_rows WHERE id IN (SELECT id FROM outcome_rows WHERE record ->> 'kind' = 'qsy' LIMIT ?) RETURNING id", BAND_CHANGES_PER_ALARM).toArray();
+        if (gone.length) this.forgetOperators();
+      });
+    } catch (e) {
+      console.error("band changes: not deleted, the next alarm tries again:", e instanceof Error ? e.message : String(e));
+    }
   }
 
   /** Deletes what has been set aside for 30 days, and the requests that set it aside. */

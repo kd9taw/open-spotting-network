@@ -1,7 +1,7 @@
 // The Gate 0 analysis (docs/gate-0-proposal.md; decisions 11 to 16, 20, 21, 28, 29, 31, 32,
 // 34, 37, 40, 43, 112, 116, 117 and 118). Pure functions over what GET /v0/outcomes and GET /v0/scores return.
-// The test on band changes (Test B) was dropped on 2026-12-15 because the records carried no
-// score. No result of it was published.
+// The test on band changes (Test B) was dropped on 2026-12-15, with no result published, because
+// the records carried no score.
 // Only type imports from ./intake, so tools can load this file under plain Node.
 import type { CallOutcome, Outcome, ScoreNote, StoredOutcome } from "./intake";
 

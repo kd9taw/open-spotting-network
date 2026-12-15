@@ -77,7 +77,7 @@ Records set aside:
 Callsigns sent from more than 3 places in one day (kept, listed to look at):
 ${r.manyPlaces.map((m) => `  ${m.call} on ${m.day}: ${m.places} places`).join("\n") || "  none"}
 
-The test on band changes (Test B) was dropped on 2026-12-15 because the records carried no score. No result of it was published.`);
+The test on band changes (Test B) was dropped on 2026-12-15, with no result published, because the records carried no score.`);
 
 /** A made-up trial: 30 users, a score that knows more than the operator's ears, half of it shown, a quarter resting on area reports, and a few band changes, as an old export may hold, which count for nothing. */
 function demo() {
