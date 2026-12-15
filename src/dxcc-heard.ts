@@ -4,8 +4,6 @@
 // reply is kept at the edge until the next are due. Areas and entities only: no callsign, no
 // locator finer than the field, no count. Stations under a removal are left out, as in
 // GET /v0/dxcc/next: within about two minutes, as the schema says.
-//
-// DRAFT: the shape and every text wait for the owner's approval before any deploy.
 import { NOW_BANDS } from "./bands";
 import { DXCC_MODES, HEARD_WINDOW_S, type EntityHeard } from "./dxcc";
 import { NAMES, fieldAndBand } from "./dxcc-next";

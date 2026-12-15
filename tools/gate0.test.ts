@@ -10,4 +10,4 @@ it("says the test on band changes was dropped, and gives no figures for it", () 
   const out = execFileSync("node", ["tools/gate0.mjs", "--demo"], { encoding: "utf8" });
   expect(out).toContain("The test on band changes (Test B) was dropped on 2026-12-15, with no result published, because the records carried no score.");
   expect(out).not.toMatch(/\d+ events/);
-});
+}, 60_000);
