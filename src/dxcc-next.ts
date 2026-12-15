@@ -24,7 +24,7 @@
 // (RUNS_TO_NEXT); the hour after the change is not graded. Replies already kept at the edge
 // keep until their max-age (at most 69 minutes), as any reply made before a removal.
 
-import { DAY_MS, FIELD_CODE, HOUR_MS, NOW_BANDS, QUARTER_MS, chance, fieldCode, fieldIndex, stationId } from "./bands";
+import { DAY_MS, HOUR_MS, NOW_BANDS, QUARTER_MS, chance, fieldCode, fieldIndex, stationId } from "./bands";
 import type { Bucket as ReadBucket, Capture } from "./bands-now";
 import { quarterRows } from "./bands-now";
 import { WITHHELD_KEY } from "./card-shape";
@@ -64,7 +64,11 @@ export const TEXT = {
   rebuilding: "the entity figures for this hour are still being written",
   field: "field: must be a Maidenhead field, two letters A to R, such as EN",
   band: `band: must be one of ${NOW_BANDS.join(", ")}`,
+  params: "only field and band are read, each once",
 };
+// As strict as GET /v0/reach: ASCII only, checked before capitals ("ı".toUpperCase() is "I").
+const FIELD = /^[A-Ra-r]{2}$/;
+const READ = ["field", "band"];
 
 const qKey = (end: number) => `dxcc/q/${end}.json`;
 const hKey = (end: number) => `dxcc/h/${end}.json`;
@@ -350,10 +354,12 @@ export function dxccReply(doc: FieldDoc, field: string, band: string | null): Dx
 
 /** GET /v0/dxcc/next?field=XX[&band=20m]. Kept at the edge, per field and band, until the next figures are due. */
 export async function dxccNext(url: URL, d: { bucket: ReadBucket; cache: Pick<Cache, "match" | "put">; now: number }): Promise<Response> {
-  const field = (url.searchParams.get("field") ?? "").toUpperCase();
-  if (!FIELD_CODE.test(field)) return Response.json({ why: TEXT.field }, { status: 400 });
-  const asked = url.searchParams.get("band");
-  const band = asked === null ? null : asked.toLowerCase();
+  const keys = [...url.searchParams.keys()];
+  if (keys.some((k) => !READ.includes(k)) || new Set(keys).size !== keys.length) return Response.json({ why: TEXT.params }, { status: 400 });
+  const raw = url.searchParams.get("field") ?? "";
+  if (!FIELD.test(raw)) return Response.json({ why: TEXT.field }, { status: 400 });
+  const field = raw.toUpperCase();
+  const band = url.searchParams.get("band");
   if (band !== null && !NOW_BANDS.includes(band as never)) return Response.json({ why: TEXT.band }, { status: 400 });
   const key = new Request(new URL(`/v0/dxcc/next?field=${field}${band ? `&band=${band}` : ""}`, url.origin));
   const kept = await d.cache.match(key);

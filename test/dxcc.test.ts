@@ -703,14 +703,40 @@ describe("GET /v0/dxcc/next: by chance only; no station, no count, no rarity, no
     for (const s of strings) expect(s).not.toMatch(words);
   });
 
-  it("takes field and band in small letters; a bad one is 400 with a why", async () => {
+  // As strict as GET /v0/reach (owner, 2026-12-15): ASCII letters only, either case, answered in capitals;
+  // band exactly as listed; nothing else read, nothing read twice.
+  it.each([["EN", "EN"], ["en", "EN"], ["eN", "EN"]])("takes field=%s and answers for %s", async (q, want) => {
     store([["20m", 291, true, 0.9, 3, 3]]);
-    expect((await body("?field=en&band=20M")).field).toBe("EN");
-    for (const q of ["", "?field=", "?field=ZZ", "?field=EN52", "?field=EN&band=2m", "?field=EN&band=x"]) {
-      const r = await get(q);
-      expect(r.status, q).toBe(400);
-      expect(((await r.json()) as { why: string }).why).toMatch(/field|band/);
-    }
+    expect((await body(`?field=${q}&band=20m`)).field).toBe(want);
+  });
+
+  it.each(["", "?field=", "?field=ZZ", "?field=EN52", "?field=E", "?field=S1", "?field=%20EN", "?field=EN%20", "?field=%C4%B1O", "?field=%C4%B1o"])("refuses %s with 400 and the field why, keeping nothing", async (q) => {
+    store([["20m", 291, true, 0.9, 3, 3]]);
+    cache.held.clear();
+    const r = await get(q);
+    expect(r.status).toBe(400);
+    expect(((await r.json()) as { why: string }).why).toBe(X.TEXT.field);
+    expect(cache.held.size).toBe(0);
+  });
+
+  it.each(["?field=EN&band=20M", "?field=EN&band=2m", "?field=EN&band=x", "?field=EN&band=", "?field=EN&band=%2020m"])("refuses %s with 400 and the list of bands", async (q) => {
+    store([["20m", 291, true, 0.9, 3, 3]]);
+    const r = await get(q);
+    expect(r.status).toBe(400);
+    expect(((await r.json()) as { why: string }).why).toBe(`band: must be one of ${B.NOW_BANDS.join(", ")}`);
+  });
+
+  it.each(["call=Q0TEST", "callsign=Q0TEST", "x=1", "square=EN52", "field=JO", "band=40m", "Field=EN", "offset=3"])("refuses any other or repeated parameter (%s) with 400", async (extra) => {
+    store([["20m", 291, true, 0.9, 3, 3]]);
+    cache.held.clear();
+    const r = await get(`?field=EN&band=20m&${extra}`);
+    expect(r.status).toBe(400);
+    expect(((await r.json()) as { why: string }).why).toBe("only field and band are read, each once");
+    expect(cache.held.size).toBe(0);
+  });
+
+  it("refuses a repeated field with no band", async () => {
+    expect((await get("?field=EN&field=EN")).status).toBe(400);
   });
 
   it("is kept at the edge until the next figures are due", async () => {
