@@ -3,11 +3,13 @@
 // bound is V8's old-space cap (--max-old-space-size); Workers give an isolate 128 MB in
 // all, so the bound is set well under it.
 //   node tools/bands/heap-check.mjs <repo> <capture dir> <first run, ISO> <runs> <bound MB> [cards dir]
-// Each run also stores GET /v0/reach's inputs (src/reach.ts), with its trees held as the Worker
-// holds them; the inputs' size is printed. A repo without src/reach.ts runs as before.
+// Each run is the Worker's own scheduled handler (src/index.ts), loaded as the Worker is, so
+// whatever the Worker holds from load is held here too. A run that stores GET /v0/reach's inputs
+// (src/reach.ts) has their size printed.
 // The capture dir holds <at>.gz rows as tools/fetch-capture.mjs writes them. With a cards dir
 // (files named by their key, URI-encoded: the frozen offsets, and a provisional state if any),
-// each run is the whole cron: the bands run, then the provisional figures in the same request. Each run's
+// the provisional figures that follow the bands run have offsets to work from; without one they
+// find none and stop at once, as on a server before its first daily run. Each run's
 // peak is the most heap in use, all spaces, before any of its garbage collections (V8's
 // --trace-gc; "no GC" when it had none): it includes the young generation, which the
 // old-space cap does not. CPU is workerd's own, from /proc where there is one.
@@ -57,15 +59,10 @@ const B = `http://127.0.0.1:${server.address().port}`;
 
 const tmp = mkdtempSync(join(tmpdir(), "heap-check-"));
 const src = resolve(repo, "src");
+// The Worker itself (src/index.ts), so that whatever it loads at load is held here as in every
+// isolate, and its own scheduled handler: the bands run, then the provisional figures.
 writeFileSync(join(tmp, "entry.ts"), `
-import { refreshBands } from ${JSON.stringify(join(src, "bands-now.ts"))};
-import { runProvisional } from ${JSON.stringify(join(src, "provisional.ts"))};
-import model from ${JSON.stringify(join(src, "bands-model.json"))};
-${existsSync(join(src, "reach.ts")) ? `// Held as the Worker holds them: GET /v0/reach's trees are loaded in every isolate.
-import { reachModels } from ${JSON.stringify(join(src, "reach.ts"))};
-import reachField from ${JSON.stringify(join(src, "reach-model.json"))};
-import reachOffset from ${JSON.stringify(join(src, "reach-offset-model.json"))};
-const held = reachModels(reachField as any, reachOffset as any);` : ""}
+import worker from ${JSON.stringify(join(src, "index.ts"))};
 const B = ${JSON.stringify(B)};
 const capture = {
   async captureList(after: number, limit: number) { return (await fetch(B + "/list?after=" + after + "&limit=" + limit)).json(); },
@@ -77,17 +74,16 @@ const bucket = {
   async put(key: string, v: string) { await fetch(k(key), { method: "PUT", body: v }); },
   async delete(key: string) { await fetch(k(key), { method: "DELETE" }); },
 };
+const env = { ARCHIVE: bucket, CARDS: bucket, BRIDGE: { getByName: () => capture }, OUTCOMES: { getByName: () => ({ writeCardsWithheld: async () => {} }) } };
 export default {
   async fetch(req: Request) {
     const t = Number(new URL(req.url).searchParams.get("t"));
-    const doc = await refreshBands(t, { bucket, capture, model: model as any });
-    const out = { cells: doc.cells.length, next: doc.cells.filter((c) => c[2] !== null).length };
-    if (${JSON.stringify(Boolean(cardsDir))}) await runProvisional(bucket, capture, t);
-    return Response.json(out);
+    await worker.scheduled({ scheduledTime: t } as any, env as any, {} as any);
+    return new Response("ok");
   },
 };
 `);
-await build({ entryPoints: [join(tmp, "entry.ts")], bundle: true, format: "esm", outfile: join(tmp, "worker.mjs"), logLevel: "error" });
+await build({ entryPoints: [join(tmp, "entry.ts")], bundle: true, format: "esm", external: ["cloudflare:*"], outfile: join(tmp, "worker.mjs"), logLevel: "error" });
 writeFileSync(join(tmp, "config.capnp"), `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
   services = [ (name = "main", worker = (modules = [(name = "worker.mjs", esModule = embed "worker.mjs")], compatibilityDate = "2025-01-01", globalOutbound = "net")),
@@ -133,7 +129,9 @@ for (let i = 1; i <= runs; i++, t += Q) {
   let result;
   try {
     const r = await fetch(`http://127.0.0.1:${port}/?t=${t}`);
-    result = r.ok ? JSON.stringify(await r.json()) : `HTTP ${r.status}`;
+    // What the run stored: bands/now.json's cells, and how many have a next-hour figure.
+    const cells = r.ok && (await r.text(), JSON.parse(bucket.get("bands/now.json") ?? "{}").cells);
+    result = cells ? JSON.stringify({ cells: cells.length, next: cells.filter((c) => c[2] !== null).length }) : `HTTP ${r.status}`;
     if (!r.ok) failed = true;
   } catch (e) {
     result = `no reply (${e.cause?.code ?? e.message}): out of memory?`;

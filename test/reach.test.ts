@@ -24,6 +24,8 @@ const { default: schema } = await import("../schema/v0/reach-reply.schema.json")
 const { default: fieldModel } = await import("../src/reach-model.json");
 const { default: offsetModel } = await import("../src/reach-offset-model.json");
 const { default: golden } = await import("./reach-golden.json");
+// Replies recorded from the Worker as built at b21d372, before its trees were loaded on first use.
+const { default: replyGolden } = await import("./reach-reply-golden.json");
 const { valid } = await import("./json-schema");
 
 const Q = B.QUARTER_MS, H = B.HOUR_MS, DAY = B.DAY_MS;
@@ -131,7 +133,7 @@ const run = (at = END + 1_000, b = bucket, capture = bridge) => N.refreshBands(a
 const stored = (key = "reach/now.json") => JSON.parse(bucket.held.get(key)!) as ReachDoc;
 /** The route with the fixture trees, at a minute past END. */
 const ask = (query: string, init?: RequestInit, now = END + 60_000) =>
-  R.reachRoute(new Request(`https://api.openspotting.org/v0/reach${query}`, init), { bucket, cache, now, models });
+  R.reachRoute(new Request(`https://api.openspotting.org/v0/reach${query}`, init), { bucket, cache, now, models: async () => models });
 const json = async (r: Response) => (await r.json()) as ReachReply & { why?: string };
 
 describe("the request: only a square, a band and an offset are read", () => {
@@ -146,7 +148,7 @@ describe("the request: only a square, a band and an offset are read", () => {
     expect((await json(r)).square).toBe(want);
   });
 
-  it.each(["EN52ab", "EN52AB", "EN52ab12", "EN5", "E", "", "ZZ", "EN5Z", "S1", "%20EN"])("refuses square=%s with 400, never shortening it", async (q) => {
+  it.each(["EN52ab", "EN52AB", "EN52ab12", "EN5", "E", "", "ZZ", "EN5Z", "S1", "%20EN", "ıO", "ıo91"])("refuses square=%s with 400, never shortening it", async (q) => {
     const r = await ask(`?square=${q}&band=20m`);
     expect(r.status).toBe(400);
     expect((await json(r)).why).toBe("square: must be a Maidenhead field or four-character locator, such as EN or EN52");
@@ -332,6 +334,21 @@ describe("the models: what was checked is what runs", () => {
     expect(g.offset.filter((r) => r.x[has] === 0).length).toBeGreaterThanOrEqual(10);
     for (const r of g.field) expect(Math.abs(B.chance(m.field, r.x) - r.p)).toBeLessThan(1e-9);
     for (const r of g.offset) expect(Math.abs(B.chance(m.offset, r.x) - r.p)).toBeLessThan(1e-9);
+  });
+
+  it("gives, through the Worker with the shipped trees, the recorded replies byte for byte", async () => {
+    const g = replyGolden as Record<string, string>;
+    expect(Object.keys(g).length).toBeGreaterThanOrEqual(8);
+    vi.useFakeTimers({ now: END + 60_000, toFake: ["Date"] });
+    try {
+      for (const [query, body] of Object.entries(g)) {
+        const r = await worker.fetch(new Request(`https://api.openspotting.org/v0/reach${query}`), env);
+        expect(r.status, query).toBe(200);
+        expect(await r.text(), query).toBe(body);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("builds the offset model's row as the field model's with the offset and whether there is one", () => {

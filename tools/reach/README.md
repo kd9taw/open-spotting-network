@@ -35,8 +35,8 @@ all situations, said against happened within 3 points in every tenth with 1,000 
 The models of 2026-12-15: capture of 4 Dec 07:45Z to 14 Dec 22:30Z; fitted on 150 quarter
 ends from 9 Dec 00Z to 11 Dec 23Z, judged on 120 from 12 Dec 00Z to 14 Dec 21:15Z (9.5 and 7.6
 million rows); 500 trees each (`check.py ... 500`). Left to stop early they took 1,038 and 858
-trees for the same edges and twice the memory (14 MB of heap held in every isolate, against
-7.5 MB). Cards: rows on 9 Dec read the run of 8 Dec (capture from 4 Dec 07:45Z, so under its
+trees for the same edges and twice the memory (14 MB of heap once loaded, against 7.5 MB; the
+Worker loads them on the first reach request, never at load). Cards: rows on 9 Dec read the run of 8 Dec (capture from 4 Dec 07:45Z, so under its
 168 hours), rows on 10 to 14 Dec the runs of 9 to 13 Dec (the whole 168 hours from the run of 11 Dec on). The
 runs of 4 to 7 Dec had no sending figure: their coverage check had too few to judge.
 

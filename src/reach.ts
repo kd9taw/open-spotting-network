@@ -26,7 +26,8 @@ export const MAX_OFFSET = 30;
 const NOW_KEY = "reach/now.json";
 export const inputsKey = (asOf: number) => `reach/in/${asOf}.json`;
 const FIELDS = 18 * 18;
-const SQUARE = /^[A-R]{2}([0-9]{2})?$/;
+// ASCII only, checked before capitals: "ı".toUpperCase() is "I".
+const SQUARE = /^[A-Ra-r]{2}([0-9]{2})?$/;
 const OFFSET = /^-?[0-9]{1,2}(\.[0-9])?$/;
 const READ = ["square", "band", "offset"];
 
@@ -275,8 +276,9 @@ export const countsFloored = (r: ReachReply) => r.fields.every((f) => f.receiver
 function parse(url: URL): { square: string; band: string; offset: Offset } | { why: string } {
   const keys = [...url.searchParams.keys()];
   if (keys.some((k) => !READ.includes(k)) || new Set(keys).size !== keys.length) return { why: WHY.params };
-  const square = (url.searchParams.get("square") ?? "").toUpperCase();
-  if (!SQUARE.test(square)) return { why: WHY.square };
+  const raw = url.searchParams.get("square") ?? "";
+  if (!SQUARE.test(raw)) return { why: WHY.square };
+  const square = raw.toUpperCase();
   const band = url.searchParams.get("band") ?? "";
   if (!(NOW_BANDS as readonly string[]).includes(band)) return { why: WHY.band };
   const given = url.searchParams.get("offset");
@@ -292,7 +294,7 @@ function parse(url: URL): { square: string; band: string; offset: Offset } | { w
 }
 
 /** GET /v0/reach?square=EN52&band=20m[&offset=3|none]. Kept at the edge until the next inputs are due. */
-export async function reachRoute(request: Request, d: { bucket: Bucket; cache: Pick<Cache, "match" | "put">; now: number; models: ReachModels }): Promise<Response> {
+export async function reachRoute(request: Request, d: { bucket: Bucket; cache: Pick<Cache, "match" | "put">; now: number; models: () => Promise<ReachModels> }): Promise<Response> {
   if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
   const url = new URL(request.url);
   const asked = parse(url);
@@ -307,7 +309,7 @@ export async function reachRoute(request: Request, d: { bucket: Bucket; cache: P
   if (!doc) return unavailable(WHY.none);
   if (d.now - doc.asOf * 1000 > STALE_MS) return unavailable(WHY.stale);
   const age = Math.min(900, Math.max(60, Math.round((doc.asOf * 1000 + QUARTER_MS + 60_000 - d.now) / 1000)));
-  const reply = Response.json(reachReply(doc, d.models, square, band, offset), { headers: { "cache-control": `public, max-age=${age}` } });
+  const reply = Response.json(reachReply(doc, await d.models(), square, band, offset), { headers: { "cache-control": `public, max-age=${age}` } });
   await d.cache.put(key, reply.clone());
   return reply;
 }
