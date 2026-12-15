@@ -117,7 +117,7 @@ describe("the public examples", () => {
 });
 
 describe("the schemas agree with the server's validation", () => {
-  const [call] = outcomeRequest.records as [Record<string, unknown>];
+  const call = outcomeRequest.records[0] as Record<string, unknown>;
   // Withdrawn, and in no example; the server still answers one, so the schema still takes it.
   const qsy: Record<string, unknown> = {
     v: 1, kind: "qsy", call: "Q0TEST", app: "example-logger/1.0", t: call.t, band: "17m", mode: "FT8", me: "EN52", dx: "Q2DX",

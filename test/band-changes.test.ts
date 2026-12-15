@@ -169,7 +169,7 @@ describe("the band-change rows stored before", () => {
 
     const seen = async () => {
       // Built afresh, not read from what was kept: the figures must come out the same.
-      db.exec("DELETE FROM stats_midnight; DELETE FROM stats_today; DELETE FROM stats_weeks");
+      for (const t of ["stats_midnight", "stats_today", "stats_weeks"]) db.prepare(`DELETE FROM ${t}`).all();
       open();
       type Stored = { id: number; record: { kind: string } };
       const rows = JSON.parse(await get("/v0/outcomes")) as Stored[];
@@ -222,7 +222,7 @@ describe("the band-change rows stored before", () => {
     const numbered = () => (db.prepare("SELECT call FROM chain_operators ORDER BY call").all() as { call: string }[]).map((r) => r.call);
     expect(numbered()).toEqual(["Q0AAA", "Q0CCC"]);
     // As the old code left it: the calls deleted 30 days after a removal, a band change sent since still held.
-    db.exec("DELETE FROM outcome_rows WHERE record ->> 'call' = 'Q0AAA'");
+    db.prepare("DELETE FROM outcome_rows WHERE record ->> 'call' = 'Q0AAA'").all();
     storeOld(qsy({ call: "Q0AAA" }));
     await outcomes.alarm();
     expect(numbered()).toEqual(["Q0CCC"]);
