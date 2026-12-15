@@ -17,7 +17,7 @@ export const DXCC_MODES = ["FT8", "FT4"];
  * The owner's answer of 15 Dec: names shipped as factual data; this credit kept as a note only.
  * The entity names in src/dxcc-entities.json are the ADIF 3.1.8 DXCC_Entity_Code enumeration,
  * from https://adif.org.uk/318/resources, read 2026-12-15 (tools/dxcc/entities.mjs). The
- * credit is sent nowhere: not in a reply, the schema or the API docs.
+ * credit is sent in no reply; it is quoted in the DXCC reply schema's description.
  */
 export const NAMES_CREDIT =
   "DXCC entity codes and names from the ADIF Specification 3.1.8 (adif.org), DXCC Entity Code Enumeration. DXCC is a programme of the American Radio Relay League (ARRL); the DXCC List is ARRL's.";
