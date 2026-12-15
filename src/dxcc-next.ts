@@ -1,9 +1,13 @@
 // GET /v0/dxcc/next and the cron behind it, on its own trigger 7 minutes after each quarter
 // hour, so it never shares a run with bands/now. Each run tallies the quarter that has just
 // become complete from the bridge's capture rows (captureList and captureGet only, decision
-// 155), and builds earlier hours the figures read from the capture's older rows within a
-// budget of quarters. Once an hour, on the clock hour, it makes the hour's counts and writes
-// one document per field. Everything is kept in the bucket under dxcc/:
+// 155). Once an hour, on the clock hour, it makes the hour's counts and writes one document
+// per field; the hour's other runs build earlier hours the figures read and the bucket lacks
+// from the capture's older rows, within a budget of quarters. So a catch-up does not delay the
+// figures, save for the one hour that completes a chance (neededFirst); meanwhile they say what
+// is held (`next` null until the hours a chance needs are there, `days` the earlier days counted
+// so far). A run stopped at any step leaves what it stored, and the next goes on from there.
+// Everything is kept in the bucket under dxcc/:
 //
 //   dxcc/q/<end>.json       station hashes by key, one quarter; kept 2 hours, then until its hour is made
 //   dxcc/h/<end>.json       counts only, one hour; kept 35 days
@@ -18,19 +22,20 @@
 // heard each, and an hourly file keeps counts only, so when the list gains a station every
 // file made before is dropped (quarters, hourly files, the known cells, the field documents,
 // the last chances) and made again from the capture the bridge still holds (7 days), a few
-// quarters a run, as at a cold start: the hour itself in the first run. What is lost: hours before the capture are
-// made again as not a measure, so `days` counts only the days since the capture began and
-// climbs back over the next 3 weeks; `next` is null until the 25 hours it reads are made again
-// (RUNS_TO_NEXT); the hour after the change is not graded. Replies already kept at the edge
-// keep until their max-age (at most 69 minutes), as any reply made before a removal.
+// quarters a run, as at a cold start: the hour itself in the first run. What is lost: hours
+// before the capture are not made again, so `days` counts only the days since the capture
+// began (all of them after about 32 hours) and climbs back to 28 over the next 3 weeks; `next`
+// is null until the hours it needs are made again (RUNS_TO_NEXT); the hour after the change is
+// not graded. Replies already kept at the edge keep until their max-age (at most 69 minutes),
+// as any reply made before a removal.
 
-import { DAY_MS, HOUR_MS, NOW_BANDS, QUARTER_MS, chance, fieldCode, fieldIndex, stationId } from "./bands";
+import { DAY_MS, HOUR_MS, MAX_GAP_MS, NOW_BANDS, QUARTER_MS, chance, fieldCode, fieldIndex, stationId } from "./bands";
 import type { Bucket as ReadBucket, Capture } from "./bands-now";
 import { quarterRows } from "./bands-now";
 import { WITHHELD_KEY } from "./card-shape";
 import {
-  INPUTS, NEXT_FLOOR, addDxRow, addGrade, baselineChance, buildTable, dxQuarterToJson, edgeOf, fieldDocs, hourFromJson, hourMaker, hourToJson,
-  inputHours, knownKeys, newDxQuarter, updateKnown, usualHours,
+  INPUTS, MIN_24, NEXT_FLOOR, addDxRow, addGrade, baselineChance, buildTable, dxQuarterToJson, edgeOf, fieldDocs, hourFromJson, hourMaker, hourToJson,
+  inputHours, knownKeys, newDxQuarter, requiredHours, updateKnown, usualHours,
   type DxModel, type DxQuarterJson, type DxSpot, type FieldDoc, type GradeSums, type Hour, type HourJson,
 } from "./dxcc";
 import entityList from "./dxcc-entities.json";
@@ -39,17 +44,20 @@ import { ATTRIBUTION } from "./intake";
 /** The trigger: 7 minutes after each quarter hour, when the quarter's capture rows are all stored. */
 export const DXCC_CRON = "7,22,37,52 * * * *";
 /**
- * The most quarters of the capture one run reads, its own included: two hours a run while
- * earlier hours are built. Measured in workerd (tools/dxcc/README.md): at 5, from 2.7 to
- * 4.9 s of CPU a run on the busiest real quarters, against the trigger's own 30 s.
+ * The most quarters of the capture one run reads, its own included: one earlier hour a run
+ * while earlier hours are built, and the fewest that make a whole hour beside the run's own.
+ * Measured in workerd on the busiest real quarters (tools/dxcc/README.md): up to 5.8 s of CPU
+ * a run, where 9 took up to 11.2 s. The live server took about 3 times the bench, 27.6 s at 9 on
+ * 15 Dec 2026, so about 15 s at 5, against the trigger's own 30 s.
  */
-export const QUARTERS_PER_RUN = 9;
+export const QUARTERS_PER_RUN = 5;
 /**
  * The most runs, the first included, before a fresh server whose capture holds the last day
- * gives a chance: the 25 hours the inputs need, at QUARTERS_PER_RUN quarters a run (about 12
- * runs), then the next clock hour. Measured: 13 in test/dxcc.test.ts. About 4 hours.
+ * gives a chance: one hour made a run, until those requiredHours names and MIN_24 of the last
+ * 24 are held on a clock hour. Measured in test/dxcc.test.ts, from a start on the clock hour,
+ * the longest. 6 hours.
  */
-export const RUNS_TO_NEXT = 16;
+export const RUNS_TO_NEXT = 25;
 /** Past this the hour forecast is over and the next figures are over 7 minutes late. */
 export const STALE_MS = 75 * 60_000;
 const QUARTERS_KEPT_MS = 2 * HOUR_MS;
@@ -178,9 +186,12 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
   let state = (await readJson<State>(d.bucket, STATE_KEY)) ?? { v: 1, hours: [], known: [] };
   // A station removed since the held hours were made: they are all made again without it.
   const made = new Set(state.rm ?? []);
+  const rm = [...withheld].sort((a, b) => a - b);
   if ([...withheld].some((id) => !made.has(id))) {
     await forget(d.bucket);
-    state = { v: 1, hours: [], known: [] };
+    state = { v: 1, hours: [], known: [], rm };
+    // Recorded at once: a run stopped after this must not make the next one forget again.
+    await d.bucket.put(STATE_KEY, JSON.stringify(state));
   }
   const held = new Set(state.hours);
   const known = new Map<number, number>();
@@ -189,24 +200,37 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
   // This run's own quarter first, so a run is never without it.
   await quarter(d, now, withheld, budget);
   const end = Math.floor(now / HOUR_MS) * HOUR_MS;
+  const wanted = new Set([...inputHours(end), ...usualHours(end)]);
   const madeNow: number[] = [];
-  for (const e of [...new Set([...inputHours(end), ...usualHours(end)])]) {
-    if (held.has(e)) continue;
+  /** Makes and stores the hour ending at `e` unless it is held; false when the budget does not reach it. */
+  const make = async (e: number): Promise<boolean> => {
+    if (held.has(e)) return true;
     const h = await makeHour(d, e, withheld, budget);
-    if (!h) {
-      if (budget.left <= 0) break;
-      continue;
-    }
+    if (!h) return false;
     await d.bucket.put(hKey(e), JSON.stringify(hourToJson(h)));
     held.add(e);
     updateKnown(known, h);
     madeNow.push(e);
-  }
+    return true;
+  };
 
   let asOf: number | null = null, chances = 0;
-  if (held.has(end)) {
+  if (await make(end)) {
     const index = await readJson<NextIndex>(d.bucket, NEXT_KEY);
-    if (!index || index.asOf < end / 1000) ({ asOf, chances } = await hourly(d, end, held, known));
+    if (!index || index.asOf < end / 1000) {
+      for (const e of neededFirst(end, held, budget.left)) await make(e);
+      ({ asOf, chances } = await hourly(d, end, held, known));
+    }
+  }
+  // Earlier hours only in a run that gives no figures: the trees and every field are work enough.
+  if (asOf === null) {
+    const oldest = (await d.capture.captureList(0, 1))[0]?.at ?? Infinity;
+    for (const e of wanted) {
+      // The capture starts too late in this hour for it to be a measure (hourMaker's rule): an
+      // hour not held reads the same, so no quarter is spent on it.
+      if (oldest - (e - HOUR_MS) > MAX_GAP_MS) continue;
+      if (!(await make(e))) break;
+    }
   }
 
   for (const e of [...held]) {
@@ -214,9 +238,11 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
     await d.bucket.delete(hKey(e));
     held.delete(e);
   }
+  // Before the sweep: a quarter goes only once its hour is on record as held.
+  knownKeys(known, end); // drops what is past the known hours
+  await d.bucket.put(STATE_KEY, JSON.stringify({ v: 1, hours: [...held].sort((a, b) => a - b), known: [...known].flat(), ...(rm.length ? { rm } : {}) } satisfies State));
   // A quarter is kept 2 hours, then until its hour is made: swept on every run, oldest first,
   // one listing, so a quarter whose hour was made during an outage, or is no longer read, goes too.
-  const wanted = new Set([...inputHours(end), ...usualHours(end)]);
   const quarters = await d.bucket.list({ prefix: "dxcc/q/", limit: PAGE });
   const old = quarters.objects.map((o) => o.key).filter((k) => {
     const q = Number(k.slice("dxcc/q/".length, -".json".length));
@@ -224,9 +250,6 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
     return q <= now - QUARTERS_KEPT_MS && (held.has(e) || !wanted.has(e));
   });
   if (old.length) await d.bucket.delete(old);
-  knownKeys(known, end); // drops what is past the known hours
-  const rm = [...withheld].sort((a, b) => a - b);
-  await d.bucket.put(STATE_KEY, JSON.stringify({ v: 1, hours: [...held].sort((a, b) => a - b), known: [...known].flat(), ...(rm.length ? { rm } : {}) } satisfies State));
   return { quarters: budget.read, made: madeNow, asOf, chances };
 }
 
@@ -254,6 +277,18 @@ async function makeHour(d: Deps, end: number, withheld: ReadonlySet<number>, bud
     maker.add(q);
   }
   return maker.done();
+}
+
+/**
+ * The earlier hours made before the figures for the hour after `end`: those without which no
+ * chance can be given, and only when `left` quarters are enough to make them all and a chance
+ * then can be. Empty on a server that ran all along; one hour after a short outage.
+ */
+function neededFirst(end: number, held: ReadonlySet<number>, left: number): number[] {
+  const missing = requiredHours(end).filter((e) => !held.has(e));
+  const after = new Set([...held, ...missing]);
+  const last24 = Array.from({ length: 24 }, (_, k) => end - k * HOUR_MS).filter((e) => after.has(e)).length;
+  return missing.length * 4 <= left && last24 >= MIN_24 ? missing : [];
 }
 
 /** The hourly step: figures for the hour after `end`, the last hour graded, every field's document. */
