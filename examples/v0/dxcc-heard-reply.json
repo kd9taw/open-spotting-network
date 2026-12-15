@@ -1,0 +1,54 @@
+{
+  "v": 1,
+  "asOf": 1797346830,
+  "nextAsOf": 1797346896,
+  "since": 1797345330,
+  "field": "EN",
+  "band": null,
+  "window": 25,
+  "modes": [
+    "FT8",
+    "FT4"
+  ],
+  "entities": [
+    {
+      "id": 291,
+      "name": "UNITED STATES OF AMERICA",
+      "bands": [
+        {
+          "band": "40m",
+          "last": 1797346735,
+          "receivers": "several"
+        },
+        {
+          "band": "20m",
+          "last": 1797346812,
+          "receivers": "several"
+        }
+      ]
+    },
+    {
+      "id": 230,
+      "name": "FEDERAL REPUBLIC OF GERMANY",
+      "bands": [
+        {
+          "band": "20m",
+          "last": 1797346589,
+          "receivers": "several"
+        }
+      ]
+    },
+    {
+      "id": 248,
+      "name": "ITALY",
+      "bands": [
+        {
+          "band": "15m",
+          "last": 1797345700,
+          "receivers": "one"
+        }
+      ]
+    }
+  ],
+  "attribution": "Data from the Open Spotting Network (openspotting.org). Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE."
+}

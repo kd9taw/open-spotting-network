@@ -3,6 +3,10 @@
 import { connect } from "cloudflare:sockets";
 import { DurableObject } from "cloudflare:workers";
 import { BandStore, captureRows } from "./band-store";
+import { fieldIndex } from "./bands";
+import type { HeardTally } from "./dxcc";
+import { HEARD_HELD_S, type FieldHeard } from "./dxcc-heard";
+import { removals } from "./dxcc-next";
 import type { Curves } from "./live-score";
 import { CURVES, SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR, bandName, bandOrder } from "./stats";
@@ -100,6 +104,8 @@ export class FeedBridge extends DurableObject<Env> {
         onMinute: (row) => this.minute(row),
         onEvent: (kind, detail) => {
           this.event(kind, detail);
+          // What the feed sent before this connection is lost to the record.
+          if (kind === "connected") this.store.missed();
           // A drop between alarms should not wait for the next regular one.
           if (kind === "disconnected" && this.bridge) void ctx.storage.setAlarm(this.bridge.nextTickAt());
         },
@@ -158,6 +164,7 @@ export class FeedBridge extends DurableObject<Env> {
     this.countHour(spots);
     if (this.waiting >= MAX_WAITING_BATCHES) {
       this.event("store-behind", `dropped a batch of ${spots.length} spots: ${this.waiting} batches already waiting`);
+      this.store.missed();
       return;
     }
     this.waiting++;
@@ -228,6 +235,29 @@ export class FeedBridge extends DurableObject<Env> {
 
   heard(call: string, minutes: number, band?: string) {
     return this.store.heard(call, minutes, band);
+  }
+
+  /** The last pass behind GET /v0/dxcc/heard, or the one being made: kept until `until`, in seconds. */
+  private entities?: Promise<{ until: number; tally: HeardTally }>;
+  private entitiesUntil = 0;
+
+  /**
+   * For GET /v0/dxcc/heard: the entities heard in one field. One pass over the memory makes every
+   * field's figures, at most once a minute whoever asks; all calls of that minute share it. The
+   * removals list is read before the pass; if it cannot be read there are no figures.
+   */
+  async dxccHeard(field: string): Promise<FieldHeard> {
+    const now = Math.floor(Date.now() / 1000);
+    if (!this.entities || now >= this.entitiesUntil) {
+      const until = (this.entitiesUntil = now + HEARD_HELD_S);
+      const made = (this.entities = removals(this.env.ARCHIVE).then(async (gone) => ({ until, tally: await this.store.dxccHeard(gone) })));
+      // Only figures are kept: a failure, or a memory with nothing to say, is asked again.
+      const drop = () => void (this.entities === made && (this.entities = undefined));
+      made.then((m) => m.tally.state !== "ready" && drop(), drop);
+    }
+    const { until, tally } = await this.entities;
+    if (tally.state !== "ready") return tally;
+    return { state: "ready", asOf: tally.asOf, since: tally.since, nextAsOf: until, heard: tally.fields.get(fieldIndex(field)) ?? [] };
   }
 
   /** Capture rows written after `after`, without their data. */

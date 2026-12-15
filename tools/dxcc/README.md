@@ -54,3 +54,21 @@ Measured on the real capture, 64 MB cap, every run passed (CPU is workerd's own)
   the state 1.5 MB; 145 field documents an hour, 0.9 MB in all, the largest 28 kB.
 - R2 writes: about 145 field documents and 10 other files an hour, some 115,000 Class A
   operations a month. The R2 price page was not re-read for this.
+
+## The pass behind GET /v0/dxcc/heard
+
+`node heard-check.mjs <repo> <capture dir> <end ISO> <bound MB>` fills the feed bridge's memory
+(`src/band-store.ts`) with 30 minutes of capture in workerd and measures the pass that makes
+every field's figures, and what it does to score requests in the same isolate. Measured
+2026-12-15 on the real busiest 30 minutes (to 6 Dec 16:30Z: 1,190,120 spots), 64 MB cap:
+
+- A pass: 25 ms of CPU (the first 41 ms), 13,161 entity-and-band cells in 104 fields. 100 passes
+  in a row set off no garbage collection and left resident memory where it was. The bridge makes
+  at most one a minute, whatever is asked and by how many.
+- It does not yield, so a score request that comes during one waits for it. One asked every 5 ms:
+
+| Beside the score requests | Median | 99% | Longest |
+| --- | --- | --- | --- |
+| nothing | 0.8 ms | 1.6 ms | 7.5 ms |
+| a pass every second (60 times the real rate) | 0.8 ms | 25 ms | 43 ms |
+| a batch taken every second (30 times the real rate), as the bridge always has | 0.9 ms | 121 ms | 150 ms |

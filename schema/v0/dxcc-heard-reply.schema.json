@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/dxcc-heard-reply.schema.json",
+  "title": "GET /v0/dxcc/heard reply",
+  "description": "DRAFT: the shape and every text wait for the owner's approval. For one Maidenhead field: each DXCC entity and band a receiver in the field heard in the last 25 minutes, and when it last did, from PSK Reporter's live feed, for the modes in modes only. Heard means at least one station of the entity was reported on the band by at least one receiver in the field. The time is that of the last report, not proof that the entity has stopped since: the feed passes on one receiver's report of one station about once in 20 minutes, and a report can take minutes to arrive. An entity or band not listed was not reported to the server in that time; that is never the same as not on the air, and nothing at all is known of any time before since. The figures are about receivers in the field: they do not say that any station will hear you or that a contact will be made. An entity is the ADIF country number PSK Reporter gives the sending station; one wrong report can list one. Area and entity figures only: never a callsign, a locator finer than the field, or a count. Stations removed from OSN at their request are left out, as senders and as receivers. DXCC entity codes and names from the ADIF Specification 3.1.8 (adif.org), DXCC Entity Code Enumeration. DXCC is a programme of the American Radio Relay League (ARRL); the DXCC List is ARRL's.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "asOf",
+    "nextAsOf",
+    "since",
+    "field",
+    "band",
+    "window",
+    "modes",
+    "entities",
+    "attribution"
+  ],
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "asOf": {
+      "description": "Unix time in whole seconds: the figures hold the reports the server had received by then. For minutes ago, take last from the present time, not from asOf.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "nextAsOf": {
+      "description": "Unix time in whole seconds: ask again no sooner. Figures are made at most once a minute and kept until then. Go by this and asOf, not by the cache-control header: a kept reply can arrive with a longer max-age than the server gave it.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "since": {
+      "description": "Unix time in whole seconds, from asOf less the window up to asOf: the server's record of the feed is whole from here to asOf. Later than the window's start after a restart, a lost connection, a hole of more than 90 seconds between the batches the server stores, or reports it had no room for: then an entity heard only before since can be missing, or shown with an earlier time than its last. Show that wherever an entity's absence would be read as a fact.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "field": {
+      "description": "The field asked for, in capitals.",
+      "$ref": "#/$defs/field"
+    },
+    "band": {
+      "description": "The band asked for, or null for all.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/bandName"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "window": {
+      "description": "Minutes the figures cover, up to asOf.",
+      "const": 25
+    },
+    "modes": {
+      "description": "The modes counted, together. Show them wherever the figures are shown.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "enum": [
+          "FT8",
+          "FT4"
+        ]
+      }
+    },
+    "entities": {
+      "description": "Every entity with at least one listed band, the one with the latest report first (with band given, on that band); ties by id. The order says nothing else about an entity. An empty list means no report was received, not that nothing is on the air: the field may have no receiver reporting.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "bands"
+        ],
+        "properties": {
+          "id": {
+            "description": "The ADIF country number PSK Reporter gives the sending station.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1023
+          },
+          "name": {
+            "description": "The entity's name as the ADIF Specification 3.1.8 gives it; null for a number it lacks.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          },
+          "bands": {
+            "description": "By band in wavelength order.",
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/band"
+            }
+          }
+        }
+      }
+    },
+    "attribution": {
+      "description": "The credit OSN's terms of use and PSK Reporter ask for. Show it wherever the figures are shown, exactly as sent.",
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "$defs": {
+    "field": {
+      "type": "string",
+      "pattern": "^[A-R]{2}$"
+    },
+    "bandName": {
+      "enum": [
+        "160m",
+        "80m",
+        "60m",
+        "40m",
+        "30m",
+        "20m",
+        "17m",
+        "15m",
+        "12m",
+        "10m",
+        "6m"
+      ]
+    },
+    "band": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "band",
+        "last",
+        "receivers"
+      ],
+      "properties": {
+        "band": {
+          "$ref": "#/$defs/bandName"
+        },
+        "last": {
+          "description": "Unix time in whole seconds when a receiver in the field last heard a station of the entity on the band, as the receiver's report gives it; never after asOf.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "receivers": {
+          "description": "Whether the window's reports of the entity on the band came from one receiving station in the field or from several. One is weaker evidence: a single receiver's false decode looks the same.",
+          "enum": [
+            "one",
+            "several"
+          ]
+        }
+      }
+    }
+  }
+}
