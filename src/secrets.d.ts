@@ -8,4 +8,7 @@ interface Env {
   // The heard off switch (src/heard-object.ts): on only when exactly "on". A secret, so no
   // deploy changes it.
   HEARD_ON?: string;
+  // Starts this repository's scheduled workflows (src/jobs.ts): a fine-grained GitHub token for
+  // this repository only, with "Actions: read and write". Absent, none is started.
+  GITHUB_DISPATCH_TOKEN?: string;
 }

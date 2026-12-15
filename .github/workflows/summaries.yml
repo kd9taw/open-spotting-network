@@ -15,6 +15,7 @@ on:
   schedule:
     # After the cards' run (00:25Z), so the two do not read the same capture at once. GitHub
     # runs schedules late and drops some; the second is a fallback, and finds the days done.
+    # Both are the backup: the server starts this at 01:45Z and 02:30Z (src/jobs.ts).
     - cron: "40 1 * * *"
     - cron: "40 6 * * *"
   workflow_dispatch:

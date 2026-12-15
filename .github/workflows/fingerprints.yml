@@ -11,6 +11,7 @@ name: Fingerprints
 
 on:
   schedule:
+    # Both are the backup: the server starts this at 45 minutes past each hour (src/jobs.ts).
     - cron: "41 * * * *"
     # GitHub delays and drops this account's schedules (an hourly one has never fired);
     # slower ones do fire, late. The job catches up every missed hour.
