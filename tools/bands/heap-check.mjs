@@ -66,7 +66,6 @@ const src = resolve(repo, "src");
 // isolate, and its own scheduled handler: the bands run, then the provisional figures.
 writeFileSync(join(tmp, "entry.ts"), `
 import worker from ${JSON.stringify(join(src, "index.ts"))};
-const HOLD = ${JSON.stringify(process.env.HOLD_MODELS === "1")};
 const held: unknown[] = [];
 const B = ${JSON.stringify(B)};
 const capture = {
@@ -83,7 +82,7 @@ const env = { ARCHIVE: bucket, CARDS: bucket, BRIDGE: { getByName: () => capture
 export default {
   async fetch(req: Request) {
     const t = Number(new URL(req.url).searchParams.get("t"));
-    if (HOLD && !held.length) held.push(...(await Promise.all([import(${JSON.stringify(join(src, "dxcc-model.json"))}), import(${JSON.stringify(join(src, "reach-model.json"))}), import(${JSON.stringify(join(src, "reach-offset-model.json"))})])));
+${process.env.HOLD_MODELS === "1" ? `    if (!held.length) held.push(...(await Promise.all([${["dxcc-model.json", "reach-model.json", "reach-offset-model.json"].map((f) => `import(${JSON.stringify(join(src, f))})`).join(", ")}])));` : ""}
     await worker.scheduled({ scheduledTime: t, cron: "*/15 * * * *" } as any, env as any, {} as any);
     return new Response("ok");
   },
