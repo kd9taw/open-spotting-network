@@ -7,10 +7,20 @@
 // figures, save for the one hour that completes a chance (neededFirst); meanwhile they say what
 // is held (`next` null until the hours a chance needs are there, `days` the earlier days counted
 // so far). A run stopped at any step leaves what it stored, and the next goes on from there.
+//
+// When many hours are missing (a removal, a cold start, an outage) those runs alone take hours, so a
+// rebuild on a trigger of its own, once an hour, makes every hour the next clock hour's figures read
+// and the bucket lacks, in one run (rebuildDxcc). The two can run at once, in any order, because they
+// never write the same thing: the rebuild writes only dxcc/b/, each hour with the removals it was made
+// under, and the quarter's run is the only writer of everything else. It takes an hour from dxcc/b/
+// only when that hour was made without every station removed by then, and then deletes it, so an hour
+// the rebuild made before a removal and stored after it is never counted.
+//
 // Everything is kept in the bucket under dxcc/:
 //
 //   dxcc/q/<end>.json       station hashes by key, one quarter; kept 2 hours, then until its hour is made
 //   dxcc/h/<end>.json       counts only, one hour; kept 35 days
+//   dxcc/b/<end>.json       one hour the rebuild made and the removals it was made under; until the next quarter's run
 //   dxcc/state.json         which hours are held, when each cell was last heard, and the removals they were made under
 //   dxcc/last.json          the last hour's chances, for the live grade
 //   dxcc/next/<FIELD>.json  the served figures, one field; dxcc/next.json, written last
@@ -21,13 +31,13 @@
 // Stations under a removal never count. A quarter keeps senders by key, not which receiver
 // heard each, and an hourly file keeps counts only, so when the list gains a station every
 // file made before is dropped (quarters, hourly files, the known cells, the field documents,
-// the last chances) and made again from the capture the bridge still holds (7 days), a few
-// quarters a run, as at a cold start: the hour itself in the first run. What is lost: hours
+// the last chances) and made again from the capture the bridge still holds (7 days), as at a
+// cold start: the hour itself in the first run, the others by the rebuild. What is lost: hours
 // before the capture are not made again, so `days` counts only the days since the capture
-// began (all of them after about 32 hours) and climbs back to 28 over the next 3 weeks; `next`
-// is null until the hours it needs are made again (RUNS_TO_NEXT); the hour after the change is
-// not graded. Replies already kept at the edge keep until their max-age (at most 69 minutes),
-// as any reply made before a removal.
+// began (6 at the first clock hour after the rebuild, 7 at the next) and climbs back to 28 over
+// the next 3 weeks; `next` is null until the first of those, under 2 hours after the removal; the
+// hour after the change is not graded. Replies already kept at the edge keep until their max-age
+// (at most 69 minutes), as any reply made before a removal.
 
 import { DAY_MS, HOUR_MS, MAX_GAP_MS, NOW_BANDS, QUARTER_MS, chance, fieldCode, fieldIndex, stationId } from "./bands";
 import type { Bucket as ReadBucket, Capture } from "./bands-now";
@@ -44,7 +54,13 @@ import { ATTRIBUTION } from "./intake";
 /** The trigger: 7 minutes after each quarter hour, when the quarter's capture rows are all stored. */
 export const DXCC_CRON = "7,22,37,52 * * * *";
 /**
- * The most quarters of the capture one run reads, its own included: one earlier hour a run
+ * The rebuild's trigger: once an hour, 5 minutes after the run that gives the hour's figures. An
+ * interval of an hour or more is what gives a cron trigger 15 minutes of CPU, not 30 seconds
+ * (https://developers.cloudflare.com/workers/platform/limits/#cpu-time, read 2026-12-15).
+ */
+export const REBUILD_CRON = "12 * * * *";
+/**
+ * The most quarters of the capture one quarter's run reads, its own included: one earlier hour a run
  * while earlier hours are built, and the fewest that make a whole hour beside the run's own.
  * Measured in workerd on the busiest real quarters (tools/dxcc/README.md): up to 5.8 s of CPU
  * a run, where 9 took up to 11.2 s. The live server took about 3 times the bench, 27.6 s at 9 on
@@ -53,9 +69,9 @@ export const DXCC_CRON = "7,22,37,52 * * * *";
 export const QUARTERS_PER_RUN = 5;
 /**
  * The most runs, the first included, before a fresh server whose capture holds the last day
- * gives a chance: one hour made a run, until those requiredHours names and MIN_24 of the last
- * 24 are held on a clock hour. Measured in test/dxcc.test.ts, from a start on the clock hour,
- * the longest. 6 hours.
+ * gives a chance, should the rebuild never run: one hour made a run, until those requiredHours
+ * names and MIN_24 of the last 24 are held on a clock hour. Measured in test/dxcc.test.ts, from a
+ * start on the clock hour, the longest. 6 hours.
  */
 export const RUNS_TO_NEXT = 25;
 /** Past this the hour forecast is over and the next figures are over 7 minutes late. */
@@ -80,6 +96,7 @@ const READ = ["field", "band"];
 
 const qKey = (end: number) => `dxcc/q/${end}.json`;
 const hKey = (end: number) => `dxcc/h/${end}.json`;
+const BUILT = "dxcc/b/";
 const STATE_KEY = "dxcc/state.json";
 const LAST_KEY = "dxcc/last.json";
 const NEXT_KEY = "dxcc/next.json";
@@ -97,6 +114,12 @@ interface State {
   known: number[];
   /** The removals the held hours were made under, as station hashes, sorted; absent for none. */
   rm?: number[];
+}
+/** An hour the rebuild made, and the removals it was made under, as station hashes. */
+interface Built {
+  v: 1;
+  rm: number[];
+  hour: HourJson;
 }
 interface Last {
   v: 1;
@@ -152,6 +175,12 @@ export async function removals(bucket: ReadBucket): Promise<Set<number>> {
   return new Set((list.calls as string[]).map(stationId));
 }
 
+/** Whether figures made under the removals `rm` were made without every station in `withheld`. */
+const madeWithout = (rm: number[] | undefined, withheld: ReadonlySet<number>): boolean => {
+  const made = new Set(rm);
+  return [...withheld].every((id) => made.has(id));
+};
+
 /** Every key under `prefix`, in pages, deleted. */
 async function deleteAll(bucket: Bucket, prefix: string): Promise<void> {
   let cursor: string | undefined;
@@ -185,9 +214,8 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
   const budget = { left: QUARTERS_PER_RUN, read: 0 };
   let state = (await readJson<State>(d.bucket, STATE_KEY)) ?? { v: 1, hours: [], known: [] };
   // A station removed since the held hours were made: they are all made again without it.
-  const made = new Set(state.rm ?? []);
   const rm = [...withheld].sort((a, b) => a - b);
-  if ([...withheld].some((id) => !made.has(id))) {
+  if (!madeWithout(state.rm, withheld)) {
     await forget(d.bucket);
     state = { v: 1, hours: [], known: [], rm };
     // Recorded at once: a run stopped after this must not make the next one forget again.
@@ -202,15 +230,24 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
   const end = Math.floor(now / HOUR_MS) * HOUR_MS;
   const wanted = new Set([...inputHours(end), ...usualHours(end)]);
   const madeNow: number[] = [];
+  const keep = async (h: Hour) => {
+    await d.bucket.put(hKey(h.end), JSON.stringify(hourToJson(h)));
+    held.add(h.end);
+    updateKnown(known, h);
+    madeNow.push(h.end);
+  };
+  // The hours the rebuild left. One made before a station was removed is dropped, not counted.
+  const built = (await d.bucket.list({ prefix: BUILT, limit: PAGE })).objects.map((o) => o.key);
+  for (const key of built) {
+    const b = await readJson<Built>(d.bucket, key);
+    if (b && !held.has(b.hour.end) && madeWithout(b.rm, withheld)) await keep(hourFromJson(b.hour));
+  }
   /** Makes and stores the hour ending at `e` unless it is held; false when the budget does not reach it. */
   const make = async (e: number): Promise<boolean> => {
     if (held.has(e)) return true;
     const h = await makeHour(d, e, withheld, budget);
     if (!h) return false;
-    await d.bucket.put(hKey(e), JSON.stringify(hourToJson(h)));
-    held.add(e);
-    updateKnown(known, h);
-    madeNow.push(e);
+    await keep(h);
     return true;
   };
 
@@ -238,9 +275,10 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
     await d.bucket.delete(hKey(e));
     held.delete(e);
   }
-  // Before the sweep: a quarter goes only once its hour is on record as held.
+  // Before the sweeps: a quarter, or an hour the rebuild made, goes only once the hour is on record as held.
   knownKeys(known, end); // drops what is past the known hours
   await d.bucket.put(STATE_KEY, JSON.stringify({ v: 1, hours: [...held].sort((a, b) => a - b), known: [...known].flat(), ...(rm.length ? { rm } : {}) } satisfies State));
+  if (built.length) await d.bucket.delete(built);
   // A quarter is kept 2 hours, then until its hour is made: swept on every run, oldest first,
   // one listing, so a quarter whose hour was made during an outage, or is no longer read, goes too.
   const quarters = await d.bucket.list({ prefix: "dxcc/q/", limit: PAGE });
@@ -253,6 +291,42 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
   return { quarters: budget.read, made: madeNow, asOf, chances };
 }
 
+/**
+ * The rebuild: every hour the figures of the next clock hour read, ended by now, that is not held and
+ * that the capture can make a measure, those a chance needs first, one at a time. None is counted until
+ * a quarter's run takes it in. It reads no stored quarter: one may have been tallied before a removal.
+ */
+export async function rebuildDxcc(at: number, d: Omit<Deps, "model">): Promise<{ made: number[] }> {
+  const end = Math.floor(at / HOUR_MS) * HOUR_MS;
+  const withheld = await removals(d.bucket);
+  const state = await readJson<State>(d.bucket, STATE_KEY);
+  const held = new Set(state && madeWithout(state.rm, withheld) ? state.hours : []);
+  // Made by a rebuild before this one and not yet taken in.
+  for (const { key } of (await d.bucket.list({ prefix: BUILT, limit: PAGE })).objects) {
+    const b = await readJson<Built>(d.bucket, key);
+    if (b && madeWithout(b.rm, withheld)) held.add(b.hour.end);
+  }
+  const made: number[] = [];
+  for (const e of new Set([...inputHours(end + HOUR_MS), ...usualHours(end + HOUR_MS)])) {
+    if (e > end || held.has(e)) continue;
+    // Asked again for each hour: the capture's oldest rows go while this runs.
+    const oldest = (await d.capture.captureList(0, 1))[0]?.at ?? Infinity;
+    if (oldest - (e - HOUR_MS) > MAX_GAP_MS) continue;
+    const maker = hourMaker(e, withheld);
+    for (let k = 0; k < 4; k++) maker.add(await tally(d.capture, e - k * QUARTER_MS, withheld));
+    await d.bucket.put(`${BUILT}${e}.json`, JSON.stringify({ v: 1, rm: [...withheld], hour: hourToJson(maker.done()) } satisfies Built));
+    made.push(e);
+  }
+  return { made };
+}
+
+/** The quarter ending at `end`, from the capture. */
+async function tally(capture: Capture, end: number, withheld: ReadonlySet<number>): Promise<DxQuarterJson> {
+  const q = newDxQuarter(end);
+  await quarterRows(capture, end, (at, spots) => addDxRow(q, at, spots as unknown as DxSpot[], withheld));
+  return dxQuarterToJson(q);
+}
+
 /** The stored quarter ending at `end`, or tallied from the capture and stored while the budget lasts. */
 async function quarter(d: Deps, end: number, withheld: ReadonlySet<number>, budget: { left: number; read: number }): Promise<DxQuarterJson | undefined> {
   const kept = await readJson<DxQuarterJson>(d.bucket, qKey(end));
@@ -260,10 +334,8 @@ async function quarter(d: Deps, end: number, withheld: ReadonlySet<number>, budg
   if (budget.left <= 0) return undefined;
   budget.left--;
   budget.read++;
-  const q = newDxQuarter(end);
-  await quarterRows(d.capture, end, (at, spots) => addDxRow(q, at, spots as unknown as DxSpot[], withheld));
   // Kept even with no row: a hole stays a hole, and is not read again.
-  const j = dxQuarterToJson(q);
+  const j = await tally(d.capture, end, withheld);
   await d.bucket.put(qKey(end), JSON.stringify(j));
   return j;
 }

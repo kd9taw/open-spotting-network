@@ -22,6 +22,9 @@
 // 7 days) than one hour gives, as on a server whose hours differ.
 // The bucket holds an empty removals list; with REMOVE_AT=<run> a made-up station is put on it
 // before that run, so the runs from there are the rebuild a removal starts.
+// With REBUILD=1 the hourly rebuild runs too, 5 minutes after each run on the clock hour, as its
+// trigger has it, under the same bound; with REBUILD=together it runs at the same time as the
+// quarter's run after it, in the same isolate, the most the two can hold between them.
 // Nothing here reaches a server: the capture and the bucket are served from this process.
 import { spawn } from "node:child_process";
 import { copyFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -157,7 +160,8 @@ const bucket = {
 const env = { ARCHIVE: bucket, CARDS: bucket, BRIDGE: { getByName: () => capture }, OUTCOMES: { getByName: () => ({ writeCardsWithheld: async () => {} }) } };
 export default {
   async fetch(req: Request) {
-    const t = Number(new URL(req.url).searchParams.get("t"));
+    const q = new URL(req.url).searchParams, t = Number(q.get("t"));
+    if (q.get("rebuild")) return await worker.scheduled({ scheduledTime: t, cron: "12 * * * *" } as any, env as any, {} as any), new Response("ok");
 ${process.env.HOLD_MODELS === "1" ? `    if (!held.length) held.push(...(await Promise.all([${["dxcc-model.json", "reach-model.json", "reach-offset-model.json"].map((f) => `import(${JSON.stringify(join(src, f))})`).join(", ")}])).map((m: any) => (typeof m.default === "string" ? JSON.parse(m.default) : m)));` : ""}
     await worker.scheduled({ scheduledTime: t, cron: "7,22,37,52 * * * *" } as any, env as any, {} as any);
     return new Response("ok");
@@ -209,12 +213,22 @@ function cpuTicks() {
   }
 }
 
+/** The rebuild of the clock hour before `t`: what it made, its time and its most heap. */
+async function rebuild(t) {
+  const hour = Math.floor(t / 3_600_000) * 3_600_000, started = Date.now(), cpu0 = cpuTicks();
+  const before = puts.length;
+  const ok = await fetch(`http://127.0.0.1:${port}/?rebuild=1&t=${hour + 12 * 60_000}`).then(async (r) => (r.ok ? true : (console.log(await r.text()), false)), () => false);
+  if (!ok) failed = true;
+  console.log(`rebuild ${new Date(hour + 12 * 60_000).toISOString()} peak ${gcPeak ? `${gcPeak.toFixed(1)} MB` : "no GC"} cpu ${((cpuTicks() - cpu0) / 100).toFixed(1)} s wall ${((Date.now() - started) / 1000).toFixed(1)} s made ${puts.slice(before).filter((k) => k.startsWith("dxcc/b/")).length} ${ok ? "ok" : "FAILED"}`);
+}
+
 let failed = false, t = Date.parse(firstIso) + 7 * 60_000;
 for (let i = 1; i <= runs; i++, t += Q) {
   if (i === removeAt) bucket.set("removals/v1/cards-withheld.json", Buffer.from(JSON.stringify({ v: 1, at: 1, calls: ["Q0ZZ"] })));
   gcPeak = 0;
   puts = [];
   const started = Date.now(), cpu0 = cpuTicks();
+  const beside = process.env.REBUILD === "together" && Math.floor(t / Q) % 4 === 1 ? rebuild(t) : null;
   let result;
   try {
     const r = await fetch(`http://127.0.0.1:${port}/?t=${t}`);
@@ -235,6 +249,8 @@ for (let i = 1; i <= runs; i++, t += Q) {
   const biggest = docs.reduce((n, [, v]) => Math.max(n, v.length), 0) / 1e3;
   const state = ` state ${sizes("dxcc/state").toFixed(2)} MB, quarters ${sizes("dxcc/q/").toFixed(2)} MB, hours ${sizes("dxcc/h/").toFixed(1)} MB, docs ${docs.length} ${sizes("dxcc/next").toFixed(2)} MB (largest ${biggest.toFixed(0)} kB)`;
   console.log(`run ${i} ${new Date(t).toISOString()} peak ${gcPeak ? `${gcPeak.toFixed(1)} MB` : "no GC"} ${cpu} wall ${((Date.now() - started) / 1000).toFixed(1)} s${state} ${result}`);
+  await beside;
+  if (process.env.REBUILD === "1" && Math.floor(t / Q) % 4 === 0) gcPeak = 0, puts = [], await rebuild(t);
   if (wd.exitCode !== null) break;
 }
 wd.kill();

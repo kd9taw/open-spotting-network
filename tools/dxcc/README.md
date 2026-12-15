@@ -52,6 +52,11 @@ Measured on the real capture, 64 MB cap, every run passed (CPU is workerd's own)
 - The live server takes about 3 times that: on 15 Dec 2026, at 9 quarters a run, 27.6 s for a
   run that built earlier hours and 29.3 s for one that also gave the hour's figures, against
   the cron's limit of 30 s; 1.4 to 8 s once caught up. At 5, about 15 s is expected.
+- The hourly rebuild (`REBUILD=1`), from the same fresh bucket: 37 hours (148 quarters) in 140 s of
+  CPU, at most 65 MB of heap in use before a collection; the quarter's run after it took them all in
+  and made one more, 5.1 s; chances in the run of the next clock hour, one hour after the start. The
+  next rebuild, the earlier days' hours for one hour more: 8 hours, 34 s. At 3 times the bench
+  that is 7 minutes of the 15 its trigger is allowed.
 - With 224 hours held (13 Dec 15:00Z, 103,162 known cells): the hourly run 2.3 to 2.7 s, 70,700
   cells given a chance; the other runs 0.9 to 1.1 s.
 - Storage: an hourly file about 0.19 MB (43 MB for 224 hours, so about 160 MB for 35 days);

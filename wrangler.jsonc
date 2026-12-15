@@ -13,8 +13,9 @@
   "observability": { "enabled": true },
   // Every 15 minutes: the band figures behind GET /v0/bands/now (src/bands-now.ts). Its own
   // trigger, 7 minutes after each quarter: the entity figures behind GET /v0/dxcc/next
-  // (src/dxcc-next.ts).
-  "triggers": { "crons": ["*/15 * * * *", "7,22,37,52 * * * *"] },
+  // (src/dxcc-next.ts). Once an hour: the earlier hours those figures read and the server lacks,
+  // after a removal, a cold start or an outage; nothing to do otherwise.
+  "triggers": { "crons": ["*/15 * * * *", "7,22,37,52 * * * *", "12 * * * *"] },
   "durable_objects": {
     "bindings": [
       { "name": "BRIDGE", "class_name": "FeedBridge" },

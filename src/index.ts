@@ -1,6 +1,6 @@
 import { bandsNow, refreshBands, type Model } from "./bands-now";
 import bandsModel from "./bands-model.json";
-import { DXCC_CRON, dxccNext, refreshDxcc } from "./dxcc-next";
+import { DXCC_CRON, REBUILD_CRON, dxccNext, rebuildDxcc, refreshDxcc } from "./dxcc-next";
 import type { DxModel } from "./dxcc";
 import { dxccHeard } from "./dxcc-heard";
 import { reachModels, reachRoute, type ReachModel, type ReachModels } from "./reach";
@@ -74,6 +74,8 @@ export default {
       const model = JSON.parse(text) as DxModel;
       return void (await refreshDxcc(at, { bucket: env.ARCHIVE, capture, model }));
     }
+    // Once an hour, alone too: the earlier hours those figures read and the bucket lacks.
+    if (controller.cron === REBUILD_CRON) return void (await rebuildDxcc(at, { bucket: env.ARCHIVE, capture }));
     const first = await Promise.allSettled([
       refreshBands(at, { bucket: env.ARCHIVE, capture, model: bandsModel as Model }),
       at % 86_400_000 < 15 * 60_000 && env.OUTCOMES.getByName("log").writeCardsWithheld(at),

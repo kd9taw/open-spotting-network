@@ -37,8 +37,8 @@ function quarterRows(dir: string, end: number) {
 
 const dir = mkdtempSync(join(tmpdir(), "dxcc-heap-check-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
-const check = (capture: string, first: number, runs: number, hours?: string) =>
-  spawnSync(process.execPath, ["tools/dxcc/heap-check.mjs", ".", capture, new Date(first).toISOString(), String(runs), String(BOUND_MB), ...(hours ? [hours] : [])], { encoding: "utf8" });
+const check = (capture: string, first: number, runs: number, hours?: string, env: Record<string, string> = {}) =>
+  spawnSync(process.execPath, ["tools/dxcc/heap-check.mjs", ".", capture, new Date(first).toISOString(), String(runs), String(BOUND_MB), ...(hours ? [hours] : [])], { encoding: "utf8", env: { ...process.env, ...env } });
 
 it(`tallies the busiest quarters from a fresh bucket under a ${BOUND_MB} MB heap, run after run`, () => {
   const capture = join(dir, "capture");
@@ -48,6 +48,14 @@ it(`tallies the busiest quarters from a fresh bucket under a ${BOUND_MB} MB heap
   const r = check(capture, FIRST, 3);
   expect(r.status, r.stdout + r.stderr).toBe(0);
   expect([...r.stdout.matchAll(/^run \d+ .*"quarters":(\d+),/gm)].map((m) => m[1]), r.stdout).toEqual(["4", "5", "5"]);
+}, 240_000);
+
+it(`rebuilds the busiest hours one after another under a ${BOUND_MB} MB heap, and the next run takes them all in`, () => {
+  const r = check(join(dir, "capture"), FIRST, 2, undefined, { REBUILD: "1" });
+  expect(r.status, r.stdout + r.stderr).toBe(0);
+  const made = Number(/^rebuild .* made (\d+) ok$/m.exec(r.stdout)?.[1]);
+  expect(made, r.stdout).toBeGreaterThanOrEqual(5);
+  expect(Number(/^run 2 .*"made":(\d+),/m.exec(r.stdout)?.[1]), r.stdout).toBeGreaterThanOrEqual(made);
 }, 240_000);
 
 it(`makes the hour's figures from 7 days of hours with 132,000 known cells under a ${BOUND_MB} MB heap`, () => {
