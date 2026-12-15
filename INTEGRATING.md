@@ -688,8 +688,9 @@ The developer, or the agent, ticks each item. Each can be shown to be true or fa
 24. A second screen or device, if the program has one, receives only scores whose `shown` is true,
     makes no OSN request of its own, and shows the attribution text.
 25. Tasks H and I, if built: no request with OSN off, or while the figures are off the screen and no
-    notice the operator set up needs them; no second request for the same square or field and band before `nextAsOf`, unless the last one failed; the
-    text of Task F says that the square or field and the band are sent.
+    notice the operator set up needs them; no second request for the same square or field and band
+    before `nextAsOf`, unless the last one failed; the text of Task F says that the square or field
+    and the band are sent.
 26. Tasks H and I, if built: the attribution, the modes and the time of the figures are beside them.
     With a mock answering null figures, `"measured": false` or 503, no percentage appears and
     nothing reads as "0%", "closed" or "nothing heard".
