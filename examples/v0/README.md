@@ -26,9 +26,10 @@ Things to know before you start:
 
 ## outcome-request.json
 
-A batch of two outcome records from the operator `Q0TEST`: a call to `Q1DX` that ended in
-a logged contact, and a call to `Q2DX` that got no contact after ten transmissions. At most
-50 records go in one batch. `p` and `shown` carry the score the client held at the time and
+A batch of three outcome records from the operator `Q0TEST`: a call to `Q1DX` that ended in
+a logged contact, a call to `Q2DX` that got no contact after ten transmissions, and an answer
+to `Q1DX` on 17m (`init` is `tail`: that station called first) that ended in a 73 and was not
+logged. At most 50 records go in one batch. `p` and `shown` carry the score the client held at the time and
 whether the operator could see it, both null when it held none; while the server shows no scores, every `p` is
 null, so `shown` is too. `logged` true requires `ok` true.
 
@@ -38,7 +39,7 @@ curl -X POST https://api.openspotting.org/v0/outcome -H 'content-type: applicati
 
 ## outcome-reply.json
 
-The answer: status 200, both records accepted. A record the server already holds
+The answer: status 200, all three records accepted. A record the server already holds
 counts as accepted, so a client that lost the reply can send the batch again safely.
 
 ## outcome-refused-request.json

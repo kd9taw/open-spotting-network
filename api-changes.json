@@ -344,7 +344,7 @@
       "title": "Band-change records (kind qsy) are withdrawn: still answered, stored nowhere",
       "what": "No program should send band-change records (kind \"qsy\") any more. From the server's next deploy, POST /v0/outcome still answers one as before, accepted when it is well formed and refused with the same why when it is not, so a program that still sends them sees no error, but nothing of it is stored and it is not counted in GET /v0/programs. POST /v0/check answers one the same way. One no longer uses up the hourly allowance; a well-formed one is still refused with 429 once calls have used it up. Those stored before are deleted from the server's records. The test on band changes (Test B of Gate 0) was dropped on 2026-12-15 because the records carried no score, and no result of it was published. The test on calls is unchanged. The schema still takes the record and marks it withdrawn (deprecated), the example request no longer holds one, and osn-outcome 0.2.2 still has on_band_click and QsyRecord, now described as withdrawn.",
       "do": "Make no band-change records: do not call on_band_click, and drop any still waiting to be sent. A port of the rules skips every bandClick event and every qsy record in examples/v0/cases.",
-      "effective": null, "sunset": null, "surface": "sha256:22bdfb4a502a8f60ce4347808633f983cfface6c078e643c947c794f75eb607e"
+      "effective": null, "sunset": null, "surface": "sha256:db473b81358b6f62a86afa055af20aa2a56f4b0d86294495d7def2f0b9a756a2"
     }
   ]
 }
