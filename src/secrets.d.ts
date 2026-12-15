@@ -10,5 +10,5 @@ interface Env {
   HEARD_ON?: string;
   // Starts this repository's scheduled workflows (src/jobs.ts): a fine-grained GitHub token for
   // this repository only, with "Actions: read and write". Absent, none is started.
-  GITHUB_DISPATCH_TOKEN?: string;
+  GITHUB_DISPATCH?: string;
 }

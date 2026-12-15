@@ -54,7 +54,7 @@ afterEach(() => {
 });
 
 const env = (token?: string) =>
-  ({ BRIDGE: { getByName: () => ({}) }, OUTCOMES: { getByName: () => ({ writeCardsWithheld: async () => {} }) }, ...(token && { GITHUB_DISPATCH_TOKEN: token }) }) as unknown as Env;
+  ({ BRIDGE: { getByName: () => ({}) }, OUTCOMES: { getByName: () => ({ writeCardsWithheld: async () => {} }) }, ...(token && { GITHUB_DISPATCH: token }) }) as unknown as Env;
 const tick = (time: number, token: string | undefined = TOKEN, cron = "*/15 * * * *") => worker.scheduled({ scheduledTime: time, cron, noRetry() {} } as ScheduledController, env(token));
 
 describe("which job starts when", () => {
@@ -154,7 +154,7 @@ describe("the token", () => {
   it("not set: no call, one quiet line when a job is due, none otherwise", async () => {
     await worker.scheduled({ scheduledTime: at("01:45"), cron: "*/15 * * * *", noRetry() {} } as ScheduledController, env());
     expect(calls).toEqual([]);
-    expect(logged).toEqual(["log: jobs: no GITHUB_DISPATCH_TOKEN, nothing started"]);
+    expect(logged).toEqual(["log: jobs: no GITHUB_DISPATCH, nothing started"]);
     logged = [];
     await worker.scheduled({ scheduledTime: at("12:00"), cron: "*/15 * * * *", noRetry() {} } as ScheduledController, env());
     expect(logged).toEqual([]);

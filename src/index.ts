@@ -84,7 +84,7 @@ export default {
       (e: unknown) => ({ reason: e }),
     );
     // Last, and never throwing, so that a slow or failing GitHub costs nothing above (src/jobs.ts).
-    await startJobs(at, env.GITHUB_DISPATCH_TOKEN);
+    await startJobs(at, env.GITHUB_DISPATCH);
     const failed = first.find((r) => r.status === "rejected") ?? provisional;
     if (failed) throw failed.reason;
   },

@@ -23,7 +23,7 @@ function due(time: string): string[] {
 export async function startJobs(at: number, token: string | undefined): Promise<void> {
   const jobs = due(new Date(at).toISOString().slice(11, 16));
   if (!jobs.length) return;
-  if (!token) return console.log("jobs: no GITHUB_DISPATCH_TOKEN, nothing started");
+  if (!token) return console.log("jobs: no GITHUB_DISPATCH, nothing started");
   await Promise.all(
     jobs.map(async (job) => {
       // Only the status or the error's name is logged: a message or a reply could quote the token.
