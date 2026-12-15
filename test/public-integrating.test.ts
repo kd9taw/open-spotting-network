@@ -118,6 +118,6 @@ describe("INTEGRATING.md", () => {
   it("names only files that exist", () => {
     const named = [...guide.matchAll(/(?:schema|examples)\/v0\/[\w.\/-]*\w/g)].map((m) => m[0]);
     expect(named).toContain("schema/v0/card-reply.schema.json");
-    for (const f of named) expect(() => readFileSync(f), f).not.toThrow();
+    for (const f of named) expect(() => readFileSync(f, "utf8"), f).not.toThrow();
   });
 });
