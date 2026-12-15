@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { DOMINANCE, HourSummary, SUMMARY_COLUMNS, SUMMARY_ON, SUMMARY_VERSION, summaryCsv, type SummaryRow } from "../src/summary";
+import { DOMINANCE, HourSummary, SUMMARY_COLUMNS, SUMMARY_VERSION, summaryCsv, type SummaryRow } from "../src/summary";
 import type { Spot } from "../src/spot";
 
 const HOUR = 1_796_558_400; // 2026-12-06 08:00Z, Unix seconds
@@ -22,14 +22,13 @@ const cell = (rows: SummaryRow[], from: string, to: string, band = "20m", mode =
   rows.find((r) => r.from === from && r.to === to && r.band === band && r.mode === mode);
 
 describe("HourSummary", () => {
-  it("is off until the owner approves the fields", () => {
-    expect(SUMMARY_ON).toBe(false);
+  it("keeps the dominance rule at one half, as the owner set it", () => {
     expect(DOMINANCE).toBe(0.5);
   });
 
   it("is reached by no deployed code, so the server builds and writes no summary", () => {
     // A peak hour's summary measured 263 MB, twice what the feed bridge's object may use:
-    // it is built offline (tools/summarise-capture.mjs) until a home for it is decided.
+    // the daily Summaries workflow builds them (tools/summaries-daily.mjs), not the Worker.
     const users = readdirSync("src").filter((f) => f !== "summary.ts" && /["']\.\/summary(\.ts)?["']/.test(readFileSync(`src/${f}`, "utf8")));
     expect(users).toEqual([]);
   });

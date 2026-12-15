@@ -1,0 +1,72 @@
+# Decision 124's hourly summaries (the owner's call, 2026-12-14): each day's summaries are made
+# from the capture by tools/summaries-daily.mjs and kept in osn-cards under summaries/v1/.
+# Private: not served by the Worker, not published. Meant for the public repository, the only
+# place it runs.
+#
+# No setup of its own: it uses the `cards` environment that the Report cards workflow uses
+# (cards.yml), with its secrets CARDS_R2_ENDPOINT, CARDS_R2_ACCESS_KEY_ID,
+# CARDS_R2_SECRET_ACCESS_KEY (osn-cards, read and write) and CAPTURE_R2_ACCESS_KEY_ID,
+# CAPTURE_R2_SECRET_ACCESS_KEY (osn-capture, read only). Without any one of them the run does
+# nothing, says so and succeeds. The run prints counts, days and times only, never a callsign
+# or a secret.
+name: Summaries
+
+on:
+  schedule:
+    # After the cards' run (00:25Z), so the two do not read the same capture at once. GitHub
+    # runs schedules late and drops some; the second is a fallback, and finds the days done.
+    - cron: "40 1 * * *"
+    - cron: "40 6 * * *"
+  workflow_dispatch:
+    inputs:
+      day:
+        description: "Last UTC day to build, YYYY-MM-DD (empty: yesterday)"
+        required: false
+        default: ""
+      from:
+        description: "First UTC day, for a backfill, YYYY-MM-DD (empty: 6 days before the last); 3 days are built a run at most"
+        required: false
+        default: ""
+      force:
+        description: "Build again though the days are complete"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: summaries
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'kd9taw/open-spotting-network' && github.ref == 'refs/heads/main'
+    # The secrets are this environment's, which only main may use.
+    environment: cards
+    runs-on: ubuntu-latest
+    # Each day moves about 1.5 GB in and 1 MB out; 3 days a run at most.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+      - name: Build the summaries
+        env:
+          CARDS_R2_ENDPOINT: ${{ secrets.CARDS_R2_ENDPOINT }}
+          CARDS_R2_ACCESS_KEY_ID: ${{ secrets.CARDS_R2_ACCESS_KEY_ID }}
+          CARDS_R2_SECRET_ACCESS_KEY: ${{ secrets.CARDS_R2_SECRET_ACCESS_KEY }}
+          CAPTURE_R2_ACCESS_KEY_ID: ${{ secrets.CAPTURE_R2_ACCESS_KEY_ID }}
+          CAPTURE_R2_SECRET_ACCESS_KEY: ${{ secrets.CAPTURE_R2_SECRET_ACCESS_KEY }}
+          SUMMARIES_DAY: ${{ inputs.day }}
+          SUMMARIES_FROM: ${{ inputs.from }}
+          SUMMARIES_FORCE: ${{ inputs.force && '1' || '' }}
+          SUMMARIES_WORK: ${{ runner.temp }}
+          # A busy hour's summary held 263 MB when measured, and two hours are open at once at
+          # each hour's edge: Node's default heap limit is too small to be sure of. The runner has 16 GB.
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: node tools/summaries-daily.mjs

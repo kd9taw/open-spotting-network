@@ -90,14 +90,14 @@ const dayPlus = (day, k) => new Date(Date.parse(`${day}T00:00:00Z`) + k * DAY_MS
 const mb = (n) => `${(n / 1e6).toFixed(1)} MB`;
 
 /** Runs f on every item, n at a time. */
-async function each(items, n, f) {
+export async function each(items, n, f) {
   let i = 0;
   await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => {
     while (i < items.length) await f(items[i++]);
   }));
 }
 /** Three tries, a second and then two apart. */
-async function retry(f) {
+export async function retry(f) {
   for (let attempt = 1; ; attempt++) {
     try {
       return await f();

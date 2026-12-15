@@ -10,13 +10,9 @@ import { DOMINANCE, FLOOR, bandName, bandOrder, station } from "./stats";
 
 export { DOMINANCE } from "./stats";
 
-/**
- * Off until the owner has read the field list and said yes. Whatever writes summaries to
- * the bucket must check it. Today nothing deployed does: a peak hour's summary held 263 MB
- * when measured, twice what the feed bridge's object may use, so the summary is built
- * offline by tools/summarise-capture.mjs, which writes local files only.
- */
-export const SUMMARY_ON = false;
+// Not built by the Worker: a peak hour's summary held 263 MB when measured, twice what the
+// feed bridge's object may use. The daily Summaries workflow (tools/summaries-daily.mjs)
+// builds each day's from the capture and keeps them in osn-cards, under summaries/v1/.
 /** In every row, so a change of fields or rules is never mistaken for a change on the air. */
 export const SUMMARY_VERSION = 1;
 export const SUMMARY_COLUMNS = ["v", "hour", "band", "mode", "from", "to", "reports", "senders", "receivers", "pairs", "mutual", "snr10", "snr50", "snr90"] as const;
