@@ -12,6 +12,7 @@ import reachExample from "../examples/v0/reach-reply.json";
 import dxccExample from "../examples/v0/dxcc-next-reply.json";
 import reachSchema from "../schema/v0/reach-reply.schema.json";
 import dxccSchema from "../schema/v0/dxcc-next-reply.schema.json";
+import cardSchema from "../schema/v0/card-reply.schema.json";
 import { valid } from "./json-schema";
 
 const guide = readFileSync("INTEGRATING.md", "utf8");
@@ -119,5 +120,37 @@ describe("INTEGRATING.md", () => {
     const named = [...guide.matchAll(/(?:schema|examples)\/v0\/[\w.\/-]*\.(?:json|md)/g)].map((m) => m[0]);
     expect(named).toContain("schema/v0/card-reply.schema.json");
     for (const f of named) expect(() => readFileSync(f, "utf8"), f).not.toThrow();
+  });
+
+  // The examples' times are fixed, so a program that keeps the guide's age limits shows none of
+  // their figures: the Checks' mocks must move them, as the server's own limits show.
+  it("has the Checks of Tasks H and I move the examples' times to the present", async () => {
+    const flat = guide.replace(/\s+/g, " ");
+    const cache = { match: async () => undefined, put: async () => {} };
+    const status = async (example: { asOf: number }, now: number) => {
+      const doc = { ...example, bands: {}, fields: [], measured: false, held: false };
+      const d = { bucket: { get: async () => ({ json: async () => doc }) } as never, cache, now };
+      return (example === reachExample
+        ? await reachRoute(new Request("https://api.openspotting.org/v0/reach?square=EN52&band=20m"), { ...d, models: async () => ({}) as never })
+        : await dxccNext(new URL("https://api.openspotting.org/v0/dxcc/next?field=EN"), d)).status;
+    };
+    for (const [example, limit, step, said] of [
+      [reachExample, REACH_STALE_MS, 900, "`asOf` is the latest quarter hour and `nextAsOf` 15 minutes later"],
+      [dxccExample, DXCC_STALE_MS, 3600, "`asOf` is the latest whole hour and `nextAsOf` one hour later"],
+    ] as const) {
+      const at = example.asOf * 1000;
+      expect(await status(example, at + limit)).toBe(200);
+      expect(await status(example, at + limit + 1)).toBe(503);
+      expect(Date.now()).toBeGreaterThan(at + limit); // unmoved: too old to show
+      expect(example.nextAsOf - example.asOf).toBe(step);
+      expect(step * 1000).toBeLessThan(limit); // moved as said: never too old
+      expect(flat).toContain(said);
+    }
+    expect(flat.match(/With the example's own times, which are long past, no figures appear/g)).toHaveLength(2);
+  });
+
+  it("names the card's status value that rules out offset", () => {
+    expect(cardSchema.properties.status.enum).toContain("provisional");
+    expect(guide.replace(/\s+/g, " ")).toContain("If the card's `status` is `provisional`, leave `offset` out");
   });
 });

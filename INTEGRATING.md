@@ -405,8 +405,9 @@ hour from one address. Each new description is added beside the earlier ones.
 
 **Settings.** At least: a switch for sending records; a switch for showing scores; the queue view
 and its delete button from Task D; one status line saying what happened last ("Sent 3 records",
-"Could not reach the server, trying again in 10 minutes"). While either switch is on, score requests
-go out. Say so beside the switches. With every OSN switch off, nothing is sent to OSN at all.
+"Could not reach the server, trying again in 10 minutes"). While the switch for sending records or
+the switch for showing scores is on, score requests go out. Say so beside those two. With every OSN
+switch off, nothing is sent to OSN at all.
 
 **What the operator must be shown before anything is sent** (rule 2). Use your own words, in the
 operator's language. Leave none of these out (a program with only Tasks H and I: see there):
@@ -587,6 +588,8 @@ card for FT8 and the band asked about (`sending.db`), as in
   it to a whole dB.
 - Send `offset=none` when the card was read and has no sending figure for FT8 on the band. Leave
   `offset` out when the program has not read the card. The three give different chances.
+- If the card's `status` is `provisional`, leave `offset` out, whatever `sending` holds: the server's
+  forecast was fitted only with the figures of full cards.
 - It is never a guess, and never a figure for more power or another antenna: the server was not
   fitted for that.
 - Without it, the chances are for a station the server knows nothing about, and run high for one
@@ -598,11 +601,13 @@ card for FT8 and the band asked about (`sending.db`), as in
 you are on the air and being heard somewhere." Not "will hear you", not "workable", and nothing
 about power or antennas.
 
-**Check.** With the operator's locator set to six characters, the request carries four. Against a
-mock that answers the example, PM shows 2% with no receiver count. Against one where every `chance`
-is null, or `fields` is empty, the screen says "no figures" and no percentage appears. Against a mock
-that always answers 503, no figures are shown and the waits are 60, 120, 240, 480, 600, 600 seconds.
-With the mock stopped from the start, they are 120, 240, 480, 600, 600.
+**Check.** With the operator's locator set to six characters, the request carries four. In every
+mock reply here, move the times to the present: `asOf` is the latest quarter hour and `nextAsOf` 15
+minutes later. Against a mock that answers the example so moved, PM shows 2% with no receiver count.
+With the example's own times, which are long past, no figures appear. Against one where every
+`chance` is null, or `fields` is empty, the screen says "no figures" and no percentage appears.
+Against a mock that always answers 503, no figures are shown and the waits are 60, 120, 240, 480,
+600, 600 seconds. With the mock stopped from the start, they are 120, 240, 480, 600, 600.
 
 ### Task I. Show the DXCC entities likely heard next hour (optional)
 
@@ -673,8 +678,10 @@ hour." These figures are about any receiver in the field, not the operator's own
 about whether the entity will hear the operator. Do not write "workable", "open to you" or "you will
 hear".
 
-**Check.** Against a mock that answers the example, Italy on 15m shows 41% and "not heard in the last
-hour". Against one with `"measured": false` and no entities, the screen says "not measured". Against
+**Check.** In every mock reply here, move the times to the present: `asOf` is the latest whole hour
+and `nextAsOf` one hour later. Against a mock that answers the example so moved, Italy on 15m shows
+41% and "not heard in the last hour". With the example's own times, which are long past, no figures
+appear. Against one with `"measured": false` and no entities, the screen says "not measured". Against
 one with a text in `nextWhy` and every `next` null, `heard` still shows and no percentage appears.
 
 ## 3. Acceptance checklist
