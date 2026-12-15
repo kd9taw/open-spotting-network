@@ -3,6 +3,7 @@ import bandsModel from "./bands-model.json";
 import { DXCC_CRON, dxccNext, refreshDxcc } from "./dxcc-next";
 import type { DxModel } from "./dxcc";
 import dxccModel from "./dxcc-model.json";
+import { reachModels, reachRoute, type ReachModel, type ReachModels } from "./reach";
 import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, type Refusal } from "./intake";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
@@ -16,6 +17,15 @@ export { Outcomes } from "./outcomes";
 export { Heard } from "./heard-object";
 
 const HOUR_MS = 3600_000;
+// GET /v0/reach's trees, some 7.5 MB of heap once parsed: loaded by the first request that needs
+// them and kept in the isolate, never at load, since every isolate loads this module, the cron's
+// and each Durable Object's included. Checked as they load: a model whose features are not the
+// code's fails every reach request (test/reach.test.ts checks the shipped ones).
+let reach: Promise<ReachModels> | undefined;
+const reachTrees = () =>
+  (reach ??= Promise.all([import("./reach-model.json"), import("./reach-offset-model.json")]).then(([field, offset]) =>
+    reachModels(field.default as ReachModel, offset.default as ReachModel),
+  ));
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -112,6 +122,8 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
     if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
     return dxccNext(url, { bucket: env.ARCHIVE, cache: caches.default, now: Date.now() });
   }
+  // Who may hear a square, by field: areas and counts only (src/reach.ts).
+  if (url.pathname === "/v0/reach") return reachRoute(request, { bucket: env.ARCHIVE, cache: caches.default, now: Date.now(), models: reachTrees });
   // The station report card: read from the daily run's shards (src/cards.ts).
   // The cards' own bucket (osn-cards), apart from the capture.
   if (isCardPath(url.pathname)) return cardRoute(request, url, { bucket: env.CARDS, cache: caches.default, now: Date.now(), rbnCheck: env.RBN_CHECK });

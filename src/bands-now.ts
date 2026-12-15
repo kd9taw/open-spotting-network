@@ -12,6 +12,7 @@ import {
   type History, type Model, type Quarter, type QuarterJson, type SpotLike, type Window, type WindowJson,
 } from "./bands";
 import { ATTRIBUTION } from "./intake";
+import { storeReach, tryFieldCounts } from "./reach";
 import { DOMINANCE, FLOOR } from "./stats";
 
 export type { Model } from "./bands";
@@ -157,6 +158,8 @@ export async function refreshBands(at: number, d: { bucket: Bucket; capture: Cap
   // From here on only the quarters' sides are read, and an isolate has 128 MB in all: the
   // quarters go before the earlier windows are built.
   const sides = new Map(quarters.map((q) => [q.end, quarterSides(q)]));
+  // GET /v0/reach's counts by field (src/reach.ts), while the quarters are held; stored last.
+  const counts = tryFieldCounts(quarters, now);
   quarters.length = 0;
   await buildMissing(d, now, windows, { left: QUARTERS_PER_RUN - read });
   const history: History = { window: (e) => windows.get(e), sides: (e) => sides.get(e) };
@@ -167,6 +170,8 @@ export async function refreshBands(at: number, d: { bucket: Bucket; capture: Cap
   if (storedAsOf <= doc.asOf) await d.bucket.put(NOW_KEY, JSON.stringify(doc));
   await d.bucket.delete(qKey(now - QUARTERS_KEPT_MS - QUARTER_MS));
   await d.bucket.delete(wKey(now - WINDOWS_KEPT_MS - QUARTER_MS));
+  // After bands is stored: a failure here fails the run, and never bands/now.
+  await storeReach(d.bucket, now, window, windows.get(now - 23 * HOUR_MS), sides.get(now), counts);
   return doc;
 }
 

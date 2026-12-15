@@ -1,4 +1,4 @@
-// The bands-now runs that fill a fresh store fit the memory a Worker has: heap-check.mjs
+// The bands-now runs that fill a fresh store, GET /v0/reach's step included, fit the memory a Worker has: heap-check.mjs
 // runs them in workerd under a 64 MB heap cap, here on a made-up capture whose quarters are
 // as big in memory as the busiest of the real capture's (about 168,000 station and cell
 // pairs a quarter, some 10 MB each once tallied). A run that held every quarter it touched
@@ -49,5 +49,5 @@ it(`fills a fresh store from the busiest capture under a ${BOUND_MB} MB heap, ru
   for (let e = FIRST - 25 * H + Q; e <= last - 22 * H; e += Q) quarterRows(dir, e);
   const r = spawnSync(process.execPath, ["tools/bands/heap-check.mjs", ".", dir, new Date(FIRST).toISOString(), String(RUNS), String(BOUND_MB)], { encoding: "utf8" });
   expect(r.status, r.stdout + r.stderr).toBe(0);
-  expect(r.stdout.match(/^run \d+ .* \{"cells":\d+,"next":\d+\}$/gm), r.stdout).toHaveLength(RUNS);
+  expect(r.stdout.match(/^run \d+ .* reach \d+ KB \{"cells":\d+,"next":\d+\}$/gm), r.stdout).toHaveLength(RUNS);
 }, 240_000);
