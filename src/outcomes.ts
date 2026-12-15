@@ -107,6 +107,19 @@ const CALL: Record<Table, string> = {
 const SET_ASIDE = Object.fromEntries(
   TABLES.map((t) => [t, `EXISTS (SELECT 1 FROM set_aside s WHERE s.call = ${CALL[t]} AND ${t}.at <= s.at)`]),
 ) as Record<Table, string>;
+/**
+ * True for a call record `o` that followed the score copy `s` (a table or its alias) within
+ * `windowMs`, by the same callsign, band and mode. The times are compared in ms; the lines
+ * before that only bound `t`, a second wide of it at each end, so that the index on it finds
+ * the few records near the copy instead of every record being read for every copy. A `t`
+ * held as text sorts after every number, so it has a range of its own.
+ */
+const followed = (s: string, windowMs: number) => `o.record ->> 'kind' = 'call'
+  AND o.record ->> 'call' = ${s}.note ->> 'call'
+  AND o.record ->> 'band' = ${s}.note ->> 'band'
+  AND o.record ->> 'mode' = ${s}.note ->> 'mode'
+  AND ((o.record ->> 't' >= ${s}.at / 1000 - 1 AND o.record ->> 't' <= (${s}.at + ${windowMs}) / 1000 + 1) OR o.record ->> 't' >= '')
+  AND (o.record ->> 't') * 1000 BETWEEN ${s}.at AND ${s}.at + ${windowMs}`;
 
 export class Outcomes extends DurableObject<Env> {
   private intake: Intake;
@@ -208,14 +221,8 @@ export class Outcomes extends DurableObject<Env> {
           .map((r) => ({ id: r.id, at: r.at, note: JSON.parse(r.note) as ScoreNote })),
       dropScoresBefore: (before, windowMs) =>
         void sql.exec(
-          `DELETE FROM score_rows WHERE at < ? AND NOT EXISTS (
-             SELECT 1 FROM outcome_rows o
-             WHERE o.record ->> 'kind' = 'call'
-               AND o.record ->> 'call' = score_rows.note ->> 'call'
-               AND o.record ->> 'band' = score_rows.note ->> 'band'
-               AND o.record ->> 'mode' = score_rows.note ->> 'mode'
-               AND (o.record ->> 't') * 1000 BETWEEN score_rows.at AND score_rows.at + ?)`,
-          before, windowMs,
+          `DELETE FROM score_rows WHERE at < ? AND NOT EXISTS (SELECT 1 FROM outcome_rows o WHERE ${followed("score_rows", windowMs)})`,
+          before,
         ),
     };
     this.contact = parseContact(env.CONTACT_CURVE);
@@ -423,21 +430,17 @@ export class Outcomes extends DurableObject<Env> {
   /**
    * Decision 78: a copy past the eight days is kept only because calls followed it, so its
    * list is cut to the stations those calls went to, matched as the Gate 0 analysis
-   * matches them. A cut copy is marked in its note and not read again.
+   * matches them. A cut copy is marked in its note and not read again. The + keeps the
+   * grouping from walking every copy in id order, so that the index on `at` finds the old ones.
    */
   private cutKeptScores() {
     const sql = this.ctx.storage.sql;
     const rows = sql.exec<{ id: number; note: string; dx: string }>(
       `SELECT s.id, s.note, json_group_array(o.record ->> 'dx') AS dx
-       FROM score_rows s JOIN outcome_rows o
-         ON o.record ->> 'kind' = 'call'
-        AND o.record ->> 'call' = s.note ->> 'call'
-        AND o.record ->> 'band' = s.note ->> 'band'
-        AND o.record ->> 'mode' = s.note ->> 'mode'
-        AND (o.record ->> 't') * 1000 BETWEEN s.at AND s.at + ?
+       FROM score_rows s JOIN outcome_rows o ON ${followed("s", SCORE_USED_MS)}
        WHERE s.at < ? AND s.note ->> 'cut' IS NULL
-       GROUP BY s.id`,
-      SCORE_USED_MS, Date.now() - SCORES_KEPT_MS,
+       GROUP BY +s.id`,
+      Date.now() - SCORES_KEPT_MS,
     ).toArray();
     for (const r of rows) {
       const called = new Set((JSON.parse(r.dx) as string[]).map(base));
@@ -606,7 +609,9 @@ export class Outcomes extends DurableObject<Env> {
   private dropSetAside() {
     const sql = this.ctx.storage.sql;
     const cut = Date.now() - SET_ASIDE_KEPT_MS;
-    for (const table of TABLES) {
+    // Looked up first: the deletes read every row held, and most hours no request is due.
+    const due = sql.exec("SELECT 1 FROM set_aside WHERE at < ? LIMIT 1", cut).toArray().length > 0;
+    for (const table of due ? TABLES : []) {
       sql.exec(`DELETE FROM ${table} WHERE EXISTS (SELECT 1 FROM set_aside s WHERE s.call = ${CALL[table]} AND ${table}.at <= s.at AND s.at < ?)`, cut);
     }
     // Decision 118: a row deleted, or sent again into a later hour, keeps only its leaf.
