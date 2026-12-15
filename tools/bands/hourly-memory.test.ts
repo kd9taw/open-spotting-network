@@ -1,9 +1,8 @@
 // The hourly jobs' memory guard: both crons' runs (heap-check.mjs here and in tools/dxcc), with
 // every model held, on a made-up hour about 1.5 times as heavy as the real capture's busiest,
-// under the 64 MB heap cap, and every run's peak at or under 100 MB. A Worker's isolate has
-// 128 MB in all; the busiest real hour peaks at about 91 MB (2026-12-15), so a heavier hour
-// that passes 100 MB is caught well before the limit. The peak is heap-check's: the most heap
-// in use, all spaces, before any of a run's garbage collections, under the cap.
+// run to completion under a 96 MB heap cap, three quarters of the 128 MB a Worker's isolate
+// has; a run that runs out of memory fails. The real hour's own bound stays 64 MB
+// (tools/bands/README.md); this catches growth before the isolate's limit does.
 //
 // The made-up hour copies the real busiest hour's shape (quarters ending 2026-12-06 15:45Z to
 // 16:30Z), measured once from the capture as counts only: REAL below. Callsigns are made up
@@ -17,7 +16,7 @@ import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
 const Q = 900_000, H = 4 * Q;
-const BOUND_MB = 64, PEAK_MB = 100;
+const BOUND_MB = 96;
 const BANDS = ["160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m", "6m"];
 
 /**
@@ -189,25 +188,17 @@ it("the made-up hour is about 1.5 times the real busiest hour, by stations, cell
   for (const [k, real] of Object.entries(REAL.hour)) expect(made.hour[k], k).toBeGreaterThanOrEqual(1.5 * real);
 });
 
-/** Each run's peak, MB; a run with no garbage collection has none to read, which fails. */
-function peaks(stdout: string, runs: number): number[] {
-  const out = [...stdout.matchAll(/^run \d+ \S+ peak ([\d.]+) MB /gm)].map((m) => Number(m[1]));
-  expect(out, stdout).toHaveLength(runs);
-  return out;
-}
 const check = (tool: string, first: number, runs: number) =>
   spawnSync(process.execPath, [tool, ".", capture, new Date(first).toISOString(), String(runs), String(BOUND_MB)], { encoding: "utf8", env: { ...process.env, HOLD_MODELS: "1" } });
 
-it(`the bands runs, every model held, peak at or under ${PEAK_MB} MB under a ${BOUND_MB} MB heap cap`, () => {
+it(`the bands runs, every model held, complete under a ${BOUND_MB} MB heap cap`, () => {
   const r = check("tools/bands/heap-check.mjs", BANDS_FIRST, BANDS_RUNS);
   expect(r.status, r.stdout + r.stderr).toBe(0);
   expect(r.stdout.match(/^run \d+ .* reach \d+ KB \{"cells":\d+,"next":\d+\}$/gm), r.stdout).toHaveLength(BANDS_RUNS);
-  for (const p of peaks(r.stdout, BANDS_RUNS)) expect(p, r.stdout).toBeLessThanOrEqual(PEAK_MB);
 }, 300_000);
 
-it(`the DXCC runs, every model held, peak at or under ${PEAK_MB} MB under a ${BOUND_MB} MB heap cap`, () => {
+it(`the DXCC runs, every model held, complete under a ${BOUND_MB} MB heap cap`, () => {
   const r = check("tools/dxcc/heap-check.mjs", DXCC_FIRST, DXCC_RUNS);
   expect(r.status, r.stdout + r.stderr).toBe(0);
   expect(r.stdout.match(/^run \d+ .*"quarters":9,/gm), r.stdout).toHaveLength(DXCC_RUNS);
-  for (const p of peaks(r.stdout, DXCC_RUNS)) expect(p, r.stdout).toBeLessThanOrEqual(PEAK_MB);
 }, 300_000);

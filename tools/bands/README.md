@@ -24,3 +24,13 @@ own as `wrangler.jsonc` ships them): from 2026-12-13T16:30Z, 10 runs pass under 
 2026-12-06T16:30Z, the first run holds 45 to 46 MB after a full collection and runs out under
 48 MB in 8 attempts of 8 (the tree before the Text module, 5 of 6), so 48 MB is not a bound
 there. Under 64 MB every run passes from either start, also with every model held.
+
+The growth check (since 2026-12-15): `hourly-memory.test.ts` runs both crons' runs (this
+folder's heap-check and `tools/dxcc/heap-check.mjs`), every model held, on a made-up hour at
+least 1.5 times the real busiest (quarters to 6 Dec 16:30Z: up to 597,230 spots, 4,509
+senders, 5,756 receivers, 8,358 cells a quarter; 7,405 senders, 6,999 receivers, 12,383
+cells in the hour), and fails if either runs out of memory under a 96 MB cap, three quarters
+of the isolate's 128 MB. The real hour's bound above stays 64 MB. Measured 2026-12-15 on that
+made-up hour: the bands runs pass from a 79 MB cap (78 runs out of memory), the DXCC runs
+from 32 MB, so the bands runs have about 17 MB to spare under 96. Proved: 18 MB more held in
+the cron still passes; 20 MB fails. About 50 s locally.
