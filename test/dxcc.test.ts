@@ -219,9 +219,11 @@ describe("its own cron trigger, hourly, never in the way of bands (owner's answe
     const doc = fieldDoc("EN")!;
     expect(doc.asOf).toBe(END / 1000);
     expect(doc.asOf % 3600).toBe(0);
-    const before = bucket.held.get("dxcc/next/EN.json");
+    const written: string[] = [];
+    const put = bucket.put;
+    bucket.put = async (k: string, v: string) => (written.push(k), put(k, v));
     await run(END + 22 * 60_000);
-    expect(bucket.held.get("dxcc/next/EN.json")).toBe(before);
+    expect(written.filter((k) => k.startsWith("dxcc/next"))).toEqual([]);
     vi.useFakeTimers({ now: END + 9 * 60_000, toFake: ["Date"] });
     try {
       const body = (await (await get("?field=EN")).json()) as { asOf: number; nextAsOf: number; window: number };
