@@ -510,12 +510,12 @@ describe("measured and null: a hole is never \"not heard\"", () => {
     expect(u.usual[0]).toBe(1);
   });
 
-  it("from a fresh bucket and a capture holding the last 26 hours, next appears within the stated runs and equals what a server that ran all along gives", async () => {
+  it("from a fresh bucket and a capture holding the last 27 hours, next appears within the stated runs and equals what a server that ran all along gives", async () => {
     const rows = hours(END - 27 * H, END + 12 * H);
     const along = fakeBucket();
     for (let t = END - 26 * H; t < END; t += Q) await run(t + 7 * 60_000, tiny(), fakeBridge(rows), along);
     let first: number | null = null;
-    for (let k = 0; k < X.RUNS_TO_NEXT + 4; k++) {
+    for (let k = 0; k < X.RUNS_TO_NEXT + 8; k++) {
       const t = END + k * Q + 7 * 60_000;
       await run(t, tiny(), fakeBridge(rows), bucket);
       await run(t, tiny(), fakeBridge(rows), along);
@@ -524,9 +524,161 @@ describe("measured and null: a hole is never \"not heard\"", () => {
       first ??= k + 1;
       expect(fresh, `run ${k + 1}`).toEqual(ran);
     }
-    expect(first).not.toBeNull();
-    expect(first!).toBeLessThanOrEqual(X.RUNS_TO_NEXT);
+    expect(first).toBe(X.RUNS_TO_NEXT);
   }, 60_000);
+
+  it("from a fresh bucket the figures come every hour from the first run, and days counts every day the capture could give within 32 hours", async () => {
+    const rows = hours(END - 8 * DAY, END + 2 * DAY);
+    const days: number[] = [];
+    for (let t = END; t <= END + 32 * H; t += Q) {
+      // The capture holds 7 days, to the minute.
+      const r = await run(t + 7 * 60_000, tiny(), fakeBridge(rows.filter((x) => x.at >= t + 7 * 60_000 - 7 * DAY && x.at < t + 7 * 60_000)));
+      expect(r.asOf, new Date(t).toISOString()).toBe(t % H === 0 ? t / 1000 : null);
+      if (r.asOf) days.push(row(fieldDoc("EN"), "20m", 291)![5]);
+    }
+    expect(days[0]).toBe(0);
+    // The last 6 whole days the capture held at the start, and the one since.
+    expect(days.at(-1)).toBe(7);
+  }, 60_000);
+});
+
+describe("lighter runs: the hour's figures first, the catch-up small, and any run may be stopped", () => {
+  /** Everything stored but the quarters, the known cells in order. */
+  const stored = (b: ReturnType<typeof fakeBucket>) => Object.fromEntries([...b.held].filter(([k]) => k.startsWith("dxcc/") && !k.startsWith("dxcc/q/")).sort().map(([k, v]) => {
+    if (k !== "dxcc/state.json") return [k, v];
+    const s = JSON.parse(v) as { known: number[] };
+    const pairs = s.known.flatMap((x, i) => (i % 2 ? [] : [[x, s.known[i + 1]!]])).sort((a, b) => a[0]! - b[0]!);
+    return [k, JSON.stringify({ ...s, known: pairs })];
+  }));
+  const c = K(EN, "20m", 291);
+  /** A bucket holding the hours given, and the three quarters before END. */
+  const ready = async (ends: number[], rows: { at: number; data: Uint8Array }[]) => {
+    const b = fakeBucket();
+    for (let q = END - 3 * Q; q < END; q += Q) {
+      const t = D.newDxQuarter(q);
+      for (const r of rows.filter((r) => r.at >= q - Q && r.at < q)) D.addDxRow(t, r.at, (await B.rowSpots(r.data)) as never, new Set());
+      b.held.set(`dxcc/q/${q}.json`, JSON.stringify(D.dxQuarterToJson(t)));
+    }
+    storeHours(b, ends.map((e) => hourWith(e, [[c, 1]])));
+    return b;
+  };
+
+  it("on the clock hour the figures are written before any earlier hour is read, and that run reads none after", async () => {
+    const rows = hours(END - 30 * H, END + H);
+    const b = await ready([END - H], rows);
+    const capture = counting(rows);
+    let before = -1;
+    const put = b.put;
+    b.put = async (k: string, v: string) => { if (k === "dxcc/next.json") before = capture.quarters.length; return put(k, v); };
+    const r = await run(END + 7 * 60_000, tiny(), capture, b);
+    expect(r.asOf).toBe(END / 1000);
+    expect(before).toBe(1);
+    expect(capture.quarters).toEqual([END]);
+    // The next run goes on with the earlier hours.
+    expect((await run(END + 22 * 60_000, tiny(), counting(rows), b)).made).toEqual([END - 2 * H]);
+  });
+
+  it("the one earlier hour a chance needs, missed in a short outage, is made before the figures; with more missing than the run can make, the figures go first", async () => {
+    const rows = hours(END - 30 * H, END + H);
+    const all = heldHours(END).slice(1);
+    const one = await ready(all.filter((e) => e !== END - H), rows);
+    expect((await run(END + 7 * 60_000, tiny(), fakeBridge(rows), one)).made).toEqual([END, END - H]);
+    expect(row(fieldDoc("EN", one), "20m", 291)?.[3]).toBeCloseTo(0.88, 2);
+    const two = await ready(all.filter((e) => e !== END - H && e !== END - 2 * H), rows);
+    expect((await run(END + 7 * 60_000, tiny(), fakeBridge(rows), two)).made).toEqual([END]);
+    expect(row(fieldDoc("EN", two), "20m", 291)?.slice(2, 4)).toEqual([true, null]);
+    // Too few of the last 24 for a chance even with it: nothing is made first.
+    const few = await ready(D.requiredHours(END).slice(1).filter((e) => e !== END - H), rows);
+    expect((await run(END + 7 * 60_000, tiny(), fakeBridge(rows), few)).made).toEqual([END]);
+  });
+
+  it("no quarter is spent on an hour the capture cannot make a measure; the days it still holds are made, the oldest first", async () => {
+    // The capture starts 6 minutes into the hour ending END + H - 4 days.
+    const from = END - 4 * DAY + 6 * 60_000;
+    const rows = hours(END - 5 * DAY, END + H).filter((r) => r.at >= from);
+    const b = await ready(heldHours(END), rows);
+    const capture = counting(rows);
+    const made: number[] = [];
+    await run(END + 7 * 60_000, tiny(), capture, b); // the hour's figures
+    for (let k = 1; k <= 3; k++) made.push(...(await run(END + k * Q + 7 * 60_000, tiny(), capture, b)).made);
+    expect(made).toEqual([END + H - 3 * DAY, END + H - 2 * DAY, END - 2 * DAY]);
+    expect(Math.min(...capture.quarters)).toBeGreaterThan(END - 3 * DAY);
+    // Starting 5 minutes in it can be a measure, and is.
+    const b2 = await ready(heldHours(END), rows);
+    await run(END + 7 * 60_000, tiny(), fakeBridge(rows), b2);
+    const edge = [{ ...captureOf([])[0]!, at: END - 4 * DAY + B.MAX_GAP_MS }, ...rows];
+    expect((await run(END + Q + 7 * 60_000, tiny(), fakeBridge(edge), b2)).made).toEqual([END + H - 4 * DAY]);
+    expect(D.hourFromJson(JSON.parse(b2.held.get(`dxcc/h/${END + H - 4 * DAY}.json`)!)).measured).toBe(true);
+  });
+
+  /** A bucket and capture that stop for good at their `stop`th write or capture read together. */
+  const stopping = (b: ReturnType<typeof fakeBucket>, rows: { at: number; data: Uint8Array }[], stop: number) => {
+    let n = 0;
+    const step = () => { if (n++ >= stop) throw new Error("stopped"); };
+    const f = fakeBridge(rows);
+    return {
+      steps: () => n,
+      bucket: { ...b, put: async (k: string, v: string) => (step(), b.put(k, v)), delete: async (k: string | string[]) => (step(), b.delete(k)) },
+      capture: { captureList: f.captureList, captureGet: async (at: number) => (step(), f.captureGet(at)) },
+    };
+  };
+  const copy = (b: ReturnType<typeof fakeBucket>) => { const x = fakeBucket(); x.held.clear(); for (const [k, v] of b.held) x.held.set(k, v); return x; };
+
+  it.each([["the hour's figures", 0, false], ["an earlier hour", 1, false], ["a removal", 1, true]] as const)(
+    "a run stopped at any step while making %s leaves a state the next runs finish from, to the same figures", async (_, k0, removal) => {
+      const rows = hours(END - 27 * H, END + 12 * H);
+      const start = await ready(heldHours(END).slice(1).filter((e) => e !== END - 5 * H), rows);
+      // The hour before's chances, so this hour is graded.
+      start.held.set("dxcc/last.json", JSON.stringify({ v: 1, asOf: (END - H) / 1000, cut: tiny().cut, keys: [c], p: [0.9], b: [0.5] }));
+      if (k0) await run(END + 7 * 60_000, tiny(), fakeBridge(rows), start);
+      if (removal) start.held.set(WITHHELD_KEY, removalsList(["Q0RD"]));
+      const at = (k: number) => END + k * Q + 7 * 60_000;
+      const last = removal ? 45 : 5;
+      const finish = async (b: ReturnType<typeof fakeBucket>, from: number) => { for (let k = from; k <= last; k++) await run(at(k), tiny(), fakeBridge(rows), b); return stored(b); };
+      const served = (b: ReturnType<typeof fakeBucket>) => Object.fromEntries([...b.held].filter(([k]) => k.startsWith("dxcc/next")).sort());
+      const done = copy(start), whole = stopping(done, rows, Infinity);
+      await run(at(k0), tiny(), whole.capture, whole.bucket as never);
+      expect(whole.steps()).toBeGreaterThan(5);
+      const want = await finish(copy(start), k0);
+      // A removal drops the hour's chances: which later hours are graded depends on when they came back.
+      const figures = (s: Record<string, unknown>) => (removal ? Object.fromEntries(Object.entries(s).filter(([k]) => k.startsWith("dxcc/next"))) : s);
+      for (let stop = 0; stop < whole.steps(); stop++) {
+        const b = copy(start), cut = stopping(b, rows, stop);
+        await expect(run(at(k0), tiny(), cut.capture, cut.bucket as never), `step ${stop}`).rejects.toThrow("stopped");
+        // The very next run has this hour's figures whole, not the next hour's.
+        await run(at(k0 + 1), tiny(), fakeBridge(rows), b);
+        expect(served(b), `step ${stop}`).toEqual(served(done));
+        expect(figures(await finish(b, k0 + 2)), `step ${stop}`).toEqual(figures(want));
+      }
+    }, 240_000);
+
+  it("after a removal, runs that are each stopped part-way still get through: the figures dropped once, the quarters tallied kept", async () => {
+    const rows = hours(END - 27 * H, END + 12 * H);
+    const b = fakeBucket();
+    b.held.set(WITHHELD_KEY, removalsList(["Q0RD"]));
+    for (let k = 0; k < 4; k++) {
+      // Six reads: a quarter and a half.
+      let n = 0;
+      const f = fakeBridge(rows);
+      const capture = { captureList: f.captureList, captureGet: async (at: number) => { if (n++ >= 6) throw new Error("stopped"); return f.captureGet(at); } };
+      await run(END + 7 * 60_000, tiny(), capture, b).catch(() => {});
+    }
+    expect(fieldDoc("EN", b)?.asOf).toBe(END / 1000);
+  });
+
+  it("a quarter is deleted only after its hour is on record as held", async () => {
+    const rows = hours(END - 30 * H, END + H);
+    const b = await ready([END], rows);
+    const order: string[] = [];
+    const put = b.put, del = b.delete;
+    b.held.set(`dxcc/q/${END - 3 * H}.json`, JSON.stringify({ end: END - 3 * H, rows: [], s: [], r: [] }));
+    storeHours(b, [hourWith(END - 3 * H, [[c, 1]])]);
+    b.put = async (k: string, v: string) => (order.push(k), put(k, v));
+    b.delete = async (k: string | string[]) => (order.push(...[k].flat()), del(k));
+    await run(END + 22 * 60_000, tiny(), fakeBridge(rows), b);
+    expect(order).toContain(`dxcc/q/${END - 3 * H}.json`);
+    expect(order.indexOf("dxcc/state.json")).toBeLessThan(order.indexOf(`dxcc/q/${END - 3 * H}.json`));
+  });
 });
 
 describe("the model: the server's numbers are the fitted model's", () => {

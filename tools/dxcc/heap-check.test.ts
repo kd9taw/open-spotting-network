@@ -43,11 +43,11 @@ const check = (capture: string, first: number, runs: number, hours?: string) =>
 it(`tallies the busiest quarters from a fresh bucket under a ${BOUND_MB} MB heap, run after run`, () => {
   const capture = join(dir, "capture");
   mkdirSync(capture);
-  // The runs' own quarters and the two hours a run builds before them.
+  // The runs' own quarters, the first run's hour and the hour each later run builds.
   for (let e = FIRST - 8 * H; e <= FIRST + 2 * Q; e += Q) quarterRows(capture, e);
   const r = check(capture, FIRST, 3);
   expect(r.status, r.stdout + r.stderr).toBe(0);
-  expect(r.stdout.match(/^run \d+ .*"quarters":9,/gm), r.stdout).toHaveLength(3);
+  expect([...r.stdout.matchAll(/^run \d+ .*"quarters":(\d+),/gm)].map((m) => m[1]), r.stdout).toEqual(["4", "5", "5"]);
 }, 240_000);
 
 it(`makes the hour's figures from 7 days of hours with 132,000 known cells under a ${BOUND_MB} MB heap`, () => {
