@@ -76,6 +76,17 @@ describe("the daily summaries run", () => {
     for (const b of bucket.held.values()) expect(gunzipOrText(b)).not.toMatch(/Q[0-9]/);
   });
 
+  it("counts the last hour's reports stored after midnight, under the next day", async () => {
+    const held = captureOf(DAY);
+    const h23 = START / 1000 + 23 * 3600;
+    held.set(`capture/${dayPlus(DAY, 1)}/${START + 86_400_000 + 60_000}.gz`, gz(hourSpots(h23)));
+    const bucket = memory();
+    expect(await daily({ ...ENV, SUMMARIES_DAY: DAY, SUMMARIES_FROM: DAY }, NOW, { capture: capture(held), bucket, ...quiet })).toBe(0);
+    // Hour 23 holds its own half-hour object's reports and the late ones: 25 + 25.
+    expect(csv(bucket.held.get(`summaries/v1/${DAY}/23.csv.gz`)!)[2]).toBe(`1,${h23},20m,FT8,EN,JO,50,5,5,25,0,-10,-10,-10`);
+    expect(csv(bucket.held.get(`summaries/v1/${DAY}/22.csv.gz`)!)[2]).toMatch(/,EN,JO,25,/);
+  });
+
   it("skips a day already complete, and builds it again only when forced", async () => {
     const bucket = memory();
     const stores = { capture: capture(captureOf(DAY)), bucket, ...quiet };
