@@ -26,7 +26,7 @@
  * is set to it). Each day's row records it, and a day worked out by other rules is worked out
  * again.
  */
-export const RULES = "osn-replay/0.1.0+3787b390259d";
+export const RULES = "osn-replay/0.1.0+482331db8199";
 /**
  * At most this much history (bytes of JSON lines) goes to the rules for one day. The module's
  * memory is about 4.6 times its input and never shrinks (review of step 3), and the object has
