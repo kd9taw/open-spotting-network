@@ -961,3 +961,21 @@ fn an_install_from_0_4_0_that_never_sent_history_is_not_asked_to_send_it_again()
     as_left_by_0_4_0(&mut s);
     assert!(!s.view().notice);
 }
+
+// A bug in 0.4.0 (the slot rule in `day_parts`): a transmission keyed a second before
+// midnight belongs to the next day's first slot, as live; the day before keeps its decodes.
+#[test]
+fn a_transmission_keyed_a_second_before_midnight_goes_with_the_next_day() {
+    let s = Station::new();
+    let text = rx(D1 + DAY - 15, "CQ Q0XYZ FN42") + &tx(D1 + DAY - 1, "Q0XYZ Q0RX EN52") + &rx(D1 + DAY + 15, "Q0RX Q0XYZ -05");
+    fs::write(s.folder.join("ALL.TXT"), text).unwrap();
+    let http = stored(2);
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    let slots: Vec<Vec<(u64, bool)>> = requests(&http)
+        .into_iter()
+        .map(|(_, lines)| lines.iter().flat_map(|l| l["slots"].as_array().unwrap().clone()).map(|s| (s["t"].as_u64().unwrap(), s["tx"] == true)).collect())
+        .collect();
+    assert_eq!(slots, vec![vec![(D1 + DAY - 15, false)], vec![(D1 + DAY, true), (D1 + DAY + 15, false)]]);
+    assert_eq!(s.view().unreadable, 0);
+}

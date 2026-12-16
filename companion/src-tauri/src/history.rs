@@ -144,7 +144,8 @@ fn asked(go: &dyn Fn() -> bool) -> io::Result<()> {
 fn time_of(line: &HistoryLine) -> u64 {
     match line {
         HistoryLine::Decode(d) => d.slot_start,
-        HistoryLine::Tx(x) => x.t,
+        // Its slot's start, which may be the next second, or the next day's first second.
+        HistoryLine::Tx(x) => x.slot_half() / 2,
     }
 }
 

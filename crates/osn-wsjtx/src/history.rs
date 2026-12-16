@@ -109,6 +109,15 @@ pub struct HistoryTx {
     pub layout: Layout,
 }
 
+impl HistoryTx {
+    /// The slot it was sent in, in half seconds since 1970, by the live rule
+    /// ([`crate::session::tx_slot`]): a line stamped up to a second before a slot's edge (FT4's
+    /// slot on the half second, or keyed early) is that slot's. Its UTC day is this slot's.
+    pub fn slot_half(&self) -> u64 {
+        crate::session::tx_slot(self.t, self.mode)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum HistoryLine {
     Decode(HistoryDecode),
@@ -601,7 +610,7 @@ impl HistoryDays {
     pub fn add(&mut self, line: HistoryLine) {
         let (t, key) = match &line {
             HistoryLine::Decode(d) => (d.slot_start, d.key()),
-            HistoryLine::Tx(x) => (x.t, format!("tx|{}|{}|{}|{}", x.t, x.band, x.mode, x.message)),
+            HistoryLine::Tx(x) => (x.slot_half() / 2, format!("tx|{}|{}|{}|{}", x.t, x.band, x.mode, x.message)),
         };
         let day = self.days.entry(t / DAY).or_default();
         if !day.seen.insert(key) {

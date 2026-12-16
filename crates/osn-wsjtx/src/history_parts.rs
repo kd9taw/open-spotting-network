@@ -113,7 +113,7 @@ pub fn day_parts(day: &HistoryDay, book: &GridBook, today: Today, app: &str, bef
     for d in day.decodes.iter().filter(|d| d.slot_start < before) {
         groups.entry(owner(d.slot_start)).or_default().0.push(d);
     }
-    for x in day.tx.iter().filter(|x| x.t < before) {
+    for x in day.tx.iter().filter(|x| x.slot_half() / 2 < before) {
         groups.entry(owner(x.t)).or_default().1.push(x);
     }
 
@@ -147,9 +147,9 @@ pub fn day_parts(day: &HistoryDay, book: &GridBook, today: Today, app: &str, bef
                 builder(&mut builders, d.layout, &call, grid, app, tx_text).decoded(d.slot_start, d.band, d.dial_hz, d.mode, decode);
             }
             for x in txs {
-                // Stamped with the slot start, or the second the line was written within it.
-                let period = if x.mode == "FT4" { 15 } else { 30 };
-                let start = (2 * x.t / period * period) / 2;
+                // Stamped with the slot start, the second the line was written within it, or
+                // up to a second before it: the live rule's slot (0.4.0 took the slot before).
+                let start = x.slot_half() / 2;
                 let sent = TxSent { msg: Some(cut_locators(&x.message)), df: x.df, power: None };
                 builder(&mut builders, x.layout, &call, grid, app, tx_text).transmitted_with(start, x.band, x.dial_hz, x.mode, sent);
             }

@@ -351,3 +351,48 @@ fn transmitting_slots_carry_what_was_sent_only_when_turned_on() {
     let off: Vec<DayPart> = days.iter().flat_map(|d| day_parts(d, &book, TODAY, APP, LATER, false)).collect();
     assert_eq!(tx_slots(&off), vec![json!({"t":old,"tx":true}), json!({"t":t,"tx":true})]);
 }
+
+/// The slots of all parts, as (t in half seconds, tx, decodes).
+fn slot_list(p: &[DayPart]) -> Vec<(u64, bool, usize)> {
+    p.iter()
+        .flat_map(|p| json(&p.batches))
+        .flat_map(|b| b["slots"].as_array().unwrap().clone())
+        .map(|s| ((s["t"].as_f64().unwrap() * 2.0) as u64, s["tx"] == json!(true), s["dec"].as_array().map_or(0, Vec::len)))
+        .collect()
+}
+
+// A bug in 0.4.0: a transmission stamped the second before its slot's edge went into the slot
+// before, a listening slot, whose decodes were then dropped. The live rule (`Session`) places
+// it in the slot that starts at the edge: FT4's slot on the half second (:22.5, stamped :22)
+// and FT8 keyed early (:15, stamped :14).
+#[test]
+fn an_ft4_transmission_stamped_before_its_half_second_edge_is_in_that_slot() {
+    let ft4 = |kind: &str, hhmmss: &str, msg: &str| {
+        let (snr, dt, df) = if kind == "Rx" { ("-12", "0.3", "1234") } else { ("0", "0.0", "1500") };
+        format!("231001_{hhmmss}    14.080 {kind} FT4    {snr:>3} {dt:>4} {df:>4} {msg}")
+    };
+    let p = parts(&[ft4("Rx", "120015", "CQ Q0XYZ FN42"), ft4("Tx", "120022", "Q0XYZ Q0AAA EN52"), ft4("Rx", "120030", "Q0AAA Q0XYZ -05")], LATER);
+    let h = 2 * (D0 + 12 * 3600);
+    assert_eq!(slot_list(&p), vec![(h + 30, false, 1), (h + 45, true, 0), (h + 60, false, 1)]);
+}
+
+#[test]
+fn an_ft8_transmission_keyed_a_second_early_is_in_the_slot_it_was_keyed_for() {
+    let p = parts(&[rx("231001", "120000", "CQ Q0XYZ FN42"), tx("231001", "120014", "Q0XYZ Q0AAA EN52"), rx("231001", "120030", "Q0AAA Q0XYZ -05")], LATER);
+    let h = 2 * (D0 + 12 * 3600);
+    assert_eq!(slot_list(&p), vec![(h, false, 1), (h + 30, true, 0), (h + 60, false, 1)]);
+    // Stamped inside its slot, as before.
+    let p = parts(&[rx("231001", "120000", "CQ Q0XYZ FN42"), tx("231001", "120016", "Q0XYZ Q0AAA EN52")], LATER);
+    assert_eq!(slot_list(&p), vec![(h, false, 1), (h + 30, true, 0)]);
+}
+
+// Keyed a second before midnight: the transmission is the next day's first slot, in the next
+// day's part, and every slot of a part stays on its UTC day (the server refuses one that is not).
+#[test]
+fn a_transmission_keyed_a_second_before_midnight_is_the_next_days() {
+    let p = parts(&[rx("231001", "235945", "CQ Q0XYZ FN42"), tx("231001", "235959", "Q0XYZ Q0AAA EN52"), rx("231002", "000015", "Q0AAA Q0XYZ -05")], LATER);
+    let next = 2 * (D0 + 86_400);
+    assert_eq!(p.iter().map(|p| p.date.as_str()).collect::<Vec<_>>(), vec!["2023-10-01", "2023-10-02"]);
+    assert_eq!(slot_list(&p[..1]), vec![(next - 30, false, 1)]);
+    assert_eq!(slot_list(&p[1..]), vec![(next, true, 0), (next + 30, false, 1)]);
+}
