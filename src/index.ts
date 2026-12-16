@@ -7,7 +7,7 @@ import { reachModels, reachRoute, type ReachModel, type ReachModels } from "./re
 import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, type Refusal } from "./intake";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
-import { heardHistoryRoute, heardRoute, pastCallsCount, pastCallsOf, setHistoryAsideOf, setLiveAsideOf } from "./heard-object";
+import { heardHistoryRoute, heardRoute, liveStatusOf, pastCallsCount, pastCallsOf, setHistoryAsideOf, setLiveAsideOf } from "./heard-object";
 import { cardRoute, isCardPath, isStationCardPath } from "./cards";
 import { runProvisional } from "./provisional";
 import { timingId, timingRecord } from "./timing";
@@ -131,7 +131,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 
 /** What clients send in and ask for. Of it the bridge is given only what a score request or GET /v0/dxcc/heard needs. */
 async function v0(request: Request, env: Env, url: URL): Promise<Response> {
-  if (["/v0/removal", "/v0/removals", "/v0/export"].includes(url.pathname)) return removal(request, env, url);
+  if (["/v0/removal", "/v0/removals", "/v0/removals/live", "/v0/export"].includes(url.pathname)) return removal(request, env, url);
   if (url.pathname === "/v0/past-calls") return pastCalls(request, env);
   if (url.pathname === "/v0/versions" || url.pathname.startsWith("/v0/versions/")) return versions(request, env, url);
   if (url.pathname === "/v0/bands/now") {
@@ -266,6 +266,8 @@ async function removal(request: Request, env: Env, url: URL): Promise<Response> 
   if (!(await authorised(request, env))) return new Response("Unauthorized", { status: 401 });
   const outcomes = env.OUTCOMES.getByName("log");
   if (url.pathname === "/v0/removals") return Response.json(await outcomes.listSetAside());
+  // How far the live part of removals has got (decision 215): files still to strip, by callsign.
+  if (url.pathname === "/v0/removals/live") return Response.json(await liveStatusOf(env));
 
   let given: unknown = url.searchParams.get("call");
   if (url.pathname === "/v0/removal") {

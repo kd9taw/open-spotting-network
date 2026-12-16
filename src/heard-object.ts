@@ -130,6 +130,9 @@ export async function pastCallsOf(env: Env, call: string): Promise<Record<string
   }
 }
 
+/** How far the live part of removals has got (GET /v0/removals/live, the owner's). */
+export const liveStatusOf = (env: Env) => env.HEARD.getByName("heard").liveStatus();
+
 /** The owner's count of past calls (GET /v0/past-calls). */
 export const pastCallsCount = (env: Env) => env.HEARD.getByName("history").pastCallsCount();
 
@@ -168,6 +171,8 @@ export class Heard extends DurableObject<Env> {
     sql.exec("CREATE TABLE IF NOT EXISTS live_aside (id INTEGER PRIMARY KEY AUTOINCREMENT, call TEXT NOT NULL, key TEXT NOT NULL, line INTEGER NOT NULL, parts TEXT NOT NULL, at INTEGER NOT NULL, back INTEGER NOT NULL DEFAULT 0)");
     sql.exec("CREATE INDEX IF NOT EXISTS live_aside_key ON live_aside (key)");
     sql.exec("CREATE TABLE IF NOT EXISTS live_state (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
+    // Live files that could not be read or written: left out until `retry`, then indexed again.
+    sql.exec("CREATE TABLE IF NOT EXISTS live_bad (key TEXT PRIMARY KEY, tries INTEGER NOT NULL, retry INTEGER NOT NULL)");
     // A random salt a day for the address marker, deleted the next day.
     sql.exec("CREATE TABLE IF NOT EXISTS salts (day INTEGER PRIMARY KEY, salt TEXT NOT NULL)");
     // The history upload (src/heard-history.ts): every part held, with its owner (the SHA-256 of
@@ -401,6 +406,24 @@ export class Heard extends DurableObject<Env> {
     const n = sql.exec("UPDATE live_aside SET back = 1 WHERE call = ? AND back = 0 AND at >= ? RETURNING id", c, now - SET_ASIDE_KEPT_MS).toArray().length;
     if (n) await this.#alarmBy(now);
     return n;
+  }
+
+  /**
+   * The owner's view of the live part of removals (GET /v0/removals/live): whether the one-time
+   * catch-up is through, the files that could not be read (tried again hourly), each removal
+   * with the files still to strip, done when none are left and nothing is unread, and how many
+   * lines' parts are still to come back after an undo.
+   */
+  liveStatus() {
+    const sql = this.ctx.storage.sql;
+    const caughtUp = this.#liveState("until") === undefined || this.#liveState("caught") !== undefined;
+    const unreadable = sql.exec<{ key: string; tries: number; retry: number }>("SELECT key, tries, retry FROM live_bad ORDER BY key").toArray().map((r) => ({ key: r.key, tries: r.tries, retry: r.retry }));
+    const removals = sql
+      .exec<{ call: string; at: number; files: number }>("SELECT r.call, r.at, (SELECT COUNT(*) FROM live_tx x WHERE x.call = r.call AND x.at <= r.at) AS files FROM live_removed r ORDER BY r.call")
+      .toArray()
+      .map((r) => ({ call: r.call, at: r.at, files: r.files, done: caughtUp && r.files === 0 && unreadable.length === 0 }));
+    const restoring = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM live_aside WHERE back = 1").one().n;
+    return { caughtUp, unreadable, removals, restoring };
   }
 
   /** `call`'s past calls (by its base callsign), for the operator's copy (GET /v0/export). */
@@ -725,7 +748,11 @@ export class Heard extends DurableObject<Env> {
     await this.#dropSetAside(Date.now());
     if (isOn(this.env)) {
       await this.#workOutPastDay(Date.now());
-      await this.#writeLive();
+      // Once a minute, whatever else wakes the alarm (live work, every second): the held rows
+      // are written once the minute after the oldest has begun.
+      const oldest = this.ctx.storage.sql.exec<{ at: number | null }>("SELECT MIN(at) AS at FROM pending").one().at;
+      if (oldest !== null && Date.now() < nextMinute(oldest)) await this.#alarmBy(nextMinute(oldest));
+      else await this.#writeLive();
     }
     await this.#liveWork(Date.now());
   }
@@ -802,11 +829,26 @@ export class Heard extends DurableObject<Env> {
     const caughtUp = () => this.#liveState("until") === undefined || this.#liveState("caught") !== undefined;
     const set = (k: string, v: string) => sql.exec("INSERT INTO live_state (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", k, v);
     const nextFile = () =>
-      sql.exec<{ key: string }>("SELECT key FROM live_aside WHERE back = 1 UNION ALL SELECT x.key FROM live_tx x JOIN live_removed r ON r.call = x.call WHERE x.at <= r.at LIMIT 1").toArray()[0]?.key;
+      sql
+        .exec<{ key: string }>("SELECT key FROM (SELECT key FROM live_aside WHERE back = 1 UNION ALL SELECT x.key FROM live_tx x JOIN live_removed r ON r.call = x.call WHERE x.at <= r.at) WHERE key NOT IN (SELECT key FROM live_bad) LIMIT 1")
+        .toArray()[0]?.key;
+    const index = (key: string, text: string | null) => {
+      for (const [c, at] of sentIn(text?.split("\n") ?? [])) sql.exec("INSERT INTO live_tx (call, key, at) VALUES (?, ?, ?) ON CONFLICT (call, key) DO UPDATE SET at = MIN(at, excluded.at)", c, key, at);
+    };
+    // One file that cannot be read or written holds up nothing else: it is set aside by its key
+    // (no callsign in the log) and indexed again an hour on.
+    const bad = (key: string, e: unknown) => {
+      console.error(`heard: live file ${key} could not be read or written (${e instanceof Error ? e.name : "error"}); tried again in an hour`);
+      sql.exec("INSERT INTO live_bad (key, tries, retry) VALUES (?, 1, ?) ON CONFLICT (key) DO UPDATE SET tries = tries + 1, retry = excluded.retry", key, Date.now() + HOUR);
+    };
     try {
       while (more() && !caughtUp()) {
         const until = this.#liveState("until")!;
         const page = await this.env.ARCHIVE.list({ prefix: LIVE_PREFIX, startAfter: this.#liveState("cursor"), limit: LIVE_FILES_AN_ALARM - files });
+        if (!page.objects.length) {
+          if (!page.truncated) set("caught", "1");
+          break;
+        }
         let done = !page.truncated;
         let stopped = false;
         for (const o of page.objects) {
@@ -818,68 +860,91 @@ export class Heard extends DurableObject<Env> {
             stopped = true;
             break;
           }
-          const text = await read(o.key);
-          for (const [c, at] of sentIn(text?.split("\n") ?? [])) sql.exec("INSERT INTO live_tx (call, key, at) VALUES (?, ?, ?) ON CONFLICT (call, key) DO UPDATE SET at = MIN(at, excluded.at)", c, o.key, at);
+          try {
+            index(o.key, await read(o.key));
+          } catch (e) {
+            bad(o.key, e);
+          }
           set("cursor", o.key);
         }
         if (done && !stopped) set("caught", "1");
       }
+      for (const { key } of sql.exec<{ key: string }>("SELECT key FROM live_bad WHERE retry <= ? ORDER BY retry", Date.now()).toArray()) {
+        if (!more()) break;
+        try {
+          index(key, await read(key));
+          sql.exec("DELETE FROM live_bad WHERE key = ?", key);
+        } catch (e) {
+          bad(key, e);
+        }
+      }
       for (let key = nextFile(); key !== undefined && more(); key = nextFile()) {
-        const text = await read(key);
-        if (text === null) {
-          console.error("heard: a live file to strip or restore is not in the bucket");
-          sql.exec("DELETE FROM live_tx WHERE key = ?", key);
-          sql.exec("DELETE FROM live_aside WHERE key = ? AND back = 1", key);
-          continue;
+        try {
+          await this.#stripOrRestore(key, await read(key));
+        } catch (e) {
+          bad(key, e);
         }
-        const lines = text.split("\n");
-        const removed = new Map(sql.exec<{ call: string; at: number }>("SELECT call, at FROM live_removed").toArray().map((r) => [r.call, r.at]));
-        const back = sql.exec<{ id: number; call: string; line: number; parts: string }>("SELECT id, call, line, parts FROM live_aside WHERE key = ? AND back = 1", key).toArray();
-        let changed = false;
-        for (const r of back) {
-          const o = lines[r.line] ? (JSON.parse(lines[r.line]!) as LiveLine) : undefined;
-          if (o === undefined || base(o.call) !== r.call) continue;
-          for (const [j, parts] of JSON.parse(r.parts) as [number, Partial<HeardSlot>][]) {
-            const slot = o.slots[j];
-            if (slot?.tx && !hasParts(slot)) o.slots[j] = { ...slot, ...parts };
-          }
-          lines[r.line] = JSON.stringify(o);
-          changed = true;
-        }
-        const aside: { call: string; line: number; parts: string; at: number }[] = [];
-        lines.forEach((line, i) => {
-          if (!line) return;
-          const o = JSON.parse(line) as LiveLine;
-          const at = removed.get(base(o.call));
-          if (at === undefined || o.at > at || !o.slots.some(hasParts)) return;
-          const parts: [number, Partial<HeardSlot>][] = [];
-          o.slots = o.slots.map((slot, j) => {
-            if (!hasParts(slot)) return slot;
-            parts.push([j, Object.fromEntries(SENT.filter((k) => k in slot).map((k) => [k, slot[k]]))]);
-            return Object.fromEntries(Object.entries(slot).filter(([k]) => !(SENT as readonly string[]).includes(k))) as HeardSlot;
-          });
-          lines[i] = JSON.stringify(o);
-          aside.push({ call: base(o.call), line: i, parts: JSON.stringify(parts), at });
-          changed = true;
-        });
-        if (changed) await this.env.ARCHIVE.put(key, await gzip(lines.join("\n")));
-        // After the write, as things now stand: parts of a removal undone meanwhile come back on
-        // the next file; the index is the file's own.
-        const still = new Map(sql.exec<{ call: string; at: number }>("SELECT call, at FROM live_removed").toArray().map((r) => [r.call, r.at]));
-        for (const r of back) sql.exec("DELETE FROM live_aside WHERE id = ?", r.id);
-        for (const a of aside) sql.exec("INSERT INTO live_aside (call, key, line, parts, at, back) VALUES (?, ?, ?, ?, ?, ?)", a.call, key, a.line, a.parts, a.at, still.get(a.call) === a.at ? 0 : 1);
-        sql.exec("DELETE FROM live_tx WHERE key = ?", key);
-        for (const [c, at] of sentIn(lines)) sql.exec("INSERT INTO live_tx (call, key, at) VALUES (?, ?, ?)", c, key, at);
       }
     } catch (e) {
-      console.error("heard: stripping or restoring live files failed:", e instanceof Error ? e.message : String(e));
+      console.error("heard: listing live files failed:", e instanceof Error ? e.name : "error");
       await this.#alarmBy(now + MINUTE);
       return;
     }
     if (!caughtUp() || nextFile() !== undefined) await this.#alarmBy(Date.now() + 1000);
-    // And when the oldest parts set aside are due to be deleted.
+    // And when a file set aside is tried again, and the oldest parts set aside are deleted.
+    const retry = sql.exec<{ at: number | null }>("SELECT MIN(retry) AS at FROM live_bad").one().at;
+    if (retry !== null) await this.#alarmBy(retry);
     const oldest = sql.exec<{ at: number | null }>("SELECT MIN(at) AS at FROM live_aside WHERE back = 0").one().at;
     if (oldest !== null) await this.#alarmBy(oldest + SET_ASIDE_KEPT_MS);
+  }
+
+  /** One live file (`text`, null when gone): parts put back after an undo, parts of removed callsigns stripped. */
+  async #stripOrRestore(key: string, text: string | null) {
+    const sql = this.ctx.storage.sql;
+    if (text === null) {
+      console.error("heard: a live file to strip or restore is not in the bucket");
+      sql.exec("DELETE FROM live_tx WHERE key = ?", key);
+      sql.exec("DELETE FROM live_aside WHERE key = ? AND back = 1", key);
+      return;
+    }
+    const lines = text.split("\n");
+    const removed = new Map(sql.exec<{ call: string; at: number }>("SELECT call, at FROM live_removed").toArray().map((r) => [r.call, r.at]));
+    const back = sql.exec<{ id: number; call: string; line: number; parts: string }>("SELECT id, call, line, parts FROM live_aside WHERE key = ? AND back = 1", key).toArray();
+    let changed = false;
+    for (const r of back) {
+      const o = lines[r.line] ? (JSON.parse(lines[r.line]!) as LiveLine) : undefined;
+      if (o === undefined || base(o.call) !== r.call) continue;
+      for (const [j, parts] of JSON.parse(r.parts) as [number, Partial<HeardSlot>][]) {
+        const slot = o.slots[j];
+        if (slot?.tx && !hasParts(slot)) o.slots[j] = { ...slot, ...parts };
+      }
+      lines[r.line] = JSON.stringify(o);
+      changed = true;
+    }
+    const aside: { call: string; line: number; parts: string; at: number }[] = [];
+    lines.forEach((line, i) => {
+      if (!line) return;
+      const o = JSON.parse(line) as LiveLine;
+      const at = removed.get(base(o.call));
+      if (at === undefined || o.at > at || !o.slots.some(hasParts)) return;
+      const parts: [number, Partial<HeardSlot>][] = [];
+      o.slots = o.slots.map((slot, j) => {
+        if (!hasParts(slot)) return slot;
+        parts.push([j, Object.fromEntries(SENT.filter((k) => k in slot).map((k) => [k, slot[k]]))]);
+        return Object.fromEntries(Object.entries(slot).filter(([k]) => !(SENT as readonly string[]).includes(k))) as HeardSlot;
+      });
+      lines[i] = JSON.stringify(o);
+      aside.push({ call: base(o.call), line: i, parts: JSON.stringify(parts), at });
+      changed = true;
+    });
+    if (changed) await this.env.ARCHIVE.put(key, await gzip(lines.join("\n")));
+    // After the write, as things now stand: parts of a removal undone meanwhile come back on
+    // the next file; the index is the file's own.
+    const still = new Map(sql.exec<{ call: string; at: number }>("SELECT call, at FROM live_removed").toArray().map((r) => [r.call, r.at]));
+    for (const r of back) sql.exec("DELETE FROM live_aside WHERE id = ?", r.id);
+    for (const a of aside) sql.exec("INSERT INTO live_aside (call, key, line, parts, at, back) VALUES (?, ?, ?, ?, ?, ?)", a.call, key, a.line, a.parts, a.at, still.get(a.call) === a.at ? 0 : 1);
+    sql.exec("DELETE FROM live_tx WHERE key = ?", key);
+    for (const [c, at] of sentIn(lines)) sql.exec("INSERT INTO live_tx (call, key, at) VALUES (?, ?, ?)", c, key, at);
   }
 
   // Private to the object (#), so Durable Object RPC cannot call them.

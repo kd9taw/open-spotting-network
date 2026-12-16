@@ -329,3 +329,129 @@ describe("promise 5: nothing public changes", () => {
     expect(anon.status).toBe(401);
   });
 });
+
+// The review's should-fixes (S1, S2, S3, S5).
+const gz = async (text: string) => new Uint8Array(await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
+/** `n` files as written by the code before this one, on the day before, each with a Q0TEST line with parts and a Q1ABC line. */
+async function oldFiles(n: number): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  for (let i = 0; i < n; i++) {
+    const at = START - DAY + i * MINUTE;
+    const lines = [
+      JSON.stringify({ at, from: "m", confirmed: false, ...batch("Q0TEST/P"), slots: [{ t: 15 * i, tx: true, msg: "Q1XYZ Q0TEST EN52", df: 1500 }] }),
+      JSON.stringify({ at, from: "n", confirmed: false, ...batch("Q1ABC") }),
+    ];
+    const key = `heard/v1/live/2026-12-11/${at}-${i + 1}.gz`;
+    objects.set(key, await gz(`${lines.join("\n")}\n`));
+    out.set(key, lines);
+  }
+  return out;
+}
+const status = async () => {
+  const r = await worker.fetch(new Request("https://api.example/v0/removals/live", { headers: { authorization: "Bearer owner-token" } }), env as never);
+  return { status: r.status, body: (await r.json()) as { caughtUp: boolean; unreadable: { key: string; tries: number }[]; removals: { call: string; files: number; done: boolean }[] } };
+};
+
+describe("S1: a file that cannot be read stops nothing else", () => {
+  it("in the strip: the others are stripped, the file is counted and logged by key only, and tried again later", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    await sendAndWrite([batch("Q0TEST")]);
+    vi.setSystemTime(Date.now() + 5 * MINUTE);
+    await sendAndWrite([batch("Q0TEST")]);
+    const [bad, good] = [...objects.keys()].sort();
+    const kept = objects.get(bad!)!;
+    objects.set(bad!, new TextEncoder().encode("not gzip Q0TEST"));
+    await removal("POST", "Q0TEST");
+    await drain();
+    expect(partsIn((await text(good!)).split("\n")[0]!)).toEqual([]);
+    expect((await status()).body).toMatchObject({ unreadable: [{ key: bad, tries: 1 }], removals: [{ call: "Q0TEST", files: 1, done: false }] });
+    const logged = JSON.stringify(errors.mock.calls);
+    expect(logged).toContain(bad);
+    expect(logged).not.toContain("Q0TEST");
+    // Readable again: an hour later it is stripped too.
+    objects.set(bad!, kept);
+    await drain(2 * 60 * MINUTE);
+    expect((await linesOf("Q0TEST")).flatMap(partsIn)).toEqual([]);
+    expect((await status()).body).toMatchObject({ unreadable: [], removals: [{ call: "Q0TEST", files: 0, done: true }] });
+    errors.mockRestore();
+  });
+
+  it("in the catch-up: the cursor moves past it, and the other old files are indexed and stripped", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const old = await oldFiles(3);
+    const [, bad] = [...old.keys()];
+    objects.set(bad!, new TextEncoder().encode("not gzip"));
+    await removal("POST", "Q0TEST");
+    await drain();
+    for (const [key, lines] of old) if (key !== bad) expect((await text(key)).split("\n").filter(Boolean)).toEqual([stripped(lines[0]!), lines[1]!]);
+    expect((await status()).body).toMatchObject({ caughtUp: true, unreadable: [{ key: bad }] });
+    errors.mockRestore();
+  });
+});
+
+describe("S2: the owner can see when a removal's strip has finished", () => {
+  it("GET /v0/removals/live: files still to strip per callsign, done once none are left and the catch-up is through", async () => {
+    await oldFiles(30);
+    expect((await removal("POST", "Q0TEST")).status).toBe(200);
+    expect((await status()).body).toMatchObject({ caughtUp: false, removals: [{ call: "Q0TEST", done: false }] });
+    await drain();
+    expect((await status()).body).toEqual({ caughtUp: true, unreadable: [], removals: [{ call: "Q0TEST", at: expect.any(Number), files: 0, done: true }], restoring: 0 });
+    await removal("DELETE", "Q0TEST");
+    expect((await status()).body).toMatchObject({ removals: [], restoring: 30 });
+    await drain();
+    expect((await status()).body).toMatchObject({ removals: [], restoring: 0 });
+    const anon = await worker.fetch(new Request("https://api.example/v0/removals/live"), env as never);
+    expect(anon.status).toBe(401);
+  });
+});
+
+describe("S3: live work does not make the minute's file more often", () => {
+  it("while the catch-up runs a second at a time, what came in is still written once, at the minute", async () => {
+    await oldFiles(100);
+    await send([batch("Q1ABC")], "192.0.2.2");
+    await removal("POST", "Q0TEST");
+    const today = () => [...objects.keys()].filter((k) => k.startsWith("heard/v1/live/2026-12-12/"));
+    await drain(20_000);
+    expect(today()).toEqual([]);
+    await drain();
+    expect(today()).toHaveLength(1);
+  });
+});
+
+describe("S5: the review's two cases", () => {
+  it("a removal arriving while a restored file is being written: stripped again, and a later undo restores all", async () => {
+    await sendAndWrite([batch("Q0TEST"), batch("Q1ABC")]);
+    const before = await files();
+    await removal("POST", "Q0TEST");
+    await drain();
+    await removal("DELETE", "Q0TEST");
+    const bucket = env.ARCHIVE as { put: (k: string, d: Uint8Array) => Promise<void> };
+    const put = bucket.put;
+    bucket.put = async (k: string, d: Uint8Array) => {
+      bucket.put = put;
+      vi.setSystemTime(Date.now() + 1);
+      await removal("POST", "Q0TEST");
+      return put(k, d);
+    };
+    await drain();
+    expect((await linesOf("Q0TEST")).flatMap(partsIn)).toEqual([]);
+    await removal("DELETE", "Q0TEST");
+    await drain();
+    expect(await files()).toEqual(before);
+  });
+
+  it("a catch-up over several pages, with a restart between alarms, resumes from its cursor and strips every old file", async () => {
+    const old = await oldFiles(45);
+    await removal("POST", "Q0TEST");
+    vi.setSystemTime(alarmAt!);
+    alarmAt = null;
+    await heard.alarm();
+    const read = io.get;
+    expect(read).toBe(LIVE_FILES_AN_ALARM);
+    restart();
+    await drain();
+    for (const [key, lines] of old) expect((await text(key)).split("\n").filter(Boolean)).toEqual([stripped(lines[0]!), lines[1]!]);
+    // Each old file read once to index it and once to strip it: never again.
+    expect(io.get).toBe(45 * 2);
+  });
+});
