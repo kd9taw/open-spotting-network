@@ -7,7 +7,7 @@ import { reachModels, reachRoute, type ReachModel, type ReachModels } from "./re
 import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, type Refusal } from "./intake";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
-import { heardHistoryRoute, heardRoute, pastCallsCount, pastCallsOf, setHistoryAsideOf } from "./heard-object";
+import { heardHistoryRoute, heardRoute, pastCallsCount, pastCallsOf, setHistoryAsideOf, setLiveAsideOf } from "./heard-object";
 import { cardRoute, isCardPath, isStationCardPath } from "./cards";
 import { runProvisional } from "./provisional";
 import { timingId, timingRecord } from "./timing";
@@ -280,8 +280,9 @@ async function removal(request: Request, env: Env, url: URL): Promise<Response> 
   const set = request.method === "POST";
   const done = await (set ? outcomes.setAside(call) : outcomes.undoSetAside(call));
   await outcomes.writeCardsWithheld(Date.now());
-  // Then the callsign's decode history (src/heard-history.ts), which never fails the removal.
-  return Response.json({ ...done, history: await setHistoryAsideOf(env, call, set) });
+  // Then the callsign's decode history (src/heard-history.ts) and the transmission parts in its
+  // live decode records (decision 215), neither of which ever fails the removal.
+  return Response.json({ ...done, history: await setHistoryAsideOf(env, call, set), live: await setLiveAsideOf(env, call, set) });
 }
 
 /** GET /v0/past-calls, the owner's only: how many past calls are worked out, and how many days wait. */

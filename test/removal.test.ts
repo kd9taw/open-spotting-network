@@ -12,7 +12,7 @@ vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sock
 
 const { Outcomes } = await import("../src/outcomes");
 const { default: worker } = await import("../src/index");
-const { HISTORY_ASIDE_FAILED } = await import("../src/heard-object");
+const { HISTORY_ASIDE_FAILED, LIVE_ASIDE_FAILED } = await import("../src/heard-object");
 
 // Node has no crypto.subtle.timingSafeEqual; the Workers runtime does.
 const subtle = crypto.subtle as SubtleCrypto & { timingSafeEqual?: (a: ArrayBuffer, b: ArrayBuffer) => boolean };
@@ -44,7 +44,7 @@ beforeEach(() => {
   env = {
     OUTCOMES: { getByName: () => outcomes },
     BRIDGE: { getByName: () => ({ hearsYou: async () => [] }) },
-    HEARD: { getByName: () => ({ setHistoryAside: async () => 0, undoHistoryAside: async () => 0, pastCallsOf: async () => [] }) },
+    HEARD: { getByName: () => ({ setHistoryAside: async () => 0, undoHistoryAside: async () => 0, setLiveAside: async () => 0, undoLiveAside: async () => 0, pastCallsOf: async () => [] }) },
     QUERY_TOKEN: TOKEN,
   } as unknown as Env;
 });
@@ -99,7 +99,7 @@ describe("setting aside", () => {
   it("hides one callsign from every read-back route and from its copy, and leaves others", async () => {
     await send("Q0TEST");
     await send("W9XYZ");
-    expect(await json(await call("POST", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 1, stations: 1, scores: 1, history: 0 });
+    expect(await json(await call("POST", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 1, stations: 1, scores: 1, history: 0, live: 0 });
     expect(await seen()).toEqual({ outcomes: ["W9XYZ"], stations: ["W9XYZ"], scores: ["W9XYZ"] });
     expect(await json(await call("GET", "/v0/export?call=Q0TEST"))).toEqual({ call: "Q0TEST", outcomes: [], stations: [], scores: [], pastCalls: [] });
     const other = await json(await call("GET", "/v0/export?call=W9XYZ"));
@@ -108,7 +108,7 @@ describe("setting aside", () => {
 
   it("takes the callsign in any case and with spaces around it", async () => {
     await send("Q0TEST");
-    expect(await json(await call("POST", "/v0/removal", { call: " q0test " }))).toEqual({ outcomes: 1, stations: 1, scores: 1, history: 0 });
+    expect(await json(await call("POST", "/v0/removal", { call: " q0test " }))).toEqual({ outcomes: 1, stations: 1, scores: 1, history: 0, live: 0 });
     expect((await seen()).outcomes).toEqual([]);
   });
 
@@ -144,7 +144,7 @@ describe("undoing a set-aside", () => {
     await send("Q0TEST");
     await call("POST", "/v0/removal", { call: "Q0TEST" });
     later(5 * DAY);
-    expect(await json(await call("DELETE", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 1, stations: 1, scores: 1, history: 0 });
+    expect(await json(await call("DELETE", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 1, stations: 1, scores: 1, history: 0, live: 0 });
     expect(await seen()).toEqual({ outcomes: ["Q0TEST"], stations: ["Q0TEST"], scores: ["Q0TEST"] });
     expect(await json(await call("GET", "/v0/removals"))).toEqual([]);
   });
@@ -155,27 +155,27 @@ describe("the decode history's part of a removal (src/heard-object.ts)", () => {
     const order: string[] = [];
     const real = outcomes.setAside.bind(outcomes);
     outcomes.setAside = (c: string) => (order.push("outcomes"), real(c));
-    env.HEARD = { getByName: () => ({ setHistoryAside: async (c: string) => (order.push(`history ${c}`), 2), undoHistoryAside: async () => 2 }) } as never;
+    env.HEARD = { getByName: () => ({ setHistoryAside: async (c: string) => (order.push(`history ${c}`), 2), undoHistoryAside: async () => 2, setLiveAside: async (c: string) => (order.push(`live ${c}`), 1), undoLiveAside: async () => 1 }) } as never;
     await send("Q0TEST");
-    expect(await json(await call("POST", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 1, stations: 1, scores: 1, history: 2 });
-    expect(order).toEqual(["outcomes", "history Q0TEST"]);
-    expect(await json(await call("DELETE", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 1, stations: 1, scores: 1, history: 2 });
+    expect(await json(await call("POST", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 1, stations: 1, scores: 1, history: 2, live: 1 });
+    expect(order).toEqual(["outcomes", "history Q0TEST", "live Q0TEST"]);
+    expect(await json(await call("DELETE", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 1, stations: 1, scores: 1, history: 2, live: 1 });
   });
 
   it("a Heard object that fails does not fail the removal or its undo: a count-only log line, and the reply says to send it again", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     await send("Q0TEST");
     for (const failing of [
-      { getByName: () => ({ setHistoryAside: async () => { throw new Error("Q0TEST: object reset"); }, undoHistoryAside: async () => { throw new Error("Q0TEST: object reset"); } }) },
+      { getByName: () => ({ setHistoryAside: async () => { throw new Error("Q0TEST: object reset"); }, undoHistoryAside: async () => { throw new Error("Q0TEST: object reset"); }, setLiveAside: async () => { throw new Error("Q0TEST: object reset"); }, undoLiveAside: async () => { throw new Error("Q0TEST: object reset"); } }) },
       { getByName: () => { throw new Error("Q0TEST: no such object"); } },
     ]) {
       env.HEARD = failing as never;
-      expect(await json(await call("POST", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 1, stations: 1, scores: 1, history: HISTORY_ASIDE_FAILED });
+      expect(await json(await call("POST", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 1, stations: 1, scores: 1, history: HISTORY_ASIDE_FAILED, live: LIVE_ASIDE_FAILED });
       expect(await seen()).toEqual({ outcomes: [], stations: [], scores: [] });
-      expect(await json(await call("DELETE", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 1, stations: 1, scores: 1, history: HISTORY_ASIDE_FAILED });
+      expect(await json(await call("DELETE", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 1, stations: 1, scores: 1, history: HISTORY_ASIDE_FAILED, live: LIVE_ASIDE_FAILED });
       expect(await seen()).toEqual({ outcomes: ["Q0TEST"], stations: ["Q0TEST"], scores: ["Q0TEST"] });
     }
-    expect(errors).toHaveBeenCalledTimes(4);
+    expect(errors).toHaveBeenCalledTimes(8);
     // No callsign in the log: the line says only how many.
     expect(JSON.stringify(errors.mock.calls)).not.toContain("Q0TEST");
     expect(String(errors.mock.calls[0]![0])).toMatch(/1 callsign/);
@@ -206,7 +206,7 @@ describe("the hourly sweep", () => {
     // The records and the request are gone; the card stays withheld until undone, and listed.
     expect(await json(await call("GET", "/v0/removals"))).toEqual([{ call: "Q0TEST", at: [], withheld: removedAt, outcomes: 0, stations: 0, scores: 0 }]);
     // Undo now has nothing to bring back: the old records are gone.
-    expect(await json(await call("DELETE", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 0, stations: 0, scores: 0, history: 0 });
+    expect(await json(await call("DELETE", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 0, stations: 0, scores: 0, history: 0, live: 0 });
     // What came after stays (its score copy has gone by the existing eight-day rule).
     const copy = await json(await call("GET", "/v0/export?call=Q0TEST"));
     expect([copy.outcomes.length, copy.stations.length]).toEqual([1, 1]);

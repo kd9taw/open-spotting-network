@@ -73,6 +73,8 @@ beforeEach(async () => {
       if (putFails === "after") throw new Error("lost the reply");
       return {};
     },
+    // The live index's one-time catch-up (decision 215) lists the files written before it.
+    list: async () => ({ objects: [], truncated: false }),
   };
   env = { HEARD_ON: "on", ARCHIVE: bucket, HEARD: { getByName: () => heard } };
   await restart();
@@ -358,8 +360,9 @@ describe("promise 5: unconfirmed, and in no live product", () => {
     // parts they set aside or brought back; historyToRead names the stored parts a reader takes
     // as a callsign's day, never what they hold, and no route or live product calls it;
     // pastCallsOf and pastCallsCount give the past calls worked out from the history to the
-    // owner's routes only (test/past-calls.test.ts).
-    expect(methods).toEqual(["add", "addHistory", "alarm", "historyToRead", "pastCallsCount", "pastCallsOf", "setHistoryAside", "undoHistoryAside"]);
+    // owner's routes only (test/past-calls.test.ts); setLiveAside and undoLiveAside, on a removal
+    // and its undo, answer only how many live files or lines they will change (decision 215).
+    expect(methods).toEqual(["add", "addHistory", "alarm", "historyToRead", "pastCallsCount", "pastCallsOf", "setHistoryAside", "setLiveAside", "undoHistoryAside", "undoLiveAside"]);
   });
 
   it("no live product reads it: only the router and its own module name the Heard object or binding", () => {

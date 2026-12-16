@@ -59,7 +59,7 @@ export interface HeardSlot {
   powerSrc?: "radio" | "typed";
 }
 /** What a transmitting slot may carry beyond tx: true, in the order stored. */
-const SENT = ["msg", "df", "powerW", "powerSrc"] as const;
+export const SENT = ["msg", "df", "powerW", "powerSrc"] as const;
 export interface HeardBatch {
   v: 1;
   kind: "heard";

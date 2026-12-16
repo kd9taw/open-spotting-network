@@ -75,6 +75,8 @@ beforeEach(() => {
       metadata.set(key, options);
     },
     delete: async (keys: string | string[]) => void [keys].flat().forEach((k) => objects.delete(k)),
+    // No live files here: a removal's live part (decision 215, test/removal-tx.test.ts) finds none.
+    list: async () => ({ objects: [], truncated: false }),
   };
   env = { HEARD_ON: "on", ARCHIVE: bucket, HEARD: { getByName: () => heard } };
   heard = new Heard(ctx() as never, env as never);
