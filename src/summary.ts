@@ -39,6 +39,30 @@ export interface SummaryRow {
   snr90: number | null;
 }
 
+/**
+ * Decision 208: the reliability table's private daily record (the ledger), made with the
+ * summaries from the same capture. One row per band, mode, pair of different fields and UTC
+ * hour in which both ends were active: the sending field had a cell with FLOOR or more senders
+ * on that band and mode in the hour, and the receiving field a cell with FLOOR or more
+ * receivers. `open` is 1 where the pair's own cell passed the rule a published cell passes
+ * (decision 129), else 0. Hours and pairs where an end was not active have no row: no measure,
+ * never "closed". The rule is the reliability study's (2026-12-15); a change of it is a new
+ * LEDGER_VERSION, since it breaks the series.
+ */
+export const LEDGER_VERSION = 1;
+export const LEDGER_COLUMNS = ["v", "hour", "band", "mode", "from", "to", "open"] as const;
+export const LEDGER_MODES = ["FT8", "FT4"];
+
+export interface LedgerRow {
+  v: number;
+  hour: number;
+  band: string;
+  mode: string;
+  from: string;
+  to: string;
+  open: 0 | 1;
+}
+
 /** Reports by station, on each side. */
 interface Stations {
   senders: Map<string, number>;
@@ -150,6 +174,35 @@ export class HourSummary {
     }
     return out;
   }
+
+  /** The hour's ledger rows (LEDGER_VERSION): bands in wavelength order, then mode, sender's field, receiver's field. */
+  ledger(): LedgerRow[] {
+    const out: LedgerRow[] = [];
+    const groups = [...this.groups.values()]
+      .filter((g) => g.band !== "other" && LEDGER_MODES.includes(g.mode))
+      .sort((a, b) => bandOrder(a.band) - bandOrder(b.band) || cmp(a.mode, b.mode));
+    for (const g of groups) {
+      const senders = new Set<string>(), receivers = new Set<string>();
+      for (const [where, c] of g.cells) {
+        const [from, to] = where.split(" ") as [string, string];
+        if (c.senders.size >= FLOOR) senders.add(from);
+        if (c.receivers.size >= FLOOR) receivers.add(to);
+      }
+      for (const from of [...senders].sort(cmp)) {
+        for (const to of [...receivers].sort(cmp)) {
+          if (from === to) continue;
+          const c = g.cells.get(`${from} ${to}`);
+          out.push({ v: LEDGER_VERSION, hour: this.hour, band: g.band, mode: g.mode, from, to, open: c && enough(c) ? 1 : 0 });
+        }
+      }
+    }
+    return out;
+  }
+}
+
+/** CSV with a header line, one line a row. */
+export function ledgerCsv(rows: LedgerRow[]): string {
+  return [LEDGER_COLUMNS.join(","), ...rows.map((r) => LEDGER_COLUMNS.map((k) => r[k]).join(","))].join("\n") + "\n";
 }
 
 function tally(c: Cell, sender: string, receiver: string, pair: string, snrDb: number): void {

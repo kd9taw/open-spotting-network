@@ -7,8 +7,13 @@
 // Writes osn-cards (CARDS_R2_ENDPOINT, CARDS_R2_ACCESS_KEY_ID, CARDS_R2_SECRET_ACCESS_KEY), under
 // summaries/v<version>/ only:
 //   summaries/v1/<day>/<HH>.csv.gz   one per UTC hour with reports (tools/summarise-capture.mjs)
-//   summaries/v1/<day>/done.json     written last, after every hour file is read back and
-//                                    matches: a day without it is incomplete
+//   summaries/v1/<day>/ledger.csv.gz decision 208's daily ledger for the reliability table: one
+//                                    row per band, mode (FT8, FT4), pair of different fields and
+//                                    UTC hour in which both ends were active, open 1 or 0
+//                                    (src/summary.ts); the same bytes each time a day is built
+//   summaries/v1/<day>/done.json     written last, after every file is read back and matches,
+//                                    with the ledger's rows and SHA-256: a day without it, or
+//                                    whose marker has no ledger, is incomplete
 //
 //   node tools/summaries-daily.mjs
 //     Looks at the days from SUMMARIES_FROM to SUMMARIES_DAY (default: the 7 days ending
@@ -23,13 +28,15 @@
 // senders or 5 receivers, or one station over half its reports, is withheld (src/summary.ts),
 // so the withheld list of decision 170 (6) is not read: no row names a station.
 // It prints counts, sizes and times only, never a callsign, a key's secret or an endpoint.
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { gzipSync } from "node:zlib";
 import { each, retry } from "./cards-daily.mjs";
 import { r2Store } from "./r2.mjs";
-import { SUMMARY_VERSION, summariseDir } from "./summarise-capture.mjs";
+import { LEDGER_VERSION, SUMMARY_VERSION, ledgerCsv, summariseDir } from "./summarise-capture.mjs";
 
 export const SECRETS = ["CARDS_R2_ENDPOINT", "CARDS_R2_ACCESS_KEY_ID", "CARDS_R2_SECRET_ACCESS_KEY", "CAPTURE_R2_ACCESS_KEY_ID", "CAPTURE_R2_SECRET_ACCESS_KEY"];
 /** The first complete hour of the capture: before about 14:20Z on 4 Dec it did not take every band. */
@@ -44,6 +51,7 @@ const DAY_MS = 86_400_000;
 const CONCURRENT = 16;
 const PREFIX = `summaries/v${SUMMARY_VERSION}`;
 const DONE = (day) => `${PREFIX}/${day}/done.json`;
+const LEDGER = (day) => `${PREFIX}/${day}/ledger.csv.gz`;
 
 /** An error whose message this file wrote, and so may be printed. */
 const said = (msg) => Object.assign(new Error(msg), { said: true });
@@ -75,7 +83,7 @@ export async function daily(env = process.env, now = Date.now(), stores = {}) {
     const todo = [];
     for (let d = from > firstDay ? from : firstDay; d <= last; d = dayPlus(d, 1)) {
       if (now < Date.parse(`${d}T00:00:00Z`) + DAY_MS + SETTLE_MS) log(`${d}: not closed yet, left for a later run`);
-      else if (env.SUMMARIES_FORCE === "1" || !(await retry(() => bucket.get(DONE(d))))) todo.push(d);
+      else if (env.SUMMARIES_FORCE === "1" || !hasLedger(await retry(() => bucket.get(DONE(d))))) todo.push(d);
     }
     let built = 0, tried = 0;
     for (const d of todo) {
@@ -124,6 +132,9 @@ async function build(day, { capture, bucket, log, work }) {
   rmSync(dir, { recursive: true, force: true });
   const hours = made.hours.filter((h) => Date.parse(`${day}T${h.hour}:00:00Z`) >= FIRST_HOUR);
   const files = new Map(hours.map((h) => [`${PREFIX}/${day}/${h.hour}.csv.gz`, h.gz]));
+  const ledgerRows = hours.flatMap((h) => h.ledger);
+  const ledger = gzipSync(ledgerCsv(ledgerRows));
+  files.set(LEDGER(day), ledger);
 
   // The marker first, so a run stopped part way leaves the day incomplete; then every hour,
   // then whatever else is under the day goes; each hour read back; the marker last.
@@ -136,12 +147,23 @@ async function build(day, { capture, bucket, log, work }) {
     if (!back || !gz.equals(back)) throw said(`${key} read back is not what was written: ${day} left incomplete`);
   });
   const sum = (k) => hours.reduce((a, h) => a + h[k], 0);
-  const done = JSON.stringify({ v: 1, day, hours: hours.map((h) => h.hour), rows: sum("rows"), reports: sum("reports"), built: new Date().toISOString() });
+  const ledgerOf = { v: LEDGER_VERSION, rows: ledgerRows.length, open: ledgerRows.filter((r) => r.open).length, sha256: createHash("sha256").update(ledger).digest("hex") };
+  const done = JSON.stringify({ v: 1, day, hours: hours.map((h) => h.hour), rows: sum("rows"), reports: sum("reports"), ledger: ledgerOf, built: new Date().toISOString() });
   await retry(() => bucket.put(DONE(day), done));
   const back = await retry(() => bucket.get(DONE(day)));
   if (!back || back.toString() !== done) throw said(`${DONE(day)} read back is not what was written`);
-  log(`${day}: ${made.files} capture files, ${mb(bytesIn)} in; ${hours.length} hours, ${sum("rows")} rows, ${sum("reports")} reports (${sum("inCells")} in published cells), ${mb(sum("gzBytes"))} out; ${stale.length} stale removed; ${Math.round((performance.now() - t0) / 1000)} s`);
+  log(`${day}: ${made.files} capture files, ${mb(bytesIn)} in; ${hours.length} hours, ${sum("rows")} rows, ${sum("reports")} reports (${sum("inCells")} in published cells), ${mb(sum("gzBytes"))} out; ledger ${ledgerOf.rows} rows (${ledgerOf.open} open), ${mb(ledger.length)}; ${stale.length} stale removed; ${Math.round((performance.now() - t0) / 1000)} s`);
   return true;
+}
+
+/** A done marker made since the ledger was added; one from before it leaves the day incomplete. */
+function hasLedger(marker) {
+  if (!marker) return false;
+  try {
+    return JSON.parse(marker.toString()).ledger?.v === LEDGER_VERSION;
+  } catch {
+    return false;
+  }
 }
 
 /** The cards' bucket, read and write: the summaries are written under summaries/ only. */
