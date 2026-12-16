@@ -29,7 +29,9 @@ sign-up and no authentication header.
 3. If the operator wants, it describes the station: power, antenna, locator.
 
 It may also show two forecasts about areas, each from one `GET` request: where the operator is likely
-to be heard, and which DXCC entities are likely heard in the next hour (Tasks H and I).
+to be heard, and which DXCC entities are likely heard in the next hour (Tasks H and I). A third
+request, not a forecast, gives the DXCC entities heard in the operator's field in the last 25
+minutes (Task J).
 
 Records are made for FT8 and FT4 only. The program listens and reports. It never transmits for OSN.
 
@@ -62,7 +64,7 @@ Records are made for FT8 and FT4 only. The program listens and reports. It never
 8. **Do not resend a batch answered 200.** A repeated record is accepted again and uses up the
    operator's hourly allowance. Resend only after no reply at all, or a 429.
 9. **Name the program.** Every request MUST carry `app` as `name/version`, and the same text as the
-   `User-Agent` header where the platform lets you set it. The `GET` requests of Tasks H and I have
+   `User-Agent` header where the platform lets you set it. The `GET` requests of Tasks H to J have
    no `app`: there the header alone names the program.
 10. **Test as `Q0TEST`.** Anything sent by hand, by a test or by a development build MUST use the
     callsign `Q0TEST`. Use `Q1DX` and `Q2DX` for the stations called. A real callsign is used only
@@ -78,7 +80,7 @@ Records are made for FT8 and FT4 only. The program listens and reports. It never
     the licence of the monthly open dataset.
 12. **Do not get in the operator's way.** Requests run off the user-interface and radio threads,
     with a timeout (the Companion uses 20 seconds). A failed request shows no dialog. Nothing
-    retries faster than the waits in Tasks B and D, with one exception: in Tasks H and I the first
+    retries faster than the waits in Tasks B and D, with one exception: in Tasks H to J the first
     retry after a 503 comes after 60 seconds.
 
 ## 2. The integration, task by task
@@ -407,7 +409,7 @@ the switch for showing scores is on, score requests go out. Say so beside those 
 switch off, nothing is sent to OSN at all.
 
 **What the operator must be shown before anything is sent** (rule 2). Use your own words, in the
-operator's language. Leave none of these out (a program with only Tasks H and I: see there):
+operator's language. Leave none of these out (a program with only some of Tasks H to J: see Tasks H and I):
 
 1. While sending is on, each time the operator calls a station at least twice, one record is sent.
    It carries their callsign. It says when they called, on which band and mode, from which
@@ -477,7 +479,7 @@ text that says:
   link.
 
 A program that also does Tasks B to E adds the first two to its text of Task F. A program with only
-Tasks H and I leaves out points 1, 2 and 7 of Task F: they describe records and score requests, and
+some of Tasks H to J leaves out points 1, 2 and 7 of Task F: they describe records and score requests, and
 it sends none.
 
 **When to ask.** Only while the figures are on the screen, or while a notice the operator set up
@@ -681,17 +683,98 @@ and `nextAsOf` one hour later. Against a mock that answers the example so moved,
 appear. Against one with `"measured": false` and no entities, the screen says "not measured". Against
 one with a text in `nextWhy` and every `next` null, `heard` still shows and no percentage appears.
 
+### Task J. Show the DXCC entities heard in the last minutes (optional)
+
+**Goal.** A list that answers "which DXCC entities have been heard around here just now, and how long
+ago?": for one Maidenhead field, each entity and band a receiver in the field heard in the last 25
+minutes, with the time of the latest report. What "Tasks H and I. Two optional forecasts: what holds
+for both" says holds here too: the request, the operator's switch and text, the errors and what to
+show. This task is described as of rev 49 of `api-changes.json`.
+
+**Request.** `GET /v0/dxcc/heard?field=EN`, or for one band `GET /v0/dxcc/heard?field=EN&band=20m`
+
+- `field` and `band`: as in Task I, read as strictly. Any other parameter, or one given twice, is
+  refused with 400.
+
+**Reply.** Status 200. Schema `schema/v0/dxcc-heard-reply.schema.json`, example
+`examples/v0/dxcc-heard-reply.json`, of which this shows two entities. The values here are made up.
+
+```json
+{"v":1,"asOf":1797346830,"nextAsOf":1797346896,"since":1797345330,"field":"EN","band":null,"window":25,
+ "modes":["FT8","FT4"],
+ "entities":[
+  {"id":291,"name":"UNITED STATES OF AMERICA","bands":[
+   {"band":"40m","last":1797346735,"receivers":"several"},
+   {"band":"20m","last":1797346812,"receivers":"several"}]},
+  {"id":248,"name":"ITALY","bands":[{"band":"15m","last":1797345700,"receivers":"one"}]}],
+ "attribution":"(the credit line, as the server sends it)"}
+```
+
+- `v`: 1. `field`: the field asked for, in capitals. `band`: the band asked for, or null for all.
+- `asOf`: Unix seconds. The figures hold the reports the server had received by then. `nextAsOf`:
+  ask again no sooner. Figures are made at most once a minute and kept until then.
+- `window`: always 25, the minutes the figures cover, up to `asOf`. The feed passes on one
+  receiver's report of one station about once in 20 minutes. `modes`: the modes counted, together.
+  Show them.
+- `since`: the server's record of the feed is whole from here to `asOf`. Normally `asOf` less the
+  window. Later after a restart, a lost connection or a hole in the record, and equal to `asOf` just
+  after a restart. Then an entity heard only before `since` can be missing, or shown with an earlier
+  time than its last. Show that wherever an entity's absence would be read as a fact.
+- `entities`: each entity with at least one band listed, the one with the latest report first (with
+  `band` given, on that band); ties by `id`. The order says nothing else about an entity. An entity
+  or band not listed was not reported to the server in the window: that never means it is not on the
+  air, or has stopped. An empty list means no report was received: the field may have no receiver
+  reporting. Never show it as "closed", "nobody" or "nothing heard".
+  - `id`: the ADIF country number PSK Reporter gives the sending station. `name`: its name in ADIF
+    3.1.8, or null for a number that list lacks. One wrong report can list an entity.
+  - `bands`: the entity's listed bands, from 160m to 6m, each with the two figures below.
+  - `last`: the Unix time when a receiver in the field last heard a station of the entity on the
+    band, as the receiver's report gives it; never after `asOf`. Count the minutes ago from the
+    present time, not from `asOf`. It is the time of the last report, not proof that the entity has
+    stopped since: a report can take minutes to arrive.
+  - `receivers`: `one` or `several`, whether the window's reports came from one receiving station in
+    the field or from more. One is weaker evidence: a single receiver's false decode looks the same.
+    Say when it is one.
+- `attribution`: the credit to show, exactly as sent.
+
+**When to ask.** Only while the figures are on the screen, and only for the operator's own field:
+never in the background, and not for a notice. Hold each reply, and ask again no sooner than
+`nextAsOf`: the server makes new figures at most once a minute and gives the held ones until then.
+Go by `nextAsOf`, not by the `cache-control` header: a kept reply can arrive with a longer `max-age`
+than the server gave it.
+
+**Errors.** A 503 comes while the server refills its memory after a restart, when no reports have
+arrived for over 90 seconds, or when the figures cannot be made. Follow the errors of Tasks H and I.
+
+**What the figures are not.** They are about receivers in the field: they do not say that any station
+will hear the operator or that a contact will be made. They are area and entity figures only: never a
+callsign, a locator finer than the field, or a count. Stations removed from OSN at their request are
+left out, as senders and as receivers, within about two minutes of the removal.
+
+**What a program must not do with them.**
+
+- Never key a radio, start a call or choose whom to answer from them (rule 1).
+- Do not present them as the chance of a contact. They are not the score of Task B; do not combine
+  them with it or put one in its place.
+- Do not use them for CW or phone. They count FT8 and FT4, which are decoded from far weaker signals
+  than CW or phone needs.
+
+**Check.** Against a mock that answers the example with every time moved by the same amount, so that
+`asOf` is the present: Italy on 15m shows as last heard about 19 minutes ago, by one receiver.
+Against one with an empty `entities`, nothing reads as "closed", "nobody" or "nothing heard". Against
+one with `since` equal to `asOf`, the screen says that an entity can be missing.
+
 ## 3. Acceptance checklist
 
 The developer, or the agent, ticks each item. Each can be shown to be true or false. A program with
-only Tasks H and I ticks items 1 to 4 and 25 to 27.
+only some of Tasks H to J ticks items 1 to 4 and 25 to 27.
 
 1. No code path added for OSN keys the radio, queues a transmission or changes a transmit setting.
    Show this by searching the change for the program's transmit calls.
 2. Fresh install, network capture on: no request to `api.openspotting.org` before the operator has
    seen the text of Task F and accepted or switched OSN on.
 3. That text covers all seven points of Task F and links to `https://openspotting.org/your-data`. In a
-   program with only Tasks H and I, it covers what "The operator decides" lists there, link included.
+   program with only some of Tasks H to J, it covers what "The operator decides" lists there, link included.
 4. With every OSN switch off: no request to OSN in ten minutes of decoding, and no record written.
 5. All 26 files in `examples/v0/cases/` pass. A program that uses `osn-outcome` instead shows that
    `cargo test -p osn-outcome` passes at the commit it depends on.
@@ -730,15 +813,15 @@ only Tasks H and I ticks items 1 to 4 and 25 to 27.
     entry or export holds a score.
 24. A second screen or device, if the program has one, receives only scores whose `shown` is true,
     makes no OSN request of its own, and shows the attribution text.
-25. Tasks H and I, if built: no request with their switch off, or while the figures are off the screen
-    and no notice the operator set up needs them; no second request for the same square or field and
+25. Tasks H to J, if built: no request with their switch off, or while the figures are off the screen
+    and no notice the operator set up needs them (Task J: no notice); no second request for the same square or field and
     band before `nextAsOf`, unless the last one failed; the operator is told that the square or field
     and the band are sent and, if `offset` is used, the callsign to read the card and the figure from
     it.
-26. Tasks H and I, if built: the attribution, the modes and the time of the figures are beside them.
+26. Tasks H to J, if built: the attribution, the modes and the time of the figures are beside them.
     With a mock answering null figures, an empty `fields` or `entities`, `"measured": false` or 503,
     no percentage appears and nothing reads as "0%", "closed", "nobody" or "nothing heard".
-27. Tasks H and I, if built: no wording calls a figure the chance of a contact, and no code path
+27. Tasks H to J, if built: no wording calls a figure the chance of a contact, and no code path
     leads from a figure to the transmitter or to the choice of a station to call.
 
 ## 4. Facts an agent tends to get wrong
