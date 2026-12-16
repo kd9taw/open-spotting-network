@@ -8,7 +8,7 @@ import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, 
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
 import { heardHistoryRoute, heardRoute, setHistoryAsideOf } from "./heard-object";
-import { cardRoute, isCardPath } from "./cards";
+import { cardRoute, isCardPath, isStationCardPath } from "./cards";
 import { runProvisional } from "./provisional";
 import { timingId, timingRecord } from "./timing";
 import { startJobs } from "./jobs";
@@ -41,12 +41,15 @@ export default {
     if (request.method === "OPTIONS") {
       return new Response(null, {
         status: 204,
-        headers: { "access-control-allow-origin": "*", "access-control-allow-methods": method, "access-control-allow-headers": "content-type", "access-control-max-age": "86400" },
+        headers: { "access-control-allow-origin": "*", "access-control-allow-methods": method, "access-control-allow-headers": "content-type", "access-control-max-age": "86400", ...(isStationCardPath(url.pathname) && { "x-robots-tag": "noindex" }) },
       });
     }
     const answer = await route(request, env, url);
     const out = new Response(answer.body, answer);
     out.headers.set("access-control-allow-origin", "*");
+    // Search engines keep station report cards out, as the website does (decision 200). Set
+    // here, on the way out, so a reply from the edge cache or a 304 carries it too.
+    if (isStationCardPath(url.pathname)) out.headers.set("x-robots-tag", "noindex");
     // Most limits count by the clock hour, so a slot frees when the next hour starts; a route
     // whose limit frees sooner sets its own. A browser program may read the header only when
     // it is exposed.
