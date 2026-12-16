@@ -149,6 +149,16 @@ fn time_of(line: &HistoryLine) -> u64 {
     }
 }
 
+/// The second the line is stamped with, which orders the file: a transmission keyed a second
+/// before midnight is written among that day's lines, and a late decode of the day's last slot
+/// may follow it.
+fn stamp_of(line: &HistoryLine) -> u64 {
+    match line {
+        HistoryLine::Decode(d) => d.slot_start,
+        HistoryLine::Tx(x) => x.t,
+    }
+}
+
 /// One file, read a line at a time.
 struct Cursor {
     file: BufReader<File>,
@@ -189,8 +199,9 @@ impl Cursor {
         Ok(line)
     }
 
+    /// The day of the next line's stamp: the files are read a day of stamps at a time.
     fn day(&self) -> Option<u64> {
-        self.next.as_ref().map(|l| time_of(l) / DAY)
+        self.next.as_ref().map(|l| stamp_of(l) / DAY)
     }
 }
 
@@ -204,44 +215,59 @@ pub struct Days {
     now: u64,
     last: Option<u64>,
     late: u64,
+    /// Transmissions read with one day's stamps whose slot is the next day's.
+    carried: Vec<HistoryLine>,
 }
 
 impl Days {
     pub fn open(files: &[PathBuf], my_call: &str, before: u64, now: u64) -> io::Result<Days> {
         let cursors = files.iter().map(|p| Cursor::open(p)).collect::<io::Result<_>>()?;
-        Ok(Days { cursors, my_call: my_call.to_string(), before, now, last: None, late: 0 })
+        Ok(Days { cursors, my_call: my_call.to_string(), before, now, last: None, late: 0, carried: Vec::new() })
     }
 
     /// The next day, every file's lines of it together, or `None` at the end of them all.
     /// `go` is asked before every line.
     pub fn next_day(&mut self, go: &dyn Fn() -> bool) -> io::Result<Option<HistoryDay>> {
-        let (before, now, last) = (self.before, self.now, self.last);
-        // Not used: live's (and counted if after now), or of a day already passed (counted).
-        let drop = |t: u64| (t >= before).then_some(t > now).or_else(|| last.is_some_and(|last| t / DAY <= last).then_some(true));
-        for c in &mut self.cursors {
-            while let Some(counted) = c.next.as_ref().and_then(|l| drop(time_of(l))) {
-                asked(go)?;
-                c.take()?;
-                self.late += u64::from(counted);
-            }
-        }
-        let Some(day) = self.cursors.iter().filter_map(Cursor::day).min() else { return Ok(None) };
-        let mut days = HistoryDays::new();
-        for c in &mut self.cursors {
-            while c.day() == Some(day) {
-                asked(go)?;
-                let line = c.take()?.expect("a line is waiting");
-                match drop(time_of(&line)) {
-                    Some(counted) => self.late += u64::from(counted),
-                    None => days.add(line),
+        loop {
+            let (before, now, last) = (self.before, self.now, self.last);
+            // Not used: live's (and counted if after now), or of a day already passed (counted).
+            let drop = |l: &HistoryLine| {
+                let t = time_of(l);
+                (t >= before).then_some(t > now).or_else(|| last.is_some_and(|last| stamp_of(l) / DAY <= last).then_some(true))
+            };
+            for c in &mut self.cursors {
+                while let Some(counted) = c.next.as_ref().and_then(drop) {
+                    asked(go)?;
+                    c.take()?;
+                    self.late += u64::from(counted);
                 }
             }
+            let carried = self.carried.iter().map(|l| time_of(l) / DAY).min();
+            let Some(day) = self.cursors.iter().filter_map(Cursor::day).chain(carried).min() else { return Ok(None) };
+            let mut days = HistoryDays::new();
+            let (now_due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.carried).into_iter().partition(|l| time_of(l) / DAY == day);
+            self.carried = later;
+            now_due.into_iter().for_each(|l| days.add(l));
+            for c in &mut self.cursors {
+                while c.day() == Some(day) {
+                    asked(go)?;
+                    let line = c.take()?.expect("a line is waiting");
+                    match drop(&line) {
+                        Some(counted) => self.late += u64::from(counted),
+                        None if time_of(&line) / DAY > day => self.carried.push(line),
+                        None => days.add(line),
+                    }
+                }
+            }
+            self.last = Some(day);
+            // Every line of the day has been read, and the first of the next, which settles the
+            // decodes held at the day's end: the day's count of those left out is complete.
+            let left = self.cursors.iter().map(|c| c.reader.left_on(day)).sum();
+            if let Some(d) = days.finish(&self.my_call).pop() {
+                return Ok(Some(osn_wsjtx::HistoryDay { left, ..d }));
+            }
+            // The day's stamps held only transmissions of the next day's first slot: go on.
         }
-        self.last = Some(day);
-        // Every line of the day has been read, and the first of the next, which settles the
-        // decodes held at the day's end: the day's count of those left out is complete.
-        let left = self.cursors.iter().map(|c| c.reader.left_on(day)).sum();
-        Ok(days.finish(&self.my_call).pop().map(|d| osn_wsjtx::HistoryDay { left, ..d }))
     }
 
     /// Lines read that were not used: not shaped as any writer writes them, or without the

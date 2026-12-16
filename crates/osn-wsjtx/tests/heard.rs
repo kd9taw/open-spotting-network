@@ -361,35 +361,51 @@ fn a_dropped_file_decode_keeps_its_slot_from_being_inferred_empty() {
     }
 }
 
-// Decision 210: a 6-character locator in my own transmitted message is cut to 4 characters;
-// only a locator, never another word, and never a word where the message names a station.
+// Decision 210: a 6-character locator in my own transmitted message is cut to 4 characters,
+// wherever it stands in the message (the reviewer's probes of 8cabdca are the first rows).
+// Spared only where FT8's grammar makes the word a callsign: my own, and the station I call
+// in a message whose second word is mine. Never another word: RR73, reports, 4-character grids.
 #[test]
 fn a_six_character_locator_in_my_message_is_cut_to_four() {
-    for (given, sent) in [
-        ("Q0TEST Q2DX JO22OI", "Q0TEST Q2DX JO22"),
-        ("Q0TEST Q2DX R 570001 JO22OI", "Q0TEST Q2DX R 570001 JO22"),
-        ("<Q0TEST> Q2DX JO22OI", "<Q0TEST> Q2DX JO22"),
-        ("TNX JO22OI 73", "TNX JO22 73"),
-        ("JO22OI 73", "JO22 73"),
-        ("CQ TEST Q0ABC JO22OI", "CQ TEST Q0ABC JO22"),
-        ("Q0TEST Q2DX jo22oi", "Q0TEST Q2DX jo22"),
-        ("AR00AX Q0ABC RR00AA", "AR00AX Q0ABC RR00"),
-        // Unchanged: not a 6-character locator, or where a station is named.
-        ("Q0TEST Q2DX JO22", "Q0TEST Q2DX JO22"),
-        ("CQ Q0ABC EN52", "CQ Q0ABC EN52"),
-        ("Q0TEST Q2DX RR73", "Q0TEST Q2DX RR73"),
-        ("Q0TEST Q2DX R-05", "Q0TEST Q2DX R-05"),
-        ("Q0TEST Q2DX JO22OIX", "Q0TEST Q2DX JO22OIX"),
-        ("Q0TEST Q2DX JS22OI", "Q0TEST Q2DX JS22OI"),
-        ("Q0TEST Q2DX JO22OY", "Q0TEST Q2DX JO22OY"),
-        ("Q0TEST Q2DX JO2AOI", "Q0TEST Q2DX JO2AOI"),
-        ("HF22AB Q0ABC JO22OI", "HF22AB Q0ABC JO22"),
-        ("Q0ABC HF22AB -10", "Q0ABC HF22AB -10"),
-        ("CQ HF22AB", "CQ HF22AB"),
-        ("CQ DX HF22AB JO22", "CQ DX HF22AB JO22"),
-        ("TNX  JO22OI", "TNX  JO22"),
+    for (me, given, sent) in [
+        ("Q0ABC", "Q2DX JO22OI", "Q2DX JO22"),
+        ("Q0ABC", "Q0TEST JO22OI", "Q0TEST JO22"),
+        ("Q0ABC", "JO22OI 100W", "JO22 100W"),
+        ("Q0ABC", "CQ JO22OI", "CQ JO22"),
+        ("Q0ABC", "QTH JO22OI.", "QTH JO22."),
+        ("Q0ABC", "QTH JO22OI45", "QTH JO22"),
+        ("Q0ABC", "QTH JO22OI45AB", "QTH JO22"),
+        ("Q0ABC", "JO22OI/JO22OJ?", "JO22/JO22?"),
+        ("Q0ABC", "Q2DX JO22OI 73", "Q2DX JO22 73"),
+        ("Q0ABC", "Q0TEST Q0ABC JO22OI", "Q0TEST Q0ABC JO22"),
+        ("Q0ABC", "Q0TEST Q0ABC R 570001 JO22OI", "Q0TEST Q0ABC R 570001 JO22"),
+        ("Q0ABC", "<Q0TEST> <Q0ABC> R 570001 JO22OI", "<Q0TEST> <Q0ABC> R 570001 JO22"),
+        ("Q0ABC", "Q0TEST/P Q0ABC/P JO22OI", "Q0TEST/P Q0ABC/P JO22"),
+        ("Q0ABC", "TNX JO22OI 73", "TNX JO22 73"),
+        ("Q0ABC", "JO22OI 73", "JO22 73"),
+        ("Q0ABC", "CQ TEST Q0ABC JO22OI", "CQ TEST Q0ABC JO22"),
+        ("Q0ABC", "Q0TEST Q0ABC jo22oi", "Q0TEST Q0ABC jo22"),
+        ("Q0ABC", "Q0TEST Q0ABC RR73AB", "Q0TEST Q0ABC RR73"),
+        ("Q0ABC", "TNX  JO22OI", "TNX  JO22"),
+        // A callsign by the grammar is kept, even shaped as a locator.
+        ("Q0ABC", "HF22AB Q0ABC JO22OI", "HF22AB Q0ABC JO22"),
+        ("Q0ABC", "AR00AX Q0ABC RR00AA", "AR00AX Q0ABC RR00"),
+        ("HF22AB", "CQ HF22AB", "CQ HF22AB"),
+        ("HF22AB", "CQ DX HF22AB JO22OI", "CQ DX HF22AB JO22"),
+        ("HF22AB", "Q0TEST HF22AB -10", "Q0TEST HF22AB -10"),
+        ("HF22AB", "Q0TEST <HF22AB/P> RR73", "Q0TEST <HF22AB/P> RR73"),
+        // Unchanged: no locator of 6 characters or more in it.
+        ("Q0ABC", "Q0TEST Q0ABC JO22", "Q0TEST Q0ABC JO22"),
+        ("Q0ABC", "CQ Q0ABC EN52", "CQ Q0ABC EN52"),
+        ("Q0ABC", "Q0TEST Q0ABC RR73", "Q0TEST Q0ABC RR73"),
+        ("Q0ABC", "Q0TEST Q0ABC R-05", "Q0TEST Q0ABC R-05"),
+        ("Q0ABC", "Q0TEST Q0ABC 73", "Q0TEST Q0ABC 73"),
+        ("Q0ABC", "Q0TEST Q0ABC JO22OIX", "Q0TEST Q0ABC JO22OIX"),
+        ("Q0ABC", "Q0TEST Q0ABC JS22OI", "Q0TEST Q0ABC JS22OI"),
+        ("Q0ABC", "Q0TEST Q0ABC JO22OY", "Q0TEST Q0ABC JO22OY"),
+        ("Q0ABC", "Q0TEST Q0ABC JO2AOI", "Q0TEST Q0ABC JO2AOI"),
     ] {
-        assert_eq!(cut_locators(given), sent, "{given}");
+        assert_eq!(cut_locators(given, me), sent, "{me}: {given}");
     }
 }
 

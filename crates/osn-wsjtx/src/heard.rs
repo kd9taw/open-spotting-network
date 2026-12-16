@@ -1,44 +1,64 @@
 //! Feeds what WSJT-X or JTDX decoded, from ALL.TXT lines or UDP datagrams, into a `heard`
 //! builder. It reads what it is given and opens no file or socket of its own.
 
+use osn_outcome::base_call;
 use osn_outcome::heard::{HeardBatch, HeardBuilder, HeardDecode, PowerSrc, TxSent};
 
 use crate::session::{slot_start_near, tx_slot, LIVE_S};
 use crate::files::decoder_marks;
-use crate::{band_of, parse, parse_text, AllTxtLine, Message, ProgramSettings, Text};
+use crate::{band_of, parse, AllTxtLine, Message, ProgramSettings};
 
-/// `message` with every 6-character Maidenhead locator in it cut to its 4-character square
-/// (decision 210), so a transmitted message sent with a decode record (decision 202) never
-/// gives a finer location than the default: `Q0TEST Q2DX JO22OI` is sent `Q0TEST Q2DX JO22`.
-/// A word is cut only when it is a locator, two letters A-R, two digits, two letters A-X,
-/// and does not stand where the message names a station: the first two words of a message
-/// to a station, or the station of a CQ, which a callsign shaped as a locator can be.
-/// Anything else, spacing included, is left as it is.
-pub fn cut_locators(message: &str) -> String {
-    let named: Vec<usize> = match parse_text(message) {
-        Text::Directed { .. } => vec![0, 1],
-        Text::Cq { from } => message.split_whitespace().position(|w| w.trim_matches(|c| c == '<' || c == '>').eq_ignore_ascii_case(&from)).into_iter().collect(),
-        Text::Unknown => Vec::new(),
-    };
-    let locator = |w: &str| {
-        let b = w.to_ascii_uppercase().into_bytes();
-        b.len() == 6
-            && b[..2].iter().all(|c| (b'A'..=b'R').contains(c))
-            && b[2..4].iter().all(u8::is_ascii_digit)
-            && b[4..].iter().all(|c| (b'A'..=b'X').contains(c))
-    };
+/// `message` with every Maidenhead locator of 6 characters or more in it cut to its
+/// 4-character square (decision 210), so a transmitted message sent with a decode record
+/// (decision 202) never gives a finer location than the default: `Q0TEST Q2DX JO22OI` is sent
+/// `Q0TEST Q2DX JO22`, `QTH JO22OI45.` is sent `QTH JO22.`. A locator is a run of letters and
+/// digits (between spaces or `.` `/` `+` `-` `?`) of two letters A-R, two digits, then pairs of
+/// two letters A-X and two digits, ending in letters or digits, any case. Spared only where
+/// FT8's grammar makes the word a callsign: `me`, my callsign, wherever it stands, and the
+/// first word of a message whose second word is mine, the station I call. A callsign
+/// elsewhere shaped as a locator is cut too: it loses detail, never location. Anything else,
+/// spacing included, is left as it is.
+pub fn cut_locators(message: &str, me: &str) -> String {
+    let me = base_call(me);
+    let is_me = |w: &str| !me.is_empty() && base_call(w) == me;
+    let called = message.split_whitespace().nth(1).is_some_and(is_me);
     let mut word = 0;
     message
         .split(' ')
         .map(|w| {
             if w.is_empty() {
-                return w;
+                return String::new();
             }
             word += 1;
-            if locator(w) && !named.contains(&(word - 1)) { &w[..4] } else { w }
+            if is_me(w) || (word == 1 && called) { w.to_string() } else { cut_word(w) }
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// `w` with each run of letters and digits that is a locator of 6 characters or more cut to 4.
+fn cut_word(w: &str) -> String {
+    let mut out = String::new();
+    let mut rest = w;
+    while !rest.is_empty() {
+        let end = rest.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(rest.len());
+        let (run, tail) = rest.split_at(end);
+        out.push_str(if locator(run) { &run[..4] } else { run });
+        let next = tail.find(|c: char| c.is_ascii_alphanumeric()).unwrap_or(tail.len());
+        out.push_str(&tail[..next]);
+        rest = &tail[next..];
+    }
+    out
+}
+
+/// Two letters A-R, two digits, then one or more pairs, two letters A-X and two digits in turn.
+fn locator(run: &str) -> bool {
+    let b = run.to_ascii_uppercase().into_bytes();
+    b.len() >= 6
+        && b.len() % 2 == 0
+        && b[..2].iter().all(|c| (b'A'..=b'R').contains(c))
+        && b[2..4].iter().all(u8::is_ascii_digit)
+        && b[4..].chunks(2).enumerate().all(|(i, p)| if i % 2 == 0 { p.iter().all(|c| (b'A'..=b'X').contains(c)) } else { p.iter().all(u8::is_ascii_digit) })
 }
 
 /// WSJT-X starts decoding an FT8 slot about 12 s in (FT4: about 5 s), and may finish a few
@@ -119,7 +139,7 @@ impl HeardReader {
     }
 
     fn sent(&self, message: Option<&str>, df: Option<u32>) -> TxSent {
-        let msg = message.map(str::trim).filter(|m| !m.is_empty()).map(cut_locators);
+        let msg = message.map(str::trim).filter(|m| !m.is_empty()).map(|m| cut_locators(m, self.builder.call()));
         TxSent { msg, df, power: self.power_w.map(|w| (w, PowerSrc::Typed)) }
     }
 

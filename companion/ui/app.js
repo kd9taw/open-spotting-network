@@ -192,6 +192,8 @@ function show(view) {
     $("heard-what").textContent = words.what_is_sent;
     $("heard-notice-text").textContent = words.new_notice;
     $("heard-panel-head").textContent = words.panel_heading;
+    $("outcomes-tx").textContent = words.outcomes_tx;
+    $("details-power").textContent = words.details_power;
   }
   $("heard-top").hidden = !heard.on;
   // The saved choice, like the other two: with "Take part in OSN" off it can still be changed.

@@ -111,7 +111,8 @@ pub enum PowerSrc {
 
 /// What this station sent in a transmitting slot (decision 202, rev 54): the message, its
 /// audio offset in Hz, and the power in watts with where it came from. Each is left out when
-/// not known. The client cuts a 6-character locator in the message to 4 first (decision 210).
+/// not known. The client cuts a locator of 6 characters or more in the message to 4 first
+/// (decision 210, `osn_wsjtx::cut_locators`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct TxSent {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -326,6 +327,11 @@ impl HeardBuilder {
         if !on {
             self.slots.values_mut().flat_map(BTreeMap::values_mut).for_each(|s| s.said = None);
         }
+    }
+
+    /// My callsign, as the batches carry it.
+    pub fn call(&self) -> &str {
+        &self.call
     }
 
     /// I was transmitting in the slot that starts at `t`.

@@ -108,6 +108,8 @@
             contact was made within ten minutes. It also says who started the contact, the score you
             had for that station and whether you could see it, whether the contact was logged, and
             this program's name and version.</p>
+          <!-- DRAFT (decisions 202, 210, 212): its words come from the program (heard_words.rs). -->
+          <p id="outcomes-tx"></p>
           <p>While this is on, about once a minute this program also asks the server for scores, even
             if "Show scores" is off. To ask, it sends your callsign, your four-character locator,
             your band and mode, and the callsigns your radio is decoding, each with how strongly
@@ -198,6 +200,8 @@
           are stored as unverified. They are kept on this computer when you save. When you save while
           "Take part in OSN" and "Send contact outcomes" are on, they are also sent to the server and stored with your
           callsign. Leave anything blank to not give it.</p>
+        <!-- DRAFT (decision 202): its words come from the program (heard_words.rs). -->
+        <p id="details-power" class="consent"></p>
         <div class="fields">
           <div class="col">
           <label>Transmit power, watts <input id="power" type="number" min="0.01" max="2000" step="any" inputmode="decimal"></label>

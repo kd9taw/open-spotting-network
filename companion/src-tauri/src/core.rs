@@ -665,9 +665,9 @@ impl Core {
             self.history.phase = Phase::Reading;
             self.history.note.clear();
         }
-        // The notice to send again is answered by the press. If that cannot be kept, it shows
-        // again after a restart, which asks nothing new.
-        if self.settings.history_notice == Some(true) {
+        // The notice to send again is answered by a press while it is shown (outcomes on). If
+        // that cannot be kept, it shows again after a restart, which asks nothing new.
+        if self.settings.history_notice == Some(true) && self.settings.sends_outcomes() {
             self.settings.history_notice = Some(false);
             let _ = self.settings.save(&self.settings_path);
         }
@@ -1599,9 +1599,13 @@ pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn F
             Ok(None) => break,
             Err(e) => return failed(e, days.unreadable() + left_out),
         };
-        // Decision 212 (answer 3): my transmissions' text only while outcomes are sent.
-        let tx_text = core.lock().unwrap().settings().sends_outcomes();
-        for part in osn_wsjtx::day_parts(&day, &scan.book, today, APP, job.before, tx_text) {
+        // Decision 212 (answer 3): my transmissions' text only while outcomes are sent, asked
+        // again before every request: turned off, the rest of the day is made again without it.
+        let mut tx_text = core.lock().unwrap().settings().sends_outcomes();
+        let mut parts = osn_wsjtx::day_parts(&day, &scan.book, today, APP, job.before, tx_text);
+        let mut next = 0;
+        'parts: while let Some(part) = parts.get(next) {
+            next += 1;
             if part.other_call && !core.lock().unwrap().history_ticked(&part.group) {
                 core.lock().unwrap().history_counted(HistoryOutcome::Stop, false);
                 continue;
@@ -1626,6 +1630,13 @@ pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn F
                 }
                 if !core.lock().unwrap().history_may_send() {
                     return end(false, days.unreadable() + left_out, None);
+                }
+                if tx_text && !core.lock().unwrap().settings().sends_outcomes() {
+                    // The same parts in the same order, without what was sent: this one again.
+                    tx_text = false;
+                    parts = osn_wsjtx::day_parts(&day, &scan.book, today, APP, job.before, false);
+                    next -= 1;
+                    continue 'parts;
                 }
                 sent_one = true;
                 let url = format!("{}?part={}&of={}&fmt={}", job.url, piece.part, piece.of, history::FORMAT);

@@ -846,6 +846,39 @@ fn transmitting_slots_carry_the_message_and_offset_only_with_outcomes_on() {
     assert_eq!(tx_slots(&http), vec![serde_json::json!({"t":D1 + 3615,"tx":true})]);
 }
 
+// Review B3 of 8cabdca (decision 212, answer 3): "Send contact outcomes" turned off during a
+// run, after a day's parts were made and before they are sent: from then on no request
+// carries what was sent. The run goes on, as live goes on sending decodes.
+#[test]
+fn turning_outcomes_off_mid_run_sends_nothing_more_of_what_was_sent() {
+    let s = Station::new();
+    append(&s.folder.join("ALL.TXT"), &(tx(D1 + 3 * DAY + 15, "Q0XYZ Q0RX EN52") + &rx(D1 + 3 * DAY + 30, "Q0RX Q0XYZ -05")));
+    let http = stored(3);
+    s.core().history_press().unwrap();
+    let found = || s.found();
+    let mut waits = 0;
+    // Turned off during the wait before the third request, the day with the second transmission.
+    core::history_pass(&s.core, &http, T0, &found, &mut |_| {
+        waits += 1;
+        if waits == 2 {
+            s.set(|x| x.send_outcomes = false);
+        }
+    });
+    let tx: Vec<Vec<serde_json::Value>> = requests(&http)
+        .into_iter()
+        .map(|(_, lines)| lines.iter().flat_map(|l| l["slots"].as_array().unwrap().clone()).filter(|s| s["tx"] == true).collect())
+        .collect();
+    assert_eq!(
+        tx,
+        vec![
+            vec![serde_json::json!({"t":D1 + 3615,"tx":true,"msg":"Q0XYZ Q0RX EN52","df":1500})],
+            vec![],
+            vec![serde_json::json!({"t":D1 + 3 * DAY + 15,"tx":true})],
+        ]
+    );
+    assert_eq!(s.view().phase, "done");
+}
+
 // Decision 210: a 6-character locator in my own transmitted message is cut to 4 characters.
 #[test]
 fn a_six_character_locator_in_a_transmission_is_cut_to_four() {
@@ -853,12 +886,15 @@ fn a_six_character_locator_in_a_transmission_is_cut_to_four() {
     // The day's callsign comes from a standard message; one with a 6-character locator is
     // not one (`sender`), so alone it would leave the day under no callsign.
     let day = rx(D1 + 3 * DAY, "CQ Q2DX JO22") + &tx(D1 + 3 * DAY + 15, "Q2DX Q0RX JO22OI") + &tx(D1 + 3 * DAY + 45, "Q2DX Q0RX EN52");
+    // Free text too (review B1 of 8cabdca): a locator told to a station, an 8-character one.
+    let day = day + &tx(D1 + 3 * DAY + 75, "Q2DX JO22OI") + &tx(D1 + 3 * DAY + 105, "QTH JO22OI45.");
     append(&s.folder.join("ALL.TXT"), &day);
     let http = stored(3);
     s.core().history_press().unwrap();
     s.pass(&http, &mut Vec::new());
     let sent = all_sent(&http);
     assert!(sent.contains(r#""msg":"Q2DX Q0RX JO22""#), "{sent}");
+    assert!(sent.contains(r#""msg":"Q2DX JO22""#) && sent.contains(r#""msg":"QTH JO22.""#), "{sent}");
     assert!(!sent.contains("JO22OI"), "{sent}");
 }
 
@@ -946,6 +982,11 @@ fn the_notice_to_send_again_is_not_shown_while_outcomes_are_off() {
     assert!(!s.view().notice, "it says the text of my transmissions is sent: not while it is not");
     s.set(|s| s.send_outcomes = true);
     assert!(s.view().notice);
+    // Review should-fix 1 of 8cabdca: a press while it is not shown does not answer it.
+    s.set(|s| s.send_outcomes = false);
+    s.core().history_press().unwrap();
+    s.set(|s| s.send_outcomes = true);
+    assert!(s.view().notice, "pressed while the notice was hidden: it is still to be seen");
 }
 
 #[test]
@@ -977,6 +1018,56 @@ fn a_transmission_keyed_a_second_before_midnight_goes_with_the_next_day() {
         .map(|(_, lines)| lines.iter().flat_map(|l| l["slots"].as_array().unwrap().clone()).map(|s| (s["t"].as_u64().unwrap(), s["tx"] == true)).collect())
         .collect();
     assert_eq!(slots, vec![vec![(D1 + DAY - 15, false)], vec![(D1 + DAY, true), (D1 + DAY + 15, false)]]);
+    assert_eq!(s.view().unreadable, 0);
+}
+
+/// Decodes sent, by the UTC day of their slot.
+fn decodes_by_day(http: &Fake) -> std::collections::BTreeMap<u64, usize> {
+    let mut out = std::collections::BTreeMap::new();
+    for s in requests(http).into_iter().flat_map(|(_, lines)| lines).flat_map(|l| l["slots"].as_array().unwrap().clone()) {
+        *out.entry(s["t"].as_f64().unwrap() as u64 / DAY).or_default() += s["dec"].as_array().map_or(0, Vec::len);
+    }
+    out
+}
+
+// Review B2 of 8cabdca: a transmission keyed a second before midnight is the next day's, but
+// a decode of the slot before it, written after it (a late decoding pass), is still the day
+// before's, and the next day's decodes all go. Was: 0 of 40 sent, 41 unreadable.
+#[test]
+fn a_late_decode_written_after_a_transmission_keyed_before_midnight_loses_no_day() {
+    for (mode, period) in [("FT8", 15u64), ("FT4", 8)] {
+        let s = Station::new();
+        let m = D1 + 5 * DAY;
+        let rx = |t: u64, msg: &str| rx(t, msg).replace("Rx FT8", &format!("Rx {mode}"));
+        let tx = |t: u64, msg: &str| tx(t, msg).replace("Tx FT8", &format!("Tx {mode}"));
+        let mut text = rx(m - 30, "CQ Q0XYZ FN42") + &tx(m - 1, "Q0XYZ Q0RX EN52") + &rx(m - period, "CQ Q0AAA FN42");
+        for k in 1..=40 {
+            text += &rx(m + 30 * k, &format!("CQ Q0B{} FN42", (b'A' + (k % 26) as u8) as char));
+        }
+        append(&s.folder.join("ALL.TXT"), &text);
+        let http = stored(8);
+        s.core().history_press().unwrap();
+        s.pass(&http, &mut Vec::new());
+        let by_day = decodes_by_day(&http);
+        assert_eq!((by_day.get(&(m / DAY - 1)), by_day.get(&(m / DAY))), (Some(&2), Some(&40)), "{mode}: {by_day:?}");
+        assert!(tx_slots(&http).iter().any(|x| x["t"] == m), "{mode}: the transmission is the next day's first slot");
+        assert_eq!(s.view().unreadable, 0, "{mode}");
+    }
+}
+
+// The same rule when the day's stamps hold nothing but that transmission: the reading goes
+// on to the next day, and the days after it.
+#[test]
+fn a_day_whose_only_line_is_a_transmission_keyed_before_midnight_stops_nothing() {
+    let s = Station::new();
+    let m = D1 + 5 * DAY;
+    append(&s.folder.join("ALL.TXT"), &(tx(m - 1, "Q0XYZ Q0RX EN52") + &rx(m + 15, "Q0RX Q0XYZ -05") + &rx(m + DAY + 15, "CQ Q0XYZ FN42")));
+    let http = stored(8);
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    let by_day = decodes_by_day(&http);
+    assert_eq!((by_day.get(&(m / DAY)), by_day.get(&(m / DAY + 1))), (Some(&1), Some(&1)), "{by_day:?}");
+    assert!(tx_slots(&http).iter().any(|x| x["t"] == m));
     assert_eq!(s.view().unreadable, 0);
 }
 
