@@ -621,6 +621,13 @@ describe("the .wasm the server deploys", () => {
     const ci = new Set([...readFileSync(".github/workflows/ci.yml", "utf8").matchAll(/dtolnay\/rust-toolchain@([\d.]+)/g)].map((m) => m[1]));
     expect(ci.size).toBe(1);
     expect(readFileSync("tools/build-replay-wasm.sh", "utf8")).toMatch(new RegExp(`^toolchain=${[...ci][0]!.replaceAll(".", "\\.")}$`, "m"));
+    // dtolnay/rust-toolchain@1.92 installs it as "1.92.0", not by the name the script asks
+    // for: each job that builds the .wasm (the server's tests and dry run, the libraries' check)
+    // installs that name with the target.
+    const jobs = readFileSync(".github/workflows/ci.yml", "utf8").split(/^  (?=\w[\w-]*:$)/m).slice(1);
+    const building = jobs.filter((j) => /vitest run|wrangler deploy|build-replay-wasm/.test(j));
+    expect(building.map((j) => j.split(":")[0])).toEqual(["server", "libraries"]);
+    for (const j of building) expect(j).toContain(`run: rustup toolchain install ${[...ci][0]} --profile minimal --target wasm32-unknown-unknown`);
   });
 
   it("holds no path of the machine that built it", () => {
