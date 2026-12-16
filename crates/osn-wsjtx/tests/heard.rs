@@ -280,7 +280,7 @@ fn live_and_history_read_the_same_line_alike() {
         line(&mut live, &text);
         let d = only_decode(&mut live, T0 + 60);
         let live = (d["msg"].as_str().unwrap().to_string(), d.get("ap").is_some(), d.get("lowq").is_some());
-        let Some(HistoryLine::Decode(h)) = HistoryReader::new().read(text.as_bytes()) else { panic!("history: {text:?}") };
+        let Some(HistoryLine::Decode(h)) = HistoryReader::new().read(text.as_bytes()).pop() else { panic!("history: {text:?}") };
         assert_eq!(live, (h.message, h.ap, h.lowq), "{text:?}");
     }
 }
