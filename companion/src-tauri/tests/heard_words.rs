@@ -10,11 +10,14 @@ use osn_companion::heard_words::*;
 #[test]
 fn the_draft_wording_is_exactly_this() {
     assert_eq!(FIRST_RUN_BOX, "Also send what my radio decodes.");
-    assert_eq!(FIRST_RUN_TEXT, "About once a minute this program sends the server every FT8 and FT4 message your radio decoded: the time, band and frequency, the message as decoded, its signal report, timing and audio offset, with your callsign and four-character locator and this program's name and version. It also says in which periods you were transmitting, but not what you sent, and in which your radio heard nothing. These are kept with no time limit as part of an open record of propagation, and may be published with your callsign as the receiver, much as PSK Reporter shows who heard whom. WSJT-X or JTDX keeps reporting to PSK Reporter as before. Untick the box to not send them.");
+    // DRAFT (decisions 202, 210 and 212, 2026-12-16): the sentence from "It also says in which
+    // periods you were transmitting" here, and in WHAT_IS_SENT that sentence and the one after
+    // it from "While \"Send contact outcomes\" is on", are changed or new.
+    assert_eq!(FIRST_RUN_TEXT, "About once a minute this program sends the server every FT8 and FT4 message your radio decoded: the time, band and frequency, the message as decoded, its signal report, timing and audio offset, with your callsign and four-character locator and this program's name and version. It also says in which periods you were transmitting and, while \"Send contact outcomes\" is on, what you sent, and in which your radio heard nothing. These are kept with no time limit as part of an open record of propagation, and may be published with your callsign as the receiver, much as PSK Reporter shows who heard whom. WSJT-X or JTDX keeps reporting to PSK Reporter as before. Untick the box to not send them.");
     assert_eq!(SWITCH, "Send what my radio decodes");
     assert_eq!(NOTICE_HEAD, "This program is sending what your radio decodes.");
     assert_eq!(NOTICE_TEXT, "About once a minute it sends the server every FT8 and FT4 message your radio decoded, with your callsign and four-character locator. These may be published with your callsign as the receiver. The full list is under \"What is sent\" in the side bar.");
-    assert_eq!(WHAT_IS_SENT, "On unless you turn it off. While it is off, nothing is kept or sent. While it is on, about once a minute this program sends the server every FT8 and FT4 message your radio decoded since the last time: the time, band and dial frequency, the message exactly as decoded, its signal report, time offset and audio offset, and whether the decoding program marked it as decoded with a-priori help or as low confidence. With them go your callsign (without prefix or suffix), your four-character locator, the decoding program's name (WSJT-X or JTDX) and this program's name and version. It also says in which periods you were transmitting, but not what you sent, and in which periods your radio was decoding and heard nothing; some of those empty periods are inferred from the log files rather than seen. Other modes, audio and your logbook are never sent. These are kept with no time limit as part of an open record of propagation, and may be published with your callsign as the receiver, much as PSK Reporter shows who heard whom. WSJT-X or JTDX keeps reporting to PSK Reporter as before. If the server cannot be reached they wait on this computer and are sent later, for up to seven days, or less while very many are waiting; older ones are dropped.");
+    assert_eq!(WHAT_IS_SENT, "On unless you turn it off. While it is off, nothing is kept or sent. While it is on, about once a minute this program sends the server every FT8 and FT4 message your radio decoded since the last time: the time, band and dial frequency, the message exactly as decoded, its signal report, time offset and audio offset, and whether the decoding program marked it as decoded with a-priori help or as low confidence. With them go your callsign (without prefix or suffix), your four-character locator, the decoding program's name (WSJT-X or JTDX) and this program's name and version. It also says in which periods you were transmitting and in which periods your radio was decoding and heard nothing; some of those empty periods are inferred from the log files rather than seen. While \"Send contact outcomes\" is on, a period you were transmitting in also carries what you sent: the message, with a six-character locator in it cut to four characters, its audio offset, and the transmit power you entered under \"Station details\". Other modes, audio and your logbook are never sent. These are kept with no time limit as part of an open record of propagation, and may be published with your callsign as the receiver, much as PSK Reporter shows who heard whom. WSJT-X or JTDX keeps reporting to PSK Reporter as before. If the server cannot be reached they wait on this computer and are sent later, for up to seven days, or less while very many are waiting; older ones are dropped.");
     assert_eq!(NEW_NOTICE, "New in this version: this program also sends what your radio decodes, every FT8 and FT4 message, with your callsign. \"What is sent\" in the side bar says what that is, and has the switch to turn it off.");
     assert_eq!(PANEL_HEADING, "What your radio decoded, since this program was opened");
     assert_eq!(
@@ -77,5 +80,17 @@ fn the_window_holds_none_of_the_draft_words_itself() {
     // And it shows each of them, from what it is given.
     for key in ["first_run_box", "first_run_text", "switch", "notice_head", "notice_text", "what_is_sent", "new_notice", "panel_heading"] {
         assert!(js.contains(&format!("words.{key}")), "app.js never shows {key}");
+    }
+}
+
+/// Decisions 202, 210 and 212: what of my transmissions is sent is said, with its condition.
+#[test]
+fn the_explanations_say_what_of_my_transmissions_is_sent_and_when() {
+    assert!(FIRST_RUN_TEXT.contains("while \"Send contact outcomes\" is on, what you sent"));
+    for must in ["While \"Send contact outcomes\" is on, a period you were transmitting in also carries what you sent", "cut to four characters", "audio offset, and the transmit power you entered"] {
+        assert!(WHAT_IS_SENT.contains(must), "{must}");
+    }
+    for text in [FIRST_RUN_TEXT, WHAT_IS_SENT] {
+        assert!(!text.contains("but not what you sent"), "{text}");
     }
 }
