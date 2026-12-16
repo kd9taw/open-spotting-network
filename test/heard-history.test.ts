@@ -442,6 +442,16 @@ describe("what a part may hold", () => {
     expect(await refused([batch({ settings: false })])).toEqual([400, "line 1: settings: must be true or left out"]);
   });
 
+  it("left: the day's decodes the sender left out because their band was not certain (decision 212), a whole number, kept as sent", async () => {
+    expect((await post(part([batch({ left: 3 }), batch({ left: 0, slots: [{ t: DAY_S + 7200, dec: [] }] })]))).status).toBe(200);
+    const stored = await Promise.all([...objects.keys()].map(unzip));
+    expect(stored.join("")).toContain('"left":3');
+    objects.clear();
+    for (const left of [-1, 1.5, "3", null, true]) {
+      expect(await refused([batch({ left })]), String(left)).toEqual([400, "line 1: left: a whole number of 0 or more, or left out"]);
+    }
+  });
+
   it("one callsign and one UTC day in a part", async () => {
     expect(await refused([batch(), batch({ call: "Q0ABC" })])).toEqual([400, "line 2: call: every line of a part has the same callsign"]);
     expect(await refused([batch(), batch({ slots: [{ t: DAY_S + 86_400, dec: [] }] })])).toEqual([400, "line 2: slots[0].t: every slot of a part is on one UTC day"]);

@@ -386,7 +386,10 @@ part in a higher format replaces the one held for the same day and part, even wh
 in a lower format than the one held for the same day and part is answered 200 `"newer held"` and
 not taken. A lower-format part of a day held split another way is answered `"stored"` but is not
 read while a complete split in a higher format is held. Within one format the longer part is kept,
-as before. Treat `"newer held"` as you treat `"longer held"`: the part is done.
+as before. Treat `"newer held"` as you treat `"longer held"`: the part is done. A history batch may
+also carry `left` (rev 57), a whole number: the decodes of that day your program left out because
+their band was not certain (WSJT-X 1.8.0 to 2.0.0 decodes whose dial no transmission proved). Leave
+it out when there were none. A live batch must not carry it.
 
 ### Task E. Describe the station (optional)
 

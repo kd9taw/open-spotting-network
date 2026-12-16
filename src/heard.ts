@@ -76,6 +76,11 @@ export interface HeardBatch {
   hist?: true;
   /** History upload only: the callsign and locator are today's settings, not that day's transmissions. */
   settings?: true;
+  /**
+   * History upload only (decision 212): decodes of the day the sender left out because their
+   * band was not certain (WSJT-X 1.8.0 to 2.0.0, dial not proven); left out when none.
+   */
+  left?: number;
 }
 
 interface Fields {
@@ -121,16 +126,18 @@ const badMark = (json: unknown, keys: string[]) => keys.find((k) => Object.hasOw
  * `json` as a heard batch, or the first thing wrong with it. `nowS` is the server's clock.
  * `history`: a batch of the history upload (decisions 165 and 167 e), which must carry
  * `hist: true`, may carry `settings: true` (its callsign and locator are today's settings,
- * not that day's transmissions), and is not held to seven days.
+ * not that day's transmissions) and `left`, a whole number (decodes left out, decision 212),
+ * and is not held to seven days.
  */
 export function checkHeard(json: unknown, nowS: number, history = false): Checked<HeardBatch> {
   const F = FIELDS();
-  let marks: { hist?: true; settings?: true } = {};
+  let marks: Pick<HeardBatch, "hist" | "settings" | "left"> = {};
   if (history && typeof json === "object" && json !== null && !Array.isArray(json)) {
-    const { hist, settings, ...rest } = json as Record<string, unknown>;
+    const { hist, settings, left, ...rest } = json as Record<string, unknown>;
     if (hist !== true) return { ok: false, why: "hist: must be true" };
     if (Object.hasOwn(json, "settings") && settings !== true) return { ok: false, why: "settings: must be true or left out" };
-    marks = { hist, ...(settings === true && { settings }) };
+    if (Object.hasOwn(json, "left") && !(Number.isSafeInteger(left) && (left as number) >= 0)) return { ok: false, why: "left: a whole number of 0 or more, or left out" };
+    marks = { hist, ...(settings === true && { settings }), ...(typeof left === "number" && { left }) };
     json = rest;
   }
   const got = check(json, F.batch);

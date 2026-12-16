@@ -112,6 +112,7 @@ describe("checkHeard: each malformed field is refused with a clear reason", () =
     ["mode in lower case", batch({ mode: "ft8" }), /^mode: must be one of FT8, FT4$/],
     ["a noise floor (not sent)", batch({ nf: -110 }), /^nf: not a known field$/],
     ["the history mark (its own route, later)", batch({ hist: true }), /^hist: not a known field$/],
+    ["the history count of decodes left out (history only, decision 212)", batch({ left: 3 }), /^left: not a known field$/],
     ["slots not a list", batch({ slots: {} }), /^slots: must be a list of 1 to \d+ slots$/],
     ["no slots", batch({ slots: [] }), /^slots: must be a list of 1 to \d+ slots$/],
     ["too many slots", slots(...Array.from({ length: HEARD_MAX_SLOTS + 1 }, (_, i) => ({ t: NOW_S - 15 * i, dec: [] }))), /^slots: must be a list of 1 to \d+ slots$/],
