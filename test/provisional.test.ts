@@ -326,7 +326,7 @@ describe("the provisional figure is the daily figure it stands in for", () => {
   const daily = async (without?: string) => {
     const { buildCards } = await import("../src/card-build");
     const t = tables(without);
-    return buildCards([{ mode: "FT8", hours: (visit) => t.forEach(visit), checks: { nextDay: { figure: 0.16, n: 2000, pass: true }, coverage: { sending: { figure: 0.8, n: 900, pass: true, plusMinus: { "50+": 2.5, "100+": 2.1, "200+": 1.6, "500+": 1.1 } }, hearing: { figure: 0.8, n: 900, pass: true, plusMinus: { "50+": 2.5, "100+": 2.1, "200+": 1.6, "500+": 1.1 } } }, direction: { figure: 0.9, n: 400, pass: true }, dayNight: { figure: 0.9, n: 400, pass: true } }, atOtherEnd: null, history: [] }], { asOf: AS_OF, withheld: [] });
+    return buildCards([{ mode: "FT8", hours: (visit) => t.forEach(visit), checks: { nextDay: { figure: 0.16, n: 2000, pass: true }, coverage: { sending: { figure: 0.8, n: 900, pass: true, plusMinus: { "50+": 2.5, "100+": 2.1, "200+": 1.6, "500+": 1.1 } }, hearing: { figure: 0.8, n: 900, pass: true, plusMinus: { "50+": 2.5, "100+": 2.1, "200+": 1.6, "500+": 1.1 } }, balance: { figure: 0.8, n: 900, pass: true, plusMinus: { "50+": 3.4, "100+": 2.9, "200+": 2.3, "500+": 1.6 } } }, direction: { figure: 0.9, n: 400, pass: true }, dayNight: { figure: 0.9, n: 400, pass: true }, balance: { figure: 0.74, n: 5000, pass: true } }, atOtherEnd: null, history: [] }], { asOf: AS_OF, withheld: [] });
   };
 
   it("within 1 dB of the newcomer's daily figure from the same reports", async () => {

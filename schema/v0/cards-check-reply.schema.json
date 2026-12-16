@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/cards-check-reply.schema.json",
   "title": "GET /v0/cards/check reply",
-  "description": "The daily proof behind the report cards (decision 170): for each mode, the offsets fitted on the 7 days before the judged day and judged against it. A part whose check fails, or has too few judged items (100 for direction and day-night, 250 for coverage, pooling up to the last 7 daily runs), is withheld on every card. The provisional check judges the provisional figures of stations the daily run had not yet seen (100 judged, pooled the same way); while it fails or has too few, those figures are null. No callsign. wspr is the monthly WSPR hearing check, published here only and never on a card; it is derived from wspr.live and licensed apart, under its licence field. rbn is the monthly RBN station check (DRAFT), also published here only and never on a card: FT8 figures against CW Skimmer spots from the Reverse Beacon Network, by direction only; null when none was made. It carries RBN's credit and claims no licence.",
+  "description": "The daily proof behind the report cards (decision 170): for each mode, the offsets fitted on the 7 days before the judged day and judged against it. A part whose check fails, or has too few judged items (100 for direction, day-night and the balance's mutual pairs, 250 for coverage, pooling up to the last 7 daily runs), is withheld on every card. The provisional check judges the provisional figures of stations the daily run had not yet seen (100 judged, pooled the same way); while it fails or has too few, those figures are null. No callsign. wspr is the monthly WSPR hearing check, published here only and never on a card; it is derived from wspr.live and licensed apart, under its licence field. rbn is the monthly RBN station check (DRAFT), also published here only and never on a card: FT8 figures against CW Skimmer spots from the Reverse Beacon Network, by direction only; null when none was made. It carries RBN's credit and claims no licence.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -66,7 +66,8 @@
                 "nextDay",
                 "coverage",
                 "direction",
-                "dayNight"
+                "dayNight",
+                "balance"
               ],
               "properties": {
                 "nextDay": {
@@ -79,13 +80,18 @@
                   "additionalProperties": false,
                   "required": [
                     "sending",
-                    "hearing"
+                    "hearing",
+                    "balance"
                   ],
                   "properties": {
                     "sending": {
                       "$ref": "#/$defs/check"
                     },
                     "hearing": {
+                      "$ref": "#/$defs/check"
+                    },
+                    "balance": {
+                      "description": "The balance's own ± (sending less hearing, by the fewer of its two figures' pair-hours), measured and judged as the figures' are.",
                       "$ref": "#/$defs/check"
                     }
                   }
@@ -96,6 +102,10 @@
                 },
                 "dayNight": {
                   "description": "Of the 3 dB day-night differences, the share that held; floor 80%.",
+                  "$ref": "#/$defs/check"
+                },
+                "balance": {
+                  "description": "The balance's mutual-pair check (decision 208): of the pairs of stations that heard each other in the same hour on a band on the judged day, both with a balance and their balances as fitted, before each area's middle station is taken off, 3 dB or more apart, the share where the station with the higher balance was heard the better of the two; floor 65%.",
                   "$ref": "#/$defs/check"
                 },
                 "atOtherEnd": {
@@ -128,7 +138,8 @@
                 "nextDayCut",
                 "coverage",
                 "direction",
-                "dayNight"
+                "dayNight",
+                "balance"
               ],
               "properties": {
                 "nextDayCut": {
@@ -146,6 +157,9 @@
                   "type": "number"
                 },
                 "dayNight": {
+                  "type": "number"
+                },
+                "balance": {
                   "type": "number"
                 },
                 "provisional": {
@@ -196,7 +210,8 @@
                 "nextDay",
                 "coverage",
                 "direction",
-                "dayNight"
+                "dayNight",
+                "balance"
               ],
               "properties": {
                 "nextDay": {
@@ -209,13 +224,18 @@
                   "additionalProperties": false,
                   "required": [
                     "sending",
-                    "hearing"
+                    "hearing",
+                    "balance"
                   ],
                   "properties": {
                     "sending": {
                       "$ref": "#/$defs/check"
                     },
                     "hearing": {
+                      "$ref": "#/$defs/check"
+                    },
+                    "balance": {
+                      "description": "The balance's own ± (sending less hearing, by the fewer of its two figures' pair-hours), measured and judged as the figures' are.",
                       "$ref": "#/$defs/check"
                     }
                   }
@@ -226,6 +246,10 @@
                 },
                 "dayNight": {
                   "description": "Of the 3 dB day-night differences, the share that held; floor 80%.",
+                  "$ref": "#/$defs/check"
+                },
+                "balance": {
+                  "description": "The balance's mutual-pair check (decision 208): of the pairs of stations that heard each other in the same hour on a band on the judged day, both with a balance and their balances as fitted, before each area's middle station is taken off, 3 dB or more apart, the share where the station with the higher balance was heard the better of the two; floor 65%.",
                   "$ref": "#/$defs/check"
                 },
                 "atOtherEnd": {
@@ -258,7 +282,8 @@
                 "nextDayCut",
                 "coverage",
                 "direction",
-                "dayNight"
+                "dayNight",
+                "balance"
               ],
               "properties": {
                 "nextDayCut": {
@@ -276,6 +301,9 @@
                   "type": "number"
                 },
                 "dayNight": {
+                  "type": "number"
+                },
+                "balance": {
                   "type": "number"
                 },
                 "provisional": {

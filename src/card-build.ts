@@ -10,7 +10,7 @@ import { PROVISIONAL_RECEIVERS, SECTORS, SHARDS, TEXT, shardOf, type AtOtherEnd,
 import type { FrozenJson } from "./frozen";
 import type { ProvisionalDoc } from "./provisional";
 import { station } from "./stats";
-import { BANDS, MINIMUMS, PM_CLASSES, POOL_RUNS, Paths, cardParts, centre, fit, pathMeans, profiles, type Hours, type StationModel } from "./station-model";
+import { BANDS, MINIMUMS, PASSES, PM_CLASSES, POOL_RUNS, Paths, cardParts, centre, fit, pathMeans, profiles, type Check, type Hours, type StationModel, type Tally } from "./station-model";
 
 const NB = BANDS.length;
 const r1 = (x: number) => Math.round(x * 10) / 10;
@@ -27,9 +27,11 @@ type Coverage = CheckResult & { plusMinus: Record<string, number | null> };
 /** The daily checks a card's parts depend on, for one mode. */
 export interface CardChecks {
   nextDay: CheckResult;
-  coverage: { sending: Coverage; hearing: Coverage };
+  coverage: { sending: Coverage; hearing: Coverage; balance: Coverage };
   direction: CheckResult;
   dayNight: CheckResult;
+  /** The balance's mutual-pair check (decision 208). */
+  balance: CheckResult;
 }
 const PARTS = ["sending", "hearing", "balance", "direction", "pattern", "dayNight", "worstHours", "reach", "middleHalf", "weekly"] as const;
 type Part = (typeof PARTS)[number];
@@ -37,7 +39,7 @@ type Part = (typeof PARTS)[number];
 export const GATES: Record<Part, string[]> = {
   sending: ["nextDay", "coverage.sending"],
   hearing: ["nextDay", "coverage.hearing"],
-  balance: ["nextDay", "coverage.sending", "coverage.hearing"],
+  balance: ["nextDay", "coverage.sending", "coverage.hearing", "coverage.balance", "balance"],
   direction: ["direction"],
   pattern: ["direction"],
   dayNight: ["dayNight"],
@@ -102,18 +104,21 @@ export function bandCard(x: BandInput, checks: CardChecks | null): BandCard {
     return gateWhy(which, checks) ? null : { db: r1(value), pm, pairHours: n };
   };
   const sending = figure("sending"), hearing = figure("hearing");
+  // The balance's ± is its own, measured as the figures' are, by the fewer of its two figures' pair-hours.
+  const balancePm = plusMinus(checks?.coverage.balance, Math.min(x.sending.n, x.hearing.n));
   const column = (k: "sending" | "hearing", v: number | null) => (gateWhy(k, checks) ? null : v);
   const weeks = [...x.weekly, { to: x.asOf, sending: sending?.db ?? null, hearing: hearing?.db ?? null }]
     .map((w) => ({ to: w.to, sending: column("sending", w.sending), hearing: column("hearing", w.hearing) }))
     .filter((w) => w.sending !== null || w.hearing !== null);
   const p = cardParts({ ...x, weeks: weeks.map((w) => w.sending ?? w.hearing!) });
   const why: Record<string, string> = { ...p.why, ...noPm };
+  if (p.balance !== null && balancePm === null) why.balance = TEXT.noPlusMinus;
   const last = weeks.at(-1), before = weeks.at(-2);
   const changed = (k: "sending" | "hearing") => last?.[k] != null && before?.[k] != null && Math.abs(last[k]! - before[k]!) >= 3;
   const card: BandCard = {
     sending,
     hearing,
-    balance: p.balance === null ? null : { db: r1(p.balance) },
+    balance: p.balance === null || balancePm === null ? null : { db: r1(p.balance), pm: balancePm },
     direction: p.direction === null ? null : { db: p.direction.map((v) => (v === null ? null : r1(v))) },
     pattern: p.pattern === null || p.pattern === "no clear pattern" ? p.pattern : { best: SECTORS[p.pattern.best]!, worst: SECTORS[p.pattern.worst]!, spread: r1(p.pattern.spread) },
     dayNight: p.dayNight === null ? null : { db: r1(p.dayNight) },
@@ -428,9 +433,9 @@ export const AT_OTHER_END_MIN = 100;
 /**
  * Every pair of stations that heard each other in the same hour on a band, as rows for the
  * at-other-end line: the report at the other end (y), the report here (snr), the sending gap
- * and, where both have a hearing figure, the hearing gap.
+ * and, where both have a hearing figure, the hearing gap; then the two stations' places in the model.
  */
-function eachPair(hours: Hours, m: StationModel, visit: (y: number, snr: number, sg: number, hg: number | null) => void) {
+function eachPair(hours: Hours, m: StationModel, visit: (y: number, snr: number, sg: number, hg: number | null, me: number, them: number) => void) {
   hours((t) => {
     const g = t.calls.map((c) => m.index.get(c) ?? -1);
     const rows = new Map<number, number>();
@@ -444,10 +449,33 @@ function eachPair(hours: Hours, m: StationModel, visit: (y: number, snr: number,
       const a = me * NB + b, o = them * NB + b;
       if (m.sendingN[a]! < LINE_MIN || m.sendingN[o]! < LINE_MIN) continue;
       const both = m.hearingN[a]! >= LINE_MIN && m.hearingN[o]! >= LINE_MIN;
-      visit(t.snrSum[i]! / t.count[i]!, snr, m.sending[a]! - m.sending[o]!, both ? m.hearing[o]! - m.hearing[a]! : null);
+      visit(t.snrSum[i]! / t.count[i]!, snr, m.sending[a]! - m.sending[o]!, both ? m.hearing[o]! - m.hearing[a]! : null, me, them);
     }
   });
 }
+/** Two balances this far apart or more make a pair the balance check judges. */
+export const BALANCE_CLEAR = 3;
+/**
+ * The balance's mutual-pair check (decision 208): of the pairs of stations that heard each
+ * other in the same hour on a band on the judged hours, both with a balance (sending less
+ * hearing, 50+ pair-hours each) differing by BALANCE_CLEAR dB or more, the share where the
+ * station with the higher balance was heard the better of the two. Each pair counts once an
+ * hour. With equal paths both ways the two reports differ by exactly the two balances, so a
+ * balance that means nothing holds about half the time; floor 65%. The offsets are the
+ * model's own, before the area's middle station is taken off.
+ */
+export function checkBalance(hours: Hours, m: StationModel): Check & Tally {
+  let n = 0, held = 0;
+  eachPair(hours, m, (y, snr, sg, hg, me, them) => {
+    if (hg === null || me > them) return;
+    const expected = sg + hg;
+    if (Math.abs(expected) < BALANCE_CLEAR) return;
+    n++;
+    if (Math.sign(y - snr) === Math.sign(expected)) held++;
+  });
+  return { figure: n ? held / n : null, n, held, pass: n > 0 && PASSES.balance(held / n) };
+}
+
 /** Least squares by the normal equations, solved by elimination. */
 function solve(xtx: number[][], xty: number[]): number[] | null {
   const n = xty.length, a = xtx.map((row, i) => [...row, xty[i]!]);

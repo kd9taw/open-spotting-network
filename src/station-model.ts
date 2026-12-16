@@ -426,9 +426,14 @@ export function profiles(hours: Hours, m: StationModel, o: { sectorMin?: number;
 }
 
 /** The floors of decision 170's daily checks: a part whose check falls below its floor is withheld on every card. */
-export const FLOORS = { nextDayCut: 0.1, coverage: [0.75, 0.85] as const, direction: 0.8, dayNight: 0.8 };
+export const FLOORS = { nextDayCut: 0.1, coverage: [0.75, 0.85] as const, direction: 0.8, dayNight: 0.8, balance: 0.65 };
 /** Each pooled check's test of its floor. */
-export const PASSES = { coverage: (f: number) => f >= FLOORS.coverage[0] && f <= FLOORS.coverage[1], direction: (f: number) => f >= FLOORS.direction, dayNight: (f: number) => f >= FLOORS.dayNight };
+export const PASSES = {
+  coverage: (f: number) => f >= FLOORS.coverage[0] && f <= FLOORS.coverage[1],
+  direction: (f: number) => f >= FLOORS.direction,
+  dayNight: (f: number) => f >= FLOORS.dayNight,
+  balance: (f: number) => f >= FLOORS.balance,
+};
 /** A check's figure (null when nothing could be judged), how many it judged, and whether it passed its floor. */
 export interface Check {
   figure: number | null;
@@ -444,7 +449,7 @@ export interface Tally {
 const share = (held: number, n: number, pass: (f: number) => boolean): Check & Tally => ({ figure: n ? held / n : null, n, held, pass: n > 0 && pass(held / n) });
 
 /** The judged items each check needs (the owner, 2026-12-13); a thin check pools daily runs. */
-export const MIN_JUDGED = { direction: 100, dayNight: 100, coverage: 250 };
+export const MIN_JUDGED = { direction: 100, dayNight: 100, coverage: 250, balance: 100 };
 /** Daily runs a thin check pools: today's and those before it. */
 export const POOL_RUNS = 7;
 /**
