@@ -7,7 +7,7 @@ import { reachModels, reachRoute, type ReachModel, type ReachModels } from "./re
 import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, type Refusal } from "./intake";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
-import { heardHistoryRoute, heardRoute, setHistoryAsideOf } from "./heard-object";
+import { heardHistoryRoute, heardRoute, pastCallsCount, pastCallsOf, setHistoryAsideOf } from "./heard-object";
 import { cardRoute, isCardPath, isStationCardPath } from "./cards";
 import { runProvisional } from "./provisional";
 import { timingId, timingRecord } from "./timing";
@@ -132,6 +132,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 /** What clients send in and ask for. Of it the bridge is given only what a score request or GET /v0/dxcc/heard needs. */
 async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   if (["/v0/removal", "/v0/removals", "/v0/export"].includes(url.pathname)) return removal(request, env, url);
+  if (url.pathname === "/v0/past-calls") return pastCalls(request, env);
   if (url.pathname === "/v0/versions" || url.pathname.startsWith("/v0/versions/")) return versions(request, env, url);
   if (url.pathname === "/v0/bands/now") {
     if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
@@ -275,12 +276,19 @@ async function removal(request: Request, env: Env, url: URL): Promise<Response> 
   // Stored callsigns are in capitals, as the intake requires.
   const call = typeof given === "string" ? given.trim().toUpperCase() : "";
   if (!isCall(call)) return refuse({ status: 400, why: "call: must be a callsign, at most 11 characters" });
-  if (url.pathname === "/v0/export") return Response.json(await outcomes.exportCall(call));
+  if (url.pathname === "/v0/export") return Response.json({ ...(await outcomes.exportCall(call)), pastCalls: await pastCallsOf(env, call) });
   const set = request.method === "POST";
   const done = await (set ? outcomes.setAside(call) : outcomes.undoSetAside(call));
   await outcomes.writeCardsWithheld(Date.now());
   // Then the callsign's decode history (src/heard-history.ts), which never fails the removal.
   return Response.json({ ...done, history: await setHistoryAsideOf(env, call, set) });
+}
+
+/** GET /v0/past-calls, the owner's only: how many past calls are worked out, and how many days wait. */
+async function pastCalls(request: Request, env: Env): Promise<Response> {
+  if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
+  if (!(await authorised(request, env))) return new Response("Unauthorized", { status: 401 });
+  return Response.json(await pastCallsCount(env));
 }
 
 /**

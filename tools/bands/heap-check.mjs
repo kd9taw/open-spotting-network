@@ -142,7 +142,9 @@ const config = JSON.parse(readFileSync(resolve(repo, "wrangler.jsonc"), "utf8").
 const texts = (config.rules ?? []).filter((r) => r.type === "Text").flatMap((r) => r.globs.map((g) => g.replace(/^\*\*\//, "")));
 const asText = { name: "text-modules", setup(b) { b.onResolve({ filter: /\.json$/ }, (a) => (texts.includes(a.path.split("/").pop()) ? { path: `./${a.path.split("/").pop()}`, external: true } : undefined)); } };
 for (const f of texts) copyFileSync(join(src, f), join(tmp, f));
-await build({ entryPoints: [join(tmp, "entry.ts")], bundle: true, format: "esm", external: ["cloudflare:*"], plugins: [asText], outfile: join(tmp, "worker.mjs"), logLevel: "error" });
+// The call rules' .wasm (src/past-calls.ts) is imported only when past calls are worked out,
+// which this check never does: left out of the bundle.
+await build({ entryPoints: [join(tmp, "entry.ts")], bundle: true, format: "esm", external: ["cloudflare:*", "*.wasm"], plugins: [asText], outfile: join(tmp, "worker.mjs"), logLevel: "error" });
 writeFileSync(join(tmp, "config.capnp"), `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
   services = [ (name = "main", worker = (modules = [(name = "worker.mjs", esModule = embed "worker.mjs")${texts.map((f) => `, (name = "${f}", text = embed "${f}")`).join("")}], compatibilityDate = "2025-01-01", globalOutbound = "net")),

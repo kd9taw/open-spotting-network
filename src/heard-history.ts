@@ -39,7 +39,8 @@
 // callsign has no owner, so the next key to send owns it, its parts stored beside the earlier
 // key's, never over them. An undo within the 30 days brings back the parts and the owner the
 // latest removal set aside; parts sent meanwhile by another key are set aside in their turn,
-// from the undo.
+// from the undo. The past calls worked out from a callsign's history (src/past-calls.ts) are
+// deleted at once by a removal and worked out again after an undo.
 //
 // Checked here, with no platform in reach (test/core-portable.test.ts); the route, the limits
 // and the write are the Heard object's (src/heard-object.ts), in an instance of its own

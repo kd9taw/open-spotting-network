@@ -32,6 +32,12 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # The tests and the deploy build the call rules as WebAssembly first (vitest.config.ts,
+      # wrangler.jsonc's build step), on the libraries job's toolchain.
+      - uses: dtolnay/rust-toolchain@1.92
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
       - run: npm ci
       - name: Tests
         run: npx vitest run

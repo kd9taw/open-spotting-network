@@ -44,7 +44,7 @@ beforeEach(() => {
   env = {
     OUTCOMES: { getByName: () => outcomes },
     BRIDGE: { getByName: () => ({ hearsYou: async () => [] }) },
-    HEARD: { getByName: () => ({ setHistoryAside: async () => 0, undoHistoryAside: async () => 0 }) },
+    HEARD: { getByName: () => ({ setHistoryAside: async () => 0, undoHistoryAside: async () => 0, pastCallsOf: async () => [] }) },
     QUERY_TOKEN: TOKEN,
   } as unknown as Env;
 });
@@ -101,7 +101,7 @@ describe("setting aside", () => {
     await send("W9XYZ");
     expect(await json(await call("POST", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 1, stations: 1, scores: 1, history: 0 });
     expect(await seen()).toEqual({ outcomes: ["W9XYZ"], stations: ["W9XYZ"], scores: ["W9XYZ"] });
-    expect(await json(await call("GET", "/v0/export?call=Q0TEST"))).toEqual({ call: "Q0TEST", outcomes: [], stations: [], scores: [] });
+    expect(await json(await call("GET", "/v0/export?call=Q0TEST"))).toEqual({ call: "Q0TEST", outcomes: [], stations: [], scores: [], pastCalls: [] });
     const other = await json(await call("GET", "/v0/export?call=W9XYZ"));
     expect([other.outcomes.length, other.stations.length, other.scores.length]).toEqual([1, 1, 1]);
   });

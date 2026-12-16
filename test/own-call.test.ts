@@ -48,7 +48,7 @@ beforeEach(() => {
   asked = 0;
   env = {
     OUTCOMES: { getByName: () => outcomes },
-    HEARD: { getByName: () => ({ setHistoryAside: async () => 0, undoHistoryAside: async () => 0 }) },
+    HEARD: { getByName: () => ({ setHistoryAside: async () => 0, undoHistoryAside: async () => 0, pastCallsOf: async () => [] }) },
     BRIDGE: { getByName: () => ({ hearsYou: async () => { asked++; return []; } }) },
     QUERY_TOKEN: TOKEN,
   } as unknown as Env;

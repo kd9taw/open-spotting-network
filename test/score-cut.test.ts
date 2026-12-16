@@ -48,7 +48,7 @@ beforeEach(() => {
   outcomes = new Outcomes(ctx as never, { ARCHIVE: { put: async () => {} } /* a removal also writes the report cards' withheld list (test/cards-withheld.test.ts) */ } as never);
   env = {
     OUTCOMES: { getByName: () => outcomes },
-    HEARD: { getByName: () => ({ setHistoryAside: async () => 0, undoHistoryAside: async () => 0 }) },
+    HEARD: { getByName: () => ({ setHistoryAside: async () => 0, undoHistoryAside: async () => 0, pastCallsOf: async () => [] }) },
     BRIDGE: { getByName: () => ({ hearsYou: async () => [] }) },
     QUERY_TOKEN: TOKEN,
   } as unknown as Env;
@@ -249,7 +249,7 @@ describe("the dB sent with a score request", () => {
     expect(await scores()).toEqual([]);
     later(30 * DAY + HOUR);
     await outcomes.alarm();
-    expect(await json(await call("GET", "/v0/export?call=W9XYZ"))).toEqual({ call: "W9XYZ", outcomes: [], stations: [], scores: [] });
+    expect(await json(await call("GET", "/v0/export?call=W9XYZ"))).toEqual({ call: "W9XYZ", outcomes: [], stations: [], scores: [], pastCalls: [] });
     expect(await json(await call("DELETE", "/v0/removal", { call: "W9XYZ" }))).toEqual({ outcomes: 0, stations: 0, scores: 0, history: 0 });
   });
 

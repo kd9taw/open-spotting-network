@@ -17,6 +17,7 @@ import { base } from "./gate0";
 import { HEARD_BANDS_AT_ONCE, HEARD_CALL_PER_HOUR, HEARD_IP_PER_HOUR, HEARD_MAX_BATCHES, HEARD_OFF_WHY, checkHeard, type HeardBatch, type HeardSlot } from "./heard";
 import { HISTORY_BYTES_A_DAY_AN_ADDRESS, HISTORY_MAX_BYTES_A_CALL, HISTORY_NOT_OWNER_WHY, HISTORY_PARTS_A_DAY, HISTORY_PARTS_A_DAY_AN_ADDRESS, checkHistoryPart, splitOf, splitToRead, toNextDay, type HistoryAnswer, type HistoryPart } from "./heard-history";
 import { MAX_BODY_BYTES, markerFor, readCapped } from "./intake";
+import { PAST_CALLS_MAX_INPUT, PAST_CALLS_QUIET_MS, RULES, dayInput, edgeLines, runRules, type NotWorkedOut } from "./past-calls";
 
 const MINUTE = 60_000;
 const HOUR = 3_600_000;
@@ -90,6 +91,23 @@ export async function setHistoryAsideOf(env: Env, call: string, set: boolean): P
   }
 }
 
+/**
+ * The past calls worked out from `call`'s decode history (src/past-calls.ts), for the owner's
+ * copy of its records (GET /v0/export); if the history object cannot be reached, a sentence
+ * saying so, so the copy is asked for again.
+ */
+export async function pastCallsOf(env: Env, call: string): Promise<Record<string, unknown>[] | string> {
+  try {
+    return await env.HEARD.getByName("history").pastCallsOf(call);
+  } catch {
+    console.error("export: the past calls of 1 callsign could not be read");
+    return "not read: the decode history could not be reached; ask for the copy again";
+  }
+}
+
+/** The owner's count of past calls (GET /v0/past-calls). */
+export const pastCallsCount = (env: Env) => env.HEARD.getByName("history").pastCallsCount();
+
 export class Heard extends DurableObject<Env> {
   /** Requests this hour, by `c:<callsign> <marker>` and `i:<marker>`. In memory: a restart forgives. */
   private counts = { hour: 0, n: new Map<string, number>() };
@@ -101,6 +119,8 @@ export class Heard extends DurableObject<Env> {
   private salt?: { day: number; salt: string };
   /** History days being stored, by key prefix (`<callsign>/<day>.`): one request a day at a time. */
   private storing = new Set<string>();
+  /** Whether this run of the object has looked for past calls worked out by other rules. */
+  #rulesChecked = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -126,6 +146,16 @@ export class Heard extends DurableObject<Env> {
     sql.exec("CREATE TABLE IF NOT EXISTS history_count (call TEXT NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (call, day))");
     // The same by the day's marker of the address (never the address), with bytes stored from it.
     sql.exec("CREATE TABLE IF NOT EXISTS history_addr (marker TEXT NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL, gz INTEGER NOT NULL, PRIMARY KEY (marker, day))");
+    // Past calls (src/past-calls.ts), one row a callsign-day as sent (`sent`; `call` is its base,
+    // as removals count): the rules' version, the calls and contacts, why none when a format-2
+    // day gives none, and the call records as JSON lines. Derived from the history alone, so a
+    // removal deletes them and an undo works them out again.
+    sql.exec("CREATE TABLE IF NOT EXISTS past_calls (sent TEXT NOT NULL, day TEXT NOT NULL, call TEXT NOT NULL, rules TEXT NOT NULL, at INTEGER NOT NULL, n INTEGER NOT NULL, ok INTEGER NOT NULL, why TEXT, lines TEXT NOT NULL, PRIMARY KEY (sent, day))");
+    sql.exec("CREATE INDEX IF NOT EXISTS past_calls_call ON past_calls (call)");
+    // The days to work out, with when each was last marked and how many times (`n`), so a day
+    // marked again while it was being worked out is worked out again.
+    sql.exec("CREATE TABLE IF NOT EXISTS past_todo (sent TEXT NOT NULL, day TEXT NOT NULL, call TEXT NOT NULL, at INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (sent, day))");
+    sql.exec("CREATE INDEX IF NOT EXISTS past_todo_call ON past_todo (call, at)");
     // The held size is summed in SQLite, and only keys still inside the repeat window come
     // back into memory: after a long bucket outage the store may hold far more than the
     // object's memory, and a constructor that failed would keep the alarm from draining it.
@@ -245,7 +275,8 @@ export class Heard extends DurableObject<Env> {
   /**
    * A removal on request (decision 75): every part held for `call` is set aside, never read
    * again and deleted 30 days from now; its owner is set aside with them, and its parts counted
-   * today are forgotten, so the next key to send owns the callsign. Answers how many parts.
+   * today are forgotten, so the next key to send owns the callsign. The past calls worked out
+   * from it, and its days waiting to be, are deleted at once. Answers how many parts.
    */
   async setHistoryAside(call: string): Promise<number> {
     const sql = this.ctx.storage.sql;
@@ -255,6 +286,9 @@ export class Heard extends DurableObject<Env> {
     if (owner !== undefined) sql.exec("INSERT INTO history_aside (call, owner, at) VALUES (?, ?, ?) ON CONFLICT (call, owner) DO UPDATE SET at = excluded.at", c, owner, now);
     sql.exec("DELETE FROM history_owner WHERE call = ?", c);
     sql.exec("DELETE FROM history_count WHERE call = ?", c);
+    // Past calls are not set aside but deleted: an undo works them out again from the history.
+    sql.exec("DELETE FROM past_calls WHERE call = ?", c);
+    sql.exec("DELETE FROM past_todo WHERE call = ?", c);
     const n = sql.exec("UPDATE history SET aside = ? WHERE call = ? AND aside IS NULL RETURNING key", now, c).toArray().length;
     if (n) await this.#alarmBy(now + SET_ASIDE_KEPT_MS);
     return n;
@@ -264,7 +298,8 @@ export class Heard extends DurableObject<Env> {
    * The undo of a removal made by mistake, within its 30 days: the owner the latest removal set
    * aside owns `call` again, and its parts set aside within the last 30 days come back. A key
    * that sent parts for it since then has them set aside in its turn, from now, but is not an
-   * owner set aside: an undo sent again changes nothing. Answers how many parts came back.
+   * owner set aside: an undo sent again changes nothing. The days that came back are worked out
+   * again (past calls are never set aside). Answers how many parts came back.
    */
   async undoHistoryAside(call: string): Promise<number> {
     const sql = this.ctx.storage.sql;
@@ -280,8 +315,38 @@ export class Heard extends DurableObject<Env> {
     }
     sql.exec("DELETE FROM history_aside WHERE call = ? AND owner = ?", c, back);
     sql.exec("INSERT INTO history_owner (call, owner) VALUES (?, ?) ON CONFLICT (call) DO UPDATE SET owner = excluded.owner", c, back);
-    // Only what is still within its 30 days: a part whose delete failed stays set aside.
-    return sql.exec("UPDATE history SET aside = NULL WHERE call = ? AND owner = ? AND aside >= ? RETURNING key", c, back, now - SET_ASIDE_KEPT_MS).toArray().length;
+    // Only what is still within its 30 days: a part whose delete failed stays set aside. The
+    // past calls of whatever was held are gone, and the days that came back are worked out again.
+    const keys = sql.exec<{ key: string }>("UPDATE history SET aside = NULL WHERE call = ? AND owner = ? AND aside >= ? RETURNING key", c, back, now - SET_ASIDE_KEPT_MS).toArray().map((r) => r.key);
+    sql.exec("DELETE FROM past_calls WHERE call = ?", c);
+    sql.exec("DELETE FROM past_todo WHERE call = ?", c);
+    for (const k of keys) {
+      const { sent, day } = sentDayOf(k);
+      this.#markPastDays(c, sent, [day], now);
+    }
+    if (keys.length) await this.#alarmBy(now + PAST_CALLS_QUIET_MS);
+    return keys.length;
+  }
+
+  /** `call`'s past calls (by its base callsign), for the operator's copy (GET /v0/export). */
+  pastCallsOf(call: string): Record<string, unknown>[] {
+    return this.ctx.storage.sql
+      .exec<{ lines: string }>("SELECT lines FROM past_calls WHERE call = ? AND lines != '' ORDER BY day, sent", base(call))
+      .toArray()
+      .flatMap((r) => r.lines.split("\n").map((l) => JSON.parse(l) as Record<string, unknown>));
+  }
+
+  /**
+   * The owner's count (GET /v0/past-calls): operators with past calls worked out, days worked
+   * out, days waiting, days not worked out by why, past calls and contacts.
+   */
+  pastCallsCount() {
+    const sql = this.ctx.storage.sql;
+    const done = sql.exec<{ operators: number; days: number; calls: number | null; contacts: number | null }>("SELECT COUNT(DISTINCT call) AS operators, COUNT(*) AS days, SUM(n) AS calls, SUM(ok) AS contacts FROM past_calls").one();
+    const notWorkedOut: Record<string, number> = {};
+    for (const r of sql.exec<{ why: string; n: number }>("SELECT why, COUNT(*) AS n FROM past_calls WHERE why IS NOT NULL GROUP BY why ORDER BY why")) notWorkedOut[r.why] = r.n;
+    const waiting = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM past_todo").one().n;
+    return { operators: done.operators, days: done.days, waiting, notWorkedOut, calls: done.calls ?? 0, contacts: done.contacts ?? 0 };
   }
 
   /**
@@ -297,6 +362,107 @@ export class Heard extends DurableObject<Env> {
       .toArray()
       .filter((r) => splitOf(r.key).prefix === prefix);
     return splitToRead(rows, owner);
+  }
+
+  /** Marks `sent`'s `days` (YYYY-MM-DD) to be worked out once its history has gone quiet. */
+  #markPastDays(call: string, sent: string, days: string[], now: number) {
+    for (const day of days) {
+      this.ctx.storage.sql.exec("INSERT INTO past_todo (sent, day, call, at, n) VALUES (?, ?, ?, ?, 1) ON CONFLICT (sent, day) DO UPDATE SET at = excluded.at, n = n + 1", sent, day, call, now);
+    }
+  }
+
+  /**
+   * Works out one day of past calls, the first ready: one day an alarm, so each run stays well
+   * inside the CPU limit (the clock does not advance during CPU work, so no time budget can
+   * bound a run). A day is ready once its callsign has sent no history for PAST_CALLS_QUIET_MS.
+   * What is read is checked again before the write: a day marked again meanwhile (a part
+   * stored, an undo) or no longer marked (a removal) is not written. Then sets the next alarm.
+   */
+  async #workOutPastDay(now: number) {
+    const sql = this.ctx.storage.sql;
+    // A day worked out by other rules is worked out again: looked for once a run, since new
+    // rules come only with a deploy, which starts the object again.
+    if (!this.#rulesChecked) {
+      sql.exec("INSERT INTO past_todo (sent, day, call, at, n) SELECT sent, day, call, 0, 1 FROM past_calls WHERE rules != ? ON CONFLICT (sent, day) DO NOTHING", RULES);
+      this.#rulesChecked = true;
+    }
+    const quiet = now - PAST_CALLS_QUIET_MS;
+    const ready = sql
+      .exec<{ sent: string; day: string; call: string; n: number }>("SELECT sent, day, call, n FROM past_todo t WHERE NOT EXISTS (SELECT 1 FROM past_todo u WHERE u.call = t.call AND u.at > ?) ORDER BY call, sent, day LIMIT 1", quiet)
+      .toArray()[0];
+    if (ready) {
+      let got: PastDay | "busy";
+      try {
+        got = await this.#pastDay(ready.sent, ready.day);
+      } catch (e) {
+        console.error("heard history: reading a day for past calls failed:", e instanceof Error ? e.message : String(e));
+        got = "busy";
+      }
+      const still = sql.exec<{ n: number }>("SELECT n FROM past_todo WHERE sent = ? AND day = ?", ready.sent, ready.day).toArray()[0];
+      if (got === "busy") {
+        // Being stored, or the bucket failed: tried again once the callsign is quiet again.
+        if (still) sql.exec("UPDATE past_todo SET at = ? WHERE sent = ? AND day = ?", Date.now(), ready.sent, ready.day);
+      } else if (still?.n === ready.n) {
+        if (got === null) sql.exec("DELETE FROM past_calls WHERE sent = ? AND day = ?", ready.sent, ready.day);
+        else {
+          const calls = "calls" in got ? got.calls : [];
+          sql.exec(
+            "INSERT INTO past_calls (sent, day, call, rules, at, n, ok, why, lines) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (sent, day) DO UPDATE SET call = excluded.call, rules = excluded.rules, at = excluded.at, n = excluded.n, ok = excluded.ok, why = excluded.why, lines = excluded.lines",
+            ready.sent, ready.day, ready.call, RULES, Date.now(), calls.length, calls.filter((c) => c.ok === true).length, "why" in got ? got.why : null, calls.map((c) => JSON.stringify(c)).join("\n"),
+          );
+        }
+        sql.exec("DELETE FROM past_todo WHERE sent = ? AND day = ? AND n = ?", ready.sent, ready.day, ready.n);
+      }
+    }
+    // The next: at once while a day is ready, else when the first callsign goes quiet.
+    const last = sql.exec<{ at: number | null }>("SELECT MIN(last) AS at FROM (SELECT MAX(at) AS last FROM past_todo GROUP BY call)").one().at;
+    if (last !== null) await this.#alarmBy(Math.max(last + PAST_CALLS_QUIET_MS, Date.now()));
+  }
+
+  /**
+   * `sent`'s past calls of `day`, from the complete copy of it in format 2, its owner's and not
+   * set aside, and the same of the days either side: null when there is no such copy (format 1,
+   * a split missing parts, or nothing held), "busy" while one of the three days is being stored.
+   */
+  async #pastDay(sent: string, day: string): Promise<PastDay | "busy"> {
+    const from = Date.parse(`${day}T00:00:00Z`) / 1000;
+    const days = [from - 86_400, from, from + 86_400].map((t) => new Date(t * 1000).toISOString().slice(0, 10));
+    const keys = days.map((d) => this.#completeFormat2(sent, d));
+    if (keys.flat().some((k) => this.storing.has(splitOf(k).prefix))) return "busy";
+    const own = keys[1]!;
+    if (!own.length) return null;
+    // Known too large before anything is read: the day's own parts are read whole.
+    const raw = own.reduce((sum, k) => sum + (this.ctx.storage.sql.exec<{ raw: number }>("SELECT raw FROM history WHERE key = ?", k).toArray()[0]?.raw ?? 0), 0);
+    if (raw > PAST_CALLS_MAX_INPUT) return { why: "too large" };
+    const read = async (k: string) => {
+      const text = await this.#readPart(k);
+      if (text === null) throw new Error("a part listed is not in the bucket");
+      return text;
+    };
+    const edges: string[] = [];
+    for (const k of [...keys[0]!, ...keys[2]!]) edges.push(...edgeLines(await read(k), from));
+    const texts: string[] = [];
+    for (const k of own) texts.push(await read(k));
+    const got = dayInput(texts, edges);
+    if ("why" in got) return got;
+    if (!("input" in got)) return { calls: [] };
+    const { default: rules } = await import("../build/osn-replay.wasm");
+    return runRules(rules, got.input, from);
+  }
+
+  /** The keys of `sent`'s `day` a reader takes, when they are a complete split in format 2; else none. */
+  #completeFormat2(sent: string, day: string): string[] {
+    const keys = this.historyToRead(sent, day);
+    if (!keys.length || keys.length !== splitOf(keys[0]!).of) return [];
+    const fmt = (k: string) => this.ctx.storage.sql.exec<{ fmt: number }>("SELECT fmt FROM history WHERE key = ?", k).toArray()[0]?.fmt ?? 1;
+    return keys.every((k) => fmt(k) >= 2) ? keys : [];
+  }
+
+  /** A stored part's text, or null when the bucket does not hold it. */
+  async #readPart(key: string): Promise<string | null> {
+    const object = await this.env.ARCHIVE.get(key);
+    if (!object) return null;
+    return new Response(object.body.pipeThrough(new DecompressionStream("gzip"))).text();
   }
 
   #ownerOf(call: string): string | undefined {
@@ -369,6 +535,7 @@ export class Heard extends DurableObject<Env> {
       // both): held as that format, nothing written, and the day's other splits compared again.
       sql.exec("UPDATE history SET fmt = ?, tx = ? WHERE key = ?", part.fmt, part.tx, part.key);
       await this.#retireOtherSplits(call, prefix, of);
+      await this.#pastDaysChanged(call, part, now);
       return { status: 200, result: "have it" };
     }
     if (mine && mine.fmt > part.fmt) return { status: 200, result: "newer held" };
@@ -398,7 +565,16 @@ export class Heard extends DurableObject<Env> {
       return { status: 200, result: "stored" };
     }
     await this.#retireOtherSplits(call, prefix, of);
+    await this.#pastDaysChanged(call, part, now);
     return { status: 200, result: mine ? "replaced" : "stored" };
+  }
+
+  /** A part stored: its day and the days either side are worked out again once all is quiet. */
+  async #pastDaysChanged(call: string, part: HistoryPart, now: number) {
+    const { sent, day } = sentDayOf(part.key);
+    const t = Date.parse(`${day}T00:00:00Z`);
+    this.#markPastDays(call, sent, [t - DAY, t, t + DAY].map((x) => new Date(x).toISOString().slice(0, 10)), now);
+    await this.#alarmBy(now + PAST_CALLS_QUIET_MS);
   }
 
   /**
@@ -443,6 +619,7 @@ export class Heard extends DurableObject<Env> {
   async alarm(): Promise<void> {
     await this.#dropSetAside(Date.now());
     if (!isOn(this.env)) return;
+    await this.#workOutPastDay(Date.now());
     const sql = this.ctx.storage.sql;
     const rows: { id: number; at: number; lines: string }[] = [];
     let size = 0;
@@ -500,6 +677,15 @@ export class Heard extends DurableObject<Env> {
 }
 
 const nextMinute = (now: number) => (Math.floor(now / MINUTE) + 1) * MINUTE;
+
+/** A day's past calls, why it gives none, or null when it has no complete copy in format 2. */
+type PastDay = { calls: Record<string, unknown>[] } | { why: NotWorkedOut } | null;
+
+/** The callsign as sent and the day (YYYY-MM-DD) of a stored history key (src/heard-history.ts). */
+function sentDayOf(key: string): { sent: string; day: string } {
+  const [, , , sent, , name] = key.split("/");
+  return { sent: sent!.replaceAll("_", "/"), day: name!.slice(0, 10) };
+}
 
 /** One slot as one receiver sent it: the same key only when every field is the same. */
 async function slotKey(batch: HeardBatch, slot: HeardSlot): Promise<string> {

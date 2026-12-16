@@ -288,3 +288,11 @@ fn unreadable_history_is_an_error_not_an_empty_day() {
     let out: Value = serde_json::from_str(&day_json("", D0, D0 + DAY)).unwrap();
     assert_eq!(out, json!({ "calls": [] }));
 }
+
+#[test]
+fn the_server_reads_enough_of_the_days_either_side() {
+    // src/past-calls.ts cuts each neighbouring day to an hour either side before the module
+    // cuts the exact window: that hour must cover both.
+    let (warm, settle) = (osn_replay::WARM_S, osn_replay::SETTLE_S);
+    assert!(warm <= 3600 && settle <= 3600, "WARM_S {warm}, SETTLE_S {settle}: widen EDGE_S in src/past-calls.ts");
+}
