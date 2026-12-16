@@ -138,8 +138,11 @@ What a receiver decoded, sent with the operator's consent: one batch a minute fo
 decoding program (WSJT-X, JTDX or Nexus), band and mode, FT8 and FT4 only. Each slot has its start
 `t` (Unix seconds, on the 15 s FT8 or 7.5 s FT4 grid) and either `dec`, every message
 decoded in it exactly as printed (an empty list when the program decoded and found
-nothing), or `tx: true` when the station was transmitting; what was sent is never part of
-it. A decode may carry `ap: true` (decoded with a-priori information) and `lowq: true`
+nothing), or `tx: true` when the station was transmitting. A transmitting slot may also say what was
+sent, each when the program knows it: `msg`, the message as printed (1 to 40 printable ASCII
+characters), `df`, its audio offset in Hz, and `powerW`, the power in watts (0.01 to 2000),
+with `powerSrc`, `radio` when read from the radio or `typed` when the operator entered it;
+`powerW` and `powerSrc` come together. None of the four is taken on any other slot. A decode may carry `ap: true` (decoded with a-priori information) and `lowq: true`
 (WSJT-X's `?` mark); the message is sent without those marks. A slot the program was not
 decoding in is left out; an empty slot inferred from a short gap in a file carries
 `inf: true`. Each mark is `true` or left out. The locator is four characters.

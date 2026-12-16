@@ -1,6 +1,7 @@
 // The `heard` record (decisions 160 and 167, the owner's answers of
 // 2026-12-12): what a receiver decoded, one batch a minute for one program, band and mode.
-// The whole message as decoded; the operator's own transmissions as a flag per slot only;
+// The whole message as decoded; the operator's own transmissions as a flag per slot, with
+// what was sent, its audio offset and its power when the program gives them (decision 202);
 // FT8 and FT4 only; a four-character locator only. Checked field by field and rebuilt from
 // the known fields, as src/intake.ts does for outcome records.
 
@@ -44,13 +45,21 @@ export interface HeardDecode {
 /**
  * A slot the receiver decoded in (`dec`, empty when it heard nothing) or transmitted in
  * (`tx`). `inf` marks an empty slot inferred from a short gap in a file, not seen decoding.
+ * A transmitting slot may say what was sent (decision 202): `msg`, `df`, and `powerW` with
+ * `powerSrc`, "radio" when read from the radio, "typed" when the operator entered it.
  */
 export interface HeardSlot {
   t: number;
   dec?: HeardDecode[];
   tx?: true;
   inf?: true;
+  msg?: string;
+  df?: number;
+  powerW?: number;
+  powerSrc?: "radio" | "typed";
 }
+/** What a transmitting slot may carry beyond tx: true, in the order stored. */
+const SENT = ["msg", "df", "powerW", "powerSrc"] as const;
 export interface HeardBatch {
   v: 1;
   kind: "heard";
@@ -95,6 +104,11 @@ const FIELDS = (): Fields =>
       dec: { test: (v) => Array.isArray(v) && v.length <= HEARD_MAX_DECODES, want: `a list of at most ${HEARD_MAX_DECODES} decodes`, nullable: true },
       tx: { test: (v) => v === true, want: "true or left out", nullable: true },
       inf: MARK,
+      // Decision 202: on a transmitting slot only. Left out when not known: null is refused.
+      msg: { ...text(40), nullable: true },
+      df: { ...whole(0, 6000), nullable: true },
+      powerW: { ...within(0.01, 2000), nullable: true },
+      powerSrc: { ...oneOf("radio", "typed"), nullable: true },
     },
     decode: { df: whole(0, 6000), snr: whole(-40, 60), dt: within(-5, 5), msg: text(40), ap: MARK, lowq: MARK },
   });
@@ -134,17 +148,21 @@ export function checkHeard(json: unknown, nowS: number, history = false): Checke
     if (!s.ok) return { ok: false, why: s.why === "not an object" ? `${at}: not an object` : `${at}.${s.why}` };
     const notMark = badMark(given, ["inf"]);
     if (notMark) return { ok: false, why: `${at}.${notMark}: must be true or left out` };
+    const nulled = SENT.find((k) => Object.hasOwn(given as object, k) && (given as Record<string, unknown>)[k] === null);
+    if (nulled) return { ok: false, why: `${at}.${nulled}: must be ${F.slot[nulled]!.want}` };
     const { t, dec, tx, inf } = s.record as { t: number; dec: unknown[] | null; tx: true | null; inf: true | null };
     if ((t * 2) % (step * 2) !== 0) return { ok: false, why: `${at}.t: must start an ${batch.mode} slot (a multiple of ${step} s)` };
     if (!history && t < nowS - OLDEST_S) return { ok: false, why: `${at}.t: more than seven days old` };
     if (t > nowS + AHEAD_S) return { ok: false, why: `${at}.t: in the future` };
     if (seen.has(t)) return { ok: false, why: `${at}.t: the same slot twice` };
     seen.add(t);
-    // A transmitting slot says only that: what was sent is never taken.
+    const sent = Object.fromEntries(SENT.filter((k) => s.record[k] !== null).map((k) => [k, s.record[k]])) as Partial<HeardSlot>;
+    if (!tx && Object.keys(sent).length) return { ok: false, why: `${at}: msg, df, powerW and powerSrc only on a slot with tx: true` };
+    if (("powerW" in sent) !== ("powerSrc" in sent)) return { ok: false, why: `${at}: powerW and powerSrc go together` };
     if (tx && dec) return { ok: false, why: `${at}: a slot with tx: true carries no dec` };
     if (inf && (tx || dec?.length !== 0)) return { ok: false, why: `${at}: inf: true only on a slot with dec: [] and no tx` };
     if (tx) {
-      slots.push({ t, tx });
+      slots.push({ t, tx, ...sent });
       continue;
     }
     if (!dec) return { ok: false, why: `${at}: needs dec (a list, empty when nothing was decoded) or tx: true` };
