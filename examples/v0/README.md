@@ -141,8 +141,15 @@ decoded in it exactly as printed (an empty list when the program decoded and fou
 nothing), or `tx: true` when the station was transmitting. A transmitting slot may also say what was
 sent, each when the program knows it: `msg`, the message as printed (1 to 40 printable ASCII
 characters), `df`, its audio offset in Hz, and `powerW`, the power in watts (0.01 to 2000),
-with `powerSrc`, `radio` when read from the radio or `typed` when the operator entered it;
-`powerW` and `powerSrc` come together. None of the four is taken on any other slot. A decode may carry `ap: true` (decoded with a-priori information) and `lowq: true`
+with `powerSrc`; `powerW` and `powerSrc` come together. `df` is the offset from the batch's
+dial as the program shows it, as for a decode, not the tone after split or fake-it moved the
+radio. `radio` means the power the radio reports as set (for example over CAT), not a measured
+output and not counting an external amplifier; `typed` means the power the operator had
+entered when the slot was sent; a radio that reports 0 sends no `powerW`. A tune or carrier
+transmission is `tx: true` with no `msg` (WSJT-X keeps showing its last message during Tune).
+When more than one message went out in the slot, as in Fox mode, leave `msg` and `df` out.
+None of the four is taken on any other slot. Send a slot again only exactly as first sent:
+one that differs in any field is stored a second time. A decode may carry `ap: true` (decoded with a-priori information) and `lowq: true`
 (WSJT-X's `?` mark); the message is sent without those marks. A slot the program was not
 decoding in is left out; an empty slot inferred from a short gap in a file carries
 `inf: true`. Each mark is `true` or left out. The locator is four characters.

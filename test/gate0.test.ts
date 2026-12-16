@@ -494,6 +494,8 @@ describe("the init rule each record was made under", () => {
     expect(initRule("nexus/junk")).toBe("unknown");
     expect(initRule("osn-companion/0.2.3-beta1")).toBe("unknown");
     expect(initRule("wsjt-x/2.7.0")).toBe("unknown");
+    // Decision 207 lists jimmynext as a program; its init rule is not known, so Gate 0 still leaves it out.
+    expect(initRule("jimmynext/2.0.95")).toBe("unknown");
     expect(initRule("junk")).toBe("unknown");
     expect(initRule("")).toBe("unknown");
     expect(initRule(undefined)).toBe("unknown");
@@ -506,6 +508,13 @@ describe("the init rule each record was made under", () => {
     expect(r.readings.asSent.gate).toEqual(r.gate);
     expect(r.readings.uncertainCounted.gate).toEqual(r.gate);
     expect(r.verdict).toBe("pass");
+  });
+
+  it("counts no jimmynext call: listing a program (decision 207) does not change which calls Gate 0 grades", () => {
+    const { outcomes, notes } = trial({ users: 30, per: 40, seed: 3, score: good });
+    const r = analyse(withApp(outcomes, () => "jimmynext/2.0.95"), notes, { size: SMALL });
+    expect(r.rules).toEqual({ first: 0, latest5: 0, unknown: 1200 });
+    expect(r.gate.attempts).toBe(0);
   });
 
   // Owner, 2026-12-06: "Only certain records".
