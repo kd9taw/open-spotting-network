@@ -16,18 +16,17 @@ use crate::{band_of, parse, parse_text, AllTxtLine, Message, ProgramSettings, Te
 /// `Q0TEST Q2DX JO22`, `QTH JO22OI45.` is sent `QTH JO22.`. A locator is a run of letters and
 /// digits (between spaces or `.` `/` `+` `-` `?`) of two letters A-R, two digits, then pairs of
 /// two letters A-X and two digits, ending in letters or digits, any case. A callsign can have
-/// that shape (cty.dat: the RP Victory-Day calls, GB22GD, PA38MW/LH), so three words are never
-/// cut: `me`, my own callsign, and `worked`, the call being worked, each whole or as the base
-/// call around a `/`; and a hashed `<call>` (free text cannot hold a `<`). Any other word
-/// shaped as a locator is cut, a callsign not being worked included (it loses detail, never
-/// location; "JO22OI Q0TEST" can be free text). Anything else, spacing included, is left as
-/// it is.
+/// that shape (cty.dat: the RP Victory-Day calls, GB22GD, PA38MW/LH), so a run that is the base
+/// call of `me`, my own callsign, or of `worked`, the call being worked, is kept (`RP80AB` in
+/// `RP80AB/P`; never `JO22OI` in `JO22OI/Q0TEST`), and so is a hashed `<call>` word (free text
+/// cannot hold a `<`). Any other locator run is cut, a callsign not being worked included (it
+/// loses detail, never location; "JO22OI Q0TEST" can be free text). Anything else, spacing
+/// included, is left as it is.
 pub fn cut_locators(message: &str, me: &str, worked: &str) -> String {
-    let kept = [base_call(me), base_call(worked)];
-    let keep = |w: &str| (w.starts_with('<') && w.ends_with('>')) || kept.iter().any(|c| !c.is_empty() && base_call(w) == *c);
+    let kept: Vec<String> = [base_call(me), base_call(worked)].into_iter().filter(|c| !c.is_empty()).collect();
     message
         .split(' ')
-        .map(|w| if keep(w) { w.to_string() } else { cut_word(w) })
+        .map(|w| if w.starts_with('<') && w.ends_with('>') { w.to_string() } else { cut_word(w, &kept) })
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -53,14 +52,16 @@ pub(crate) fn decoded_sender(message: &str) -> Option<String> {
     }
 }
 
-/// `w` with each run of letters and digits that is a locator of 6 characters or more cut to 4.
-fn cut_word(w: &str) -> String {
+/// `w` with each run of letters and digits that is a locator of 6 characters or more cut to 4,
+/// unless the run is one of the `kept` base calls.
+fn cut_word(w: &str, kept: &[String]) -> String {
     let mut out = String::new();
     let mut rest = w;
     while !rest.is_empty() {
         let end = rest.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(rest.len());
         let (run, tail) = rest.split_at(end);
-        out.push_str(if locator(run) { &run[..4] } else { run });
+        let cut = locator(run) && !kept.iter().any(|c| run.eq_ignore_ascii_case(c));
+        out.push_str(if cut { &run[..4] } else { run });
         let next = tail.find(|c: char| c.is_ascii_alphanumeric()).unwrap_or(tail.len());
         out.push_str(&tail[..next]);
         rest = &tail[next..];

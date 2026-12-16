@@ -387,6 +387,42 @@ fn a_qso_with_a_station_shaped_as_a_locator_keeps_its_callsign() {
     );
 }
 
+// Review of ecf566c, B1: a free-text "CQ JO22OI" (no grid after it) is no callsign unless the
+// day shows it by place or it is today's: it makes no JO22OI group, and is cut.
+#[test]
+fn a_free_text_cq_with_a_locator_makes_no_group_and_is_cut() {
+    for (text, who) in [
+        (vec![tx("231001", "120015", "CQ Q0AAA FN31"), tx("231001", "120045", "CQ JO22OI"), tx("231001", "120115", "Q2DX JO22OI")], ("Q0AAA", "Q0AAA")),
+        (vec![tx("231001", "120045", "CQ JO22OI"), tx("231001", "120115", "Q2DX JO22OI")], ("Q0AAA", "")),
+    ] {
+        let (days, book) = days(&text);
+        let p: Vec<DayPart> = days.iter().flat_map(|d| day_parts(d, &book, TODAY, APP, LATER, true)).collect();
+        let parts: Vec<(&str, &str)> = p.iter().map(|p| (p.call.as_str(), p.group.as_str())).collect();
+        assert_eq!(parts, vec![who], "{text:?}");
+        let msgs: Vec<Value> = tx_slots(&p).into_iter().map(|s| s["msg"].clone()).collect();
+        assert!(msgs.contains(&json!("CQ JO22")) && msgs.contains(&json!("Q2DX JO22")), "{msgs:?}");
+        assert!(!format!("{:?}", p.iter().map(|p| json(&p.batches)).collect::<Vec<_>>()).contains("JO22OI"));
+    }
+}
+
+// Review of ecf566c, should-fix 2: a station the day's own transmissions worked (an exchange
+// to it: a report, R-report, RRR, RR73 or 73, which free text of 13 characters cannot hold
+// after two callsigns) is the call being worked all day, as WSJT-X's DX call keeps it live;
+// not only when decoded in the 10 minutes before. Free text to a locator is still cut.
+#[test]
+fn a_station_the_days_transmissions_worked_is_never_cut() {
+    let text = [
+        tx("231001", "120015", "RP80AB Q0AAA FN31"),
+        tx("231001", "120045", "RP80AB Q0AAA R-12"),
+        tx("231001", "120115", "RP80AB Q0AAA 73"),
+        tx("231001", "120145", "JO22OI Q0AAA"),
+    ];
+    let (days, book) = days(&text);
+    let p: Vec<DayPart> = days.iter().flat_map(|d| day_parts(d, &book, TODAY, APP, LATER, true)).collect();
+    let msgs: Vec<Value> = tx_slots(&p).into_iter().map(|s| s["msg"].clone()).collect();
+    assert_eq!(msgs, vec![json!("RP80AB Q0AAA FN31"), json!("RP80AB Q0AAA R-12"), json!("RP80AB Q0AAA 73"), json!("JO22 Q0AAA")]);
+}
+
 /// The slots of all parts, as (t in half seconds, tx, decodes).
 fn slot_list(p: &[DayPart]) -> Vec<(u64, bool, usize)> {
     p.iter()

@@ -534,10 +534,11 @@ fn a_transmission_keeps_its_audio_offset_where_written() {
 
 // Decision 210 and the Nexus team's finding: callsigns can be shaped as 6-character locators
 // (cty.dat: 357 RP Victory-Day calls, GB22GD, RA27AA, PA38MW/LH). A word is a callsign by its
-// place in an FT8/FT4 message, never by shape alone: the station after CQ, a hashed <call>
+// place in an FT8/FT4 message, never by shape alone: the station after CQ with a grid, a hashed <call>
 // (free text has no '<'), the called station (word 1), and the sender (word 2) when word 1 is
 // hashed. A locator-shaped sender beside a plain word 1 may be free text ("Q2DX JO22OI" tells
-// a station my locator): alone it names no sender (the day's context may, below).
+// a station my locator), and so may a locator-shaped word after CQ with no grid ("CQ JO22OI",
+// review of ecf566c): alone they name no sender (the day's context may, below).
 #[test]
 fn a_callsign_is_read_by_its_place_and_a_locator_is_never_taken_for_the_sender() {
     for (message, from) in [
@@ -552,9 +553,12 @@ fn a_callsign_is_read_by_its_place_and_a_locator_is_never_taken_for_the_sender()
         ("<RP80AB> Q0TEST RR73", Some("Q0TEST")),
         ("GB22GD/P Q0TEST 73", Some("Q0TEST")),
         ("PA38MW/LH Q0TEST -10", Some("Q0TEST")),
-        ("CQ RP80AB", Some("RP80AB")),
+        ("CQ RP80AB", None),
+        ("CQ JO22OI", None),
+        ("CQ <RP80AB>", Some("RP80AB")),
         ("CQ RP80AB KO85", Some("RP80AB")),
-        ("CQ DX RP80AB", Some("RP80AB")),
+        ("CQ DX RP80AB", None),
+        ("CQ DX JO22OI", None),
         ("CQ PA38MW/LH JO22", Some("PA38MW/LH")),
         ("Q2DX <RP80AB> -05", Some("RP80AB")),
         ("<Q2DX> RP80AB RR73", Some("RP80AB")),
@@ -581,6 +585,12 @@ fn a_locator_shaped_sender_is_read_by_the_days_context() {
         "230510_120115    14.074 Tx FT8      0  0.0 1500 Q2DX JO22OI",
         "230511_120115    14.074 Tx FT8      0  0.0 1500 Q2DX RA27AA -05",
         "230512_120115    14.074 Tx FT8      0  0.0 1500 Q2DX JO22OI",
+        "230513_120015    14.074 Tx FT8      0  0.0 1500 CQ Q0TEST FN42",
+        "230513_120045    14.074 Tx FT8      0  0.0 1500 CQ JO22OI",
+        "230513_120115    14.074 Tx FT8      0  0.0 1500 Q2DX JO22OI",
+        "230514_120045    14.074 Tx FT8      0  0.0 1500 CQ JO22OI",
+        "230514_120115    14.074 Tx FT8      0  0.0 1500 Q2DX JO22OI",
+        "230515_120045    14.074 Tx FT8      0  0.0 1500 CQ RA27AA",
     ]);
     let mut days = HistoryDays::new();
     got.into_iter().for_each(|l| days.add(l));
@@ -592,6 +602,9 @@ fn a_locator_shaped_sender_is_read_by_the_days_context() {
             DayStation::Call { call: "Q0TEST".into(), grid: Some("FN42".into()) },
             DayStation::Call { call: "RA27AA".into(), grid: None },
             DayStation::Unknown,
+            DayStation::Call { call: "Q0TEST".into(), grid: Some("FN42".into()) },
+            DayStation::Unknown,
+            DayStation::Call { call: "RA27AA".into(), grid: None },
         ]
     );
 }

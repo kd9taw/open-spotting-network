@@ -690,15 +690,17 @@ fn station(tx: &[HistoryTx], my_call: &str) -> DayStation {
 /// message, the part after the last `;`. Free text such as `TNX Q0ZZZ 73` names no sender.
 ///
 /// A callsign can be shaped as a 6-character locator (decision 210: RP80AB, GB22GD), so a word
-/// is taken for one by its place, never by shape alone: after CQ, hashed (`<RP80AB>`: free text
-/// cannot hold a `<`), as word 1, or as word 2 beside a hashed word 1. A locator-shaped word 2
-/// beside a plain word 1 may be free text ("Q2DX JO22OI" tells a station my locator): it names
-/// no sender here; [`sender_known`] reads it by the day's context.
+/// is taken for one by its place, never by shape alone: after CQ with a grid, hashed
+/// (`<RP80AB>`: free text cannot hold a `<`), as word 1, or as word 2 beside a hashed word 1.
+/// A locator-shaped word 2 beside a plain word 1, or after CQ with no grid, may be free text
+/// ("Q2DX JO22OI" tells a station my locator, "CQ JO22OI"): it names no sender here;
+/// [`sender_known`] reads it by the day's context.
 pub fn sender(message: &str) -> Option<String> {
     sender_known(message, &|_| false)
 }
 
-/// [`sender`], also taking a locator-shaped word 2 beside a plain word 1 as the sender when
+/// [`sender`], also taking a locator-shaped word 2 beside a plain word 1, or after CQ with no
+/// grid, as the sender when
 /// `known` says its base call is one the day shows by its place, or today's.
 pub fn sender_known(message: &str, known: &dyn Fn(&str) -> bool) -> Option<String> {
     let part = message.rsplit(';').next()?;
@@ -712,7 +714,9 @@ pub fn sender_known(message: &str, known: &dyn Fn(&str) -> bool) -> Option<Strin
                 [g] => is_grid(g),
                 _ => false,
             };
-            (modifier && rest).then_some(from)?
+            // A locator-shaped word after CQ with no grid may be free text ("CQ JO22OI").
+            let placed = at + 1 < words.len() || hashed(words[at]) || !crate::heard::locator(words[at]) || known(&base_call(&from));
+            (modifier && rest && placed).then_some(from)?
         }
         crate::Text::Directed { from, .. } => {
             let rest = match &words[2..] {
@@ -731,6 +735,16 @@ pub fn sender_known(message: &str, known: &dyn Fn(&str) -> bool) -> Option<Strin
 
 fn hashed(w: &str) -> bool {
     w.starts_with('<') && w.ends_with('>')
+}
+
+/// The base calls of the sender and the station `message` sends an exchange to: two
+/// callsigns, then a report, an `R` report, `RRR`, `RR73` or `73`. Free text (13 characters at
+/// most) cannot hold that, so the station was worked as a callsign.
+pub(crate) fn exchanged(message: &str) -> Option<(String, String)> {
+    let words: Vec<&str> = message.rsplit(';').next()?.split_whitespace().collect();
+    let [to, from, w] = words[..] else { return None };
+    let exchange = is_report(w) || w.strip_prefix('R').is_some_and(is_report) || matches!(w, "RRR" | "RR73" | "73");
+    (exchange && is_call(to) && is_call(from)).then(|| (base_call(from), base_call(to)))
 }
 
 /// `-05` or `+12`.

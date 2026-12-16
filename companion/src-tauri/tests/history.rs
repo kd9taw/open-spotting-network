@@ -921,6 +921,30 @@ fn a_qso_with_a_station_shaped_as_a_locator_keeps_its_callsign() {
     assert_eq!(groups, vec!["GB22GD".to_string(), "Q0OLD".to_string()]);
 }
 
+// Review of ecf566c, B1: a free-text "CQ JO22OI" makes no JO22OI group, and with every group
+// ticked nothing sent holds JO22OI.
+#[test]
+fn a_free_text_cq_with_a_locator_makes_no_group_and_sends_no_locator() {
+    let s = Station::new();
+    let mine = tx(D1 + 3 * DAY + 15, "CQ Q0RX EN52") + &tx(D1 + 3 * DAY + 45, "CQ JO22OI") + &tx(D1 + 3 * DAY + 75, "Q2DX JO22OI");
+    let alone = tx(D1 + 4 * DAY + 45, "CQ JO22OI") + &tx(D1 + 4 * DAY + 75, "Q2DX JO22OI");
+    append(&s.folder.join("ALL.TXT"), &(mine + &alone));
+    let first = stored(8);
+    s.core().history_press().unwrap();
+    s.pass(&first, &mut Vec::new());
+    let groups: Vec<String> = s.view().groups.iter().map(|g| g.group.clone()).collect();
+    assert_eq!(groups, vec![String::new(), "Q0OLD".to_string()]);
+    for g in &groups {
+        s.core().history_tick(g, true).unwrap();
+    }
+    let second = stored(8);
+    s.core().history_press().unwrap();
+    s.pass(&second, &mut Vec::new());
+    let sent = all_sent(&first) + &all_sent(&second);
+    assert!(sent.contains(r#""msg":"CQ JO22""#) && sent.contains(r#""msg":"Q2DX JO22""#), "{sent}");
+    assert!(!sent.contains("JO22OI"), "{sent}");
+}
+
 // The first reading reads a locator-shaped sender beside a plain word 1 as the days do: today's
 // callsign RA27AA in "Q2DX RA27AA -05" is mine, so that day makes no group to tick.
 #[test]

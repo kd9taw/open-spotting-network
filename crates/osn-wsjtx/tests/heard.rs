@@ -391,7 +391,7 @@ fn a_six_character_locator_in_my_message_is_cut_to_four() {
         ("Q0ABC", "", "TNX  JO22OI", "TNX  JO22"),
         ("Q0TEST", "", "JO22OI Q0TEST", "JO22 Q0TEST"),
         ("Q0TEST", "", "JO22OI Q0TEST 73", "JO22 Q0TEST 73"),
-                // A station shaped as a locator that is not the one being worked loses detail, never
+        // A station shaped as a locator that is not the one being worked loses detail, never
         // location; my own call is kept.
         ("Q0ABC", "", "HF22AB Q0ABC JO22OI", "HF22 Q0ABC JO22"),
         ("Q0ABC", "", "AR00AX Q0ABC RR00AA", "AR00 Q0ABC RR00"),
@@ -419,6 +419,14 @@ fn a_six_character_locator_in_my_message_is_cut_to_four() {
         ("PA38MW/LH", "", "CQ PA38MW/LH JO22", "CQ PA38MW/LH JO22"),
         ("PA38MW/LH", "", "Q0TEST PA38MW/LH JO22OI", "Q0TEST PA38MW/LH JO22"),
         ("GB22GD", "RA27AA", "RA27AA GB22GD R-05", "RA27AA GB22GD R-05"),
+        // Around '/', a locator part is cut unless it is the own or worked call itself
+        // (review of ecf566c).
+        ("Q0TEST", "", "JO22OI/Q0TEST", "JO22/Q0TEST"),
+        ("K1AB", "", "K1AB/JO22OI45", "K1AB/JO22"),
+        ("K1AB", "", "JO22OI45/K1AB", "JO22/K1AB"),
+        ("Q0ABC", "Q2DX", "Q2DX/JO22OI45", "Q2DX/JO22"),
+        ("RP80AB", "", "RP80AB/JO22OI", "RP80AB/JO22"),
+        ("W9XYZ", "RP80AB", "JO22OI/RP80AB", "JO22/RP80AB"),
         // Free text is still cut, also while working a station.
         ("W9XYZ", "Q2DX", "QTH JO22OI", "QTH JO22"),
         ("Q0TEST", "Q2DX", "JO22OI Q0TEST", "JO22 Q0TEST"),

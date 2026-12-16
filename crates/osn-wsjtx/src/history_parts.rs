@@ -18,7 +18,7 @@
 //!   skips a JTDX whose settings say so now; here, JTDX's share of a callsign's day is left out
 //!   when every decode in it holds that callsign, and its lines counted in `mine_only`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use osn_outcome::base_call;
 use osn_outcome::heard::{HeardBuilder, HeardDecode, HistoryBatch, TxSent};
@@ -26,7 +26,7 @@ use osn_outcome::heard::{HeardBuilder, HeardDecode, HistoryBatch, TxSent};
 use crate::cut_locators;
 
 use crate::heard::{called, decoded_sender, WORKED_HEARD_S};
-use crate::history::{own_grid, sender, sender_known, DayStation, HistoryDay, HistoryDecode, HistoryTx, Layout};
+use crate::history::{exchanged, own_grid, sender, sender_known, DayStation, HistoryDay, HistoryDecode, HistoryTx, Layout};
 
 const DAY: u64 = 86_400;
 
@@ -118,8 +118,11 @@ pub fn day_parts(day: &HistoryDay, book: &GridBook, today: Today, app: &str, bef
             heard.entry(from).or_default().push(d.slot_start);
         }
     }
+    // So is a station the day's own transmissions sent an exchange to, all day: live keeps it
+    // whole as WSJT-X's DX call, which history does not have.
+    let exchanges: HashSet<(String, String)> = day.tx.iter().filter_map(|x| exchanged(&x.message)).collect();
     let worked = |message: &str, me: &str, t: u64| {
-        called(message, me).filter(|c| heard.get(c).is_some_and(|ts| ts.iter().any(|&h| h <= t && t <= h + WORKED_HEARD_S)))
+        called(message, me).filter(|c| exchanges.contains(&(base_call(me), c.clone())) || heard.get(c).is_some_and(|ts| ts.iter().any(|&h| h <= t && t <= h + WORKED_HEARD_S)))
     };
     senders.sort();
     let owner = |t: u64| -> Option<String> {
