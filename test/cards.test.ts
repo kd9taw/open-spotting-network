@@ -513,3 +513,54 @@ describe("train 3, promise 5: past the stale limit (36 hours after the run's asO
     expect((await json("/v0/cards/check")).body.stale).toBe(true);
   });
 });
+
+describe("decision 200: search engines keep station report cards out (X-Robots-Tag: noindex)", () => {
+  const noindex = (r: Response) => r.headers.get("x-robots-tag");
+
+  it("promise 1: a card reply carries it, built or from the edge cache, and in a 304, beside its cache headers", async () => {
+    for (const path of ["/v0/stations/Q1DX/card", "/v0/stations/Q1DX/card?band=20m", "/v0/stations/Q1DX/at/Q2DX?band=20m&snr=-10"]) {
+      const built = await get(path);
+      expect(built.status, path).toBe(200);
+      expect(noindex(built), path).toBe("noindex");
+      const fromCache = await get(path);
+      expect(fromCache.status, path).toBe(200);
+      expect(noindex(fromCache), path).toBe("noindex");
+      expect(fromCache.headers.get("cache-control"), path).toMatch(/^public, max-age=\d+$/);
+      expect(fromCache.headers.get("etag"), path).toBe(`"${AS_OF}"`);
+      const notModified = await get(path, { headers: { "if-none-match": `"${AS_OF}"` } });
+      expect(notModified.status, path).toBe(304);
+      expect(noindex(notModified), path).toBe("noindex");
+    }
+  });
+
+  it("promise 2: a card route's refusals and errors carry it too", async () => {
+    for (const [path, init, status] of [
+      ["/v0/stations/not%20a%20call/card", undefined, 400],
+      ["/v0/stations/Q1DX/card?band=7m", undefined, 400],
+      ["/v0/stations/Q1DX/at/Q2DX?band=20m&snr=99", undefined, 400],
+      ["/v0/stations/Q1DX/card", { method: "POST" }, 405],
+      ["/v0/stations/Q1DX/card", { method: "OPTIONS" }, 204],
+    ] as const) {
+      const r = await get(path, init);
+      expect(r.status, path).toBe(status);
+      expect(noindex(r), path).toBe("noindex");
+    }
+    bucket.held.delete(C.META_KEY);
+    (globalThis as { caches?: unknown }).caches = { default: fakeCache() };
+    const r = await get("/v0/stations/Q1DX/card");
+    expect(r.status).toBe(503);
+    expect(noindex(r)).toBe("noindex");
+  });
+
+  it("promise 3: no other route carries it, the cards' own check included", async () => {
+    for (const [path, init, status] of [
+      ["/v0/cards/check", undefined, 200],
+      ["/v0/bands/now", { method: "POST" }, 405],
+      ["/v0/nothing", undefined, 404],
+    ] as const) {
+      const r = await get(path, init);
+      expect(r.status, path).toBe(status);
+      expect(noindex(r), path).toBeNull();
+    }
+  });
+});

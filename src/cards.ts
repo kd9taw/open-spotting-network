@@ -38,6 +38,8 @@ const AT = /^\/v0\/stations\/([^/]+)\/at\/([^/]+)$/;
 const CHECK = "/v0/cards/check";
 /** Whether a path is one of the three card requests (public: CORS like the other public calls). */
 export const isCardPath = (path: string) => path === CHECK || CARD.test(path) || AT.test(path);
+/** Whether a path asks for one station's figures by callsign: every reply carries X-Robots-Tag: noindex (decision 200). */
+export const isStationCardPath = (path: string) => CARD.test(path) || AT.test(path);
 
 export interface CardBucket {
   get(key: string): Promise<{ arrayBuffer(): Promise<ArrayBuffer>; json<T>(): Promise<T> } | null>;

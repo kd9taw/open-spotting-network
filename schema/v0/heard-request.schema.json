@@ -65,9 +65,9 @@
           "pattern": "^[ -~]+$"
         },
         "src": {
-          "description": "The decoding program, WSJT-X or JTDX, with its version after a space when known.",
+          "description": "The decoding program, WSJT-X, JTDX or Nexus, with its version after a space when known.",
           "type": "string",
-          "pattern": "^(WSJT-X|JTDX)( [!-~]{1,20})?$"
+          "pattern": "^(WSJT-X|JTDX|Nexus)( [!-~]{1,20})?$"
         },
         "band": {
           "description": "The band, named as the PSK Reporter feed names it.",
