@@ -138,6 +138,21 @@ describe("INTEGRATING.md", () => {
     expect(guide.replace(/\s+/g, " ")).toContain(`\`window\`: always ${HEARD_WINDOW_S / 60}`);
   });
 
+  // Task J is one of the optional figures everywhere H and I are named, and has their limits.
+  it("brings Task J into the intro, the rules, the checklist and llms.txt, with its own limits", () => {
+    const flat = guide.replace(/\s+/g, " ");
+    expect(flat).toContain("(Task J)");
+    expect(flat).not.toMatch(/(?:only|in) Tasks H and I\b|\d\. Tasks H and I, if built/);
+    expect(flat.match(/Tasks H to J, if built/g)).toHaveLength(3);
+    const j = flat.slice(flat.indexOf("### Task J."), flat.indexOf("## 3. Acceptance checklist"));
+    for (const said of ["**When to ask.** Only while the figures are on the screen", "never in the background", "**What a program must not do with them.**", "rule 1"]) {
+      expect(j).toContain(said);
+    }
+    const llms = readFileSync("llms.txt", "utf8");
+    expect(llms).not.toContain("- For both:");
+    expect(llms).toContain("- For all three:");
+  });
+
   it("names only files that exist", () => {
     const named = [...guide.matchAll(/(?:schema|examples)\/v0\/[\w.\/-]*\.(?:json|md)/g)].map((m) => m[0]);
     expect(named).toContain("schema/v0/card-reply.schema.json");

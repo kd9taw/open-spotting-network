@@ -29,7 +29,9 @@ sign-up and no authentication header.
 3. If the operator wants, it describes the station: power, antenna, locator.
 
 It may also show two forecasts about areas, each from one `GET` request: where the operator is likely
-to be heard, and which DXCC entities are likely heard in the next hour (Tasks H and I).
+to be heard, and which DXCC entities are likely heard in the next hour (Tasks H and I). A third
+request, not a forecast, gives the DXCC entities heard in the operator's field in the last 25
+minutes (Task J).
 
 Records are made for FT8 and FT4 only. The program listens and reports. It never transmits for OSN.
 
@@ -62,7 +64,7 @@ Records are made for FT8 and FT4 only. The program listens and reports. It never
 8. **Do not resend a batch answered 200.** A repeated record is accepted again and uses up the
    operator's hourly allowance. Resend only after no reply at all, or a 429.
 9. **Name the program.** Every request MUST carry `app` as `name/version`, and the same text as the
-   `User-Agent` header where the platform lets you set it. The `GET` requests of Tasks H and I have
+   `User-Agent` header where the platform lets you set it. The `GET` requests of Tasks H to J have
    no `app`: there the header alone names the program.
 10. **Test as `Q0TEST`.** Anything sent by hand, by a test or by a development build MUST use the
     callsign `Q0TEST`. Use `Q1DX` and `Q2DX` for the stations called. A real callsign is used only
@@ -78,7 +80,7 @@ Records are made for FT8 and FT4 only. The program listens and reports. It never
     the licence of the monthly open dataset.
 12. **Do not get in the operator's way.** Requests run off the user-interface and radio threads,
     with a timeout (the Companion uses 20 seconds). A failed request shows no dialog. Nothing
-    retries faster than the waits in Tasks B and D, with one exception: in Tasks H and I the first
+    retries faster than the waits in Tasks B and D, with one exception: in Tasks H to J the first
     retry after a 503 comes after 60 seconds.
 
 ## 2. The integration, task by task
@@ -407,7 +409,7 @@ the switch for showing scores is on, score requests go out. Say so beside those 
 switch off, nothing is sent to OSN at all.
 
 **What the operator must be shown before anything is sent** (rule 2). Use your own words, in the
-operator's language. Leave none of these out (a program with only Tasks H and I: see there):
+operator's language. Leave none of these out (a program with only some of Tasks H to J: see Tasks H and I):
 
 1. While sending is on, each time the operator calls a station at least twice, one record is sent.
    It carries their callsign. It says when they called, on which band and mode, from which
@@ -477,7 +479,7 @@ text that says:
   link.
 
 A program that also does Tasks B to E adds the first two to its text of Task F. A program with only
-Tasks H and I leaves out points 1, 2 and 7 of Task F: they describe records and score requests, and
+some of Tasks H to J leaves out points 1, 2 and 7 of Task F: they describe records and score requests, and
 it sends none.
 
 **When to ask.** Only while the figures are on the screen, or while a notice the operator set up
@@ -735,8 +737,11 @@ show. This task is described as of rev 49 of `api-changes.json`.
     Say when it is one.
 - `attribution`: the credit to show, exactly as sent.
 
-**When to ask.** No sooner than `nextAsOf`. Go by it, not by the `cache-control` header: a kept reply
-can arrive with a longer `max-age` than the server gave it.
+**When to ask.** Only while the figures are on the screen, and only for the operator's own field:
+never in the background, and not for a notice. Hold each reply, and ask again no sooner than
+`nextAsOf`: the server makes new figures at most once a minute and gives the held ones until then.
+Go by `nextAsOf`, not by the `cache-control` header: a kept reply can arrive with a longer `max-age`
+than the server gave it.
 
 **Errors.** A 503 comes while the server refills its memory after a restart, when no reports have
 arrived for over 90 seconds, or when the figures cannot be made. Follow the errors of Tasks H and I.
@@ -746,6 +751,14 @@ will hear the operator or that a contact will be made. They are area and entity 
 callsign, a locator finer than the field, or a count. Stations removed from OSN at their request are
 left out, as senders and as receivers, within about two minutes of the removal.
 
+**What a program must not do with them.**
+
+- Never key a radio, start a call or choose whom to answer from them (rule 1).
+- Do not present them as the chance of a contact. They are not the score of Task B; do not combine
+  them with it or put one in its place.
+- Do not use them for CW or phone. They count FT8 and FT4, which are decoded from far weaker signals
+  than CW or phone needs.
+
 **Check.** Against a mock that answers the example with every time moved by the same amount, so that
 `asOf` is the present: Italy on 15m shows as last heard about 19 minutes ago, by one receiver.
 Against one with an empty `entities`, nothing reads as "closed", "nobody" or "nothing heard". Against
@@ -754,14 +767,14 @@ one with `since` equal to `asOf`, the screen says that an entity can be missing.
 ## 3. Acceptance checklist
 
 The developer, or the agent, ticks each item. Each can be shown to be true or false. A program with
-only Tasks H and I ticks items 1 to 4 and 25 to 27.
+only some of Tasks H to J ticks items 1 to 4 and 25 to 27.
 
 1. No code path added for OSN keys the radio, queues a transmission or changes a transmit setting.
    Show this by searching the change for the program's transmit calls.
 2. Fresh install, network capture on: no request to `api.openspotting.org` before the operator has
    seen the text of Task F and accepted or switched OSN on.
 3. That text covers all seven points of Task F and links to `https://openspotting.org/your-data`. In a
-   program with only Tasks H and I, it covers what "The operator decides" lists there, link included.
+   program with only some of Tasks H to J, it covers what "The operator decides" lists there, link included.
 4. With every OSN switch off: no request to OSN in ten minutes of decoding, and no record written.
 5. All 26 files in `examples/v0/cases/` pass. A program that uses `osn-outcome` instead shows that
    `cargo test -p osn-outcome` passes at the commit it depends on.
@@ -800,15 +813,15 @@ only Tasks H and I ticks items 1 to 4 and 25 to 27.
     entry or export holds a score.
 24. A second screen or device, if the program has one, receives only scores whose `shown` is true,
     makes no OSN request of its own, and shows the attribution text.
-25. Tasks H and I, if built: no request with their switch off, or while the figures are off the screen
-    and no notice the operator set up needs them; no second request for the same square or field and
+25. Tasks H to J, if built: no request with their switch off, or while the figures are off the screen
+    and no notice the operator set up needs them (Task J: no notice); no second request for the same square or field and
     band before `nextAsOf`, unless the last one failed; the operator is told that the square or field
     and the band are sent and, if `offset` is used, the callsign to read the card and the figure from
     it.
-26. Tasks H and I, if built: the attribution, the modes and the time of the figures are beside them.
+26. Tasks H to J, if built: the attribution, the modes and the time of the figures are beside them.
     With a mock answering null figures, an empty `fields` or `entities`, `"measured": false` or 503,
     no percentage appears and nothing reads as "0%", "closed", "nobody" or "nothing heard".
-27. Tasks H and I, if built: no wording calls a figure the chance of a contact, and no code path
+27. Tasks H to J, if built: no wording calls a figure the chance of a contact, and no code path
     leads from a figure to the transmitter or to the choice of a station to call.
 
 ## 4. Facts an agent tends to get wrong
