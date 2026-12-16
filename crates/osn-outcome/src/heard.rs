@@ -109,7 +109,7 @@ pub struct HeardBatch {
     /// My locator, four characters.
     pub me: String,
     pub app: String,
-    /// The decoding program: `WSJT-X` or `JTDX`.
+    /// The decoding program: `WSJT-X`, `JTDX` or `Nexus`.
     pub src: String,
     pub band: String,
     /// Dial frequency, Hz.
@@ -182,7 +182,7 @@ fn period_halves(mode: &str) -> Option<u64> {
 }
 
 impl HeardBuilder {
-    /// `app` names the client and its version; `src` the decoding program, `WSJT-X` or `JTDX`.
+    /// `app` names the client and its version; `src` the decoding program, `WSJT-X`, `JTDX` or `Nexus`.
     pub fn new(my_call: &str, my_locator: &str, app: &str, src: &str) -> Self {
         Self {
             call: base_call(my_call),

@@ -359,6 +359,13 @@
       "what": "The owner approved the shape and every text of the report card's three replies (revs 39 and 44) as the server answers them. The DRAFT marks are gone from those entries and from schema/v0/card-reply.schema.json, card-at-reply.schema.json and cards-check-reply.schema.json. Nothing in any reply changes. The RBN check in GET /v0/cards/check (rev 45) is still a draft: its entry and its part of the schema keep their DRAFT marks, and rbn stays null while it is off.",
       "do": "Nothing.",
       "effective": "2026-12-16", "sunset": null, "surface": "sha256:28870217c74903149d54cc709ea607d847a6e37334f3f68308463feda24ac6d3"
+    },
+    {
+      "rev": 52, "date": "2026-12-16", "kind": "changed", "applies": ["POST /v0/heard", "POST /v0/heard/history", "POST /v0/check"],
+      "title": "POST /v0/heard accepts Nexus as a decoding program",
+      "what": "A heard batch's src may now be Nexus, as it may be WSJT-X or JTDX, with its version after a space when known (\"Nexus\" or, for example, \"Nexus 1.27.0-beta.1\"). The name is matched exactly as written: \"nexus\", \"Nexus \" with nothing after the space, or another word run into it are refused, and the why now reads \"src: must be WSJT-X, JTDX or Nexus, with its version after a space if known\". POST /v0/heard/history and POST /v0/check judge heard batches by the same check, so they take it too. schema/v0/heard-request.schema.json and examples/v0/README.md say the same. Nothing changes for batches from WSJT-X or JTDX. The server does this from its next deploy.",
+      "do": "Nothing.",
+      "effective": null, "sunset": null, "surface": "sha256:8b2d8912cc1a68b2ffcfe4b789cf27aea66b5c14ac4f082f1b4c86389740b23e"
     }
   ]
 }

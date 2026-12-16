@@ -31,6 +31,10 @@ describe("checkHeard: what is accepted", () => {
     for (const src of ["JTDX", "WSJT-X 2.7.0", "JTDX 2.2.159"]) expect(why(checkHeard(batch({ src }), NOW_S)), src).toBe("accepted");
   });
 
+  it("Nexus, with or without its version", () => {
+    for (const src of ["Nexus", "Nexus 1.27.0-beta.1"]) expect(why(checkHeard(batch({ src }), NOW_S)), src).toBe("accepted");
+  });
+
   it("a locator in lower case, stored in capitals", () => {
     expect(checkHeard(batch({ me: "en52" }), NOW_S)).toEqual({ ok: true, record: batch() });
   });
@@ -71,7 +75,10 @@ describe("checkHeard: each malformed field is refused with a clear reason", () =
     ["a locator out of range", batch({ me: "ZZ52" }), /^me: /],
     ["an empty app", batch({ app: "" }), /^app: must be 1 to 40 printable characters$/],
     ["an app of 41 characters", batch({ app: "x".repeat(41) }), /^app: /],
-    ["another decoding program", batch({ src: "fldigi" }), /^src: must be WSJT-X or JTDX/],
+    ["another decoding program", batch({ src: "fldigi" }), /^src: must be WSJT-X, JTDX or Nexus, with its version after a space if known$/],
+    ["Nexus in lower case", batch({ src: "nexus" }), /^src: must be WSJT-X, JTDX or Nexus, with its version after a space if known$/],
+    ["Nexus with a trailing space", batch({ src: "Nexus " }), /^src: must be WSJT-X, JTDX or Nexus, with its version after a space if known$/],
+    ["Nexus run into another word", batch({ src: "NexusX" }), /^src: must be WSJT-X, JTDX or Nexus, with its version after a space if known$/],
     ["a program name in lower case", batch({ src: "wsjt-x" }), /^src: /],
     ["a band not on the list", batch({ band: "11m", dial: 27_255_000 }), /^band: must be one of 160m, /],
     ["the dial outside the band", batch({ dial: 7_074_000 }), /^dial: 7074000 Hz is not in 20m$/],

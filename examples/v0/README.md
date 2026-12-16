@@ -135,7 +135,7 @@ curl https://api.openspotting.org/v0/stats
 ## heard-request.json
 
 What a receiver decoded, sent with the operator's consent: one batch a minute for one
-decoding program (WSJT-X or JTDX), band and mode, FT8 and FT4 only. Each slot has its start
+decoding program (WSJT-X, JTDX or Nexus), band and mode, FT8 and FT4 only. Each slot has its start
 `t` (Unix seconds, on the 15 s FT8 or 7.5 s FT4 grid) and either `dec`, every message
 decoded in it exactly as printed (an empty list when the program decoded and found
 nothing), or `tx: true` when the station was transmitting; what was sent is never part of

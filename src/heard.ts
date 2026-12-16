@@ -84,7 +84,7 @@ const FIELDS = (): Fields =>
       v: oneOf(1), kind: oneOf("heard"), call: ownCall,
       me: { test: (v) => typeof v === "string" && /^[A-Ra-r]{2}\d{2}$/.test(v), want: "a four-character locator", tidy: (v) => (v as string).toUpperCase() },
       app: text(40),
-      src: { test: (v) => typeof v === "string" && /^(WSJT-X|JTDX)( [\x21-\x7e]{1,20})?$/.test(v), want: "WSJT-X or JTDX, with its version after a space if known" },
+      src: { test: (v) => typeof v === "string" && /^(WSJT-X|JTDX|Nexus)( [\x21-\x7e]{1,20})?$/.test(v), want: "WSJT-X, JTDX or Nexus, with its version after a space if known" },
       band: oneOf(...BANDS.map((b) => b[2])),
       dial: whole(0, 1_300_999_999),
       mode: oneOf("FT8", "FT4"),
