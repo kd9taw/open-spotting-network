@@ -10,8 +10,12 @@ import { MAX_OFFSET, STALE_MS as REACH_STALE_MS, reachReply, reachRoute, type Re
 import { FLOOR } from "../src/stats";
 import reachExample from "../examples/v0/reach-reply.json";
 import dxccExample from "../examples/v0/dxcc-next-reply.json";
+import heardExample from "../examples/v0/dxcc-heard-reply.json";
 import reachSchema from "../schema/v0/reach-reply.schema.json";
 import dxccSchema from "../schema/v0/dxcc-next-reply.schema.json";
+import heardSchema from "../schema/v0/dxcc-heard-reply.schema.json";
+import { dxccHeard } from "../src/dxcc-heard";
+import { HEARD_WINDOW_S } from "../src/dxcc";
 import cardSchema from "../schema/v0/card-reply.schema.json";
 import { valid } from "./json-schema";
 
@@ -53,7 +57,7 @@ describe("INTEGRATING.md", () => {
 
   it("shows a GET /v0/reach and a GET /v0/dxcc/next reply cut from the examples, in the schemas' shape", () => {
     // The shown entries are the example's own; the guide stands in for the credit line.
-    const reach = block("fields"), dxcc = block("entities");
+    const reach = block("fields"), dxcc = block("measured");
     expect(valid(reachSchema, reach)).toBe(true);
     expect(valid(dxccSchema, dxcc)).toBe(true);
     expect(reach).toEqual({ ...reachExample, attribution: expect.any(String) });
@@ -114,6 +118,24 @@ describe("INTEGRATING.md", () => {
     expect(flat).toContain("a long gap can empty the list, a shorter one can drop fields, and the status is 200 all the same");
     expect(MAX_GAP_MS).toBe(5 * 60_000);
     expect(flat).toContain("a gap of more than five minutes in the hour before `asOf`");
+  });
+
+  // Task J: the reply it shows is the example's, cut; the requests it shows are taken, the ones the
+  // routes share are refused, and the window is the server's.
+  it("shows a GET /v0/dxcc/heard reply cut from the example, and requests the route takes", async () => {
+    const heard = block("since");
+    expect(valid(heardSchema, heard)).toBe(true);
+    expect(heard).toEqual({ ...heardExample, entities: heardExample.entities.filter((e) => e.id === 291 || e.id === 248), attribution: expect.any(String) });
+    const cache = { match: async () => undefined, put: async () => {} };
+    const bridge = { dxccHeard: async () => ({ state: "cold" as const, asOf: null }) };
+    const ask = async (path: string) => (await dxccHeard(new URL(`https://api.openspotting.org${path}`), { bridge, cache, now: 0 })).status;
+    const shown = [...guide.matchAll(/`GET (\/v0\/dxcc\/heard\?[^`]+)`/g)].map((m) => m[1]!);
+    expect(shown).toEqual(["/v0/dxcc/heard?field=EN", "/v0/dxcc/heard?field=EN&band=20m"]);
+    for (const path of shown) expect(await ask(path), path).toBe(503);
+    for (const path of ["/v0/dxcc/heard", "/v0/dxcc/heard?field=EN52", "/v0/dxcc/heard?field=EN&app=yourlogger/1.2.3", "/v0/dxcc/heard?field=EN&field=EN"]) {
+      expect(await ask(path), path).toBe(400);
+    }
+    expect(guide.replace(/\s+/g, " ")).toContain(`\`window\`: always ${HEARD_WINDOW_S / 60}`);
   });
 
   it("names only files that exist", () => {

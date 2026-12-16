@@ -681,6 +681,76 @@ and `nextAsOf` one hour later. Against a mock that answers the example so moved,
 appear. Against one with `"measured": false` and no entities, the screen says "not measured". Against
 one with a text in `nextWhy` and every `next` null, `heard` still shows and no percentage appears.
 
+### Task J. Show the DXCC entities heard in the last minutes (optional)
+
+**Goal.** A list that answers "which DXCC entities have been heard around here just now, and how long
+ago?": for one Maidenhead field, each entity and band a receiver in the field heard in the last 25
+minutes, with the time of the latest report. What "Tasks H and I. Two optional forecasts: what holds
+for both" says holds here too: the request, the operator's switch and text, the errors and what to
+show. This task is described as of rev 49 of `api-changes.json`.
+
+**Request.** `GET /v0/dxcc/heard?field=EN`, or for one band `GET /v0/dxcc/heard?field=EN&band=20m`
+
+- `field` and `band`: as in Task I, read as strictly. Any other parameter, or one given twice, is
+  refused with 400.
+
+**Reply.** Status 200. Schema `schema/v0/dxcc-heard-reply.schema.json`, example
+`examples/v0/dxcc-heard-reply.json`, of which this shows two entities. The values here are made up.
+
+```json
+{"v":1,"asOf":1797346830,"nextAsOf":1797346896,"since":1797345330,"field":"EN","band":null,"window":25,
+ "modes":["FT8","FT4"],
+ "entities":[
+  {"id":291,"name":"UNITED STATES OF AMERICA","bands":[
+   {"band":"40m","last":1797346735,"receivers":"several"},
+   {"band":"20m","last":1797346812,"receivers":"several"}]},
+  {"id":248,"name":"ITALY","bands":[{"band":"15m","last":1797345700,"receivers":"one"}]}],
+ "attribution":"(the credit line, as the server sends it)"}
+```
+
+- `v`: 1. `field`: the field asked for, in capitals. `band`: the band asked for, or null for all.
+- `asOf`: Unix seconds. The figures hold the reports the server had received by then. `nextAsOf`:
+  ask again no sooner. Figures are made at most once a minute and kept until then.
+- `window`: always 25, the minutes the figures cover, up to `asOf`. The feed passes on one
+  receiver's report of one station about once in 20 minutes. `modes`: the modes counted, together.
+  Show them.
+- `since`: the server's record of the feed is whole from here to `asOf`. Normally `asOf` less the
+  window. Later after a restart, a lost connection or a hole in the record, and equal to `asOf` just
+  after a restart. Then an entity heard only before `since` can be missing, or shown with an earlier
+  time than its last. Show that wherever an entity's absence would be read as a fact.
+- `entities`: each entity with at least one band listed, the one with the latest report first (with
+  `band` given, on that band); ties by `id`. The order says nothing else about an entity. An entity
+  or band not listed was not reported to the server in the window: that never means it is not on the
+  air, or has stopped. An empty list means no report was received: the field may have no receiver
+  reporting. Never show it as "closed", "nobody" or "nothing heard".
+  - `id`: the ADIF country number PSK Reporter gives the sending station. `name`: its name in ADIF
+    3.1.8, or null for a number that list lacks. One wrong report can list an entity.
+  - `bands`: the entity's listed bands, from 160m to 6m, each with the two figures below.
+  - `last`: the Unix time when a receiver in the field last heard a station of the entity on the
+    band, as the receiver's report gives it; never after `asOf`. Count the minutes ago from the
+    present time, not from `asOf`. It is the time of the last report, not proof that the entity has
+    stopped since: a report can take minutes to arrive.
+  - `receivers`: `one` or `several`, whether the window's reports came from one receiving station in
+    the field or from more. One is weaker evidence: a single receiver's false decode looks the same.
+    Say when it is one.
+- `attribution`: the credit to show, exactly as sent.
+
+**When to ask.** No sooner than `nextAsOf`. Go by it, not by the `cache-control` header: a kept reply
+can arrive with a longer `max-age` than the server gave it.
+
+**Errors.** A 503 comes while the server refills its memory after a restart, when no reports have
+arrived for over 90 seconds, or when the figures cannot be made. Follow the errors of Tasks H and I.
+
+**What the figures are not.** They are about receivers in the field: they do not say that any station
+will hear the operator or that a contact will be made. They are area and entity figures only: never a
+callsign, a locator finer than the field, or a count. Stations removed from OSN at their request are
+left out, as senders and as receivers, within about two minutes of the removal.
+
+**Check.** Against a mock that answers the example with every time moved by the same amount, so that
+`asOf` is the present: Italy on 15m shows as last heard about 19 minutes ago, by one receiver.
+Against one with an empty `entities`, nothing reads as "closed", "nobody" or "nothing heard". Against
+one with `since` equal to `asOf`, the screen says that an entity can be missing.
+
 ## 3. Acceptance checklist
 
 The developer, or the agent, ticks each item. Each can be shown to be true or false. A program with
