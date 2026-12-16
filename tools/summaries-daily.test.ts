@@ -1,7 +1,8 @@
 // Decision 124's hourly summaries, made by a daily run (tools/summaries-daily.mjs, the
 // Summaries workflow) from the capture bucket into the cards' bucket under summaries/v1/.
 // The buckets are in memory here; the capture is made up, with Q-prefixed calls.
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { FIRST_HOUR, MAX_DAYS, daily } from "./summaries-daily.mjs";
@@ -58,7 +59,7 @@ describe("the daily summaries run", () => {
     const bucket = memory();
     expect(await daily({ ...ENV, SUMMARIES_DAY: DAY, SUMMARIES_FROM: DAY }, NOW, { capture: capture(captureOf(DAY)), bucket, ...quiet })).toBe(0);
     const keys = [...bucket.held.keys()].sort();
-    expect(keys).toEqual([...hours().map((h) => `summaries/v1/${DAY}/${h}.csv.gz`), `summaries/v1/${DAY}/done.json`]);
+    expect(keys).toEqual([...hours().map((h) => `summaries/v1/${DAY}/${h}.csv.gz`), `summaries/v1/${DAY}/done.json`, `summaries/v1/${DAY}/ledger.csv.gz`]);
     expect(bucket.writes.at(-1)).toEqual({ method: "PUT", key: `summaries/v1/${DAY}/done.json` });
     for (const h of hours()) {
       const lines = csv(bucket.held.get(`summaries/v1/${DAY}/${h}.csv.gz`)!);
@@ -134,7 +135,7 @@ describe("the daily summaries run", () => {
     const cap = new Map([...captureOf("2026-12-03"), ...captureOf(first, 10)]);
     const bucket = memory();
     expect(await daily({ ...ENV, SUMMARIES_DAY: first, SUMMARIES_FROM: "2026-12-01" }, NOW, { capture: capture(cap), bucket, ...quiet })).toBe(0);
-    expect([...bucket.held.keys()].sort()).toEqual([...hours(15).map((h) => `summaries/v1/${first}/${h}.csv.gz`), `summaries/v1/${first}/done.json`]);
+    expect([...bucket.held.keys()].sort()).toEqual([...hours(15).map((h) => `summaries/v1/${first}/${h}.csv.gz`), `summaries/v1/${first}/done.json`, `summaries/v1/${first}/ledger.csv.gz`]);
   });
 
   it(`builds at most ${3} incomplete days a run, oldest first, and says how many are left`, async () => {
@@ -188,6 +189,116 @@ describe("the daily summaries run", () => {
     expect(code).not.toMatch(/run:.*\$\{\{\s*(secrets|inputs)\./);
   });
 });
+
+// Decision 208: the reliability table's private daily record (the ledger), made by the same run
+// from the same capture. One row per band, mode, pair of different fields and UTC hour in which
+// both ends were active; `open` says whether the pair's own cell passed decision 129's rule.
+describe("the daily ledger", () => {
+  const H = (k: number) => START / 1000 + k * 3600;
+  type S = { band?: string; mode?: string; s: string; sg: string; r: string; rg: string; t: number; n?: number };
+  const spot = ({ band = "20m", mode = "FT8", s, sg, r, rg, t }: S) => ({ band, mode, snrDb: -10, rxTime: t, senderCall: s, senderGrid: sg, receiverCall: r, receiverGrid: rg });
+  /** `ns` senders in field `sg` each heard by `nr` receivers in field `rg`, in the hour starting `h`. */
+  const grid = (h: number, sg: string, rg: string, ns: number, nr: number, more: Partial<S> = {}) =>
+    Array.from({ length: ns }, (_, i) => Array.from({ length: nr }, (_, j) => spot({ s: `Q0${sg}${i}`, sg: `${sg}52`, r: `Q1${rg}${j}`, rg: `${rg}31`, t: h + 60, ...more }))).flat();
+  /** The made-up day: what each hour holds, and the ledger rows it must give. */
+  const DAY_SPOTS: Record<number, object[]> = {
+    // Both ends active, the cell passes: open.
+    0: grid(H(0), "EN", "JO", 5, 5),
+    // Five senders in EN but one receiver in JO, and no other cell with five JO receivers: JO is not active, no row.
+    1: grid(H(1), "EN", "JO", 5, 1),
+    // Active senders EN (its JO cell) and FN (five senders, one IO receiver); active receivers JO and IO (KP's
+    // cell has five IO receivers, though KP, one sender, is not active). Every active pair has a row, closed ones as 0.
+    2: [...grid(H(2), "EN", "JO", 5, 5), ...grid(H(2), "FN", "IO", 5, 1), ...grid(H(2), "KP", "IO", 1, 5)],
+    // Both ends active, but one sender made over half the cell's reports: measured and closed.
+    3: [...grid(H(3), "EN", "JO", 5, 5), ...Array.from({ length: 30 }, () => spot({ s: "Q0EN0", sg: "EN52", r: "Q1JO0", rg: "JO31", t: H(3) + 70 }))],
+    // A field to itself is not a pair: no row, though both ends are active.
+    4: grid(H(4), "JO", "JO", 5, 5),
+    // FT4 has its own rows; WSPR and a band outside the list (bandName's "other") are not in the ledger; reports without a locator change nothing.
+    5: [...grid(H(5), "EN", "JO", 5, 5, { mode: "FT4" }), ...grid(H(5), "EN", "JO", 5, 5, { mode: "WSPR" }), ...grid(H(5), "EN", "JO", 5, 5, { band: "13cm" }),
+      ...grid(H(5), "EN", "JO", 5, 5, { sg: "", rg: "" })],
+    // Two bands in one hour, in wavelength order.
+    6: [...grid(H(6), "EN", "JO", 5, 5), ...grid(H(6), "EN", "JO", 5, 5, { band: "40m" })],
+    // Hours 7 to 23 are empty but for one lone pair: no row.
+    ...Object.fromEntries(Array.from({ length: 17 }, (_, k) => [k + 7, [spot({ band: "40m", s: "Q0LONE", sg: "FN20", r: "Q1LONE", rg: "IO91", t: H(k + 7) + 90 })]])),
+  };
+  const EXPECTED = [
+    "v,hour,band,mode,from,to,open",
+    `1,${H(0)},20m,FT8,EN,JO,1`,
+    `1,${H(2)},20m,FT8,EN,IO,0`,
+    `1,${H(2)},20m,FT8,EN,JO,1`,
+    `1,${H(2)},20m,FT8,FN,IO,0`,
+    `1,${H(2)},20m,FT8,FN,JO,0`,
+    `1,${H(3)},20m,FT8,EN,JO,0`,
+    `1,${H(5)},20m,FT4,EN,JO,1`,
+    `1,${H(6)},40m,FT8,EN,JO,1`,
+    `1,${H(6)},20m,FT8,EN,JO,1`,
+  ];
+  const ledgerCapture = () => {
+    const m = new Map<string, Buffer>();
+    for (let k = 0; k < 24; k++) m.set(`capture/${DAY}/${START + k * 3_600_000 + 30 * 60_000}.gz`, gz(DAY_SPOTS[k]!));
+    return m;
+  };
+  const LEDGER = `summaries/v1/${DAY}/ledger.csv.gz`;
+  const run = (bucket: ReturnType<typeof memory>, extra: Record<string, string> = {}) =>
+    daily({ ...ENV, SUMMARIES_DAY: DAY, SUMMARIES_FROM: DAY, ...extra }, NOW, { capture: capture(ledgerCapture()), bucket, ...quiet });
+
+  it("holds exactly the pair-hours where both ends were active, closed ones as 0, and no callsign", async () => {
+    const bucket = memory();
+    expect(await run(bucket)).toBe(0);
+    expect(csv(bucket.held.get(LEDGER)!)).toEqual(EXPECTED);
+    expect(gunzipSync(bucket.held.get(LEDGER)!).toString()).not.toMatch(/Q[0-9]/);
+    // Written before the done marker, which records its rows and hash.
+    const keys = bucket.writes.map((w) => w.key);
+    expect(keys.indexOf(LEDGER)).toBeLessThan(keys.lastIndexOf(`summaries/v1/${DAY}/done.json`));
+    const done = JSON.parse(bucket.held.get(`summaries/v1/${DAY}/done.json`)!.toString());
+    expect(done.ledger).toEqual({ v: 1, rows: EXPECTED.length - 1, open: 5, sha256: createHash("sha256").update(bucket.held.get(LEDGER)!).digest("hex") });
+  });
+
+  it("is byte-identical when the day is built again", async () => {
+    const bucket = memory();
+    await run(bucket);
+    const first = bucket.held.get(LEDGER)!;
+    await run(bucket, { SUMMARIES_FORCE: "1" });
+    expect(bucket.held.get(LEDGER)!.equals(first)).toBe(true);
+    // And from a fresh bucket.
+    const other = memory();
+    await run(other);
+    expect(other.held.get(LEDGER)!.equals(first)).toBe(true);
+  });
+
+  it("a day marked done before the ledger existed is built again, once", async () => {
+    const bucket = memory();
+    await run(bucket);
+    bucket.held.delete(LEDGER);
+    bucket.held.set(`summaries/v1/${DAY}/done.json`, Buffer.from(JSON.stringify({ v: 1, day: DAY, hours: [], rows: 0, reports: 0, built: "x" })));
+    await run(bucket);
+    expect(csv(bucket.held.get(LEDGER)!)).toEqual(EXPECTED);
+    const n = bucket.writes.length;
+    await run(bucket);
+    expect(bucket.writes.length).toBe(n);
+  });
+
+  it("leaves the hourly summaries as they were: the same bytes as before the ledger", async () => {
+    const bucket = memory();
+    await run(bucket);
+    const hashes = hours().map((h) => createHash("sha256").update(bucket.held.get(`summaries/v1/${DAY}/${h}.csv.gz`)!).digest("hex").slice(0, 16));
+    // Made on main before the ledger was added (389d98b), from this same made-up day.
+    expect(hashes.join(" ")).toBe(HOUR_HASHES);
+  });
+
+  it("nothing public reads or serves it: no Worker source names its key, and the Worker does not import the builder", () => {
+    const code = (f: string) => readFileSync(`src/${f}`, "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+    for (const f of readdirSync("src", { recursive: true }) as string[]) {
+      if (!f.endsWith(".ts")) continue;
+      expect(code(f), f).not.toMatch(/summaries\/|ledger\.csv/i);
+      if (f !== "summary.ts") expect(code(f), f).not.toMatch(/from "\.\/summary"/);
+    }
+    // The run writes it to the cards' bucket under summaries/ only (tested above), which no route lists.
+    expect(readFileSync("wrangler.jsonc", "utf8")).not.toMatch(/ledger|summaries/i);
+  });
+});
+
+const HOUR_HASHES = "8ded43435d146dab 17ab543c4bb9e76d d3fd70066266d4dd 17ab543c4bb9e76d 965b98c1e5bb8e87 e8753563b511aa5f 96c74f4d75aab0c5 17ab543c4bb9e76d 17ab543c4bb9e76d 17ab543c4bb9e76d 17ab543c4bb9e76d 17ab543c4bb9e76d 17ab543c4bb9e76d 17ab543c4bb9e76d 17ab543c4bb9e76d 17ab543c4bb9e76d 17ab543c4bb9e76d 17ab543c4bb9e76d 17ab543c4bb9e76d 17ab543c4bb9e76d 17ab543c4bb9e76d 17ab543c4bb9e76d 17ab543c4bb9e76d 17ab543c4bb9e76d";
 
 function gunzipOrText(b: Buffer): string {
   try {
