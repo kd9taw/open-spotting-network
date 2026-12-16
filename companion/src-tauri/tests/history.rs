@@ -234,7 +234,7 @@ fn each_request_is_one_gzipped_utc_day_two_seconds_apart_and_the_same_files_make
     assert_eq!(waits, vec![history::PACE_S]);
     assert_eq!(history::PACE_S, 2);
     for (url, gz) in &a {
-        assert_eq!(url, "https://api.openspotting.org/v0/heard/history?part=1&of=1");
+        assert_eq!(url, "https://api.openspotting.org/v0/heard/history?part=1&of=1&fmt=2");
         assert_eq!(&gz[..2], &[0x1f, 0x8b], "gzip");
         assert!(gz.len() <= history::MAX_PART_GZ);
     }
@@ -378,6 +378,8 @@ fn malformed_lines_are_skipped_and_counted() {
 #[test]
 fn no_request_carries_the_files_text_only_heard_batches() {
     let s = Station::new();
+    // With "Send contact outcomes" off; on, the messages are sent (decisions 202 and 212).
+    s.set(|s| s.send_outcomes = false);
     let http = Fake::default().body(200, r#"{"result":"stored"}"#).body(200, r#"{"result":"stored"}"#);
     s.core().history_press().unwrap();
     s.pass(&http, &mut Vec::new());
@@ -389,7 +391,7 @@ fn no_request_carries_the_files_text_only_heard_batches() {
             assert!(!text.contains(line), "a raw line was sent: {line}");
             assert!(!text.contains(&line[..13]), "a raw stamp was sent: {line}");
         }
-        // The text of my own transmissions is never sent.
+        // The text of my own transmissions is not sent while outcomes are off.
         assert!(!text.contains("Q0XYZ Q0RX EN52") && !text.contains("Q0CCC Q0OLD EM12"));
         for l in text.lines() {
             let v: serde_json::Value = serde_json::from_str(l).unwrap();
@@ -816,4 +818,146 @@ fn the_install_key_goes_only_to_https_api_openspotting_org() {
         assert_eq!(http.keys().len(), 2, "{server}");
         assert!(http.gz_requests().iter().all(|(url, _)| url.starts_with("https://api.openspotting.org/v0/heard/history?")), "{server}");
     }
+}
+
+/// The transmitting slots of every part sent, as JSON.
+fn tx_slots(http: &Fake) -> Vec<serde_json::Value> {
+    requests(http).into_iter().flat_map(|(_, lines)| lines).flat_map(|l| l["slots"].as_array().unwrap().clone()).filter(|s| s["tx"] == true).collect()
+}
+
+// Decisions 202 and 212 (answer 3): with "Send contact outcomes" on, a history transmitting
+// slot carries the message and its audio offset, and never a power; off, only tx: true, as
+// 0.4.0 sent.
+#[test]
+fn transmitting_slots_carry_the_message_and_offset_only_with_outcomes_on() {
+    let s = Station::new();
+    s.set(|s| s.power_w = Some(40.0));
+    assert!(s.core().settings().sends_outcomes(), "on unless turned off (decision 47)");
+    let http = stored(2);
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    assert_eq!(tx_slots(&http), vec![serde_json::json!({"t":D1 + 3615,"tx":true,"msg":"Q0XYZ Q0RX EN52","df":1500})]);
+
+    let s = Station::new();
+    s.set(|s| s.send_outcomes = false);
+    let http = stored(2);
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    assert_eq!(tx_slots(&http), vec![serde_json::json!({"t":D1 + 3615,"tx":true})]);
+}
+
+// Decision 210: a 6-character locator in my own transmitted message is cut to 4 characters.
+#[test]
+fn a_six_character_locator_in_a_transmission_is_cut_to_four() {
+    let s = Station::new();
+    // The day's callsign comes from a standard message; one with a 6-character locator is
+    // not one (`sender`), so alone it would leave the day under no callsign.
+    let day = rx(D1 + 3 * DAY, "CQ Q2DX JO22") + &tx(D1 + 3 * DAY + 15, "Q2DX Q0RX JO22OI") + &tx(D1 + 3 * DAY + 45, "Q2DX Q0RX EN52");
+    append(&s.folder.join("ALL.TXT"), &day);
+    let http = stored(3);
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    let sent = all_sent(&http);
+    assert!(sent.contains(r#""msg":"Q2DX Q0RX JO22""#), "{sent}");
+    assert!(!sent.contains("JO22OI"), "{sent}");
+}
+
+// Decision 212: every part goes as format 2.
+#[test]
+fn every_part_goes_as_format_2() {
+    for outcomes in [true, false] {
+        let s = Station::new();
+        s.set(|s| s.send_outcomes = outcomes);
+        let http = stored(2);
+        s.core().history_press().unwrap();
+        s.pass(&http, &mut Vec::new());
+        let urls: Vec<String> = http.gz_requests().into_iter().map(|(u, _)| u).collect();
+        assert_eq!(urls, vec!["https://api.openspotting.org/v0/heard/history?part=1&of=1&fmt=2"; 2]);
+    }
+}
+
+// Decision 212 (answer 5): a day 0.4.0 sent is sent again where it changed (it holds a
+// transmission, whose message is now sent), and not where it did not.
+#[test]
+fn days_sent_under_0_4_0_are_sent_again_where_they_changed() {
+    let s = Station::new();
+    s.set(|s| s.send_outcomes = false);
+    s.core().history_press().unwrap();
+    s.pass(&stored(2), &mut Vec::new());
+    s.set(|s| s.send_outcomes = true);
+    let http = stored(1);
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    let again = requests(&http);
+    assert_eq!(again.len(), 1, "only the day with a transmission changed");
+    assert_eq!(day_of(&again[0].1), D1 / DAY);
+    assert!(again[0].0.ends_with("&fmt=2"));
+    assert_eq!(s.view().phase, "done");
+}
+
+/// The settings as 0.4.0 left them: without the history notice's field.
+fn as_left_by_0_4_0(s: &mut Station) {
+    let path = s.dir.join("config").join("settings.json");
+    let mut v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    v.as_object_mut().unwrap().remove("history_notice");
+    fs::write(&path, v.to_string()).unwrap();
+    s.reopen();
+}
+
+// Decision 212 (answer 5): an install that pressed "Send history" under 0.4.0 is asked, once,
+// to send it again; pressing the button answers it.
+#[test]
+fn an_install_that_sent_history_under_0_4_0_is_asked_once_to_send_again() {
+    let mut s = Station::new();
+    s.set(|s| s.send_outcomes = false);
+    s.core().history_press().unwrap();
+    s.pass(&stored(2), &mut Vec::new());
+    s.set(|s| s.send_outcomes = true);
+    as_left_by_0_4_0(&mut s);
+    let view = s.view();
+    assert!(view.notice);
+    assert_eq!(view.words.notice, words::NOTICE);
+    s.reopen();
+    assert!(s.view().notice, "until it is answered");
+    s.core().history_press().unwrap();
+    assert!(!s.view().notice);
+    s.reopen();
+    assert!(!s.view().notice, "once");
+}
+
+#[test]
+fn a_new_install_is_never_asked_to_send_history_again() {
+    let mut s = Station::new();
+    assert!(!s.view().notice);
+    s.core().history_press().unwrap();
+    s.pass(&stored(2), &mut Vec::new());
+    s.reopen();
+    assert!(!s.view().notice, "history sent by this version needs no second press");
+}
+
+#[test]
+fn the_notice_to_send_again_is_not_shown_while_outcomes_are_off() {
+    let mut s = Station::new();
+    s.core().history_press().unwrap();
+    s.pass(&stored(2), &mut Vec::new());
+    as_left_by_0_4_0(&mut s);
+    assert!(s.view().notice);
+    s.set(|s| s.send_outcomes = false);
+    assert!(!s.view().notice, "it says the text of my transmissions is sent: not while it is not");
+    s.set(|s| s.send_outcomes = true);
+    assert!(s.view().notice);
+}
+
+#[test]
+fn the_window_cannot_set_the_notice_to_send_again() {
+    let s = Station::new();
+    s.set(|s| s.history_notice = Some(true));
+    assert!(!s.view().notice);
+}
+
+#[test]
+fn an_install_from_0_4_0_that_never_sent_history_is_not_asked_to_send_it_again() {
+    let mut s = Station::new();
+    as_left_by_0_4_0(&mut s);
+    assert!(!s.view().notice);
 }

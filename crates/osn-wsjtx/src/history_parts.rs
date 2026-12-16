@@ -21,8 +21,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use osn_outcome::base_call;
-use osn_outcome::heard::{HeardBuilder, HeardDecode, HistoryBatch};
+use osn_outcome::heard::{HeardBuilder, HeardDecode, HistoryBatch, TxSent};
 
+use crate::cut_locators;
 use crate::history::{own_grid, sender, DayStation, HistoryDay, HistoryDecode, HistoryTx, Layout};
 
 const DAY: u64 = 86_400;
@@ -93,8 +94,10 @@ pub struct DayPart {
 }
 
 /// `day` as parts, one per callsign, in callsign order. `before`: the moment live `heard`
-/// began; nothing stamped at or after it is used.
-pub fn day_parts(day: &HistoryDay, book: &GridBook, today: Today, app: &str, before: u64) -> Vec<DayPart> {
+/// began; nothing stamped at or after it is used. `tx_text`: transmitting slots carry the
+/// message, its locator cut to four characters, and the audio offset where the line has one
+/// (decisions 202, 210 and 212); never a power, which ALL.TXT does not hold.
+pub fn day_parts(day: &HistoryDay, book: &GridBook, today: Today, app: &str, before: u64, tx_text: bool) -> Vec<DayPart> {
     let mine = base_call(today.call);
     // Transmissions showing a callsign, in time order, for a day showing more than one.
     let mut senders: Vec<(u64, String)> = day.tx.iter().filter_map(|x| sender(&x.message).map(|c| (x.t, base_call(&c)))).collect();
@@ -141,13 +144,14 @@ pub fn day_parts(day: &HistoryDay, book: &GridBook, today: Today, app: &str, bef
             let mut builders: BTreeMap<&'static str, HeardBuilder> = BTreeMap::new();
             for d in decodes {
                 let decode = HeardDecode { df: d.df, snr: d.snr, dt: d.dt, msg: d.message.clone(), ap: d.ap, lowq: d.lowq };
-                builder(&mut builders, d.layout, &call, grid, app).decoded(d.slot_start, d.band, d.dial_hz, d.mode, decode);
+                builder(&mut builders, d.layout, &call, grid, app, tx_text).decoded(d.slot_start, d.band, d.dial_hz, d.mode, decode);
             }
             for x in txs {
                 // Stamped with the slot start, or the second the line was written within it.
                 let period = if x.mode == "FT4" { 15 } else { 30 };
                 let start = (2 * x.t / period * period) / 2;
-                builder(&mut builders, x.layout, &call, grid, app).transmitted(start, x.band, x.dial_hz, x.mode);
+                let sent = TxSent { msg: Some(cut_locators(&x.message)), df: x.df, power: None };
+                builder(&mut builders, x.layout, &call, grid, app, tx_text).transmitted_with(start, x.band, x.dial_hz, x.mode, sent);
             }
             let unfit = builders.values().map(HeardBuilder::unfit).sum();
             // Every slot of the day has closed by then, and none is older than the server's limit.
@@ -163,10 +167,14 @@ pub fn day_parts(day: &HistoryDay, book: &GridBook, today: Today, app: &str, bef
     out
 }
 
-fn builder<'a>(builders: &'a mut BTreeMap<&'static str, HeardBuilder>, layout: Layout, call: &str, grid: &str, app: &str) -> &'a mut HeardBuilder {
+fn builder<'a>(builders: &'a mut BTreeMap<&'static str, HeardBuilder>, layout: Layout, call: &str, grid: &str, app: &str, tx_text: bool) -> &'a mut HeardBuilder {
     let src = match layout {
         Layout::Wsjtx | Layout::WsjtxOld => "WSJT-X",
         Layout::Jtdx => "JTDX",
     };
-    builders.entry(src).or_insert_with(|| HeardBuilder::new(call, grid, app, src))
+    builders.entry(src).or_insert_with(|| {
+        let mut b = HeardBuilder::new(call, grid, app, src);
+        b.set_tx_text(tx_text);
+        b
+    })
 }

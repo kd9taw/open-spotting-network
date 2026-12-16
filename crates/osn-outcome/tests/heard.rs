@@ -1,7 +1,7 @@
 //! The `heard` record: what a station's radio decoded, batched once a minute per band and
 //! mode (decisions 160 and 167, of 2026-12-12).
 
-use osn_outcome::heard::{HeardBatch, HeardBuilder, HeardDecode};
+use osn_outcome::heard::{HeardBatch, HeardBuilder, HeardDecode, PowerSrc, TxSent};
 use serde_json::{json, Value};
 
 /// 2026-12-03 00:00:00 UTC: a midnight, and a slot edge for both modes.
@@ -308,4 +308,66 @@ fn a_slot_waits_a_whole_slot_after_it_ends() {
     assert!(b.tick(T0 + 44).is_empty(), "T0's slot ended at T0 + 15; a decode can still come");
     heard(&mut b, T0);
     assert_eq!(slots(&b.tick(T0 + 105)), vec![json!({"t":T0,"dec":[{"df":1234,"snr":-12,"dt":0.3,"msg":"CQ Q0BBB FN42"}]})]);
+}
+
+fn sent(msg: &str, df: u32) -> TxSent {
+    TxSent { msg: Some(msg.into()), df: Some(df), power: None }
+}
+
+// Decision 202 (rev 54), with decision 212's answer 3: a transmitting slot carries what was
+// sent only while the client says so ("Send contact outcomes" on in the Companion).
+#[test]
+fn a_transmitting_slot_carries_what_was_sent_only_when_turned_on() {
+    let mut b = builder();
+    b.transmitted_with(T0 + 15, "20m", D20, "FT8", sent("Q0BBB Q0AAA EN52", 1500));
+    assert_eq!(slots(&b.tick(T0 + 60)), vec![json!({"t":T0 + 15,"tx":true})], "off unless turned on");
+
+    let mut b = builder();
+    b.set_tx_text(true);
+    let typed = TxSent { power: Some((25.0, PowerSrc::Typed)), ..sent("Q0BBB Q0AAA EN52", 1500) };
+    b.transmitted_with(T0 + 15, "20m", D20, "FT8", typed);
+    b.transmitted_with(T0 + 45, "20m", D20, "FT8", TxSent { power: Some((100.0, PowerSrc::Radio)), ..TxSent::default() });
+    assert_eq!(
+        slots(&b.tick(T0 + 120)),
+        vec![
+            json!({"t":T0 + 15,"tx":true,"msg":"Q0BBB Q0AAA EN52","df":1500,"powerW":25.0,"powerSrc":"typed"}),
+            json!({"t":T0 + 45,"tx":true,"powerW":100.0,"powerSrc":"radio"}),
+        ]
+    );
+}
+
+#[test]
+fn the_first_transmission_in_a_slot_says_what_was_sent() {
+    let mut b = builder();
+    b.set_tx_text(true);
+    b.transmitted(T0 + 15, "20m", D20, "FT8");
+    b.transmitted_with(T0 + 15, "20m", D20, "FT8", sent("Q0BBB Q0AAA EN52", 1500));
+    b.transmitted_with(T0 + 15, "20m", D20, "FT8", sent("Q0BBB Q0AAA R-05", 1600));
+    assert_eq!(slots(&b.tick(T0 + 60)), vec![json!({"t":T0 + 15,"tx":true,"msg":"Q0BBB Q0AAA EN52","df":1500})]);
+}
+
+#[test]
+fn turned_off_what_was_sent_and_not_yet_given_is_dropped() {
+    let mut b = builder();
+    b.set_tx_text(true);
+    b.transmitted_with(T0 + 15, "20m", D20, "FT8", sent("Q0BBB Q0AAA EN52", 1500));
+    b.set_tx_text(false);
+    b.transmitted_with(T0 + 30, "20m", D20, "FT8", sent("Q0BBB Q0AAA R-05", 1500));
+    assert_eq!(slots(&b.tick(T0 + 120)), vec![json!({"t":T0 + 15,"tx":true}), json!({"t":T0 + 30,"tx":true})]);
+}
+
+#[test]
+fn a_value_the_server_would_refuse_is_left_out_of_a_transmitting_slot() {
+    let mut b = builder();
+    b.set_tx_text(true);
+    let bad = TxSent { msg: Some("X".repeat(41)), df: Some(6001), power: Some((2000.5, PowerSrc::Typed)) };
+    b.transmitted_with(T0 + 15, "20m", D20, "FT8", bad);
+    let odd = TxSent { msg: Some("Q0BBB Q0AAA é".into()), df: Some(6000), power: Some((0.001, PowerSrc::Typed)) };
+    b.transmitted_with(T0 + 30, "20m", D20, "FT8", odd);
+    let empty = TxSent { msg: Some(String::new()), df: None, power: None };
+    b.transmitted_with(T0 + 45, "20m", D20, "FT8", empty);
+    assert_eq!(
+        slots(&b.tick(T0 + 120)),
+        vec![json!({"t":T0 + 15,"tx":true}), json!({"t":T0 + 30,"tx":true,"df":6000}), json!({"t":T0 + 45,"tx":true})]
+    );
 }

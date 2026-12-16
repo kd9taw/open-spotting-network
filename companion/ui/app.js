@@ -217,6 +217,7 @@ function show(view) {
     $("history-send").textContent = hw.button;
     $("history-pause").textContent = hw.pause;
     $("history-groups-head").textContent = hw.groups_heading;
+    $("history-notice").textContent = hw.notice;
   }
   const running = hist.phase === "reading" || hist.phase === "sending";
   // Usable only while the main switch and the decodes switch are both on.
@@ -225,6 +226,8 @@ function show(view) {
   $("history-unavailable").textContent = hist.available ? "" : hw.unavailable;
   $("history-line").textContent = hist.line;
   $("history-note").textContent = hist.note;
+  // Decision 212: for an install that sent history under 0.4.0, until it presses again.
+  $("history-notice").hidden = !hist.notice;
   $("history-groups-head").hidden = hist.groups.length === 0;
   // Built again only when the list changes, so a box is not replaced while it is clicked.
   const groups = JSON.stringify(hist.groups);

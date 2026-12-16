@@ -13,7 +13,7 @@ mod history_parts;
 mod jtdx;
 mod session;
 pub use files::{parse_adif_record, parse_all_txt_line, parse_settings_ini, AllTxtLine, FileError, LoggedQso, ProgramSettings};
-pub use heard::HeardReader;
+pub use heard::{cut_locators, HeardReader};
 pub use history::{civil_date, sender as tx_sender, DayStation, HistoryCounts, HistoryDay, HistoryDays, HistoryDecode, HistoryLine, HistoryReader, HistoryTx, Layout};
 pub use history_parts::{day_parts, DayPart, GridBook, Today};
 pub use jtdx::JtdxAllTxt;
@@ -40,6 +40,8 @@ pub struct Status {
     pub decoding: bool,
     pub de_call: String,
     pub de_grid: String,
+    /// The transmit audio offset, Hz ("Tx DF").
+    pub tx_df: u32,
     /// What is being sent. Absent from versions of WSJT-X that predate the field.
     pub tx_message: Option<String>,
 }
@@ -140,7 +142,8 @@ pub fn parse(datagram: &[u8]) -> Result<Message, Error> {
             let tx_enabled = r.bool()?;
             let transmitting = r.bool()?;
             let decoding = r.bool()?;
-            r.skip(8)?; // Rx DF, Tx DF
+            r.skip(4)?; // Rx DF
+            let tx_df = r.u32()?;
             let de_call = r.str()?;
             let de_grid = r.str()?;
             // Everything after this was added over the years, so any of it may be missing.
@@ -154,7 +157,7 @@ pub fn parse(datagram: &[u8]) -> Result<Message, Error> {
                 r.str()
             })()
             .ok();
-            Message::Status(Status { dial_hz, mode, dx_call, tx_enabled, transmitting, decoding, de_call, de_grid, tx_message })
+            Message::Status(Status { dial_hz, mode, dx_call, tx_enabled, transmitting, decoding, de_call, de_grid, tx_df, tx_message })
         }
         2 => {
             let _new = r.bool()?;

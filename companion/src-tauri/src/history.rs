@@ -36,6 +36,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::files::Program;
 
+/// The format every part is sent as (`?fmt=`, rev 56, decision 212): the server holds a part
+/// of a higher format over one of a lower, whatever their lengths, so a day 0.4.0 sent (format
+/// 1) is replaced even where this version sends less of it. A transmitting slot carries the
+/// message and audio offset only while "Send contact outcomes" is on.
+pub const FORMAT: u32 = 2;
+
 /// One request every this many seconds.
 pub const PACE_S: u64 = 2;
 /// The server's limits on one part (`src/heard-history.ts`): gzipped, unzipped, and parts of a day.

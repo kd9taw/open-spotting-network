@@ -70,7 +70,7 @@ fn a_decode_written_after_midnight_belongs_to_the_day_before() {
 fn reads_a_transmission_and_takes_its_dial() {
     let mut j = JtdxAllTxt::new();
     let got = read(&mut j, "20261209_143100.034(0)  Transmitting 14.074 MHz + 1500Hz  FT8:  K1ABC W9XYZ EN52                     \n", T + 16);
-    assert_eq!(got, Ok(Some(AllTxtLine::Tx { t: T + 15, dial_hz: 14_074_000, mode: "FT8".into(), message: "K1ABC W9XYZ EN52".into() })));
+    assert_eq!(got, Ok(Some(AllTxtLine::Tx { t: T + 15, dial_hz: 14_074_000, mode: "FT8".into(), df: Some(1500), message: "K1ABC W9XYZ EN52".into() })));
     let got = read(&mut j, "20261209_143115 -15  0.1 1234 ~ W9XYZ K1ABC -09\n", T + 44).unwrap();
     assert!(matches!(got, Some(AllTxtLine::Rx { dial_hz: 14_074_000, .. })));
 }
@@ -217,4 +217,12 @@ fn keeps_a_decodes_time_offset_and_audio_frequency() {
     let mut j = on_20m();
     let got = read(&mut j, "20261209_143052   7 -0.4  987 : Q0AAA Q0BBB +05\n", T + 14).unwrap();
     assert!(matches!(got, Some(AllTxtLine::Rx { dt, df: 987, .. }) if dt == -0.4), "{got:?}");
+}
+
+// Rev 54: a transmission keeps the audio offset JTDX writes on it.
+#[test]
+fn a_transmission_keeps_its_audio_offset() {
+    let mut j = JtdxAllTxt::new();
+    let re = read(&mut j, "20261209_143106.500(-0.25)  Retransmitting 14.074 MHz +1712Hz  FT8:  K1ABC W9XYZ R-12\n", T + 22);
+    assert!(matches!(re, Ok(Some(AllTxtLine::Tx { df: Some(1712), .. }))), "{re:?}");
 }

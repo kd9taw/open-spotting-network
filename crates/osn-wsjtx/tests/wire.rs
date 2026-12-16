@@ -10,6 +10,7 @@ fn reads_a_status_message() {
     assert!(s.tx_enabled && s.transmitting);
     assert_eq!((s.de_call.as_str(), s.de_grid.as_str()), ("W9XYZ", "EN52wa"));
     assert_eq!(s.tx_message.as_deref(), Some("K1ABC W9XYZ EN52"));
+    assert_eq!(s.tx_df, 1200, "Tx DF, the transmit audio offset (rev 54)");
 }
 
 #[test]

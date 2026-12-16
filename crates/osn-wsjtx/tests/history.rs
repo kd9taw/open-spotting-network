@@ -516,3 +516,18 @@ fn only_ft8_and_ft4_are_read() {
     let c: HistoryCounts = r.counts();
     assert_eq!((c.other_mode, c.decodes), (9, 1), "{c:?}");
 }
+
+// Rev 54: a transmission keeps its audio offset where the writer printed one: WSJT-X 2.0.1
+// on, and JTDX from 2.2.159; WSJT-X 1.8.0 to 2.0.0 and older JTDX print none.
+#[test]
+fn a_transmission_keeps_its_audio_offset_where_written() {
+    let (got, _) = read_lines(&[
+        "231001_120015    14.074 Tx FT8      0  0.0 1712 Q0XYZ Q0ABC EN52",
+        "20220310_080015.010(0.05)  Transmitting 21.074 MHz + 1500Hz  FT8:  Q0XYZ Q0ABC EN52",
+        "20220310_080045.010(0.05)  Transmitting 21.074 MHz +1600Hz  FT8:  Q0XYZ Q0ABC R-05",
+        "20211212_235930.050(-0.12)  Transmitting 7.074 MHz  FT8:  Q0XYZ Q0ABC EN52",
+        "181220_093015  Transmitting 10.136 MHz  FT8:  CQ Q0ABC EN52",
+    ]);
+    let dfs: Vec<Option<u32>> = got.iter().filter_map(|l| if let HistoryLine::Tx(t) = l { Some(t.df) } else { None }).collect();
+    assert_eq!(dfs, vec![Some(1712), Some(1500), Some(1600), None, None]);
+}

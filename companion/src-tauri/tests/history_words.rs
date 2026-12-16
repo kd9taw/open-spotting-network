@@ -7,11 +7,16 @@ use osn_companion::history_words::*;
 #[test]
 fn the_draft_wording_is_exactly_this() {
     assert_eq!(TITLE, "Send my decode history.");
-    assert_eq!(TEXT, "This reads the ALL.TXT files WSJT-X or JTDX has kept on this computer and sends the server every FT8 and FT4 message in them, as \"Send what my radio decodes\" does, marked as history. It stops where sending what your radio decodes began. Your own transmissions are read to learn your callsign and locator on each day; their text is not sent. A day with no transmission is sent with your callsign and locator as they are set now, and marked so. Days under another callsign are listed here and sent only if you tick them. The files themselves never leave this computer. It runs only when you press the button, and only while \"Take part in OSN\" and \"Send what my radio decodes\" are on; turning either off pauses it. It can be paused, and never runs by itself.");
+    // DRAFT (decision 212, 2026-12-16): the five sentences from "While \"Send contact
+    // outcomes\" is on" to "their text is not sent." are new, from the design's section 5,
+    // with its locator sentence changed for decision 210.
+    assert_eq!(TEXT, "This reads the ALL.TXT files WSJT-X or JTDX has kept on this computer and sends the server every FT8 and FT4 message in them, as \"Send what my radio decodes\" does, marked as history. It stops where sending what your radio decodes began. While \"Send contact outcomes\" is on, your own transmissions are sent too: the text of each and its audio offset. From them the server works out which stations you called in the past and whether a contact followed, and keeps that with your callsign. These past calls carry no score and are never part of the score's public test. A six-character locator in a message is cut to its first four characters before it is sent. While \"Send contact outcomes\" is off, your transmissions are read only to learn your callsign and locator on each day, and their text is not sent. A day with no transmission is sent with your callsign and locator as they are set now, and marked so. Days under another callsign are listed here and sent only if you tick them. The files themselves never leave this computer. It runs only when you press the button, and only while \"Take part in OSN\" and \"Send what my radio decodes\" are on; turning either off pauses it. It can be paused, and never runs by itself.");
     assert_eq!(BUTTON, "Send history");
     assert_eq!(PAUSE, "Pause");
     assert_eq!(UNAVAILABLE, "To send your decode history, turn on \"Take part in OSN\" and \"Send what my radio decodes\".");
     assert_eq!(GROUPS_HEADING, "Days under another callsign, sent only if ticked:");
+    // DRAFT (decision 212, answer 5): the design's text, unchanged.
+    assert_eq!(NOTICE, "New in this version: \"Send history\" also sends the text of your own past transmissions, so the server can work out which stations you called. Days already sent are sent again and take the place of the earlier copy. Nothing is sent until you press \"Send history\".");
     assert_eq!(READING, "Reading the files on this computer.");
     assert_eq!(NOTE_SWITCHED_OFF, "Paused: \"Take part in OSN\" or \"Send what my radio decodes\" was turned off. Press \"Send history\" to go on.");
     assert_eq!(NOTE_PAUSED, "Paused. Press \"Send history\" to go on.");
@@ -37,4 +42,13 @@ fn the_text_says_it_never_runs_by_itself_and_the_files_stay_here() {
     for must in ["never runs by itself", "The files themselves never leave this computer", "FT8 and FT4", "their text is not sent", "sent only if you tick them", "turning either off pauses it"] {
         assert!(TEXT.contains(must), "{must}");
     }
+}
+
+/// Decisions 210 and 212: what is sent of my transmissions is said where the button is.
+#[test]
+fn the_text_says_what_of_my_transmissions_is_sent_and_when() {
+    for must in ["While \"Send contact outcomes\" is on, your own transmissions are sent too", "cut to its first four characters", "never part of the score's public test", "While \"Send contact outcomes\" is off"] {
+        assert!(TEXT.contains(must), "{must}");
+    }
+    assert!(!TEXT.contains("exactly as sent"), "a locator is cut (decision 210)");
 }

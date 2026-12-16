@@ -93,7 +93,8 @@ pub struct HistoryDecode {
     pub layout: Layout,
 }
 
-/// One of this station's transmissions. Read to learn the callsign; its text is not sent.
+/// One of this station's transmissions. Read to learn the callsign; its text is sent only
+/// where the client turns that on (decisions 202 and 212).
 #[derive(Debug, Clone, PartialEq)]
 pub struct HistoryTx {
     /// As stamped, seconds since 1970: the slot start (WSJT-X before 2.2.0), or the second
@@ -102,6 +103,8 @@ pub struct HistoryTx {
     pub dial_hz: u64,
     pub band: &'static str,
     pub mode: &'static str,
+    /// The audio offset, Hz, where the line gives one: WSJT-X 2.0.1 on, JTDX 2.2.159 on.
+    pub df: Option<u32>,
     pub message: String,
     pub layout: Layout,
 }
@@ -282,9 +285,9 @@ impl HistoryReader {
     fn old_tx(&mut self, s: &str) -> Got {
         let parsed = yymmdd_time(&s[..13]).zip(transmission(&s[13 + "  Transmitting ".len()..]));
         self.settle(parsed.as_ref().map(|(t, (dial_hz, ..))| (*dial_hz, *t)));
-        let Some((t, (dial_hz, mode, message))) = parsed else { return Got::Unreadable };
+        let Some((t, (dial_hz, df, mode, message))) = parsed else { return Got::Unreadable };
         self.old = Clock { date: Some(t - t % DAY), dial_hz: Some(dial_hz), last: Some(t) };
-        tx(t, dial_hz, &mode, message, Layout::WsjtxOld)
+        tx(t, dial_hz, &mode, df, message, Layout::WsjtxOld)
     }
 
     /// The decoder's line: `hhmmss`, report, offset, audio Hz, ` ~  `, the message.
@@ -406,9 +409,9 @@ impl HistoryReader {
             self.jtdx.last = Some(t);
             return Got::Context;
         };
-        let Some((dial_hz, mode, message)) = transmission(text) else { return Got::Unreadable };
+        let Some((dial_hz, df, mode, message)) = transmission(text) else { return Got::Unreadable };
         self.jtdx = Clock { date: Some(t - t % DAY), dial_hz: Some(dial_hz), last: Some(t) };
-        tx(t, dial_hz, &mode, message, Layout::Jtdx)
+        tx(t, dial_hz, &mode, df, message, Layout::Jtdx)
     }
 }
 
@@ -437,7 +440,7 @@ fn wsjtx_line(s: &str) -> Got {
     let Some((snr, dt, df)) = numbers(&s[33..37], &s[37..42], &s[42..47]) else { return Got::Unreadable };
     if direction == "Tx" {
         let message = s[48..].to_string();
-        return if is_message(&message) { tx(t, dial_hz, mode, message, Layout::Wsjtx) } else { Got::Unreadable };
+        return if is_message(&message) { tx(t, dial_hz, mode, Some(df), message, Layout::Wsjtx) } else { Got::Unreadable };
     }
     let Some((message, ap, lowq)) = decoder_marks(&s[48..], 37) else { return Got::Unreadable };
     decode(HistoryDecode { slot_start: t, dial_hz, band: "", mode, snr, dt, df, message, ap, lowq, layout: Layout::Wsjtx })
@@ -457,14 +460,14 @@ fn decode(mut d: HistoryDecode) -> Got {
     }
 }
 
-fn tx(t: u64, dial_hz: u64, mode: &str, message: String, layout: Layout) -> Got {
+fn tx(t: u64, dial_hz: u64, mode: &str, df: Option<u32>, message: String, layout: Layout) -> Got {
     let mode = match mode {
         "FT8" => "FT8",
         "FT4" => "FT4",
         _ => return Got::OtherMode,
     };
     match band_of(dial_hz) {
-        Some(band) => Got::Line(HistoryLine::Tx(HistoryTx { t, dial_hz, band, mode, message, layout })),
+        Some(band) => Got::Line(HistoryLine::Tx(HistoryTx { t, dial_hz, band, mode, df, message, layout })),
         None => Got::OutsideBands,
     }
 }
@@ -480,7 +483,7 @@ fn numbers(snr: &str, dt: &str, df: &str) -> Option<(i32, f32, u32)> {
 
 /// `14.074 MHz  FT8:  message`, after `Transmitting `; JTDX 2.2.159 puts ` +1500Hz` or
 /// ` + 1500Hz` after `MHz`.
-fn transmission(text: &str) -> Option<(u64, String, String)> {
+fn transmission(text: &str) -> Option<(u64, Option<u32>, String, String)> {
     let mut rest = text;
     let mut word = || {
         let s = rest.trim_start();
@@ -491,14 +494,15 @@ fn transmission(text: &str) -> Option<(u64, String, String)> {
     let dial_hz = qt_mhz(word()?)?;
     (word()? == "MHz").then_some(())?;
     let mut next = word()?;
+    let mut df = None;
     if let Some(offset) = next.strip_prefix('+') {
         let offset = if offset.is_empty() { word()? } else { offset };
-        digits(offset.strip_suffix("Hz")?).then_some(())?;
+        df = Some(offset.strip_suffix("Hz").filter(|o| digits(o))?.parse().ok()?);
         next = word()?;
     }
     let mode = next.strip_suffix(':').filter(|m| !m.is_empty())?.to_string();
     let message = rest.trim().to_string();
-    is_message(&message).then_some((dial_hz, mode, message))
+    is_message(&message).then_some((dial_hz, df, mode, message))
 }
 
 /// `14.074 MHz  FT8`, and anything after: the dial.

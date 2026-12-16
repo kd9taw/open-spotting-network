@@ -24,9 +24,10 @@ pub enum AllTxtLine {
     /// A decode. WSJT-X stamps it with the start of the slot it was heard in. `dt` is its time
     /// offset in seconds, `df` its audio frequency in Hz.
     Rx { slot_start: u64, dial_hz: u64, mode: String, snr: i32, dt: f32, df: u32, message: String },
-    /// A transmission, stamped with the second it began. A message changed while
-    /// transmitting writes a second line in the same slot.
-    Tx { t: u64, dial_hz: u64, mode: String, message: String },
+    /// A transmission, stamped with the second it began, and its audio offset in Hz where
+    /// the line gives one. A message changed while transmitting writes a second line in the
+    /// same slot.
+    Tx { t: u64, dial_hz: u64, mode: String, df: Option<u32>, message: String },
 }
 
 /// One logged contact from wsjtx_log.adi.
@@ -46,7 +47,7 @@ pub struct LoggedQso {
 ///
 /// The layout is `yyMMdd_hhmmss`, the dial in MHz, `Rx` or `Tx`, the mode, the report,
 /// the time offset, the audio frequency, then the message. A `Tx` line carries a report
-/// of 0 and an offset of 0.0.
+/// of 0 and an offset of 0.0, and its audio frequency is the transmit offset.
 pub fn parse_all_txt_line(line: &[u8]) -> Result<AllTxtLine, FileError> {
     let Some(body) = line.strip_suffix(b"\n") else { return Err(FileError::Incomplete) };
     let body = std::str::from_utf8(body).map_err(|_| FileError::CannotRead)?;
@@ -85,7 +86,7 @@ pub fn parse_all_txt_line(line: &[u8]) -> Result<AllTxtLine, FileError> {
     Ok(if direction == "Rx" {
         AllTxtLine::Rx { slot_start: t, dial_hz, mode, snr, dt, df, message }
     } else {
-        AllTxtLine::Tx { t, dial_hz, mode, message }
+        AllTxtLine::Tx { t, dial_hz, mode, df: Some(df), message }
     })
 }
 

@@ -139,6 +139,34 @@ impl HeardOutbox {
         Ok(dropped as u64)
     }
 
+    /// Takes what was sent (`msg`, `df`, `powerW`, `powerSrc`, decision 202) off every
+    /// transmitting slot waiting, for "Send contact outcomes" turned off (decision 212). The
+    /// lines changed are written again with their keys in another order; the rest stay as
+    /// they are. If any changed, a batch taken for sending before must not go, as for `clear`.
+    pub fn strip_sent(&mut self) -> io::Result<()> {
+        let text = self.text();
+        let mut changed = false;
+        let lines: Vec<String> = text
+            .lines()
+            .map(|line| {
+                let Ok(mut v) = serde_json::from_str::<serde_json::Value>(line) else { return line.to_string() };
+                let mut stripped = false;
+                for slot in v["slots"].as_array_mut().into_iter().flatten().filter_map(|s| s.as_object_mut()) {
+                    for key in ["msg", "df", "powerW", "powerSrc"] {
+                        stripped |= slot.get("tx") == Some(&serde_json::Value::Bool(true)) && slot.remove(key).is_some();
+                    }
+                }
+                changed |= stripped;
+                if stripped { v.to_string() } else { line.to_string() }
+            })
+            .collect();
+        if changed {
+            self.clears += 1;
+            self.write(&lines.iter().map(String::as_str).collect::<Vec<_>>())?;
+        }
+        Ok(())
+    }
+
     /// Deletes every unsent batch.
     pub fn clear(&mut self) -> io::Result<()> {
         self.clears += 1;

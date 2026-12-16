@@ -5,7 +5,7 @@ mod common;
 use common::*;
 
 use osn_outcome::heard::{HeardBatch, HeardBuilder};
-use osn_wsjtx::{parse_all_txt_line, parse_settings_ini, HeardReader, HistoryLine, HistoryReader, JtdxAllTxt};
+use osn_wsjtx::{cut_locators, parse_all_txt_line, parse_settings_ini, HeardReader, HistoryLine, HistoryReader, JtdxAllTxt};
 use serde_json::{json, Value};
 
 /// 2026-12-03 00:00:00 UTC: a midnight, and a slot edge for both modes.
@@ -359,4 +359,76 @@ fn a_dropped_file_decode_keeps_its_slot_from_being_inferred_empty() {
         }
         assert_eq!((r.unreadable(), r.missing_decodes()), (1, 1), "{bad:?}");
     }
+}
+
+// Decision 210: a 6-character locator in my own transmitted message is cut to 4 characters;
+// only a locator, never another word, and never a word where the message names a station.
+#[test]
+fn a_six_character_locator_in_my_message_is_cut_to_four() {
+    for (given, sent) in [
+        ("Q0TEST Q2DX JO22OI", "Q0TEST Q2DX JO22"),
+        ("Q0TEST Q2DX R 570001 JO22OI", "Q0TEST Q2DX R 570001 JO22"),
+        ("<Q0TEST> Q2DX JO22OI", "<Q0TEST> Q2DX JO22"),
+        ("TNX JO22OI 73", "TNX JO22 73"),
+        ("JO22OI 73", "JO22 73"),
+        ("CQ TEST Q0ABC JO22OI", "CQ TEST Q0ABC JO22"),
+        ("Q0TEST Q2DX jo22oi", "Q0TEST Q2DX jo22"),
+        ("AR00AX Q0ABC RR00AA", "AR00AX Q0ABC RR00"),
+        // Unchanged: not a 6-character locator, or where a station is named.
+        ("Q0TEST Q2DX JO22", "Q0TEST Q2DX JO22"),
+        ("CQ Q0ABC EN52", "CQ Q0ABC EN52"),
+        ("Q0TEST Q2DX RR73", "Q0TEST Q2DX RR73"),
+        ("Q0TEST Q2DX R-05", "Q0TEST Q2DX R-05"),
+        ("Q0TEST Q2DX JO22OIX", "Q0TEST Q2DX JO22OIX"),
+        ("Q0TEST Q2DX JS22OI", "Q0TEST Q2DX JS22OI"),
+        ("Q0TEST Q2DX JO22OY", "Q0TEST Q2DX JO22OY"),
+        ("Q0TEST Q2DX JO2AOI", "Q0TEST Q2DX JO2AOI"),
+        ("HF22AB Q0ABC JO22OI", "HF22AB Q0ABC JO22"),
+        ("Q0ABC HF22AB -10", "Q0ABC HF22AB -10"),
+        ("CQ HF22AB", "CQ HF22AB"),
+        ("CQ DX HF22AB JO22", "CQ DX HF22AB JO22"),
+        ("TNX  JO22OI", "TNX  JO22"),
+    ] {
+        assert_eq!(cut_locators(given), sent, "{given}");
+    }
+}
+
+fn sending(src: &str, power_w: Option<f64>) -> HeardReader {
+    let mut r = reader(src);
+    r.set_tx_text(true, power_w);
+    r
+}
+
+// Decision 202 (rev 54), live from ALL.TXT: my transmitting slot carries the message (its
+// locator cut, decision 210), its audio offset, and the power the operator typed.
+#[test]
+fn a_transmission_from_all_txt_carries_what_was_sent_when_turned_on() {
+    let mut r = sending("WSJT-X", Some(40.0));
+    line(&mut r, "261203_000016    14.074 Tx FT8      0  0.0 1712 Q0BBB Q0AAA JO22OI\n");
+    line(&mut r, "261203_000020    14.074 Tx FT8      0  0.0 1500 Q0BBB Q0AAA R-05\n");
+    assert_eq!(slots(&r.tick(T0 + 60)), vec![json!({"t":T0 + 15,"tx":true,"msg":"Q0BBB Q0AAA JO22","df":1712,"powerW":40.0,"powerSrc":"typed"})]);
+
+    let mut r = reader("WSJT-X");
+    line(&mut r, "261203_000016    14.074 Tx FT8      0  0.0 1712 Q0BBB Q0AAA JO22OI\n");
+    assert_eq!(slots(&r.tick(T0 + 60)), vec![json!({"t":T0 + 15,"tx":true})], "off: as 0.4.0");
+}
+
+#[test]
+fn a_transmission_from_udp_carries_what_was_sent_when_turned_on() {
+    let mut r = sending("WSJT-X", None);
+    r.feed(T0 + 14, &status(StatusFields { tx_enabled: true, transmitting: true, tx_message: Some("Q0BBB Q0AAA JO22OI"), ..Default::default() }));
+    assert_eq!(slots(&r.tick(T0 + 60)), vec![json!({"t":T0 + 15,"tx":true,"msg":"Q0BBB Q0AAA JO22","df":1200})]);
+
+    let mut r = sending("WSJT-X", None);
+    r.feed(T0 + 14, &status(StatusFields { tx_enabled: true, transmitting: true, tx_message: None, ..Default::default() }));
+    assert_eq!(slots(&r.tick(T0 + 60)), vec![json!({"t":T0 + 15,"tx":true,"df":1200})], "an old WSJT-X: the offset only");
+}
+
+#[test]
+fn turned_off_a_transmission_carries_nothing_of_what_was_sent() {
+    let mut r = sending("WSJT-X", Some(40.0));
+    line(&mut r, "261203_000016    14.074 Tx FT8      0  0.0 1712 Q0BBB Q0AAA EN52\n");
+    r.set_tx_text(false, Some(40.0));
+    line(&mut r, "261203_000031    14.074 Tx FT8      0  0.0 1712 Q0BBB Q0AAA R-05\n");
+    assert_eq!(slots(&r.tick(T0 + 120)), vec![json!({"t":T0 + 15,"tx":true}), json!({"t":T0 + 30,"tx":true})]);
 }

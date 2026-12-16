@@ -76,6 +76,11 @@ pub struct Settings {
     /// stops there, so live and history never hold the same period (decision 167 e). Set by
     /// the program once, never by the window.
     pub heard_from: Option<u64>,
+    /// The notice asking an install that pressed "Send history" under 0.4.0 to send it again,
+    /// now that it carries the text of my transmissions (decision 212): `Some(true)` while it
+    /// is due, `Some(false)` once "Send history" is pressed or for an install that had sent no
+    /// history when it first opened this version. Set by the program, never by the window.
+    pub history_notice: Option<bool>,
 }
 
 impl Default for Settings {
@@ -103,6 +108,7 @@ impl Default for Settings {
             heard_notice: None,
             take_part: None,
             heard_from: None,
+            history_notice: None,
         }
     }
 }

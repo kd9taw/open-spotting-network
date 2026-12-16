@@ -46,9 +46,9 @@ impl JtdxAllTxt {
             let Some(tx) = rest.strip_prefix("Transmitting ").or_else(|| rest.strip_prefix("Retransmitting ")) else {
                 return Err(FileError::NotUsed);
             };
-            let (dial_hz, mode, message) = transmission(tx).ok_or(FileError::CannotRead)?;
+            let (dial_hz, df, mode, message) = transmission(tx).ok_or(FileError::CannotRead)?;
             self.dial_hz = Some(dial_hz);
-            return Ok(Some(AllTxtLine::Tx { t, dial_hz, mode, message }));
+            return Ok(Some(AllTxtLine::Tx { t, dial_hz, mode, df: Some(df), message }));
         }
         let (date, time) = stamp.split_once('_').ok_or(FileError::CannotRead)?;
         if date.len() != 8 || !digits(date) || !digits(time) {
@@ -112,7 +112,7 @@ fn event_time(stamp: &str) -> Option<u64> {
 }
 
 /// `14.074 MHz + 1500Hz  FT8:  K1ABC W9XYZ EN52` (a retransmission writes `+1500Hz`).
-fn transmission(text: &str) -> Option<(u64, String, String)> {
+fn transmission(text: &str) -> Option<(u64, u32, String, String)> {
     let mut rest = text;
     let mut word = || {
         let s = rest.trim_start();
@@ -126,10 +126,10 @@ fn transmission(text: &str) -> Option<(u64, String, String)> {
         "+" => word()?,
         w => w.strip_prefix('+')?,
     };
-    digits(offset.strip_suffix("Hz")?).then_some(())?;
+    let offset = offset.strip_suffix("Hz").filter(|o| digits(o))?.parse().ok()?;
     let mode = word()?.strip_suffix(':').filter(|m| !m.is_empty())?.to_string();
     let message = rest.trim().to_string();
-    (!message.is_empty()).then_some((dial_hz, mode, message))
+    (!message.is_empty()).then_some((dial_hz, offset, mode, message))
 }
 
 /// MHz as Qt prints a number to 12 digits: `14.074`, `7.0475`, or `28` for a whole one.

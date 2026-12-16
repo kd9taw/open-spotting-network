@@ -128,6 +128,8 @@ pub struct HistoryView {
     pub groups: Vec<HistoryGroup>,
     pub unreadable: u64,
     pub refused: u64,
+    /// The one-time notice asking an install that sent history under 0.4.0 to send it again.
+    pub notice: bool,
     pub words: history_words::Words,
 }
 
@@ -358,6 +360,14 @@ impl Core {
             settings.take_part = Some(settings.send_outcomes || settings.show_scores || settings.send_heard == Some(true));
             let _ = settings.save(&settings_path);
         }
+        // Decision 212 (answer 5): history sent under 0.4.0 carries no text of my transmissions,
+        // so an install that had sent some is asked, once, to send it again. Decided on the
+        // first opening after the first screen, from the ledger 0.4.0 left; kept at once.
+        let ledger = Ledger::load(data_dir);
+        if settings.first_run_seen && settings.history_notice.is_none() {
+            settings.history_notice = Some(!ledger.done.is_empty());
+            let _ = settings.save(&settings_path);
+        }
         Ok(Core {
             settings,
             settings_path,
@@ -405,7 +415,7 @@ impl Core {
             next_heard_at: 0,
             heard_taken_at: 0,
             heard_wait: 0,
-            history: HistoryRun { ledger: Ledger::load(data_dir), ..HistoryRun::default() },
+            history: HistoryRun { ledger, ..HistoryRun::default() },
             install_key: crate::settings::install_key(config_dir),
         })
     }
@@ -426,6 +436,7 @@ impl Core {
         new.upgrade_notice = self.settings.upgrade_notice;
         new.heard_notice = self.settings.heard_notice;
         new.heard_from = self.settings.heard_from;
+        new.history_notice = self.settings.history_notice;
         new.validate()?;
         new.save(&self.settings_path).map_err(|e| format!("The settings could not be saved: {e}"))?;
         if !new.shows_scores() {
@@ -443,7 +454,18 @@ impl Core {
             self.next_score_at = 0;
         }
         let moved = (new.udp_addr.as_str(), new.udp_port) != (self.settings.udp_addr.as_str(), self.settings.udp_port);
+        let outcomes_stopped = self.settings.sends_outcomes() && !new.sends_outcomes();
         self.settings = new;
+        if outcomes_stopped {
+            // Decision 212: what I sent goes with my transmitting slots only while outcomes
+            // are sent. Taken out of what waits; a batch already taken is not posted.
+            if let Some((_, r)) = self.heard.as_mut() {
+                r.set_tx_text(false, None);
+            }
+            if let Err(e) = self.heard_outbox.strip_sent() {
+                self.heard_note = words::note_unwritten(&e.to_string());
+            }
+        }
         if !self.settings.sends_heard() {
             // Either switch off pauses a history run: nothing more is sent until it is pressed again.
             if matches!(self.history.phase, Phase::Reading | Phase::Sending) {
@@ -472,6 +494,8 @@ impl Core {
     pub fn answer_first_run_heard(&mut self, stop: bool, heard: bool) -> Result<bool, String> {
         // Passed on 0.3.0 or later: not an upgrader, and the box was seen.
         self.settings.upgrade_notice.get_or_insert(false);
+        // Passed on this version: no history was sent under 0.4.0 (decision 212).
+        self.settings.history_notice.get_or_insert(false);
         self.settings.heard_notice = Some(false);
         let s = Settings { first_run_seen: true, take_part: Some(!stop), send_heard: Some(heard), ..self.settings.clone() };
         self.save_settings(s)
@@ -518,10 +542,13 @@ impl Core {
             let reader = if key.3 { HeardReader::from_udp(builder) } else { HeardReader::new(builder) };
             self.heard = Some((key, reader));
         }
+        let (tx_text, power_w) = (self.settings.sends_outcomes(), self.settings.power_w);
         let (_, reader) = self.heard.as_mut()?;
         if let Some(p) = program {
             reader.program_settings(&p);
         }
+        // Decisions 202 and 212: what I sent, only while "Send contact outcomes" is on.
+        reader.set_tx_text(tx_text, power_w);
         Some(reader)
     }
 
@@ -637,6 +664,12 @@ impl Core {
         if !matches!(self.history.phase, Phase::Reading | Phase::Sending) {
             self.history.phase = Phase::Reading;
             self.history.note.clear();
+        }
+        // The notice to send again is answered by the press. If that cannot be kept, it shows
+        // again after a restart, which asks nothing new.
+        if self.settings.history_notice == Some(true) {
+            self.settings.history_notice = Some(false);
+            let _ = self.settings.save(&self.settings_path);
         }
         Ok(())
     }
@@ -823,6 +856,8 @@ impl Core {
             groups: h.groups.iter().map(|g| HistoryGroup { group: g.group.clone(), label: history_words::group(&g.group, g.days, &g.from, &g.to), ticked: h.ledger.ticked.contains(&g.group) }).collect(),
             unreadable: h.unreadable,
             refused: h.refused,
+            // It says the text of my transmissions is sent: only while it is.
+            notice: self.settings.history_notice == Some(true) && self.settings.sends_outcomes() && self.history_available(),
             words: history_words::WORDS,
         }
     }
@@ -1564,7 +1599,9 @@ pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn F
             Ok(None) => break,
             Err(e) => return failed(e, days.unreadable() + left_out),
         };
-        for part in osn_wsjtx::day_parts(&day, &scan.book, today, APP, job.before) {
+        // Decision 212 (answer 3): my transmissions' text only while outcomes are sent.
+        let tx_text = core.lock().unwrap().settings().sends_outcomes();
+        for part in osn_wsjtx::day_parts(&day, &scan.book, today, APP, job.before, tx_text) {
             if part.other_call && !core.lock().unwrap().history_ticked(&part.group) {
                 core.lock().unwrap().history_counted(HistoryOutcome::Stop, false);
                 continue;
@@ -1591,7 +1628,8 @@ pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn F
                     return end(false, days.unreadable() + left_out, None);
                 }
                 sent_one = true;
-                let result = http.post_gzip(&format!("{}?part={}&of={}", job.url, piece.part, piece.of), &job.key, &piece.gz);
+                let url = format!("{}?part={}&of={}&fmt={}", job.url, piece.part, piece.of, history::FORMAT);
+                let result = http.post_gzip(&url, &job.key, &piece.gz);
                 // Bound first: a guard in the match itself would still be held in `end`.
                 let answered = core.lock().unwrap().history_result(&key, &piece.hash, result);
                 match answered {

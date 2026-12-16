@@ -2,7 +2,8 @@
 //! place. The window's HTML holds none of them: it is given them in `View::history`.
 //!
 //! Approved by the owner (decisions 165 and 167; the install-key notes and the other-server note
-//! on 2026-12-14); `tests/history_words.rs` pins each string so that a change is deliberate.
+//! on 2026-12-14), but for what decision 212 added, marked DRAFT below: the owner approves it
+//! before any release. `tests/history_words.rs` pins each string so that a change is deliberate.
 
 use serde::Serialize;
 
@@ -10,7 +11,13 @@ use serde::Serialize;
 pub const TITLE: &str = "Send my decode history.";
 
 /// Under the heading: the design's wording (section 4), adapted to the main switch.
-pub const TEXT: &str = "This reads the ALL.TXT files WSJT-X or JTDX has kept on this computer and sends the server every FT8 and FT4 message in them, as \"Send what my radio decodes\" does, marked as history. It stops where sending what your radio decodes began. Your own transmissions are read to learn your callsign and locator on each day; their text is not sent. A day with no transmission is sent with your callsign and locator as they are set now, and marked so. Days under another callsign are listed here and sent only if you tick them. The files themselves never leave this computer. It runs only when you press the button, and only while \"Take part in OSN\" and \"Send what my radio decodes\" are on; turning either off pauses it. It can be paused, and never runs by itself.";
+///
+/// DRAFT (decision 212, 2026-12-16): the five sentences from "While \"Send contact outcomes\"
+/// is on" to "their text is not sent." replace "Your own transmissions are read to learn your
+/// callsign and locator on each day; their text is not sent." They are the past-calls design's
+/// (section 5), but for "exactly as sent" taken out and its locator sentence replaced, as
+/// decision 210 cuts a 6-character locator to 4 characters.
+pub const TEXT: &str = "This reads the ALL.TXT files WSJT-X or JTDX has kept on this computer and sends the server every FT8 and FT4 message in them, as \"Send what my radio decodes\" does, marked as history. It stops where sending what your radio decodes began. While \"Send contact outcomes\" is on, your own transmissions are sent too: the text of each and its audio offset. From them the server works out which stations you called in the past and whether a contact followed, and keeps that with your callsign. These past calls carry no score and are never part of the score's public test. A six-character locator in a message is cut to its first four characters before it is sent. While \"Send contact outcomes\" is off, your transmissions are read only to learn your callsign and locator on each day, and their text is not sent. A day with no transmission is sent with your callsign and locator as they are set now, and marked so. Days under another callsign are listed here and sent only if you tick them. The files themselves never leave this computer. It runs only when you press the button, and only while \"Take part in OSN\" and \"Send what my radio decodes\" are on; turning either off pauses it. It can be paused, and never runs by itself.";
 
 pub const BUTTON: &str = "Send history";
 pub const PAUSE: &str = "Pause";
@@ -20,6 +27,10 @@ pub const UNAVAILABLE: &str = "To send your decode history, turn on \"Take part 
 
 /// Over the list of days under other callsigns.
 pub const GROUPS_HEADING: &str = "Days under another callsign, sent only if ticked:";
+
+/// DRAFT (decision 212, answer 5): above the button, for an install that pressed "Send history"
+/// under 0.4.0, while "Send contact outcomes" is on, until "Send history" is pressed again.
+pub const NOTICE: &str = "New in this version: \"Send history\" also sends the text of your own past transmissions, so the server can work out which stations you called. Days already sent are sent again and take the place of the earlier copy. Nothing is sent until you press \"Send history\".";
 
 pub const READING: &str = "Reading the files on this computer.";
 pub const NOTE_SWITCHED_OFF: &str = "Paused: \"Take part in OSN\" or \"Send what my radio decodes\" was turned off. Press \"Send history\" to go on.";
@@ -81,6 +92,7 @@ pub struct Words {
     pub pause: &'static str,
     pub unavailable: &'static str,
     pub groups_heading: &'static str,
+    pub notice: &'static str,
 }
 
-pub const WORDS: Words = Words { title: TITLE, text: TEXT, button: BUTTON, pause: PAUSE, unavailable: UNAVAILABLE, groups_heading: GROUPS_HEADING };
+pub const WORDS: Words = Words { title: TITLE, text: TEXT, button: BUTTON, pause: PAUSE, unavailable: UNAVAILABLE, groups_heading: GROUPS_HEADING, notice: NOTICE };

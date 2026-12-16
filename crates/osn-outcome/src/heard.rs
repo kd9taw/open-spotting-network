@@ -84,7 +84,7 @@ pub struct HeardSlot {
     /// WSJT-X stamps :07 is sent as :07.5, as the server's check wants.
     #[serde(rename = "t", serialize_with = "half_seconds")]
     pub t_half: u64,
-    /// This station was transmitting in the slot. Nothing of what it sent is kept.
+    /// This station was transmitting in the slot.
     #[serde(skip_serializing_if = "is_false")]
     pub tx: bool,
     /// What was decoded. Empty: listening, and nothing heard. Absent on a transmitting slot:
@@ -94,6 +94,57 @@ pub struct HeardSlot {
     /// An empty slot inferred from files alone, not seen.
     #[serde(skip_serializing_if = "is_false")]
     pub inf: bool,
+    /// On a transmitting slot, what was sent, where known and turned on (decision 202).
+    #[serde(flatten)]
+    pub sent: TxSent,
+}
+
+/// Where a transmitting slot's power came from (decision 202, rev 54).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PowerSrc {
+    /// The set power read from the radio over CAT: not measured output, not after an amplifier.
+    Radio,
+    /// The figure the operator entered.
+    Typed,
+}
+
+/// What this station sent in a transmitting slot (decision 202, rev 54): the message, its
+/// audio offset in Hz, and the power in watts with where it came from. Each is left out when
+/// not known. The client cuts a 6-character locator in the message to 4 first (decision 210).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct TxSent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub msg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub df: Option<u32>,
+    #[serde(flatten, serialize_with = "power", skip_serializing_if = "Option::is_none")]
+    pub power: Option<(f64, PowerSrc)>,
+}
+
+fn power<S: Serializer>(p: &Option<(f64, PowerSrc)>, s: S) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap;
+    let mut m = s.serialize_map(None)?;
+    if let Some((w, src)) = p {
+        m.serialize_entry("powerW", w)?;
+        m.serialize_entry("powerSrc", src)?;
+    }
+    m.end()
+}
+
+impl TxSent {
+    /// Each value inside the range the server checks, the rest left out (`src/heard.ts`).
+    fn fitted(self) -> TxSent {
+        TxSent {
+            msg: self.msg.filter(|m| (1..=40).contains(&m.len()) && m.bytes().all(|b| (0x20..=0x7e).contains(&b))),
+            df: self.df.filter(|df| *df <= 6000),
+            power: self.power.filter(|(w, _)| (0.01..=2000.0).contains(w)),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.msg.is_none() && self.df.is_none() && self.power.is_none()
+    }
 }
 
 fn is_false(b: &bool) -> bool {
@@ -138,6 +189,8 @@ type Key = (String, String, u64);
 struct Slot {
     dec: Vec<HeardDecode>,
     tx: bool,
+    /// What the first transmission in the slot that said anything sent.
+    said: Option<TxSent>,
     /// Seen decoding over UDP.
     seen: bool,
     /// A UDP Decode showed it holds a decode: it is not sent until one arrives.
@@ -162,6 +215,8 @@ pub struct HeardBuilder {
     me: String,
     app: String,
     src: String,
+    /// What was sent is kept and given on transmitting slots (`set_tx_text`).
+    tx_text: bool,
     /// By key, then by slot start in half seconds.
     slots: HashMap<Key, BTreeMap<u64, Slot>>,
     /// The latest decoded slot on each key, in half seconds.
@@ -189,6 +244,7 @@ impl HeardBuilder {
             me: my_locator.chars().take(4).collect::<String>().to_ascii_uppercase(),
             app: app.to_string(),
             src: src.to_string(),
+            tx_text: false,
             slots: HashMap::new(),
             last_decoded: HashMap::new(),
             next_send: 0,
@@ -254,12 +310,34 @@ impl HeardBuilder {
         }
     }
 
+    /// Whether what this station sent is kept and given on its transmitting slots (decision
+    /// 202); off until turned on. The Companion has it on only while "Send contact outcomes"
+    /// is (decision 212). Turned off, what is held and not yet given is dropped.
+    pub fn set_tx_text(&mut self, on: bool) {
+        self.tx_text = on;
+        if !on {
+            self.slots.values_mut().flat_map(BTreeMap::values_mut).for_each(|s| s.said = None);
+        }
+    }
+
     /// I was transmitting in the slot that starts at `t`.
     pub fn transmitted(&mut self, t: u64, band: &str, dial: u64, mode: &str) {
+        self.transmitted_with(t, band, dial, mode, TxSent::default());
+    }
+
+    /// I was transmitting `sent` in the slot that starts at `t`. Kept only while turned on
+    /// (`set_tx_text`), and only the first that says anything in a slot: the message the
+    /// live rules take (a message changed mid-slot writes a second line).
+    pub fn transmitted_with(&mut self, t: u64, band: &str, dial: u64, mode: &str, sent: TxSent) {
         let Some((key, h)) = self.slot(t, band, dial, mode) else { return };
+        let keep = self.tx_text;
         let slot = self.entry(&key, h);
         slot.tx = true;
         slot.inferred = false;
+        let sent = sent.fitted();
+        if keep && slot.said.is_none() && !sent.is_empty() {
+            slot.said = Some(sent);
+        }
     }
 
     /// UDP showed the program decoding the slot that starts at `t`.
@@ -326,7 +404,8 @@ impl HeardBuilder {
             for (&h, s) in slots.iter_mut().filter(|(&h, s)| !s.sent && !s.empty() && !s.waiting() && h + 3 * period <= 2 * now) {
                 s.sent = true;
                 let dec = (!s.tx).then(|| s.dec.clone());
-                due.push(HeardSlot { t_half: h, tx: s.tx, dec, inf: s.inferred && !s.tx });
+                let sent = s.said.clone().filter(|_| s.tx).unwrap_or_default();
+                due.push(HeardSlot { t_half: h, tx: s.tx, dec, inf: s.inferred && !s.tx, sent });
             }
             slots.retain(|&h, s| !(s.sent || s.empty()) || h + 2 * KEEP_S > 2 * now);
             for batch in due.chunks(MAX_SLOTS) {

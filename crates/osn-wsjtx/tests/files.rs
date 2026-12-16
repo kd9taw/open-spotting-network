@@ -23,7 +23,7 @@ fn reads_a_decode_line_with_its_slot_start() {
 #[test]
 fn reads_a_transmission_line_with_its_own_second() {
     let got = line("261209_143100    14.074 Tx FT8      0  0.0 1500 K1ABC W9XYZ EN52\n").unwrap();
-    assert_eq!(got, AllTxtLine::Tx { t: T + 15, dial_hz: 14_074_000, mode: "FT8".into(), message: "K1ABC W9XYZ EN52".into() });
+    assert_eq!(got, AllTxtLine::Tx { t: T + 15, dial_hz: 14_074_000, mode: "FT8".into(), df: Some(1500), message: "K1ABC W9XYZ EN52".into() });
 }
 
 #[test]

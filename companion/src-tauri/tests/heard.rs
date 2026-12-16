@@ -566,3 +566,64 @@ fn a_request_is_split_to_stay_under_sixty_kilobytes() {
     fs::write(dir.path().join("heard.jsonl"), format!("{big}\n{}\n", lines[0])).unwrap();
     assert_eq!(HeardOutbox::new(dir.path()).batch(), [big]);
 }
+
+fn tx_line(t: u64, df: u32, message: &str) -> String {
+    format!("{}    14.074 Tx FT8      0  0.0 {df:>4} {message}\n", stamp(t))
+}
+
+/// The transmitting slots waiting to be sent, as JSON.
+fn waiting_tx(s: &Station) -> Vec<serde_json::Value> {
+    s.outbox().text().lines().flat_map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["slots"].as_array().unwrap().clone()).filter(|s| s["tx"] == true).collect()
+}
+
+/// A transmission at `t`, read from ALL.TXT and settled into a batch.
+fn transmit(s: &mut Station, t: u64, message: &str) {
+    append(&s.folder.join("ALL.TXT"), &tx_line(t, 1712, message));
+    s.poll(t + 14);
+    s.core.tick(t + 60);
+}
+
+// Decision 202 (rev 54) with decision 212's answer 3: with "Send contact outcomes" on, my
+// transmitting slot carries the message (its locator cut to four characters, decision 210),
+// its audio offset, and the power I typed, marked typed.
+#[test]
+fn with_outcomes_on_my_transmitting_slot_carries_what_was_sent() {
+    let mut s = Station::answered(true);
+    let power = Settings { power_w: Some(40.0), ..s.core.settings().clone() };
+    s.core.save_settings(power).unwrap();
+    s.poll(T0);
+    transmit(&mut s, T0 + 15, "Q0BBB Q0RX JO22OI");
+    assert_eq!(waiting_tx(&s), vec![serde_json::json!({"t":T0 + 15,"tx":true,"msg":"Q0BBB Q0RX JO22","df":1712,"powerW":40.0,"powerSrc":"typed"})]);
+}
+
+#[test]
+fn with_no_power_typed_none_is_sent() {
+    let mut s = Station::answered(true);
+    s.poll(T0);
+    transmit(&mut s, T0 + 15, "Q0BBB Q0RX EN52");
+    assert_eq!(waiting_tx(&s), vec![serde_json::json!({"t":T0 + 15,"tx":true,"msg":"Q0BBB Q0RX EN52","df":1712})]);
+}
+
+#[test]
+fn with_outcomes_off_my_transmitting_slot_is_only_marked_as_0_4_0_sent_it() {
+    let mut s = Station::answered(true);
+    let off = Settings { send_outcomes: false, power_w: Some(40.0), ..s.core.settings().clone() };
+    s.core.save_settings(off).unwrap();
+    s.poll(T0);
+    transmit(&mut s, T0 + 15, "Q0BBB Q0RX EN52");
+    assert_eq!(waiting_tx(&s), vec![serde_json::json!({"t":T0 + 15,"tx":true})]);
+}
+
+#[test]
+fn turning_outcomes_off_takes_what_was_sent_out_of_what_waits() {
+    let mut s = Station::answered(true);
+    s.poll(T0);
+    append(&s.folder.join("ALL.TXT"), &rx(T0, "CQ Q0AAA FN42"));
+    transmit(&mut s, T0 + 15, "Q0BBB Q0RX EN52");
+    let (_, taken) = s.core.heard_request(T0 + 120).expect("a batch is due");
+    let off = Settings { send_outcomes: false, ..s.core.settings().clone() };
+    s.core.save_settings(off).unwrap();
+    assert_eq!(waiting_tx(&s), vec![serde_json::json!({"t":T0 + 15,"tx":true})]);
+    assert!(s.outbox().text().contains("CQ Q0AAA FN42"), "the decodes still wait");
+    assert!(!s.core.heard_may_send(), "a batch taken before is not posted: {taken:?}");
+}

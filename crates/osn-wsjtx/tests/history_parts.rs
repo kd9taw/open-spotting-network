@@ -41,7 +41,7 @@ fn days(text: &[String]) -> (Vec<HistoryDay>, GridBook) {
 
 fn parts(text: &[String], before: u64) -> Vec<DayPart> {
     let (days, book) = days(text);
-    days.iter().flat_map(|d| day_parts(d, &book, TODAY, APP, before)).collect()
+    days.iter().flat_map(|d| day_parts(d, &book, TODAY, APP, before, false)).collect()
 }
 
 fn json(batches: &[HistoryBatch]) -> Vec<Value> {
@@ -246,7 +246,7 @@ fn a_decode_left_out_never_pushes_a_good_copy_out_as_a_duplicate() {
         days.add(l);
     }
     assert_eq!(days.duplicates(), 0, "the unproven copy took the good one's place");
-    let p: Vec<DayPart> = days.finish(TODAY.call).iter().flat_map(|d| day_parts(d, &GridBook::new(), TODAY, APP, LATER)).collect();
+    let p: Vec<DayPart> = days.finish(TODAY.call).iter().flat_map(|d| day_parts(d, &GridBook::new(), TODAY, APP, LATER, false)).collect();
     assert_eq!(sent(&p), vec![("20m".to_string(), 14_074_000, "CQ Q0XYZ FN42".to_string())]);
 }
 
@@ -322,4 +322,32 @@ fn a_replayed_or_broken_run_is_never_proven_by_a_transmission() {
         }
         assert_eq!(r.counts().dial_unsure, unsure, "{case}");
     }
+}
+
+fn tx_slots(p: &[DayPart]) -> Vec<Value> {
+    p.iter().flat_map(|p| json(&p.batches)).flat_map(|b| b["slots"].as_array().unwrap().clone()).filter(|s| s["tx"] == json!(true)).collect()
+}
+
+// Decisions 202 and 212: with what was sent turned on (the Companion: "Send contact
+// outcomes" on), a history transmitting slot carries the message, its locator cut to four
+// characters (decision 210), and its audio offset where the file has one; never a power,
+// which ALL.TXT does not hold. Turned off, only tx: true, as 0.4.0 sent.
+#[test]
+fn transmitting_slots_carry_what_was_sent_only_when_turned_on() {
+    let text = [
+        rx("231001", "120000", "CQ Q0XYZ FN42"),
+        tx("231001", "120015", "Q0XYZ Q0AAA JO22OI"),
+        tx("231001", "120020", "Q0XYZ Q0AAA R-05"),
+        "181220_093045  Transmitting 14.074 MHz  FT8:  Q0XYZ Q0AAA RR73".to_string(),
+    ];
+    let (days, book) = days(&text);
+    let on: Vec<DayPart> = days.iter().flat_map(|d| day_parts(d, &book, TODAY, APP, LATER, true)).collect();
+    let t = D0 + 12 * 3600 + 15;
+    let old = 1_545_298_245u64; // 2018-12-20 09:30:45
+    assert_eq!(
+        tx_slots(&on),
+        vec![json!({"t":old,"tx":true,"msg":"Q0XYZ Q0AAA RR73"}), json!({"t":t,"tx":true,"msg":"Q0XYZ Q0AAA JO22","df":1500})]
+    );
+    let off: Vec<DayPart> = days.iter().flat_map(|d| day_parts(d, &book, TODAY, APP, LATER, false)).collect();
+    assert_eq!(tx_slots(&off), vec![json!({"t":old,"tx":true}), json!({"t":t,"tx":true})]);
 }
