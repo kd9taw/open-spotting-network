@@ -533,6 +533,13 @@ describe("what the rules are given for a day", () => {
     expect(edgeLines(text, d * 86_400).lines.map((l) => (JSON.parse(l) as Batch).slots[0]!.t)).toEqual([d * 86_400 - 3600, (d + 1) * 86_400 + 3599]);
   });
 
+  it("a day either side that left decodes out is short, even when no batch of it has a slot in the hour read", () => {
+    // The Companion puts the day's `left` on every batch: all of the hour may have been left out.
+    const far = JSON.stringify({ ...JSON.parse(at(d * 86_400 - 5 * 3600)), left: 2 });
+    expect(edgeLines([far, at(d * 86_400 - 60)].join("\n"), d * 86_400).short).toBe(true);
+    expect(edgeLines([at(d * 86_400 - 5 * 3600), at(d * 86_400 - 60)].join("\n"), d * 86_400).short).toBe(false);
+  });
+
   it("the size cap counts what is read of the days either side too", () => {
     expect("input" in dayInput(own, [])).toBe(true);
     const big = at(d * 86_400 - 60, 150);

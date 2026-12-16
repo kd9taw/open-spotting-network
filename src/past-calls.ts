@@ -58,8 +58,8 @@ interface Slot {
 
 /**
  * A part of a day either side of the day from `from` (Unix seconds), cut to its slots within an
- * hour of that day: what of it the rules read, and whether that is `short` of what happened (a
- * batch with slots in it left decodes out, or a transmission in it has no text). Cut part by
+ * hour of that day: what of it the rules read, and whether that is `short` of what happened (the
+ * day left decodes out, or a transmission in the hour has no text). Cut part by
  * part as each is read, so a neighbour day of any size is never held whole.
  */
 export function edgeLines(text: string, from: number): { lines: string[]; short: boolean } {
@@ -69,9 +69,11 @@ export function edgeLines(text: string, from: number): { lines: string[]; short:
   for (const line of text.split("\n")) {
     if (!line) continue;
     const batch = JSON.parse(line) as { left?: number; slots: Slot[] };
+    // `left` is the day's, on every batch of it: the hour read may be what was left out.
+    if ((batch.left ?? 0) > 0) short = true;
     const slots = batch.slots.filter((s) => s.t >= start && s.t < end);
     if (!slots.length) continue;
-    if ((batch.left ?? 0) > 0 || slots.some((s) => s.tx && typeof s.msg !== "string")) short = true;
+    if (slots.some((s) => s.tx && typeof s.msg !== "string")) short = true;
     lines.push(JSON.stringify({ ...batch, slots }));
   }
   return { lines, short };
