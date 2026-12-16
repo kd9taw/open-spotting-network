@@ -359,6 +359,13 @@
       "what": "The owner approved the shape and every text of the report card's three replies (revs 39 and 44) as the server answers them. The DRAFT marks are gone from those entries and from schema/v0/card-reply.schema.json, card-at-reply.schema.json and cards-check-reply.schema.json. Nothing in any reply changes. The RBN check in GET /v0/cards/check (rev 45) is still a draft: its entry and its part of the schema keep their DRAFT marks, and rbn stays null while it is off.",
       "do": "Nothing.",
       "effective": "2026-12-16", "sunset": null, "surface": "sha256:28870217c74903149d54cc709ea607d847a6e37334f3f68308463feda24ac6d3"
+    },
+    {
+      "rev": 52, "date": "2026-12-16", "kind": "changed", "applies": ["GET /v0/programs"],
+      "title": "GET /v0/programs has a row for jimmynext",
+      "what": "jimmynext is added to the list of programs counted under their own names (LISTED_PROGRAMS in src/outcomes.ts), on the same terms as every other listed program. From the server's next deploy, calls that state the app jimmynext/<version> are counted under program jimmynext with their version, instead of under other; calls counted before stay under other. Being listed grants nothing else: whether a program's call records count toward Gate 0 is decided by the who-called-first table (rev 20), which does not know jimmynext, so they still do not count. No format changes.",
+      "do": "Nothing. A program that reads GET /v0/programs may see the new name.",
+      "effective": null, "sunset": null, "surface": "sha256:28870217c74903149d54cc709ea607d847a6e37334f3f68308463feda24ac6d3"
     }
   ]
 }
