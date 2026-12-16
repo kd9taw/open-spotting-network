@@ -23,7 +23,7 @@ fn tx(day: &str, hhmmss: &str, msg: &str) -> String {
 
 fn lines(text: &[String]) -> Vec<HistoryLine> {
     let mut r = HistoryReader::new();
-    text.iter().filter_map(|l| r.read(format!("{l}\n").as_bytes())).collect()
+    text.iter().flat_map(|l| r.read(format!("{l}\n").as_bytes())).collect()
 }
 
 /// The days the lines make, and a grid book of every transmission in them.
@@ -196,66 +196,79 @@ fn free_text_transmissions_give_no_callsign() {
     }
 }
 
-// WSJT-X 1.8.0 to 2.0.0 write no dial line when the dial moves to 30 MHz or above, so the
-// reader marks every decode of that layout `dial_unsure`. Here the operator tunes from 20 m to
-// 6 m at about 12:05 with nothing written; the 12:10 decode was heard on 6 m, as the 12:20
-// transmission on 50.313 shows, but the file still says 14.074. Such decodes are left out and
-// counted; the transmission, which carries its own dial, is sent.
-#[test]
-fn decodes_marked_dial_unsure_are_not_sent_under_a_band_and_are_counted() {
-    let text: Vec<String> = [
-        "2018-06-15 12:00  14.074 MHz  FT8",
-        "120000 -12  0.3 1234 ~  CQ Q0XYZ FN42           ",
-        "121000 -15  0.2 1500 ~  CQ Q0EEE EM12           ",
-        "180615_122000  Transmitting 50.313 MHz  FT8:  Q0EEE Q0AAA EN52",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    let unsure: Vec<String> = lines(&text)
-        .into_iter()
-        .filter_map(|l| match l {
-            HistoryLine::Decode(d) if d.dial_unsure => Some(format!("{} {} {}", d.band, d.dial_hz, d.message)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(unsure, ["20m 14074000 CQ Q0XYZ FN42", "20m 14074000 CQ Q0EEE EM12"], "the reader flags both");
-    let p = parts(&text, LATER);
-    let sent: Vec<(Value, Value)> = p
-        .iter()
+// ---- Decision 206: the narrower rule for WSJT-X 1.8.0 to 2.0.0 ------------------------------
+//
+// Those versions write a header when the dial changes below 30 MHz and none at or above it
+// (`mainwindow.cpp`, tags wsjtx-1.8.0, wsjtx-1.9.1, wsjtx-2.0.0), and each transmission line
+// carries the dial it went out on. A decode on a dial below 30 MHz whose next dial line is a
+// transmission on that same dial, with no header between, was heard on that dial: leaving it
+// and coming back would have written a header.
+
+/// Every decode the parts send, as (band, dial, message).
+fn sent(p: &[DayPart]) -> Vec<(String, u64, String)> {
+    p.iter()
         .flat_map(|p| json(&p.batches))
         .flat_map(|b| {
-            let band = b["band"].clone();
-            b["slots"].as_array().unwrap().iter().flat_map(|s| s["dec"].as_array().cloned().unwrap_or_default()).map(move |d| (band.clone(), d["msg"].clone())).collect::<Vec<_>>()
+            let (band, dial) = (b["band"].as_str().unwrap().to_string(), b["dial"].as_u64().unwrap());
+            b["slots"].as_array().unwrap().iter().flat_map(|s| s["dec"].as_array().cloned().unwrap_or_default()).map(move |d| (band.clone(), dial, d["msg"].as_str().unwrap().to_string())).collect::<Vec<_>>()
         })
-        .collect();
-    assert_eq!(sent, Vec::<(Value, Value)>::new(), "decodes the reader marked dial_unsure were sent under a definite band");
-    assert_eq!(p.iter().map(|p| p.dial_unsure).sum::<u64>(), 2, "the decodes left out are counted");
-    let bands: Vec<Value> = p.iter().flat_map(|p| json(&p.batches)).map(|b| b["band"].clone()).collect();
-    assert_eq!(bands, vec![json!("6m")], "the transmission still goes, on its own dial");
+        .collect()
 }
 
-// A day of only flagged decodes sends nothing, but its part stays to say how many were left out.
-#[test]
-fn a_day_of_only_dial_unsure_decodes_is_kept_to_be_counted() {
-    let text: Vec<String> = ["2018-06-15 12:00  14.074 MHz  FT8", "120000 -12  0.3 1234 ~  CQ Q0XYZ FN42           "].iter().map(|s| s.to_string()).collect();
-    let p = parts(&text, LATER);
-    assert_eq!((p.len(), p.first().map(|p| (p.batches.len(), p.dial_unsure))), (1, Some((0, 1))));
+fn owned(text: &[&str]) -> Vec<String> {
+    text.iter().map(|s| s.to_string()).collect()
 }
 
-// Decodes that are not flagged are sent exactly as before: a day mixing WSJT-X 2.x lines with
-// 1.8-2.0.0 ones makes the same parts as the same day with the flagged decode lines taken out.
+// Promise 1: an HF decode followed, with no header between, by a transmission on the same
+// dial is kept under that band.
 #[test]
-fn unflagged_lines_make_the_same_parts_as_without_the_flagged_ones() {
-    let old_decodes = ["120000 -12  0.3 1234 ~  CQ Q0XYZ FN42           ", "121000 -15  0.2 1500 ~  CQ Q0EEE EM12           "];
-    let mut mixed: Vec<String> = vec!["2023-10-01 12:00  14.074 MHz  FT8".to_string(), old_decodes[0].to_string(), old_decodes[1].to_string()];
-    mixed.push("231001_122000  Transmitting 14.074 MHz  FT8:  CQ Q0AAA EN52".to_string());
-    mixed.extend([rx("231001", "130000", "CQ Q0BBB FN42"), tx("231001", "130015", "Q0BBB Q0AAA EN52"), rx("231001", "130030", "Q0AAA Q0BBB -05")]);
-    mixed.push(rx("231002", "080000", "CQ Q0CCC JO22"));
-    let without: Vec<String> = mixed.iter().filter(|l| !old_decodes.contains(&l.as_str())).cloned().collect();
-    let shape = |p: &[DayPart]| -> Vec<(String, String, Vec<Value>, u64, u64)> { p.iter().map(|p| (p.call.clone(), p.date.clone(), json(&p.batches), p.slots, p.decodes)).collect() };
-    let (a, b) = (parts(&mixed, LATER), parts(&without, LATER));
-    assert_eq!(shape(&a), shape(&b));
-    assert_eq!(a.iter().map(|p| p.decodes).sum::<u64>(), 3, "every unflagged decode is still sent");
-    assert_eq!(a.iter().map(|p| p.dial_unsure).sum::<u64>(), 2);
+fn an_hf_decode_followed_by_a_transmission_on_the_same_dial_is_kept_under_that_band() {
+    let text = owned(&[
+        "2018-06-15 12:00  14.074 MHz  FT8",
+        "120000 -12  0.3 1234 ~  CQ Q0XYZ FN42           ",
+        "120000 -15  0.2 1500 ~  CQ Q0EEE EM12           ",
+        "180615_120015  Transmitting 14.074 MHz  FT8:  Q0XYZ Q0AAA EN52",
+        "120030  -8  0.1 1234 ~  Q0AAA Q0XYZ -08         ",
+        "180615_120045  Transmitting 14.074 MHz  FT8:  Q0XYZ Q0AAA R-10",
+    ]);
+    let want = |m: &str| ("20m".to_string(), 14_074_000, m.to_string());
+    assert_eq!(sent(&parts(&text, LATER)), vec![want("CQ Q0XYZ FN42"), want("CQ Q0EEE EM12"), want("Q0AAA Q0XYZ -08")]);
+}
+
+// Promise 4: a decode left out never reaches the duplicate check, so it cannot push out a
+// good copy of the same decode from another program's file read after it.
+#[test]
+fn a_decode_left_out_never_pushes_a_good_copy_out_as_a_duplicate() {
+    let old = ["2023-10-01 12:00  14.074 MHz  FT8", "120000 -12  0.3 1234 ~  CQ Q0XYZ FN42           "];
+    let new = [rx("231001", "120000", "CQ Q0XYZ FN42")];
+    let mut days = HistoryDays::new();
+    for l in lines(&owned(&old)).into_iter().chain(lines(&new)) {
+        days.add(l);
+    }
+    assert_eq!(days.duplicates(), 0, "the unproven copy took the good one's place");
+    let p: Vec<DayPart> = days.finish(TODAY.call).iter().flat_map(|d| day_parts(d, &GridBook::new(), TODAY, APP, LATER)).collect();
+    assert_eq!(sent(&p), vec![("20m".to_string(), 14_074_000, "CQ Q0XYZ FN42".to_string())]);
+}
+
+// Promise 2: a decode followed by a header, by a transmission on another dial, or by nothing,
+// or on a dial at or above 30 MHz, is not sent, and is counted. The transmission still goes.
+#[test]
+fn a_decode_whose_dial_is_not_proven_is_left_out_and_counted() {
+    let decode = "120000 -12  0.3 1234 ~  CQ Q0XYZ FN42           ";
+    let cases: [(&str, Vec<&str>, Vec<&str>); 4] = [
+        // Out to 6 m and back: the header on the way back looks like any other.
+        ("a header between", vec!["2018-06-15 12:00  14.074 MHz  FT8", decode, "2018-06-15 12:01  14.074 MHz  FT8"], vec!["180615_120115  Transmitting 14.074 MHz  FT8:  Q0XYZ Q0AAA EN52"]),
+        ("a transmission on another dial", vec!["2018-06-15 12:00  14.074 MHz  FT8", decode], vec!["180615_120015  Transmitting 50.313 MHz  FT8:  Q0XYZ Q0AAA EN52"]),
+        ("nothing after", vec!["2018-06-15 12:00  14.074 MHz  FT8", decode], vec![]),
+        // 6 m to 2 m and back writes nothing.
+        ("a dial at 30 MHz or above", vec!["2018-06-15 12:00  50.313 MHz  FT8", decode], vec!["180615_120015  Transmitting 50.313 MHz  FT8:  Q0XYZ Q0AAA EN52"]),
+    ];
+    for (case, before, after) in cases {
+        let text = owned(&[before, after.clone()].concat());
+        assert_eq!(sent(&parts(&text, LATER)), vec![], "{case}");
+        let mut r = HistoryReader::new();
+        let given: Vec<HistoryLine> = text.iter().flat_map(|l| r.read(format!("{l}\n").as_bytes())).collect();
+        assert_eq!((r.counts().decodes, r.counts().dial_unsure), (0, 1), "{case}: {given:?}");
+        assert_eq!(given.len(), after.len(), "{case}: the transmission is given");
+    }
 }

@@ -12,13 +12,13 @@ const FIX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/history/"
 fn read_file(name: &str) -> (Vec<HistoryLine>, HistoryReader) {
     let bytes = std::fs::read(format!("{FIX}{name}")).unwrap();
     let mut r = HistoryReader::new();
-    let got = bytes.split_inclusive(|&b| b == b'\n').filter_map(|l| r.read(l)).collect();
+    let got = bytes.split_inclusive(|&b| b == b'\n').flat_map(|l| r.read(l)).collect();
     (got, r)
 }
 
 fn read_lines(lines: &[&str]) -> (Vec<HistoryLine>, HistoryReader) {
     let mut r = HistoryReader::new();
-    let got = lines.iter().filter_map(|l| r.read(format!("{l}\n").as_bytes())).collect();
+    let got = lines.iter().flat_map(|l| r.read(format!("{l}\n").as_bytes())).collect();
     (got, r)
 }
 
@@ -62,6 +62,8 @@ fn ap(mut x: D, low: bool) -> D {
 
 /// WSJT-X 1.8.0 to 1.9.1: the decoder's own line, not trimmed, message in 22 columns; date and
 /// dial on header lines; transmissions stamped `yyMMdd_hhmmss`. Written with CRLF (Windows).
+/// The two 14:02 decodes are given, proven by the transmission on their dial; the 14:02:30
+/// one is followed by a header and the 14:05:15 one by nothing, so both are counted, not given.
 #[test]
 fn reads_wsjtx_1_8_lines() {
     let (got, r) = read_file("wsjtx-1.8.0-ALL.TXT");
@@ -71,20 +73,16 @@ fn reads_wsjtx_1_8_lines() {
         vec![
             d(t + 120, 14_074_000, "20m", "FT8", -12, 0.3, 1234, "CQ Q0XYZ FN42"),
             ap(d(t + 120, 14_074_000, "20m", "FT8", -3, -0.1, 987, "Q0ABC Q0DEF JO22"), true),
-            d(t + 150, 14_074_000, "20m", "FT8", -8, 0.2, 1240, "Q0ABC Q0XYZ -08"),
-            d(t + 315, 7_074_000, "40m", "FT8", 4, 1.1, 2100, "CQ DX Q0GHI JO22"),
         ]
     );
     assert_eq!(txs(&got), vec![(t + 135, 14_074_000, "FT8", "Q0XYZ Q0ABC EN52".to_string())]);
     for l in &got {
         if let HistoryLine::Decode(x) = l {
             assert_eq!(x.layout, Layout::WsjtxOld);
-            // These versions do not write a dial change at or above 30 MHz.
-            assert!(x.dial_unsure);
         }
     }
     let c = r.counts();
-    assert_eq!((c.decodes, c.transmissions, c.other_mode, c.unreadable), (4, 1, 1, 1), "{c:?}");
+    assert_eq!((c.decodes, c.transmissions, c.other_mode, c.unreadable, c.dial_unsure), (2, 1, 1, 1, 2), "{c:?}");
 }
 
 /// WSJT-X 1.8 and 1.9 on Linux: `t.mid(0,n-2)` cuts the last character of a line that ends
@@ -95,6 +93,7 @@ fn reads_wsjtx_1_8_lines_written_on_linux() {
         "2017-11-05 14:02  14.074 MHz  FT8",
         "140200  -3 -0.1  987 ~  Q0ABC Q0DEF JO22     ? a",
         "140200 -12  0.3 1234 ~  CQ Q0XYZ FN42           ",
+        "171105_140215  Transmitting 14.074 MHz  FT8:  Q0XYZ Q0ABC EN52",
     ]);
     let t = 1_509_890_400;
     assert_eq!(
@@ -112,6 +111,7 @@ fn reads_a_wsjtx_1_9_dxpedition_line() {
     let (got, _) = read_lines(&[
         "2018-06-01 12:00  14.090 MHz  FT8",
         "120015 -10  0.2  600 ~  Q0ABC RR73; Q0DEF <Q0FOX> -12           ",
+        "180601_120030  Transmitting 14.090 MHz  FT8:  Q0FOX Q0ABC R-10",
     ]);
     let x = decodes(&got);
     assert_eq!(x.len(), 1, "{got:?}");
@@ -154,7 +154,7 @@ fn reads_wsjtx_2_and_3_lines() {
     assert_eq!(txs(&got), vec![(t + 15, 14_074_000, "FT8", "Q0XYZ Q0ABC EN52".to_string())]);
     for l in &got {
         if let HistoryLine::Decode(x) = l {
-            assert_eq!((x.layout, x.dial_unsure), (Layout::Wsjtx, false));
+            assert_eq!(x.layout, Layout::Wsjtx);
         }
     }
     assert_eq!(r.counts().other_mode, 1);
@@ -236,9 +236,10 @@ fn reads_old_and_new_wsjtx_layouts_in_one_file() {
     let (got, _) = read_lines(&[
         "2019-02-20 10:00  14.074 MHz  FT8",
         "100015 -10  0.2  600 ~  CQ Q0XYZ FN42",
+        "190220_100030  Transmitting 14.074 MHz  FT8:  Q0XYZ Q0ABC EN52",
         "190226_100030    14.074 Rx FT8    -12  0.3 1234 CQ Q0XYZ FN42",
     ]);
-    let layouts: Vec<_> = got.iter().map(|l| match l { HistoryLine::Decode(d) => d.layout, _ => unreachable!() }).collect();
+    let layouts: Vec<_> = got.iter().filter_map(|l| match l { HistoryLine::Decode(d) => Some(d.layout), _ => None }).collect();
     assert_eq!(layouts, vec![Layout::WsjtxOld, Layout::Wsjtx]);
 }
 
@@ -271,7 +272,7 @@ fn corrupt_lines_are_counted_and_give_nothing() {
     ];
     let mut r = HistoryReader::new();
     for line in bad {
-        assert_eq!(r.read(line), None, "{:?}", String::from_utf8_lossy(line));
+        assert_eq!(r.read(line), vec![], "{:?}", String::from_utf8_lossy(line));
     }
     let c = r.counts();
     assert_eq!(c.lines, bad.len() as u64);
@@ -301,9 +302,11 @@ fn cut_and_changed_lines_never_panic_and_cuts_before_the_message_give_nothing() 
     for (g, message_at) in good {
         for cut in 0..g.len() {
             let mut r = primed();
-            let got = r.read(format!("{}\n", &g[..cut]).as_bytes());
+            let mut got = r.read(format!("{}\n", &g[..cut]).as_bytes());
+            // A transmission on the old header's dial gives any WSJT-X 1.8.0 to 2.0.0 decode held.
+            got.extend(r.read(b"171105_140215  Transmitting 14.074 MHz  FT8:  Q0XYZ Q0ABC EN52\n"));
             if cut <= message_at {
-                assert!(!matches!(got, Some(HistoryLine::Decode(_))), "{:?} gave {got:?}", &g[..cut]);
+                assert!(!got.iter().any(|l| matches!(l, HistoryLine::Decode(_))), "{:?} gave {got:?}", &g[..cut]);
             }
         }
         for at in 0..g.len() {
@@ -345,6 +348,7 @@ fn an_old_wsjtx_decode_that_goes_back_in_time_is_skipped() {
         "2018-12-20 09:30  10.136 MHz  FT8",
         "093000 -15  0.4 1500 ~  CQ Q0XYZ FN42",
         "080000 -15  0.4 1500 ~  CQ Q0XYZ FN42",
+        "181220_093015  Transmitting 10.136 MHz  FT8:  CQ Q0ABC EN52",
     ]);
     assert_eq!(decodes(&got).len(), 1);
     assert_eq!(r.counts().ambiguous_date, 1);
@@ -354,7 +358,7 @@ fn an_old_wsjtx_decode_that_goes_back_in_time_is_skipped() {
 /// midnight belongs to the day before the header's.
 #[test]
 fn an_old_wsjtx_decode_just_before_a_midnight_header_is_dated_the_day_before() {
-    let (got, _) = read_lines(&["2018-12-21 00:00  10.136 MHz  FT8", "235945 -15  0.4 1500 ~  CQ Q0XYZ FN42"]);
+    let (got, _) = read_lines(&["2018-12-21 00:00  10.136 MHz  FT8", "235945 -15  0.4 1500 ~  CQ Q0XYZ FN42", "181221_000000  Transmitting 10.136 MHz  FT8:  CQ Q0ABC EN52"]);
     assert_eq!(decodes(&got)[0].0, 1_545_298_200 - 9 * 3600 - 30 * 60 + 86_400 - 15);
 }
 
@@ -378,8 +382,8 @@ fn groups_by_utc_day_and_drops_repeated_decodes() {
 fn the_dedupe_key_is_the_slot_band_mode_and_message_whoever_wrote_it() {
     let mut r = HistoryReader::new();
     r.read(b"20231001_115900  14.074 MHz  FT8 JTDX v2.2.159\n");
-    let a = r.read(b"231001_120000    14.074 Rx FT8    -12  0.3 1234 CQ Q0XYZ FN42\n");
-    let b = r.read(b"20231001_120000 -11  0.2 1236 ~ CQ Q0XYZ FN42\n");
+    let a = r.read(b"231001_120000    14.074 Rx FT8    -12  0.3 1234 CQ Q0XYZ FN42\n").pop();
+    let b = r.read(b"20231001_120000 -11  0.2 1236 ~ CQ Q0XYZ FN42\n").pop();
     let (Some(HistoryLine::Decode(a)), Some(HistoryLine::Decode(b))) = (a, b) else { panic!() };
     assert_eq!(a.key(), "1696161600|20m|FT8|CQ Q0XYZ FN42");
     assert_eq!(a.key(), b.key());

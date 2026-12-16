@@ -23,7 +23,7 @@
 //!   same checksum is never sent again; a part that grew is sent again and the server keeps the
 //!   longer.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::ErrorKind;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
@@ -147,28 +147,30 @@ struct Cursor {
     file: BufReader<File>,
     reader: HistoryReader,
     buf: Vec<u8>,
+    /// Lines the reader gave that are not yet taken, in order.
+    ready: VecDeque<HistoryLine>,
     next: Option<HistoryLine>,
 }
 
 impl Cursor {
     fn open(path: &Path) -> io::Result<Cursor> {
-        let mut c = Cursor { file: BufReader::new(File::open(path)?), reader: HistoryReader::new(), buf: Vec::new(), next: None };
+        let mut c = Cursor { file: BufReader::new(File::open(path)?), reader: HistoryReader::new(), buf: Vec::new(), ready: VecDeque::new(), next: None };
         c.advance()?;
         Ok(c)
     }
 
     /// Reads up to the next line that is a decode or a transmission.
     fn advance(&mut self) -> io::Result<()> {
-        self.next = None;
         loop {
+            self.next = self.ready.pop_front();
+            if self.next.is_some() {
+                return Ok(());
+            }
             self.buf.clear();
             if self.file.read_until(b'\n', &mut self.buf)? == 0 {
                 return Ok(());
             }
-            if let Some(line) = self.reader.read(&self.buf) {
-                self.next = Some(line);
-                return Ok(());
-            }
+            self.ready.extend(self.reader.read(&self.buf));
         }
     }
 
@@ -235,7 +237,7 @@ impl Days {
     /// Lines read that were not used: not shaped as any writer writes them, or without the
     /// date, dial or slot they need, or of a day already passed, or stamped after now.
     pub fn unreadable(&self) -> u64 {
-        let sum = |c: &HistoryCounts| c.unreadable + c.no_context + c.ambiguous_date + c.off_grid;
+        let sum = |c: &HistoryCounts| c.unreadable + c.no_context + c.ambiguous_date + c.off_grid + c.dial_unsure;
         self.cursors.iter().map(|c| sum(&c.reader.counts())).sum::<u64>() + self.late
     }
 }
