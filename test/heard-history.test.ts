@@ -306,7 +306,7 @@ describe("promise 7: the limits, and HEARD_ON off answers 503", () => {
     }
     env.HEARD = object;
     expect(objects.size).toBe(0);
-    const direct = await heard.addHistory({ call: "Q0TEST", owner: "x", key: `heard/v1/history/Q0TEST/${A}/${DAY}.gz`, hash: "x", raw: 1, gz: new Uint8Array([1]) });
+    const direct = await heard.addHistory({ call: "Q0TEST", owner: "x", key: `heard/v1/history/Q0TEST/${A}/${DAY}.gz`, hash: "x", raw: 1, gz: new Uint8Array([1]), fmt: 1, tx: 0 });
     expect(direct.status).toBe(503);
     expect(objects.size).toBe(0);
   });
@@ -753,5 +753,120 @@ describe("a removal on request sets a callsign's history aside (decision 75): de
     expect(await removal("POST")).toMatchObject({ status: 200, body: { history: 0 } });
     expect(await removal("DELETE")).toMatchObject({ status: 200, body: { history: 0 } });
     expect((await post(part(lines(1)), "", as(KEY_A))).body.result).toBe("stored");
+  });
+});
+
+describe("the format number, ?fmt (decision 212): a higher format replaces a lower one for the same day", () => {
+  const lines = (n: number) => [batch(), batch({ band: "40m", dial: 7_074_000 }), batch({ band: "15m", dial: 21_074_000 }), batch({ band: "10m", dial: 28_074_000 })].slice(0, n);
+  const k = (d = "", owner = A) => `heard/v1/history/Q0TEST/${owner}/${DAY}${d}.gz`;
+  const rows = () => db.prepare("SELECT key, fmt, tx FROM history ORDER BY key").all() as { key: string; fmt: number; tx: number | null }[];
+  const count = async (key: string) => (await unzip(key)).split("\n").filter(Boolean).length;
+  const read = () => heard.historyToRead("Q0TEST", DAY);
+
+  it("a part sent without fmt is format 1, as is fmt=1; anything but 1 or 2 is refused", async () => {
+    expect((await post(part(lines(1)))).body.result).toBe("stored");
+    expect(rows()).toEqual([{ key: k(), fmt: 1, tx: 1 }]);
+    expect((await post(part(lines(1)), "?fmt=1")).body.result).toBe("have it");
+    for (const q of ["?fmt=0", "?fmt=3", "?fmt=x", "?fmt=1.5", "?fmt="]) expect(await post(part(lines(1)), q), q).toMatchObject({ status: 400, body: { why: "fmt: 1 or 2, the history format (1 when left out)" } });
+  });
+
+  it("a format-2 part replaces the format-1 part held for the same day even when shorter", async () => {
+    await post(part(lines(3)));
+    expect((await post(part(lines(1)), "?fmt=2")).body.result).toBe("replaced");
+    expect(await count(k())).toBe(1);
+    expect(rows()).toEqual([{ key: k(), fmt: 2, tx: 1 }]);
+    expect(await read()).toEqual([k()]);
+  });
+
+  it("the same bytes sent again as format 2 are answered \"have it\" and held as format 2, nothing written", async () => {
+    await post(part(lines(2)));
+    objects.clear();
+    expect((await post(part(lines(2)), "?fmt=2")).body.result).toBe("have it");
+    expect(objects.size).toBe(0);
+    expect(rows()).toEqual([{ key: k(), fmt: 2, tx: 2 }]);
+  });
+
+  it("a format-1 part never replaces a format-2 part, however long", async () => {
+    await post(part(lines(1)), "?fmt=2");
+    expect((await post(part(lines(4)))).body.result).toBe("newer held");
+    expect((await post(part(lines(4)), "?fmt=1")).body.result).toBe("newer held");
+    expect(await count(k())).toBe(1);
+    expect(rows()).toEqual([{ key: k(), fmt: 2, tx: 1 }]);
+  });
+
+  it("between parts of one format the longer is kept, as before", async () => {
+    await post(part(lines(2)), "?fmt=2");
+    expect((await post(part(lines(1)), "?fmt=2")).body.result).toBe("longer held");
+    expect((await post(part(lines(3)), "?fmt=2")).body.result).toBe("replaced");
+    expect(await count(k())).toBe(3);
+  });
+
+  it("a complete split in format 2 retires a longer format-1 day split another way; a part-way one does not", async () => {
+    await post(part(lines(4)));
+    expect((await post(part(lines(1)), "?part=1&of=2&fmt=2")).body.result).toBe("stored");
+    expect([...objects.keys()].sort()).toEqual([k(), k(".1of2")].sort());
+    // A reader takes the complete format-1 day until the format-2 split is complete.
+    expect(await read()).toEqual([k()]);
+    expect((await post(part(lines(1)), "?part=2&of=2&fmt=2")).body.result).toBe("stored");
+    expect([...objects.keys()].sort()).toEqual([k(".1of2"), k(".2of2")]);
+    expect(rows().map((r) => r.key)).toEqual([k(".1of2"), k(".2of2")]);
+    expect(await read()).toEqual([k(".1of2"), k(".2of2")]);
+  });
+
+  it("a complete format-1 split never retires a format-2 day, however long", async () => {
+    await post(part(lines(1)), "?fmt=2");
+    await post(part(lines(4)), "?part=1&of=2");
+    await post(part(lines(4)), "?part=2&of=2");
+    expect([...objects.keys()].sort()).toEqual([k(), k(".1of2"), k(".2of2")].sort());
+    expect(await read()).toEqual([k()]);
+  });
+
+  it("a reader prefers the higher format among complete splits, then the most bytes; a split counts as its lowest part's format", () => {
+    const held = (h: { key: string; raw: number; fmt?: number }[]) => splitToRead(h.map((x) => ({ ...x, owner: A })), A);
+    expect(held([{ key: k(), raw: 5000, fmt: 1 }, { key: k(".1of2"), raw: 100, fmt: 2 }, { key: k(".2of2"), raw: 100, fmt: 2 }])).toEqual([k(".1of2"), k(".2of2")]);
+    expect(held([{ key: k(), raw: 5000, fmt: 1 }, { key: k(".1of2"), raw: 100, fmt: 2 }, { key: k(".2of2"), raw: 100, fmt: 1 }, { key: k(".1of3"), raw: 9, fmt: 2 }])).toEqual([k()]);
+    // Rows read before the format existed are format 1.
+    expect(held([{ key: k(), raw: 5000 }, { key: k(".1of2"), raw: 100, fmt: 2 }, { key: k(".2of2"), raw: 100, fmt: 2 }])).toEqual([k(".1of2"), k(".2of2")]);
+  });
+
+  it("transmitting slots are counted at upload, over every line of the part", async () => {
+    const tx = (t: number) => ({ t, tx: true, msg: "Q0ABC Q0TEST EN52", df: 1500 });
+    await post(part([batch({ slots: [{ t: DAY_S + 60, dec: [] }, tx(DAY_S + 75), tx(DAY_S + 105)] }), batch({ band: "40m", dial: 7_074_000 }), batch({ band: "15m", dial: 21_074_000, slots: [{ t: DAY_S + 60, dec: [] }] })]), "?fmt=2");
+    expect(rows()).toEqual([{ key: k(), fmt: 2, tx: 3 }]);
+  });
+
+  it("a removal sets aside every format, and its undo brings every format back", async () => {
+    env.QUERY_TOKEN = "owner-token";
+    const subtle = crypto.subtle as SubtleCrypto & { timingSafeEqual?: (a: ArrayBuffer, b: ArrayBuffer) => boolean };
+    subtle.timingSafeEqual ??= (a, b) => {
+      const [x, y] = [a, b].map((v) => new Uint8Array(v as ArrayBuffer)) as [Uint8Array, Uint8Array];
+      return x.length === y.length && x.every((v, i) => v === y[i]);
+    };
+    env.OUTCOMES = { getByName: () => ({ setAside: async () => ({ outcomes: 0 }), undoSetAside: async () => ({ outcomes: 0 }), writeCardsWithheld: async () => {} }) };
+    const removal = async (method: "POST" | "DELETE") => (await (await worker.fetch(new Request("https://api.example/v0/removal", { method, headers: { authorization: "Bearer owner-token" }, body: JSON.stringify({ call: "Q0TEST" }) }), env as never)).json()) as Record<string, unknown>;
+    await post(part(lines(4)));
+    await post(part(lines(1)), "?part=1&of=2&fmt=2");
+    await post(part([batch({ slots: [{ t: DAY_S + 86_400, dec: [] }] })]), "?fmt=2");
+    expect(await removal("POST")).toMatchObject({ history: 3 });
+    expect(await read()).toEqual([]);
+    expect((db.prepare("SELECT COUNT(*) AS n FROM history WHERE aside IS NULL").get() as { n: number }).n).toBe(0);
+    expect(await removal("DELETE")).toMatchObject({ history: 3 });
+    expect(await read()).toEqual([k()]);
+    expect(rows().map((r) => [r.key, r.fmt])).toEqual([[k(".1of2"), 2], [k(), 1], [`heard/v1/history/Q0TEST/${A}/2022-03-02.gz`, 2]]);
+  });
+
+  it("a history table made before the format is given fmt and tx in place: its rows read as format 1, tx not counted", async () => {
+    const old = new DatabaseSync(":memory:");
+    old.prepare("CREATE TABLE history (key TEXT PRIMARY KEY, call TEXT NOT NULL, owner TEXT NOT NULL, hash TEXT NOT NULL, raw INTEGER NOT NULL, gz INTEGER NOT NULL, aside INTEGER)").all();
+    old.prepare("INSERT INTO history (key, call, owner, hash, raw, gz, aside) VALUES (?, 'Q0TEST', ?, 'h', 10, 5, NULL)").all(k(), A);
+    db = old;
+    heard = new Heard(ctx() as never, env as never);
+    // A second start finds the columns there and changes nothing.
+    heard = new Heard(ctx() as never, env as never);
+    expect(rows()).toEqual([{ key: k(), fmt: 1, tx: null }]);
+    db.prepare("INSERT INTO history_owner (call, owner) VALUES ('Q0TEST', ?)").all(A);
+    expect(await read()).toEqual([k()]);
+    // And a format-2 part replaces it, shorter or not.
+    expect((await post(part(lines(1)), "?fmt=2")).body.result).toBe("replaced");
   });
 });
