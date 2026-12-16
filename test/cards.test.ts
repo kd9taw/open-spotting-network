@@ -31,7 +31,7 @@ const NOW_MS = (AS_OF + 3600) * 1000;
 const part = (db: number) => ({ db, pm: 2.5, pairHours: 120 });
 function band(over: Partial<BandCard> = {}): BandCard {
   return {
-    sending: part(2.1), hearing: part(-0.4), balance: { db: 2.5 },
+    sending: part(2.1), hearing: part(-0.4), balance: { db: 2.5, pm: 3.4 },
     direction: { db: [3, -3.2, 0, 0.5, null, null, null, null] }, pattern: { best: "N", worst: "NE", spread: 6.2 },
     dayNight: { db: -3.1 }, worstHours: { worst: 14, swing: 7.4 },
     reach: { receivers: 41, far: 12, area: { receivers: 30, far: 9 } },
@@ -106,13 +106,14 @@ const meta = {
       fit: ["2026-12-05T00:00:00.000Z", "2026-12-12T00:00:00.000Z"], judged: ["2026-12-12T00:00:00.000Z", "2026-12-13T00:00:00.000Z"],
       checks: {
         nextDay: { figure: 0.157, n: 2000, pass: true },
-        coverage: { sending: { plusMinus: { "50+": 2.5, "100+": 2.1, "200+": 1.6, "500+": 1.1 }, figure: 0.8, n: 900, pass: true, held: 720, runs: 1 }, hearing: { plusMinus: { "50+": 2.4, "100+": 2, "200+": 1.5, "500+": 1 }, figure: 0.79, n: 800, pass: true, held: 632, runs: 1 } },
+        coverage: { sending: { plusMinus: { "50+": 2.5, "100+": 2.1, "200+": 1.6, "500+": 1.1 }, figure: 0.8, n: 900, pass: true, held: 720, runs: 1 }, hearing: { plusMinus: { "50+": 2.4, "100+": 2, "200+": 1.5, "500+": 1 }, figure: 0.79, n: 800, pass: true, held: 632, runs: 1 }, balance: { plusMinus: { "50+": 3.4, "100+": 2.9, "200+": 2.3, "500+": 1.6 }, figure: 0.8, n: 700, pass: true, held: 560, runs: 1 } },
         direction: { figure: 0.91, n: 400, pass: true, held: 364, runs: 1 },
         dayNight: { figure: 0.86, n: 150, pass: true, held: 129, runs: 3 },
+        balance: { figure: 0.74, n: 5000, pass: true, held: 3700, runs: 1 },
         atOtherEnd: { figure: 0.266, n: 600, pass: true, before: 7.9, after: 5.8 },
         provisional: { "10-29": { figure: 1.8, n: 140, pass: true, runs: 2 }, "30+": { figure: 1.2, n: 60, pass: false, runs: 7, why: "too few to judge" } },
       },
-      floors: { nextDayCut: 0.1, coverage: [0.75, 0.85], direction: 0.8, dayNight: 0.8, provisional: [2.5, 2] },
+      floors: { nextDayCut: 0.1, coverage: [0.75, 0.85], direction: 0.8, dayNight: 0.8, balance: 0.65, provisional: [2.5, 2] },
     },
   },
 };

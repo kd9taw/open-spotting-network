@@ -2,7 +2,7 @@
 // the daily run's fit, with decision 170's minimums and daily checks applied, stored in shards.
 // Every callsign here is made up (Q prefix), and every world is made up.
 import { describe, expect, it } from "vitest";
-import { GATES, bandCard, buildCards, fitAtOtherEnd, judgeAtOtherEnd, rbnStationCheck, wsprHearingCheck, type BandInput, type CardChecks, type RbnRow, type WsprRow } from "../src/card-build";
+import { GATES, bandCard, buildCards, checkBalance, fitAtOtherEnd, judgeAtOtherEnd, rbnStationCheck, wsprHearingCheck, type BandInput, type CardChecks, type RbnRow, type WsprRow } from "../src/card-build";
 import { SHARDS, WHY, shardOf, type BandCard } from "../src/cards";
 import { ATTRIBUTION } from "../src/intake";
 import { HourBuilder, fit, type HourTable, type Hours, type SpotRow } from "../src/station-model";
@@ -12,9 +12,10 @@ const pass = { figure: 0.9, n: 400, pass: true };
 const pm = { "50+": 2.5, "100+": 2.1, "200+": 1.6, "500+": 1.1 };
 const CHECKS: CardChecks = {
   nextDay: { figure: 0.16, n: 2000, pass: true },
-  coverage: { sending: { ...pass, figure: 0.8, plusMinus: pm }, hearing: { ...pass, figure: 0.8, plusMinus: pm } },
+  coverage: { sending: { ...pass, figure: 0.8, plusMinus: pm }, hearing: { ...pass, figure: 0.8, plusMinus: pm }, balance: { ...pass, figure: 0.8, plusMinus: { "50+": 3.4, "100+": 2.9, "200+": 2.3, "500+": 1.6 } } },
   direction: pass,
   dayNight: pass,
+  balance: { figure: 0.74, n: 5000, pass: true },
 };
 const sectors = (v: number[]) => v.map((x) => ({ sum: x * 20, n: 20 }));
 const FULL: BandInput = {
@@ -43,7 +44,8 @@ describe("promise 1: a card shows exactly the parts whose checks passed; each wi
     expect(c.why).toEqual({});
     expect(c.sending).toEqual({ db: 2, pm: 2.1, pairHours: 120 });
     expect(c.hearing).toEqual({ db: -1, pm: 2.5, pairHours: 60 });
-    expect(c.balance).toEqual({ db: 3 });
+    // Its ± is the balance's own, by the fewer of its two figures' pair-hours (60: the 50+ class).
+    expect(c.balance).toEqual({ db: 3, pm: 3.4 });
     expect(c.direction).toEqual({ db: [3, -3, 0, 0.5, 0, 0, 0, 0] });
     expect(c.pattern).toEqual({ best: "N", worst: "NE", spread: 6 });
     expect(c.dayNight).toEqual({ db: -4 });
@@ -55,7 +57,7 @@ describe("promise 1: a card shows exactly the parts whose checks passed; each wi
 
   it("names which daily check holds back which parts", () => {
     expect(GATES).toEqual({
-      sending: ["nextDay", "coverage.sending"], hearing: ["nextDay", "coverage.hearing"], balance: ["nextDay", "coverage.sending", "coverage.hearing"],
+      sending: ["nextDay", "coverage.sending"], hearing: ["nextDay", "coverage.hearing"], balance: ["nextDay", "coverage.sending", "coverage.hearing", "coverage.balance", "balance"],
       direction: ["direction"], pattern: ["direction"], dayNight: ["dayNight"], worstHours: ["dayNight"], reach: [], middleHalf: ["nextDay"], weekly: ["nextDay"],
     });
   });
@@ -64,6 +66,8 @@ describe("promise 1: a card shows exactly the parts whose checks passed; each wi
     ["the next-day cut failed", { nextDay: { figure: 0.05, n: 2000, pass: false } }, ["sending", "hearing", "balance", "middleHalf", "weekly"], WHY.failed],
     ["sending's ± coverage failed", { coverage: { ...CHECKS.coverage, sending: { ...CHECKS.coverage.sending, figure: 0.6, pass: false } } }, ["sending", "balance"], WHY.failed],
     ["hearing's ± coverage had too few to judge", { coverage: { ...CHECKS.coverage, hearing: { ...CHECKS.coverage.hearing, n: 100, pass: false, why: "too few to judge" } } }, ["hearing", "balance"], WHY.tooFew],
+    ["the balance's mutual-pair check failed", { balance: { figure: 0.6, n: 5000, pass: false } }, ["balance"], WHY.failed],
+    ["the balance's ± coverage had too few to judge", { coverage: { ...CHECKS.coverage, balance: { ...CHECKS.coverage.balance, n: 100, pass: false, why: "too few to judge" } } }, ["balance"], WHY.tooFew],
     ["direction failed", { direction: { figure: 0.7, n: 400, pass: false } }, ["direction", "pattern"], WHY.failed],
     ["day and night had too few to judge", { dayNight: { figure: 1, n: 20, pass: false, why: "too few to judge" } }, ["dayNight", "worstHours"], WHY.tooFew],
   ] as const)("%s: those parts are withheld with the reason, the rest shown", (_, over, held, why) => {
@@ -83,6 +87,20 @@ describe("promise 1: a card shows exactly the parts whose checks passed; each wi
     expect(c.sending).toBeNull();
     expect(c.why.sending).toBe(WHY.noPlusMinus);
     expect(c.balance).toBeNull();
+  });
+
+  it("no ± measured for the balance's pair-hours: the balance alone is withheld, never shown bare", () => {
+    const c = bandCard(FULL, { ...CHECKS, coverage: { ...CHECKS.coverage, balance: { ...CHECKS.coverage.balance, plusMinus: { ...pm, "50+": null } } } });
+    expect(c.balance).toBeNull();
+    expect(c.why).toEqual({ balance: WHY.noPlusMinus });
+    expect(c.sending).not.toBeNull();
+  });
+
+  it("checks from a run before the balance had its own: the balance is not yet checked, the rest shown", () => {
+    const { balance: _, ...old } = CHECKS;
+    const c = bandCard(FULL, { ...old, coverage: { sending: CHECKS.coverage.sending, hearing: CHECKS.coverage.hearing } } as unknown as CardChecks);
+    expect(c.balance).toBeNull();
+    expect(c.why).toEqual({ balance: WHY.unchecked });
   });
 });
 
@@ -404,6 +422,44 @@ describe("the weekly series", () => {
     expect(f.shown[call]!["20m"]![0]).toBeNull();
     expect(f.shown[call]!["20m"]![1]).not.toBeNull();
   }, 30_000);
+});
+
+describe("the balance's mutual-pair check", () => {
+  it("on the next hours, the station with the higher balance is the one heard better in most clear mutual pairs", () => {
+    const m = fit(source(W.slice(0, 12)));
+    const c = checkBalance(source(W.slice(12)), m);
+    expect(c.n).toBeGreaterThanOrEqual(100);
+    // This world's paths are not the same both ways (each direction draws its own), so not every pair holds.
+    expect(c.figure!).toBeGreaterThan(0.7);
+    expect(c.pass).toBe(true);
+  }, 30_000);
+
+  it("fails when the balances point the wrong way (sending and hearing swapped)", () => {
+    const m = fit(source(W.slice(0, 12)));
+    const c = checkBalance(source(W.slice(12)), { ...m, sending: m.hearing, hearing: m.sending, sendingN: m.hearingN, hearingN: m.sendingN });
+    expect(c.n).toBeGreaterThanOrEqual(100);
+    expect(c.figure!).toBeLessThan(0.3);
+    expect(c.pass).toBe(false);
+  }, 30_000);
+
+  it("counts each pair of stations once an hour, only where both have a balance and the two differ by 3 dB or more", () => {
+    // Three stations on 20m (band 5 of 11): Q1A balance +4, Q1B 0, Q1C +1.5; Q1D has too few pair-hours.
+    const NB = 11, calls = ["Q1A", "Q1B", "Q1C", "Q1D"], at = (i: number) => i * NB + 5;
+    const m = { calls, index: new Map(calls.map((c, i) => [c, i])), sending: new Float32Array(4 * NB), hearing: new Float32Array(4 * NB), sendingN: new Uint32Array(4 * NB), hearingN: new Uint32Array(4 * NB) };
+    [[4, 0], [0, 0], [1.5, 0], [9, 0]].forEach(([s, h], i) => ((m.sending[at(i)] = s!), (m.hearing[at(i)] = h!), (m.sendingN[at(i)] = 50), (m.hearingN[at(i)] = i === 3 ? 49 : 50)));
+    const hour = (h: number, rows: [string, string, number][]) => {
+      const b = new HourBuilder(H0 + h * 3600, "FT8");
+      for (const [s, r, snr] of rows) b.add({ band: "20m", mode: "FT8", senderCall: s, receiverCall: r, senderGrid: "FN42", receiverGrid: "FN42", snrDb: snr, rxTime: H0 + h * 3600 + 7 });
+      return b.table();
+    };
+    const c = checkBalance(source([
+      // Hour 0: A and B heard each other, A better (held); A and C differ by 2.5 dB (not judged); B heard C (one way only).
+      hour(0, [["Q1A", "Q1B", -5], ["Q1B", "Q1A", -9], ["Q1A", "Q1C", -1], ["Q1C", "Q1A", -1], ["Q1B", "Q1C", -3]]),
+      // Hour 1: A and B again, B heard better (not held); A and D both ways (D has no balance).
+      hour(1, [["Q1A", "Q1B", -12], ["Q1B", "Q1A", -4], ["Q1A", "Q1D", -2], ["Q1D", "Q1A", -20]]),
+    ]), m);
+    expect(c).toEqual({ figure: 0.5, n: 2, held: 1, pass: false });
+  });
 });
 
 describe("the at-other-end line", () => {

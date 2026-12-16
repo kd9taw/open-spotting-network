@@ -69,7 +69,7 @@ describe("the study's hour tables", () => {
 });
 
 describe("daily runs pooled for a thin check", () => {
-  const tally = (n: number) => ({ direction: { held: n, n }, dayNight: { held: n, n }, coverage: { sending: { held: n, n }, hearing: { held: n, n } } });
+  const tally = (n: number) => ({ direction: { held: n, n }, dayNight: { held: n, n }, balance: { held: n, n }, coverage: { sending: { held: n, n }, hearing: { held: n, n }, balance: { held: n, n } } });
   it("store each run's own judged items and pool the 6 runs before it while a check is short", () => {
     const runs = join(dir, "runs");
     rmSync(runs, { recursive: true, force: true });
@@ -80,6 +80,8 @@ describe("daily runs pooled for a thin check", () => {
     expect(out.direction).toMatchObject({ n: 100, runs: 7, pass: true });
     expect(out.direction.why).toBeUndefined();
     expect(out.coverage.sending).toMatchObject({ n: 100, runs: 7, pass: false, why: "too few to judge" });
+    expect(out.balance).toMatchObject({ n: 100, runs: 7, pass: true });
+    expect(out.coverage.balance).toMatchObject({ n: 100, runs: 7, pass: false, why: "too few to judge" });
     expect(JSON.parse(readFileSync(join(runs, "FT4", `${DAY}.json`), "utf8"))).toEqual(tally(10));
     expect(out.unreadable).toBe(0);
   });
@@ -98,6 +100,21 @@ describe("daily runs pooled for a thin check", () => {
     expect(out.unreadable).toBe(4);
     expect(out.direction).toMatchObject({ n: 40, runs: 2, pass: false, why: "too few to judge" });
     expect(out.dayNight).toMatchObject({ n: 40, runs: 2 });
+  });
+
+  it("pool the balance's checks only from runs that kept them: runs from before them count for the others", () => {
+    const runs = join(dir, "runs-old");
+    rmSync(runs, { recursive: true, force: true });
+    mkdirSync(join(runs, "FT4"), { recursive: true });
+    const { balance: _, ...old } = tally(30);
+    const before = { ...old, coverage: { sending: old.coverage.sending, hearing: old.coverage.hearing } };
+    writeFileSync(join(runs, "FT4", "2026-12-04.json"), JSON.stringify(before));
+    writeFileSync(join(runs, "FT4", "2026-12-03.json"), JSON.stringify(tally(30)));
+    const out = poolRuns(runs, "FT4", DAY, tally(10));
+    expect(out.unreadable).toBe(0);
+    expect(out.direction).toMatchObject({ n: 70, runs: 3 });
+    expect(out.balance).toMatchObject({ n: 40, runs: 2, why: "too few to judge" });
+    expect(out.coverage.balance).toMatchObject({ n: 40, runs: 2 });
   });
 });
 
@@ -217,6 +234,10 @@ describe("the daily run's cards and the WSPR hearing check, as files", () => {
       "30+": { figure: null, n: 0, pass: false, runs: 2, why: TEXT.tooFew },
     });
     expect(JSON.parse(meta).modes.FT8.floors.provisional).toEqual([2.5, 2.0]);
+    // The balance's own checks (decision 208): its ± by class with its coverage, and the mutual-pair check, floor 65%.
+    expect(JSON.parse(meta).modes.FT8.checks.coverage.balance).toMatchObject({ plusMinus: expect.any(Object), n: expect.any(Number), pass: expect.any(Boolean) });
+    expect(JSON.parse(meta).modes.FT8.checks.balance).toMatchObject({ n: expect.any(Number), pass: expect.any(Boolean), runs: 1 });
+    expect(JSON.parse(meta).modes.FT8.floors.balance).toBe(0.65);
     // What GET /v0/cards/check gives from it fits its schema.
     expect(valid(checkSchema, { v: 1, asOf: START + 86400, stale: false, modes: JSON.parse(meta).modes, wspr: null, rbn: null, attribution: ATTRIBUTION })).toBe(true);
     // The open dataset's part: area tables, no callsign.

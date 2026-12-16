@@ -21,7 +21,8 @@
         "pairHours": 120
       },
       "balance": {
-        "db": 2.5
+        "db": 2.5,
+        "pm": 3.4
       },
       "direction": {
         "db": [
@@ -99,7 +100,8 @@
         "pairHours": 120
       },
       "balance": {
-        "db": 2.5
+        "db": 2.5,
+        "pm": 3.4
       },
       "direction": {
         "db": [

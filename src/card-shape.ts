@@ -87,7 +87,8 @@ export interface Figure {
 export interface BandCard {
   sending: Figure | null;
   hearing: Figure | null;
-  balance: { db: number } | null;
+  /** Sending less hearing, dB, and its own measured ± (decision 208). */
+  balance: { db: number; pm: number } | null;
   direction: { db: (number | null)[] } | null;
   pattern: { best: Sector; worst: Sector; spread: number } | "no clear pattern" | null;
   dayNight: { db: number } | null;

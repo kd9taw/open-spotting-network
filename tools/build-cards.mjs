@@ -13,16 +13,19 @@
 //     Times are UTC hours, 2026-12-05T00, each window running up to its "to" hour. Fits the
 //     offsets on the fit window and runs decision 170's daily checks against the judge window:
 //     the next-day error cut; ± measured between the two halves of the fit window and its
-//     coverage judged from the second half to the judge window; the direction patterns and the
-//     day-night differences that held. Prints one JSON object, the shape of the daily proof.
+//     coverage judged from the second half to the judge window, for sending, hearing and the
+//     balance (sending less hearing); the direction patterns and the day-night differences that
+//     held; the balance's mutual-pair check (decision 208): of the clear mutual pairs on the judge
+//     window, the share the balances put the right way round. Prints one JSON object, the shape
+//     of the daily proof.
 //   node tools/build-cards.mjs study <mode> <fit from> <fit to> <judge from> <judge to> [pairs dir=data/pairs]
 //     The fit and the next-day error cut alone: the figures the capability study published.
 //   node tools/build-cards.mjs day <YYYY-MM-DD> [capture dir] [pairs dir]
 //     The daily run: the day's hour tables, then for each mode the checks of the 168 hours
 //     before the day against the day itself. Each run's own judged items are kept in
 //     <pairs>/runs/<mode>/<day>.json; a check with too few judged pools the runs before it.
-//   Direction and day-night need 100 judged, coverage 250 (the owner, 2026-12-13): a check
-//   short of it is withheld, "too few to judge".
+//   Direction and day-night need 100 judged, coverage 250 (the owner, 2026-12-13), the balance's
+//   mutual-pair check 100: a check short of it is withheld, "too few to judge".
 //   The daily run then writes the cards (train 2, src/card-build.ts): the offsets fitted on the
 //   168 hours that end with the day, each part withheld where its check failed. Every shard,
 //   <bucket>/cards/v1/<3 hex>.json.gz, all 4,096 of them, and <bucket>/cards/v1/meta.json (the
@@ -184,6 +187,11 @@ function figures(model, which, calls) {
   });
   return { value, n };
 }
+/** The balance as a card shows it, sending less hearing, its pair-hours the fewer of the two: on `calls`, as figures(). */
+function balanceFigures(model, calls) {
+  const s = figures(model, "sending", calls), h = figures(model, "hearing", calls);
+  return { value: s.value.map((v, k) => v - h.value[k]), n: s.n.map((v, k) => Math.min(v, h.n[k])) };
+}
 const round = (c) => ({ ...c, figure: c.figure === null ? null : Number(c.figure.toFixed(6)) });
 
 /** The fit on [fitFrom, fitTo) and its next-day error on [judgeFrom, judgeTo): the figures the capability study published. */
@@ -210,7 +218,8 @@ const alone = (c, which) => M.pooled(c, [], M.MIN_JUDGED[which], M.PASSES[which]
 const tallies = (k) => ({
   direction: { held: k.direction.held, n: k.direction.n },
   dayNight: { held: k.dayNight.held, n: k.dayNight.n },
-  coverage: Object.fromEntries(["sending", "hearing"].map((w) => [w, { held: k.coverage[w].held, n: k.coverage[w].n }])),
+  balance: { held: k.balance.held, n: k.balance.n },
+  coverage: Object.fromEntries(["sending", "hearing", "balance"].map((w) => [w, { held: k.coverage[w].held, n: k.coverage[w].n }])),
 });
 const isTally = (t) => typeof t?.held === "number" && typeof t?.n === "number";
 /** A kept run's items, or null for a file that is truncated or not a run's tallies. */
@@ -238,12 +247,14 @@ export function poolRuns(runsDir, mode, day, today) {
     .map((f) => readRun(`${dir}/${f}`));
   const earlier = read.filter((t) => t !== null);
   writeFileSync(`${dir}/${day}.json`, JSON.stringify(today));
-  const pool = (which, get) => round(M.pooled(get(today), earlier.map(get), M.MIN_JUDGED[which], M.PASSES[which]));
+  // A run kept before the balance had its checks pools for the others only.
+  const pool = (which, get) => round(M.pooled(get(today), earlier.map(get).filter(isTally), M.MIN_JUDGED[which], M.PASSES[which]));
   return {
     unreadable: read.length - earlier.length,
     direction: pool("direction", (t) => t.direction),
     dayNight: pool("dayNight", (t) => t.dayNight),
-    coverage: Object.fromEntries(["sending", "hearing"].map((w) => [w, pool("coverage", (t) => t.coverage[w])])),
+    balance: pool("balance", (t) => t.balance),
+    coverage: Object.fromEntries(["sending", "hearing", "balance"].map((w) => [w, pool("coverage", (t) => t.coverage[w])])),
   };
 }
 
@@ -257,8 +268,8 @@ export function check(mode, fitFrom, fitTo, judgeFrom, judgeTo, pairsDir = "data
   const a = M.fit(hoursOf(pairsDir, mode, fitFrom, half)), b = M.fit(hoursOf(pairsDir, mode, half, fitTo)), c = M.fit(later);
   const calls = [...new Set([...a.calls, ...b.calls, ...c.calls])];
   const coverage = {};
-  for (const which of ["sending", "hearing"]) {
-    const [fa, fb, fc] = [a, b, c].map((m) => figures(m, which, calls));
+  for (const which of ["sending", "hearing", "balance"]) {
+    const [fa, fb, fc] = [a, b, c].map((m) => (which === "balance" ? balanceFigures(m, calls) : figures(m, which, calls)));
     const pm = M.measurePlusMinus(fa, fb);
     coverage[which] = { plusMinus: Object.fromEntries(M.PM_CLASSES.map((cl, i) => [`${cl}+`, pm[i] === null ? null : Number(pm[i].toFixed(2))])), ...round(alone(M.checkCoverage(fb, fc, pm), "coverage")) };
   }
@@ -268,7 +279,10 @@ export function check(mode, fitFrom, fitTo, judgeFrom, judgeTo, pairsDir = "data
   const atOtherEnd = line ? line.check : { figure: null, n: 0, pass: false, before: null, after: null, why: S.TEXT.tooFew };
   return {
     ...rest,
-    checks: { nextDay, coverage, direction: round(alone(M.checkDirection(fitP.sector, judgeP.sector), "direction")), dayNight: round(alone(M.checkDayNight(fitP.dayNight, judgeP.dayNight), "dayNight")), atOtherEnd },
+    checks: {
+      nextDay, coverage, direction: round(alone(M.checkDirection(fitP.sector, judgeP.sector), "direction")), dayNight: round(alone(M.checkDayNight(fitP.dayNight, judgeP.dayNight), "dayNight")),
+      balance: round(alone(B.checkBalance(later, fitted), "balance")), atOtherEnd,
+    },
     floors: M.FLOORS,
     atOtherEndLine: line ? line.line : null,
     run: stamp(),
@@ -280,8 +294,8 @@ export function dailyCheck(mode, day, pairsDir = "data/pairs") {
   const start = Date.parse(`${day}T00:00:00Z`) / 1000;
   const r = check(mode, start - 168 * 3600, start, start, start + 86400, pairsDir);
   const p = poolRuns(`${pairsDir}/runs`, mode, day, tallies(r.checks));
-  const coverage = Object.fromEntries(["sending", "hearing"].map((w) => [w, { plusMinus: r.checks.coverage[w].plusMinus, ...p.coverage[w] }]));
-  return { ...r, checks: { ...r.checks, direction: p.direction, dayNight: p.dayNight, coverage }, unreadableRuns: p.unreadable };
+  const coverage = Object.fromEntries(["sending", "hearing", "balance"].map((w) => [w, { plusMinus: r.checks.coverage[w].plusMinus, ...p.coverage[w] }]));
+  return { ...r, checks: { ...r.checks, direction: p.direction, dayNight: p.dayNight, balance: p.balance, coverage }, unreadableRuns: p.unreadable };
 }
 
 /**
@@ -344,7 +358,7 @@ export function cardsRun(day, { pairsDir = "data/pairs", bucketDir = "data/bucke
     return {
       mode,
       hours: hoursOf(pairsDir, mode, end - 168 * 3600, end),
-      checks: c ? { nextDay: c.nextDay, coverage: c.coverage, direction: c.direction, dayNight: c.dayNight } : null,
+      checks: c ? { nextDay: c.nextDay, coverage: c.coverage, direction: c.direction, dayNight: c.dayNight, balance: c.balance } : null,
       atOtherEnd: at?.pass ? d.atOtherEndLine : null,
       atOtherEndWhy: !at ? S.TEXT.unchecked : at.pass ? undefined : at.why === S.TEXT.tooFew ? S.TEXT.tooFew : S.TEXT.failed,
       // A week apart, newest first, up to 25 earlier weeks.

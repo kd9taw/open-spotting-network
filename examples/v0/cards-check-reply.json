@@ -44,6 +44,19 @@
             "pass": true,
             "held": 632,
             "runs": 1
+          },
+          "balance": {
+            "plusMinus": {
+              "50+": 3.4,
+              "100+": 2.9,
+              "200+": 2.3,
+              "500+": 1.6
+            },
+            "figure": 0.8,
+            "n": 700,
+            "pass": true,
+            "held": 560,
+            "runs": 1
           }
         },
         "direction": {
@@ -59,6 +72,13 @@
           "pass": true,
           "held": 129,
           "runs": 3
+        },
+        "balance": {
+          "figure": 0.74,
+          "n": 5000,
+          "pass": true,
+          "held": 3700,
+          "runs": 1
         },
         "atOtherEnd": {
           "figure": 0.266,
@@ -91,6 +111,7 @@
         ],
         "direction": 0.8,
         "dayNight": 0.8,
+        "balance": 0.65,
         "provisional": [
           2.5,
           2
