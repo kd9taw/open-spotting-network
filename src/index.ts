@@ -11,6 +11,7 @@ import { heardHistoryRoute, heardRoute, setHistoryAsideOf } from "./heard-object
 import { cardRoute, isCardPath } from "./cards";
 import { runProvisional } from "./provisional";
 import { timingId, timingRecord } from "./timing";
+import { startJobs } from "./jobs";
 
 export { FeedBridge } from "./feed-bridge";
 export { Outcomes } from "./outcomes";
@@ -84,6 +85,8 @@ export default {
       () => null,
       (e: unknown) => ({ reason: e }),
     );
+    // Last, and never throwing, so that a slow or failing GitHub costs nothing above (src/jobs.ts).
+    await startJobs(at, env.GITHUB_DISPATCH);
     const failed = first.find((r) => r.status === "rejected") ?? provisional;
     if (failed) throw failed.reason;
   },
