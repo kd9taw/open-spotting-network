@@ -29,6 +29,8 @@ sign-up and no authentication header.
 3. If the operator wants, it describes the station: power, antenna, locator.
 
 A fourth, optional: sending what the radio decodes, `POST /v0/heard` (rev 37 of `api-changes.json`).
+Since rev 54 a transmitting slot may also carry what was sent (`msg`), its audio offset (`df`) and the
+power (`powerW` with `powerSrc`), each left out when not known; `examples/v0/README.md` gives the rules.
 
 It may also show two forecasts about areas, each from one `GET` request: where the operator is likely
 to be heard, and which DXCC entities are likely heard in the next hour (Tasks H and I). A third

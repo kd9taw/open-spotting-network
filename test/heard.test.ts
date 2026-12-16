@@ -1,7 +1,8 @@
 // The heard record (decisions 160 and 167), step 1: the checks on a `heard` batch,
 // pure, and POST /v0/check taking the new kind. Promise 1: a valid batch is accepted; each
 // malformed field is refused with a clear reason; FT8 and FT4 only; the operator's own
-// transmissions as a flag per slot only; a four-character locator only.
+// transmissions as a flag per slot, with what was sent, its offset and its power when given
+// (decision 202, which reverses 167 d's "no text"); a four-character locator only.
 import { describe, expect, it } from "vitest";
 import { HEARD_MAX_DECODES, HEARD_MAX_SLOTS, checkHeard } from "../src/heard";
 import { Intake, type IntakeRows } from "../src/intake";
@@ -56,6 +57,29 @@ describe("checkHeard: what is accepted", () => {
     expect(checkHeard(sent, NOW_S)).toEqual({ ok: true, record: sent });
   });
 
+  // Decision 202: a transmitting slot may carry what was sent, its audio offset and its power.
+  const sent = { t: NOW_S - 15, tx: true, msg: "Q2DX Q0TEST -03", df: 1500, powerW: 50, powerSrc: "radio" };
+  it("a transmitting slot with its message, offset and power, kept as sent", () => {
+    expect(checkHeard(slots(sent), NOW_S)).toEqual({ ok: true, record: slots(sent) });
+  });
+
+  it("each of them alone, typed power, and the edges of their ranges", () => {
+    for (const extra of [{ msg: "CQ Q0TEST EN52" }, { df: 0 }, { df: 6000 }, { msg: "x".repeat(40) }, { powerW: 100, powerSrc: "typed" }, { powerW: 0.01, powerSrc: "radio" }, { powerW: 2000, powerSrc: "typed" }]) {
+      const s = { t: NOW_S - 15, tx: true, ...extra };
+      expect(checkHeard(slots(s), NOW_S), JSON.stringify(extra)).toEqual({ ok: true, record: slots(s) });
+    }
+  });
+
+  it("a transmitting slot is stored in one key order, whatever order it was sent in", () => {
+    const got = checkHeard(slots({ powerSrc: "radio", powerW: 50, df: 1500, msg: "Q2DX Q0TEST -03", tx: true, t: NOW_S - 15 }), NOW_S);
+    expect(got.ok && JSON.stringify(got.record.slots[0])).toBe(JSON.stringify(sent));
+  });
+
+  it("a slot with only tx: true is accepted and stored exactly as before", () => {
+    const got = checkHeard(slots({ t: NOW_S - 15, tx: true }), NOW_S);
+    expect(got.ok && JSON.stringify(got.record.slots)).toBe(`[{"t":${NOW_S - 15},"tx":true}]`);
+  });
+
   it("free text and a message with an AP mark, as printed", () => {
     expect(why(checkHeard(slots({ t: NOW_S - 15, dec: [decode({ msg: "TNX 73 GL" }), decode({ msg: "Q0TEST Q0ABC -12  a1" })] }), NOW_S))).toBe("accepted");
   });
@@ -92,7 +116,32 @@ describe("checkHeard: each malformed field is refused with a clear reason", () =
     ["no slots", batch({ slots: [] }), /^slots: must be a list of 1 to \d+ slots$/],
     ["too many slots", slots(...Array.from({ length: HEARD_MAX_SLOTS + 1 }, (_, i) => ({ t: NOW_S - 15 * i, dec: [] }))), /^slots: must be a list of 1 to \d+ slots$/],
     ["a slot that is not an object", slots(7), /^slots\[0\]: not an object$/],
-    ["the text of a transmission", slots({ t: NOW_S - 15, tx: true, msg: "CQ Q0TEST EN52" }), /^slots\[0\]\.msg: not a known field$/],
+    // Decision 202: what a transmitting slot may carry, and nowhere else.
+    ["a transmitted message that is empty", slots({ t: NOW_S - 15, tx: true, msg: "" }), /^slots\[0\]\.msg: must be 1 to 40 printable characters$/],
+    ["a transmitted message of 41 characters", slots({ t: NOW_S - 15, tx: true, msg: "x".repeat(41) }), /^slots\[0\]\.msg: must be 1 to 40 printable characters$/],
+    ["a transmitted message with a tab", slots({ t: NOW_S - 15, tx: true, msg: "CQ\tQ0TEST" }), /^slots\[0\]\.msg: must be 1 to 40 printable characters$/],
+    ["a transmitted message with a non-ASCII character", slots({ t: NOW_S - 15, tx: true, msg: "CQ Q0TEST EN52é" }), /^slots\[0\]\.msg: must be 1 to 40 printable characters$/],
+    ["a transmitted message as a number", slots({ t: NOW_S - 15, tx: true, msg: 73 }), /^slots\[0\]\.msg: must be 1 to 40 printable characters$/],
+    ["a transmitted message as null", slots({ t: NOW_S - 15, tx: true, msg: null }), /^slots\[0\]\.msg: must be 1 to 40 printable characters$/],
+    ["a transmit offset below 0", slots({ t: NOW_S - 15, tx: true, df: -1 }), /^slots\[0\]\.df: must be a whole number from 0 to 6000$/],
+    ["a transmit offset over 6000", slots({ t: NOW_S - 15, tx: true, df: 6001 }), /^slots\[0\]\.df: must be a whole number from 0 to 6000$/],
+    ["a transmit offset not whole", slots({ t: NOW_S - 15, tx: true, df: 1500.5 }), /^slots\[0\]\.df: must be a whole number from 0 to 6000$/],
+    ["a transmit offset as text", slots({ t: NOW_S - 15, tx: true, df: "1500" }), /^slots\[0\]\.df: must be a whole number from 0 to 6000$/],
+    ["a transmit offset as null", slots({ t: NOW_S - 15, tx: true, df: null }), /^slots\[0\]\.df: must be a whole number from 0 to 6000$/],
+    ["no power", slots({ t: NOW_S - 15, tx: true, powerW: 0, powerSrc: "radio" }), /^slots\[0\]\.powerW: must be a number from 0.01 to 2000$/],
+    ["power over 2000 W", slots({ t: NOW_S - 15, tx: true, powerW: 2001, powerSrc: "radio" }), /^slots\[0\]\.powerW: must be a number from 0.01 to 2000$/],
+    ["power as text", slots({ t: NOW_S - 15, tx: true, powerW: "50", powerSrc: "typed" }), /^slots\[0\]\.powerW: must be a number from 0.01 to 2000$/],
+    ["power as null", slots({ t: NOW_S - 15, tx: true, powerW: null, powerSrc: "typed" }), /^slots\[0\]\.powerW: must be a number from 0.01 to 2000$/],
+    ["a power source not listed", slots({ t: NOW_S - 15, tx: true, powerW: 50, powerSrc: "cat" }), /^slots\[0\]\.powerSrc: must be one of radio, typed$/],
+    ["a power source in capitals", slots({ t: NOW_S - 15, tx: true, powerW: 50, powerSrc: "Radio" }), /^slots\[0\]\.powerSrc: must be one of radio, typed$/],
+    ["a power source as null", slots({ t: NOW_S - 15, tx: true, powerW: 50, powerSrc: null }), /^slots\[0\]\.powerSrc: must be one of radio, typed$/],
+    ["power without its source", slots({ t: NOW_S - 15, tx: true, powerW: 50 }), /^slots\[0\]: powerW and powerSrc go together$/],
+    ["a power source without power", slots({ t: NOW_S - 15, tx: true, powerSrc: "typed" }), /^slots\[0\]: powerW and powerSrc go together$/],
+    ["a transmitted message on a decoding slot", slots({ t: NOW_S - 15, dec: [], msg: "CQ Q0TEST EN52" }), /^slots\[0\]: msg, df, powerW and powerSrc only on a slot with tx: true$/],
+    ["a transmit offset on a slot with decodes", slots({ t: NOW_S - 15, dec: [decode()], df: 1500 }), /^slots\[0\]: msg, df, powerW and powerSrc only on a slot with tx: true$/],
+    ["power on an inferred slot", slots({ t: NOW_S - 15, dec: [], inf: true, powerW: 50, powerSrc: "typed" }), /^slots\[0\]: msg, df, powerW and powerSrc only on a slot with tx: true$/],
+    ["power on a decode", slots({ t: NOW_S - 15, dec: [decode({ powerW: 50 })] }), /^slots\[0\]\.dec\[0\]\.powerW: not a known field$/],
+    ["a power source on a decode", slots({ t: NOW_S - 15, dec: [decode({ powerSrc: "radio" })] }), /^slots\[0\]\.dec\[0\]\.powerSrc: not a known field$/],
     ["tx as false", slots({ t: NOW_S - 15, tx: false, dec: [] }), /^slots\[0\]\.tx: must be true or left out$/],
     ["tx as text", slots({ t: NOW_S - 15, tx: "yes" }), /^slots\[0\]\.tx: must be true or left out$/],
     ["decodes in a transmitting slot", slots({ t: NOW_S - 15, tx: true, dec: [decode()] }), /^slots\[0\]: a slot with tx: true carries no dec$/],
