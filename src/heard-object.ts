@@ -17,7 +17,7 @@ import { base } from "./gate0";
 import { HEARD_BANDS_AT_ONCE, HEARD_CALL_PER_HOUR, HEARD_IP_PER_HOUR, HEARD_MAX_BATCHES, HEARD_OFF_WHY, checkHeard, type HeardBatch, type HeardSlot } from "./heard";
 import { HISTORY_BYTES_A_DAY_AN_ADDRESS, HISTORY_MAX_BYTES_A_CALL, HISTORY_NOT_OWNER_WHY, HISTORY_PARTS_A_DAY, HISTORY_PARTS_A_DAY_AN_ADDRESS, checkHistoryPart, splitOf, splitToRead, toNextDay, type HistoryAnswer, type HistoryPart } from "./heard-history";
 import { MAX_BODY_BYTES, markerFor, readCapped } from "./intake";
-import { PAST_CALLS_MAX_INPUT, PAST_CALLS_QUIET_MS, RULES, dayInput, edgeLines, runRules, type NotWorkedOut } from "./past-calls";
+import { PAST_CALLS_MAX_INPUT, PAST_CALLS_QUIET_MS, PAST_CALLS_TRIES, RULES, dayInput, edgeLines, runRules, withoutShortEdges, type NotWorkedOut } from "./past-calls";
 
 const MINUTE = 60_000;
 const HOUR = 3_600_000;
@@ -153,8 +153,9 @@ export class Heard extends DurableObject<Env> {
     sql.exec("CREATE TABLE IF NOT EXISTS past_calls (sent TEXT NOT NULL, day TEXT NOT NULL, call TEXT NOT NULL, rules TEXT NOT NULL, at INTEGER NOT NULL, n INTEGER NOT NULL, ok INTEGER NOT NULL, why TEXT, lines TEXT NOT NULL, PRIMARY KEY (sent, day))");
     sql.exec("CREATE INDEX IF NOT EXISTS past_calls_call ON past_calls (call)");
     // The days to work out, with when each was last marked and how many times (`n`), so a day
-    // marked again while it was being worked out is worked out again.
-    sql.exec("CREATE TABLE IF NOT EXISTS past_todo (sent TEXT NOT NULL, day TEXT NOT NULL, call TEXT NOT NULL, at INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (sent, day))");
+    // marked again while it was being worked out is worked out again; and, for a day whose
+    // parts could not be read, how many times it was tried and when it is tried again.
+    sql.exec("CREATE TABLE IF NOT EXISTS past_todo (sent TEXT NOT NULL, day TEXT NOT NULL, call TEXT NOT NULL, at INTEGER NOT NULL, n INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, retry INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (sent, day))");
     sql.exec("CREATE INDEX IF NOT EXISTS past_todo_call ON past_todo (call, at)");
     // The held size is summed in SQLite, and only keys still inside the repeat window come
     // back into memory: after a long bucket outage the store may hold far more than the
@@ -367,7 +368,7 @@ export class Heard extends DurableObject<Env> {
   /** Marks `sent`'s `days` (YYYY-MM-DD) to be worked out once its history has gone quiet. */
   #markPastDays(call: string, sent: string, days: string[], now: number) {
     for (const day of days) {
-      this.ctx.storage.sql.exec("INSERT INTO past_todo (sent, day, call, at, n) VALUES (?, ?, ?, ?, 1) ON CONFLICT (sent, day) DO UPDATE SET at = excluded.at, n = n + 1", sent, day, call, now);
+      this.ctx.storage.sql.exec("INSERT INTO past_todo (sent, day, call, at, n) VALUES (?, ?, ?, ?, 1) ON CONFLICT (sent, day) DO UPDATE SET at = excluded.at, n = n + 1, tries = 0, retry = 0", sent, day, call, now);
     }
   }
 
@@ -376,7 +377,10 @@ export class Heard extends DurableObject<Env> {
    * inside the CPU limit (the clock does not advance during CPU work, so no time budget can
    * bound a run). A day is ready once its callsign has sent no history for PAST_CALLS_QUIET_MS.
    * What is read is checked again before the write: a day marked again meanwhile (a part
-   * stored, an undo) or no longer marked (a removal) is not written. Then sets the next alarm.
+   * stored, an undo), no longer marked (a removal), or marked afresh for another owner (a
+   * removal, then another key's part) is not written. A day that cannot be read waits on its
+   * own, and one that cannot be written is recorded as such: neither holds up the others. Then
+   * sets the next alarm.
    */
   async #workOutPastDay(now: number) {
     const sql = this.ctx.storage.sql;
@@ -388,41 +392,56 @@ export class Heard extends DurableObject<Env> {
     }
     const quiet = now - PAST_CALLS_QUIET_MS;
     const ready = sql
-      .exec<{ sent: string; day: string; call: string; n: number }>("SELECT sent, day, call, n FROM past_todo t WHERE NOT EXISTS (SELECT 1 FROM past_todo u WHERE u.call = t.call AND u.at > ?) ORDER BY call, sent, day LIMIT 1", quiet)
+      .exec<{ sent: string; day: string; call: string; at: number; n: number; tries: number }>("SELECT sent, day, call, at, n, tries FROM past_todo t WHERE retry <= ? AND NOT EXISTS (SELECT 1 FROM past_todo u WHERE u.call = t.call AND u.at > ?) ORDER BY call, sent, day LIMIT 1", now, quiet)
       .toArray()[0];
     if (ready) {
-      let got: PastDay | "busy";
+      const owner = this.#ownerOf(ready.call);
+      let got: PastDay | "busy" | "unreadable";
       try {
         got = await this.#pastDay(ready.sent, ready.day);
       } catch (e) {
         console.error("heard history: reading a day for past calls failed:", e instanceof Error ? e.message : String(e));
-        got = "busy";
+        got = ready.tries + 1 >= PAST_CALLS_TRIES ? { why: "part unreadable" } : "unreadable";
       }
-      const still = sql.exec<{ n: number }>("SELECT n FROM past_todo WHERE sent = ? AND day = ?", ready.sent, ready.day).toArray()[0];
-      if (got === "busy") {
-        // Being stored, or the bucket failed: tried again once the callsign is quiet again.
-        if (still) sql.exec("UPDATE past_todo SET at = ? WHERE sent = ? AND day = ?", Date.now(), ready.sent, ready.day);
-      } else if (still?.n === ready.n) {
+      const still = sql.exec<{ at: number; n: number }>("SELECT at, n FROM past_todo WHERE sent = ? AND day = ?", ready.sent, ready.day).toArray()[0];
+      const same = still?.n === ready.n && still.at === ready.at && this.#ownerOf(ready.call) === owner;
+      if (got === "busy" || got === "unreadable") {
+        // Being stored, or not read: this day alone is tried again later; the callsign's other
+        // days go on.
+        if (same) sql.exec("UPDATE past_todo SET tries = tries + ?, retry = ? WHERE sent = ? AND day = ?", got === "unreadable" ? 1 : 0, Date.now() + PAST_CALLS_QUIET_MS, ready.sent, ready.day);
+      } else if (same) {
         if (got === null) sql.exec("DELETE FROM past_calls WHERE sent = ? AND day = ?", ready.sent, ready.day);
         else {
           const calls = "calls" in got ? got.calls : [];
-          sql.exec(
-            "INSERT INTO past_calls (sent, day, call, rules, at, n, ok, why, lines) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (sent, day) DO UPDATE SET call = excluded.call, rules = excluded.rules, at = excluded.at, n = excluded.n, ok = excluded.ok, why = excluded.why, lines = excluded.lines",
-            ready.sent, ready.day, ready.call, RULES, Date.now(), calls.length, calls.filter((c) => c.ok === true).length, "why" in got ? got.why : null, calls.map((c) => JSON.stringify(c)).join("\n"),
-          );
+          const write = (n: number, ok: number, why: string | null, lines: string) =>
+            sql.exec(
+              "INSERT INTO past_calls (sent, day, call, rules, at, n, ok, why, lines) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (sent, day) DO UPDATE SET call = excluded.call, rules = excluded.rules, at = excluded.at, n = excluded.n, ok = excluded.ok, why = excluded.why, lines = excluded.lines",
+              ready.sent, ready.day, ready.call, RULES, Date.now(), n, ok, why, lines,
+            );
+          try {
+            write(calls.length, calls.filter((c) => c.ok === true).length, "why" in got ? got.why : null, calls.map((c) => JSON.stringify(c)).join("\n"));
+          } catch (e) {
+            // A row the store refuses (one too large, say) would refuse again: recorded without
+            // its calls, so the day is not tried again at the head of the queue.
+            const why: NotWorkedOut = `not stored: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`;
+            console.error("heard history: past calls of a day not stored:", why);
+            write(0, 0, why, "");
+          }
         }
-        sql.exec("DELETE FROM past_todo WHERE sent = ? AND day = ? AND n = ?", ready.sent, ready.day, ready.n);
+        sql.exec("DELETE FROM past_todo WHERE sent = ? AND day = ? AND n = ? AND at = ?", ready.sent, ready.day, ready.n, ready.at);
       }
     }
-    // The next: at once while a day is ready, else when the first callsign goes quiet.
-    const last = sql.exec<{ at: number | null }>("SELECT MIN(last) AS at FROM (SELECT MAX(at) AS last FROM past_todo GROUP BY call)").one().at;
-    if (last !== null) await this.#alarmBy(Math.max(last + PAST_CALLS_QUIET_MS, Date.now()));
+    // The next: at once while a day is ready, else when the first day is (its callsign quiet,
+    // and its own retry time passed).
+    const next = sql.exec<{ at: number | null }>("SELECT MIN(MAX(t.retry, c.last + ?)) AS at FROM past_todo t JOIN (SELECT call, MAX(at) AS last FROM past_todo GROUP BY call) c ON c.call = t.call", PAST_CALLS_QUIET_MS).one().at;
+    if (next !== null) await this.#alarmBy(Math.max(next, Date.now()));
   }
 
   /**
    * `sent`'s past calls of `day`, from the complete copy of it in format 2, its owner's and not
    * set aside, and the same of the days either side: null when there is no such copy (format 1,
    * a split missing parts, or nothing held), "busy" while one of the three days is being stored.
+   * Throws when a part cannot be read.
    */
   async #pastDay(sent: string, day: string): Promise<PastDay | "busy"> {
     const from = Date.parse(`${day}T00:00:00Z`) / 1000;
@@ -440,14 +459,22 @@ export class Heard extends DurableObject<Env> {
       return text;
     };
     const edges: string[] = [];
-    for (const k of [...keys[0]!, ...keys[2]!]) edges.push(...edgeLines(await read(k), from));
+    const short = { before: false, after: false };
+    for (const [side, ks] of [["before", keys[0]!], ["after", keys[2]!]] as const) {
+      for (const k of ks) {
+        const got = edgeLines(await read(k), from);
+        edges.push(...got.lines);
+        short[side] ||= got.short;
+      }
+    }
     const texts: string[] = [];
     for (const k of own) texts.push(await read(k));
     const got = dayInput(texts, edges);
     if ("why" in got) return got;
     if (!("input" in got)) return { calls: [] };
     const { default: rules } = await import("../build/osn-replay.wasm");
-    return runRules(rules, got.input, from);
+    const out = await runRules(rules, got.input, from);
+    return "calls" in out ? { calls: withoutShortEdges(out.calls, from, short) } : out;
   }
 
   /** The keys of `sent`'s `day` a reader takes, when they are a complete split in format 2; else none. */

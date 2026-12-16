@@ -10,7 +10,10 @@
 // slot carries what was sent. Format 1 (0.4.0) carries no text, and a format-2 day sent with
 // "Send contact outcomes" off has transmissions without text: no call is inferred from either.
 // A day whose sender left decodes out because their band was not certain (`left`) gives none
-// too, since a missing RR73 would turn a contact into a failure (decision 206). Only their
+// too, since a missing RR73 would turn a contact into a failure (decision 206); for the same
+// reason, when the hour read of a day either side left decodes out or has a transmission
+// without text, the calls that hang on that hour (begun within an hour of that side) are left
+// out of the day. Only their
 // RR73, RRR or 73 to the operator makes a contact; no log is read, so every past call is marked
 // `log: false` (decision 212). The rules read the day, the end of the day before and the start
 // of the day after, so calls across 00:00 UTC come out as live.
@@ -18,10 +21,12 @@
 // Checked here, with no platform in reach (test/core-portable.test.ts).
 
 /**
- * The rules' version (crates/osn-replay's): each day's row records it, and a day worked out by
- * other rules is worked out again.
+ * The rules' version: osn-replay's version and a hash of the sources of the rules, osn-replay
+ * and every crate it reaches by path (test/past-calls.test.ts computes it and fails until this
+ * is set to it). Each day's row records it, and a day worked out by other rules is worked out
+ * again.
  */
-export const RULES = "osn-replay/0.1.0";
+export const RULES = "osn-replay/0.1.0+3787b390259d";
 /**
  * At most this much history (bytes of JSON lines) goes to the rules for one day. The module's
  * memory is about 4.6 times its input and never shrinks (review of step 3), and the object has
@@ -31,13 +36,19 @@ export const PAST_CALLS_MAX_INPUT = 8 * 1024 * 1024;
 /** A callsign's days are worked out once it has sent no history for this long. */
 export const PAST_CALLS_QUIET_MS = 10 * 60_000;
 /**
+ * A day whose parts cannot be read is tried this many times, PAST_CALLS_QUIET_MS apart, then
+ * recorded as "part unreadable" until it is marked again. Meanwhile the callsign's other days
+ * go on.
+ */
+export const PAST_CALLS_TRIES = 6;
+/**
  * Read from each neighbouring day: more than the rules look back (osn-replay's WARM_S, 30
  * minutes) or on (SETTLE_S, 15 minutes). The module itself cuts the exact window.
  */
 const EDGE_S = 3600;
 
 /** Why a format-2 day gives no past calls. */
-export type NotWorkedOut = "no transmission text" | "decodes left out" | "too large" | `rules failed: ${string}`;
+export type NotWorkedOut = "no transmission text" | "decodes left out" | "too large" | "part unreadable" | `rules failed: ${string}` | `not stored: ${string}`;
 
 interface Slot {
   t: number;
@@ -47,19 +58,32 @@ interface Slot {
 
 /**
  * A part of a day either side of the day from `from` (Unix seconds), cut to its slots within an
- * hour of that day: what of it the rules read. Cut part by part as each is read, so a neighbour
- * day of any size is never held whole.
+ * hour of that day: what of it the rules read, and whether that is `short` of what happened (a
+ * batch with slots in it left decodes out, or a transmission in it has no text). Cut part by
+ * part as each is read, so a neighbour day of any size is never held whole.
  */
-export function edgeLines(text: string, from: number): string[] {
+export function edgeLines(text: string, from: number): { lines: string[]; short: boolean } {
   const [start, end] = [from - EDGE_S, from + 86_400 + EDGE_S];
-  const out: string[] = [];
+  const lines: string[] = [];
+  let short = false;
   for (const line of text.split("\n")) {
     if (!line) continue;
-    const batch = JSON.parse(line) as { slots: Slot[] };
+    const batch = JSON.parse(line) as { left?: number; slots: Slot[] };
     const slots = batch.slots.filter((s) => s.t >= start && s.t < end);
-    if (slots.length) out.push(JSON.stringify({ ...batch, slots }));
+    if (!slots.length) continue;
+    if ((batch.left ?? 0) > 0 || slots.some((s) => s.tx && typeof s.msg !== "string")) short = true;
+    lines.push(JSON.stringify({ ...batch, slots }));
   }
-  return out;
+  return { lines, short };
+}
+
+/**
+ * The calls of the day from `from` without those that hang on an hour read short (edgeLines) of
+ * the day `before` or `after` it: a call looks back at most WARM_S and settles within SETTLE_S,
+ * both within EDGE_S, so only calls begun within EDGE_S of that side can.
+ */
+export function withoutShortEdges(calls: Record<string, unknown>[], from: number, short: { before: boolean; after: boolean }): Record<string, unknown>[] {
+  return calls.filter((c) => !(short.before && (c.t as number) < from + EDGE_S) && !(short.after && (c.t as number) >= from + 86_400 - EDGE_S));
 }
 
 /**

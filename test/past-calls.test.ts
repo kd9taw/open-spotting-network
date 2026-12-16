@@ -8,7 +8,7 @@
 // calls each day gives. The crate's own tests hold those calls to the live Session's for the
 // same file, and check-wasm.mjs holds the .wasm to them.
 import { DatabaseSync } from "node:sqlite";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -20,7 +20,7 @@ vi.mock("cloudflare:workers", () => ({
 vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sockets in tests"); } }));
 
 const { Heard, heardHistoryRoute } = await import("../src/heard-object");
-const { PAST_CALLS_MAX_INPUT, PAST_CALLS_QUIET_MS, RULES, dayInput, edgeLines } = await import("../src/past-calls");
+const { PAST_CALLS_MAX_INPUT, PAST_CALLS_QUIET_MS, PAST_CALLS_TRIES, RULES, dayInput, edgeLines } = await import("../src/past-calls");
 const { default: worker } = await import("../src/index");
 
 // Node has no crypto.subtle.timingSafeEqual; the Workers runtime does.
@@ -48,6 +48,8 @@ const expected = (d: number) => {
 const ALL = DAYS.flatMap(expected);
 const CALL = "Q0AAA";
 const KEY = "a".repeat(24) + "0123456789abcdef0123456789abcdef";
+/** Another install key: the next to own the callsign after a removal. */
+const KEY2 = "b".repeat(24) + "0123456789abcdef0123456789abcdef";
 const TOKEN = "owner-token";
 
 /** 2026-12-16 10:00:00 UTC. */
@@ -122,11 +124,11 @@ afterEach(() => {
 });
 
 /** Each fixture day as one history part, changed by `edit`, sent with `query`. */
-async function send(query = "?fmt=2", edit: (b: Batch) => Batch = (b) => b, days = DAYS) {
+async function send(query = "?fmt=2", edit: (b: Batch) => Batch = (b) => b, days = DAYS, key = KEY) {
   for (const d of days) {
     const lines = batches.filter((b) => dayOf(b) === d).map(edit);
     const body = gzipSync(lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
-    const r = await heardHistoryRoute(new Request(`https://api.example/v0/heard/history${query}`, { method: "POST", body, headers: { "cf-connecting-ip": "192.0.2.1", "osn-install-key": KEY } }), env as never);
+    const r = await heardHistoryRoute(new Request(`https://api.example/v0/heard/history${query}`, { method: "POST", body, headers: { "cf-connecting-ip": "192.0.2.1", "osn-install-key": key } }), env as never);
     expect(r.status, await r.clone().text()).toBe(200);
   }
 }
@@ -151,6 +153,10 @@ const exported = async (call = CALL) => {
   expect(r.status).toBe(200);
   return ((await r.json()) as { pastCalls: unknown }).pastCalls;
 };
+/** "Send contact outcomes" off: transmissions without their text. */
+const noText = (b: Batch): Batch => ({ ...b, slots: b.slots.map(({ msg: _m, df: _d, ...s }) => s) });
+/** The stored key of a fixture day's part. */
+const keyOf = (d: number) => [...objects.keys()].find((k) => k.split("/")[5]!.startsWith(iso(d)))!;
 const rows = () => db.prepare("SELECT sent, day, call, rules, n, ok, why FROM past_calls ORDER BY day").all() as { sent: string; day: string; call: string; rules: string; n: number; ok: number; why: string | null }[];
 
 describe("promise 1: a format-2 history day gives exactly the calls the live rules give for the same file", () => {
@@ -167,10 +173,33 @@ describe("promise 1: a format-2 history day gives exactly the calls the live rul
     for (const c of ALL) expect(c).toMatchObject({ hist: true, log: false, logged: false, call: CALL });
   });
 
-  it("RULES names the rules crate's version, as each record's app does", () => {
-    const version = /^version = "([^"]+)"/m.exec(readFileSync("crates/osn-replay/Cargo.toml", "utf8"))![1];
-    expect(RULES).toBe(`osn-replay/${version}`);
-    for (const c of ALL) expect(c.app).toBe(`osn-server/history+${RULES}`);
+  it("RULES follows the rules' sources: any change to osn-replay or a crate it builds on changes it", async () => {
+    // The rules are osn-replay and every crate it reaches by path (osn-wsjtx's Session,
+    // osn-outcome's records): each one's Cargo.toml and everything under src/. A change to any
+    // of them without a new RULES fails here, so stored past calls are always worked out again.
+    const files = new Map<string, string>();
+    const tree = (dir: string): void => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        if (e.isDirectory()) tree(`${dir}/${e.name}`);
+        else files.set(`${dir}/${e.name}`, readFileSync(`${dir}/${e.name}`, "utf8"));
+      }
+    };
+    const visit = (dir: string) => {
+      if (files.has(`${dir}/Cargo.toml`)) return;
+      const toml = readFileSync(`${dir}/Cargo.toml`, "utf8");
+      files.set(`${dir}/Cargo.toml`, toml);
+      tree(`${dir}/src`);
+      // Path dependencies, as "../<crate>" from the crate's folder.
+      for (const m of toml.matchAll(/\bpath\s*=\s*"\.\.\/([\w-]+)"/g)) visit(`crates/${m[1]}`);
+      expect(toml.match(/\bpath\s*=/g)?.length ?? 0, `${dir}: a path dependency outside crates/`).toBe([...toml.matchAll(/\bpath\s*=\s*"\.\.\/([\w-]+)"/g)].length);
+    };
+    visit("crates/osn-replay");
+    expect(new Set([...files.keys()].map((f) => f.split("/")[1]))).toEqual(new Set(["osn-replay", "osn-wsjtx", "osn-outcome"]));
+    const all = [...files.keys()].sort().map((f) => `${f}\n${files.get(f)!.length}\n${files.get(f)}`).join("");
+    const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(all)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const version = /^version = "([^"]+)"/m.exec(files.get("crates/osn-replay/Cargo.toml")!)![1];
+    expect(RULES, "the rules changed: set RULES in src/past-calls.ts to this").toBe(`osn-replay/${version}+${hash.slice(0, 12)}`);
+    for (const c of ALL) expect(c.app).toBe(`osn-server/history+osn-replay/${version}`);
   });
 
   it("the days come out the same whatever order they arrive in", async () => {
@@ -253,6 +282,26 @@ describe("promise 2: nothing is worked out without the text of the operator's tr
     expect(rows().filter((r) => r.why === null).map((r) => r.day)).toEqual([iso(DAYS[0]!), iso(DAYS[2]!), iso(DAYS[3]!)]);
   });
 
+  it("decodes left out of a day's first or last hour: the calls of the days either side that hang on that hour are left out, never made failures", async () => {
+    await send("?fmt=2", (b) => (dayOf(b) === DAYS[1] ? { ...b, left: 3 } : b));
+    await workOut();
+    const [start, end] = [DAYS[1]! * 86_400, (DAYS[1]! + 1) * 86_400];
+    const before = expected(DAYS[0]!).filter((c) => (c.t as number) < start - 3600);
+    const after = expected(DAYS[2]!).filter((c) => (c.t as number) >= end + 3600);
+    // The fixture has calls in both hours, so something is left out on each side.
+    expect(before.length).toBeLessThan(expected(DAYS[0]!).length);
+    expect(after.length).toBeLessThan(expected(DAYS[2]!).length);
+    expect(await exported()).toEqual([...before, ...after, ...expected(DAYS[3]!)]);
+  });
+
+  it("a transmission without text in a day's first hour: the day before leaves out its calls of its last hour", async () => {
+    const start = DAYS[1]! * 86_400;
+    await send("?fmt=2", (b) => (dayOf(b) === DAYS[1] ? { ...b, slots: b.slots.map((s) => (s.tx && s.t < start + 3600 ? { t: s.t, tx: true as const } : s)) } : b));
+    await workOut();
+    expect(rows().find((r) => r.day === iso(DAYS[1]!))).toMatchObject({ n: 0, why: "no transmission text" });
+    expect(await exported()).toEqual([...expected(DAYS[0]!).filter((c) => (c.t as number) < start - 3600), ...expected(DAYS[2]!), ...expected(DAYS[3]!)]);
+  });
+
   it("a day held only in part (a split missing parts) is not worked out", async () => {
     const lines = batches.filter((b) => dayOf(b) === DAYS[1]);
     const body = gzipSync(lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
@@ -304,6 +353,28 @@ describe("promise 3: a removal takes the past calls with it; an undo brings them
     await running;
     expect(rows()).toEqual([]);
     expect(todo()).toBe(0);
+  });
+
+  it("a removal, then another key's copy of the same day, while that day is being worked out: the removed copy's calls are never written", async () => {
+    await send();
+    vi.setSystemTime(Date.now() + PAST_CALLS_QUIET_MS);
+    await heard.alarm();
+    let open!: () => void;
+    gate = new Promise((r) => (open = r));
+    const running = heard.alarm();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(gated).toBe(1);
+    await owner("POST", "/v0/removal", { call: CALL });
+    gate = null;
+    // The next key to send owns the callsign: it sends the same two days, with "Send contact
+    // outcomes" off, and the first is marked afresh as many times as the removed copy's was.
+    await send("?fmt=2", noText, DAYS.slice(0, 2), KEY2);
+    open();
+    await running;
+    expect(rows()).toEqual([]);
+    await workOut();
+    expect(rows().map((r) => [r.day, r.n, r.why])).toEqual(DAYS.slice(0, 2).map((d) => [iso(d), 0, "no transmission text"]));
+    expect(await exported()).toEqual([]);
   });
 
   it("another callsign's past calls are not touched", async () => {
@@ -411,6 +482,45 @@ describe("promise 5: a trap or an oversized day never breaks later days", () => 
     expect(spy).toHaveBeenCalledTimes(DAYS.length - 1);
     expect(rows().filter((x) => x.why === null).map((x) => x.day)).toEqual(DAYS.filter((x) => x !== d).map(iso));
   });
+
+  it("a part missing from the bucket holds up only the days that read it, is given up after some tries, and an undo tries again", async () => {
+    await send();
+    const key = keyOf(DAYS[0]!);
+    const kept = objects.get(key)!;
+    objects.delete(key);
+    // The days that do not read it are worked out while it is still being tried.
+    for (let i = 0; i < 20 && !rows().some((r) => r.day === iso(DAYS[3]!)); i++) {
+      vi.setSystemTime(Math.max(Date.now(), alarm!));
+      alarm = null;
+      await heard.alarm();
+    }
+    expect(rows().map((r) => [r.day, r.why])).toEqual([[iso(DAYS[2]!), null], [iso(DAYS[3]!), null]]);
+    expect(db.prepare("SELECT day FROM past_todo WHERE day IN (?, ?) ORDER BY day").all(iso(DAYS[0]!), iso(DAYS[1]!)).map((r) => (r as { day: string }).day)).toEqual([iso(DAYS[0]!), iso(DAYS[1]!)]);
+    await workOut();
+    // The day itself and the day after it, which reads its last hour.
+    expect(rows().map((r) => [r.day, r.n, r.why])).toEqual([[iso(DAYS[0]!), 0, "part unreadable"], [iso(DAYS[1]!), 0, "part unreadable"], [iso(DAYS[2]!), expected(DAYS[2]!).length, null], [iso(DAYS[3]!), expected(DAYS[3]!).length, null]]);
+    expect(await owner("GET", "/v0/past-calls").then((r) => r.json())).toMatchObject({ notWorkedOut: { "part unreadable": 2 } });
+    objects.set(key, kept);
+    await owner("POST", "/v0/removal", { call: CALL });
+    await owner("DELETE", "/v0/removal", { call: CALL });
+    await workOut();
+    expect(await exported()).toEqual(ALL);
+    expect(PAST_CALLS_TRIES).toBeGreaterThan(1);
+  });
+
+  it("a day whose row cannot be written is recorded with why, and the days after it are still worked out", async () => {
+    const sql = (ctx as { storage: { sql: { exec: (q: string, ...b: unknown[]) => unknown } } }).storage.sql;
+    const exec = sql.exec.bind(sql);
+    let thrown = 0;
+    sql.exec = (q: string, ...b: unknown[]) => {
+      if (q.startsWith("INSERT INTO past_calls") && b[1] === iso(DAYS[1]!) && !thrown++) throw new Error("string or blob too big");
+      return exec(q, ...b);
+    };
+    await send();
+    await workOut();
+    expect(thrown).toBe(2);
+    expect(rows().map((r) => [r.day, r.n, r.why])).toEqual(DAYS.map((d) => (d === DAYS[1] ? [iso(d), 0, "not stored: string or blob too big"] : [iso(d), expected(d).length, null])));
+  });
 });
 
 describe("what the rules are given for a day", () => {
@@ -420,13 +530,13 @@ describe("what the rules are given for a day", () => {
 
   it("of the days either side, only the slots within an hour of the day", () => {
     const text = [at(d * 86_400 - 3601), at(d * 86_400 - 3600), at((d + 1) * 86_400 + 3599), at((d + 1) * 86_400 + 3600)].join("\n");
-    expect(edgeLines(text, d * 86_400).map((l) => (JSON.parse(l) as Batch).slots[0]!.t)).toEqual([d * 86_400 - 3600, (d + 1) * 86_400 + 3599]);
+    expect(edgeLines(text, d * 86_400).lines.map((l) => (JSON.parse(l) as Batch).slots[0]!.t)).toEqual([d * 86_400 - 3600, (d + 1) * 86_400 + 3599]);
   });
 
   it("the size cap counts what is read of the days either side too", () => {
     expect("input" in dayInput(own, [])).toBe(true);
     const big = at(d * 86_400 - 60, 150);
-    const edges = edgeLines(Array.from({ length: Math.ceil(PAST_CALLS_MAX_INPUT / big.length) + 1 }, () => big).join("\n"), d * 86_400);
+    const edges = edgeLines(Array.from({ length: Math.ceil(PAST_CALLS_MAX_INPUT / big.length) + 1 }, () => big).join("\n"), d * 86_400).lines;
     expect(dayInput(own, edges)).toEqual({ why: "too large" });
   });
 
@@ -496,5 +606,23 @@ describe("promise 7: a day's working-out stays inside the Durable Object's limit
     expect(most).toBeLessThan(100 * 1024 * 1024);
     expect(ms).toBeLessThan(10_000);
     console.log(`past calls, a day of ${(busy.length * per / 1e6).toFixed(1)} MB: ${ms.toFixed(0)} ms, ${(most / 1048576).toFixed(0)} MB of WebAssembly memory`);
+  });
+});
+
+describe("the .wasm the server deploys", () => {
+  it("is built by the toolchain CI proves it with", () => {
+    const ci = new Set([...readFileSync(".github/workflows/ci.yml", "utf8").matchAll(/dtolnay\/rust-toolchain@([\d.]+)/g)].map((m) => m[1]));
+    expect(ci.size).toBe(1);
+    expect(readFileSync("tools/build-replay-wasm.sh", "utf8")).toMatch(new RegExp(`^toolchain=${[...ci][0]!.replaceAll(".", "\\.")}$`, "m"));
+  });
+
+  it("holds no path of the machine that built it", () => {
+    // Every source path in it is relative, Rust's own (/rustc/<commit>, /rust/deps) or one the
+    // build script wrote in place of a local folder.
+    const text = new TextDecoder("latin1").decode(readFileSync("build/osn-replay.wasm"));
+    const paths = [...text.matchAll(/[\x21-\x7e]*\.rs\b/g)].map((m) => m[0]);
+    expect(paths.length).toBeGreaterThan(0);
+    for (const p of paths) expect(p).toMatch(/^(?:\/rustc\/[0-9a-f]{40}\/|\/rust\/deps\/|\/cargo\/registry\/|\/rustup\/|\/target\/|\/osn\/|~\/|library\/|crates\/|src\/)/);
+    for (const p of ["/home/", "/Users/", "/root/", ".cargo/", ".rustup/"]) expect(text.includes(p), p).toBe(false);
   });
 });
