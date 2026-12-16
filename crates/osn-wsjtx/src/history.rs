@@ -652,7 +652,7 @@ impl HistoryDays {
         self.days
             .into_iter()
             .map(|(day, lines)| {
-                let station = station(&lines.tx);
+                let station = station(&lines.tx, my_call);
                 let other_call = match &station {
                     DayStation::Call { call, .. } => base_call(call) != base_call(my_call),
                     DayStation::Mixed(_) | DayStation::Unknown => true,
@@ -664,13 +664,18 @@ impl HistoryDays {
     }
 }
 
-fn station(tx: &[HistoryTx]) -> DayStation {
+fn station(tx: &[HistoryTx], my_call: &str) -> DayStation {
     if tx.is_empty() {
         return DayStation::NoTransmissions;
     }
+    // A locator-shaped sender beside a plain word 1 is read by the day's context: a callsign
+    // the day shows by its place, or today's.
+    let shown: BTreeSet<String> = tx.iter().filter_map(|x| sender(&x.message)).map(|c| base_call(&c)).collect();
+    let mine = base_call(my_call);
+    let known = |c: &str| shown.contains(c) || c == mine;
     // By base callsign: Q0ABC and Q0ABC/P on one day are one station.
-    let calls: BTreeSet<String> = tx.iter().filter_map(|x| sender(&x.message)).map(|c| base_call(&c)).collect();
-    let grids: BTreeSet<String> = tx.iter().filter_map(|x| own_grid(&x.message)).collect();
+    let calls: BTreeSet<String> = tx.iter().filter_map(|x| sender_known(&x.message, &known)).map(|c| base_call(&c)).collect();
+    let grids: BTreeSet<String> = tx.iter().filter_map(|x| own_grid_known(&x.message, &known)).collect();
     let mut calls = calls.into_iter();
     match (calls.next(), calls.len()) {
         (None, _) => DayStation::Unknown,
@@ -683,7 +688,21 @@ fn station(tx: &[HistoryTx]) -> DayStation {
 /// ([`crate::parse_text`]): `CQ [modifier] call [locator]`, or `to from` followed by nothing,
 /// a locator, `R locator`, a report, an `R` report, `RRR`, `RR73` or `73`. In a DXpedition
 /// message, the part after the last `;`. Free text such as `TNX Q0ZZZ 73` names no sender.
+///
+/// A callsign can be shaped as a 6-character locator (decision 210: RP80AB, GB22GD), so a word
+/// is taken for one by its place, never by shape alone: after CQ with a grid, hashed
+/// (`<RP80AB>`: free text cannot hold a `<`), as word 1, or as word 2 beside a hashed word 1.
+/// A locator-shaped word 2 beside a plain word 1, or after CQ with no grid, may be free text
+/// ("Q2DX JO22OI" tells a station my locator, "CQ JO22OI"): it names no sender here;
+/// [`sender_known`] reads it by the day's context.
 pub fn sender(message: &str) -> Option<String> {
+    sender_known(message, &|_| false)
+}
+
+/// [`sender`], also taking a locator-shaped word 2 beside a plain word 1, or after CQ with no
+/// grid, as the sender when
+/// `known` says its base call is one the day shows by its place, or today's.
+pub fn sender_known(message: &str, known: &dyn Fn(&str) -> bool) -> Option<String> {
     let part = message.rsplit(';').next()?;
     let words: Vec<&str> = part.split_whitespace().collect();
     let from = match crate::parse_text(part) {
@@ -695,7 +714,9 @@ pub fn sender(message: &str) -> Option<String> {
                 [g] => is_grid(g),
                 _ => false,
             };
-            (modifier && rest).then_some(from)?
+            // A locator-shaped word after CQ with no grid may be free text ("CQ JO22OI").
+            let placed = at + 1 < words.len() || hashed(words[at]) || !crate::heard::locator(words[at]) || known(&base_call(&from));
+            (modifier && rest && placed).then_some(from)?
         }
         crate::Text::Directed { from, .. } => {
             let rest = match &words[2..] {
@@ -704,11 +725,26 @@ pub fn sender(message: &str) -> Option<String> {
                 [w] => is_grid(w) || is_report(w) || w.strip_prefix('R').is_some_and(is_report) || matches!(*w, "RRR" | "RR73" | "73"),
                 _ => false,
             };
-            (is_call(words[0]) && is_call(words[1]) && rest).then_some(from)?
+            let placed = hashed(words[0]) || hashed(words[1]) || !crate::heard::locator(words[1]) || known(&base_call(&from));
+            (is_call(words[0]) && is_call(words[1]) && rest && placed).then_some(from)?
         }
         crate::Text::Unknown => return None,
     };
     is_call(&from).then_some(from)
+}
+
+fn hashed(w: &str) -> bool {
+    w.starts_with('<') && w.ends_with('>')
+}
+
+/// The base calls of the sender and the station `message` sends an exchange to: two
+/// callsigns, then a report, an `R` report, `RRR`, `RR73` or `73`. Free text (13 characters at
+/// most) cannot hold that, so the station was worked as a callsign.
+pub(crate) fn exchanged(message: &str) -> Option<(String, String)> {
+    let words: Vec<&str> = message.rsplit(';').next()?.split_whitespace().collect();
+    let [to, from, w] = words[..] else { return None };
+    let exchange = is_report(w) || w.strip_prefix('R').is_some_and(is_report) || matches!(w, "RRR" | "RR73" | "73");
+    (exchange && is_call(to) && is_call(from)).then(|| (base_call(from), base_call(to)))
 }
 
 /// `-05` or `+12`.
@@ -719,20 +755,21 @@ fn is_report(w: &str) -> bool {
 
 /// A locator as the last word of a standard message that names its sender.
 pub(crate) fn own_grid(message: &str) -> Option<String> {
-    sender(message)?;
+    own_grid_known(message, &|_| false)
+}
+
+/// [`own_grid`], its sender read as [`sender_known`] reads it.
+fn own_grid_known(message: &str, known: &dyn Fn(&str) -> bool) -> Option<String> {
+    sender_known(message, known)?;
     let last = message.rsplit(';').next()?.split_whitespace().last()?;
     (is_grid(last) && last != "RR73").then(|| last.to_string())
 }
 
+/// Shaped as a callsign, plain or hashed, as the server takes one (decision 121). A
+/// 6-character locator can be one (decision 210); its place in the message decides.
 fn is_call(w: &str) -> bool {
     let w = w.strip_prefix('<').and_then(|c| c.strip_suffix('>')).unwrap_or(w);
-    (3..=11).contains(&w.len())
-        && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/')
-        && w.bytes().any(|b| b.is_ascii_digit())
-        && w.bytes().any(|b| b.is_ascii_alphabetic())
-        && !is_grid(w)
-        // Nor one of 6 characters or more (decision 210): "Q2DX JO22OI" tells my locator.
-        && !crate::heard::locator(w)
+    osn_outcome::is_amateur_call(&w.to_ascii_uppercase()) && !is_grid(w)
 }
 
 fn is_grid(w: &str) -> bool {
