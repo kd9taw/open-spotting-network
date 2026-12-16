@@ -48,6 +48,8 @@ export class FeedBridge extends DurableObject<Env> {
   private archiving = 0;
   private saidBehind = false;
   private saidFailing = false;
+  /** Other-mode spots lost after the bridge held them: dropped while puts were on their way, or in a put that failed. */
+  private archiveLost = { behind: 0, failed: 0 };
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -202,17 +204,20 @@ export class FeedBridge extends DurableObject<Env> {
    */
   private archiveOthers(spots: Spot[]): void {
     if (this.archiving >= MAX_ARCHIVE_PUTS) {
+      this.archiveLost.behind += spots.length;
       if (!this.saidBehind) this.event("archive-behind", `dropped ${spots.length} other-mode spots: ${this.archiving} batches still on their way`);
       this.saidBehind = true;
       return;
     }
     this.archiving++;
-    const at = Date.now();
+    // The count, not the spots: the array is let go once encoded.
+    const at = Date.now(), n = spots.length;
     gzip(new TextEncoder().encode(spots.map((s) => JSON.stringify(s)).join("\n")))
       .then((data) => this.env.ARCHIVE.put(`other-modes/${new Date(at).toISOString().slice(0, 10)}/${at}.gz`, data))
       .then(
         () => void (this.saidBehind = this.saidFailing = false),
         (e) => {
+          this.archiveLost.failed += n;
           if (!this.saidFailing) this.event("archive-failed", `other modes: ${e instanceof Error ? e.message : String(e)}`);
           this.saidFailing = true;
         },
@@ -433,6 +438,13 @@ export class FeedBridge extends DurableObject<Env> {
     };
   }
 
+  /** The bridge's own status, with the other-mode spots lost on the way to the bucket beside those it held. */
+  private liveStatus() {
+    const live = this.bridge?.status();
+    if (!live) return null;
+    return { ...live, archive: live.archive && { ...live.archive, ...this.archiveLost } };
+  }
+
   /** Counts, gaps and the connection log. No spots. */
   status(hours = 24) {
     const sql = this.ctx.storage.sql;
@@ -472,7 +484,7 @@ export class FeedBridge extends DurableObject<Env> {
     return {
       now: iso(now),
       configured: !!this.bridge,
-      live: this.bridge?.status() ?? null,
+      live: this.liveStatus(),
       // databaseBytes is what the object really holds, indexes and free pages included;
       // captureBytes is only the capture's own data.
       store: { loading: this.loading, databaseBytes: sql.databaseSize, ...this.store.stats() },

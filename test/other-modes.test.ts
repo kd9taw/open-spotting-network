@@ -94,7 +94,7 @@ describe("topic matching, as MQTT does it", () => {
 describe("the bridge with other modes on", () => {
   let now: number;
   let batches: Spot[][], archived: Spot[][], rows: unknown[], events: string[];
-  let dials: number, sent: Uint8Array[], h: { onData(b: Uint8Array): void } | undefined;
+  let dials: number, sent: Uint8Array[], h: { onData(b: Uint8Array): void; onClose(reason: string): void } | undefined;
 
   beforeEach(() => {
     now = 1_800_000_000_000;
@@ -216,6 +216,30 @@ describe("the bridge with other modes on", () => {
     expect(b.status().archive).toEqual({ topics: ALL, spots: 2, malformed: 1, dropped: 0 });
   });
 
+  it("after a drop it backs off, dials again and subscribes to every mode again, still sorting by topic", async () => {
+    const b = await connected(ALL);
+    h!.onClose("reset by peer");
+    expect(b.status().state).toBe("idle");
+    while (dials < 2) {
+      now = b.nextTickAt();
+      await b.tick();
+    }
+    expect(now - 1_800_000_000_000).toBeGreaterThanOrEqual(5_000); // the backoff, not at once
+    h!.onData(CONNACK);
+    expect(sent.filter((p) => p[0] === 0x82).map(subscribed)).toEqual([ALL]);
+    h!.onData(SUBACK);
+    expect(b.status().state).toBe("connected");
+    expect(events.filter((e) => e.startsWith("connected"))).toEqual([`connected: ${ALL[0]}`, `connected: ${ALL[0]}`]);
+    batches = [];
+    archived = [];
+    h!.onData(feedSpot("FT4"));
+    h!.onData(feedSpot("CW", "40m"));
+    now += 30_000;
+    await b.tick();
+    expect(batches.flat().map((s) => s.mode)).toEqual(["FT4"]);
+    expect(archived.flat().map((s) => s.mode)).toEqual(["CW"]);
+  });
+
   it("with other modes off nothing is archived and the status has no archive part", async () => {
     const b = await connected();
     h!.onData(feedSpot("FT8"));
@@ -249,6 +273,8 @@ describe("the bridge object with other modes on", () => {
   let db: DatabaseSync;
   let puts: { key: string; data: Uint8Array }[];
   let hold: Promise<void> | undefined;
+  /** Whether the bucket refuses other-mode objects. */
+  let failOthers = false;
   const START = Date.UTC(2027, 0, 15, 8);
   type Inside = { storing: Promise<void>; archiveOthers(spots: Spot[]): void; store: { stats(): { ringSpots: number } } };
   let feed: InstanceType<typeof FeedBridge>;
@@ -272,6 +298,7 @@ describe("the bridge object with other modes on", () => {
   async function start(over: Record<string, string> = {}) {
     const ARCHIVE = {
       put: async (key: string, data: Uint8Array) => {
+        if (failOthers && key.startsWith("other-modes/")) throw new Error("bucket down");
         puts.push({ key, data });
         await hold;
       },
@@ -287,6 +314,7 @@ describe("the bridge object with other modes on", () => {
     db = new DatabaseSync(":memory:");
     puts = [];
     hold = undefined;
+    failOthers = false;
     sockets = [];
   });
   afterEach(() => vi.useRealTimers());
@@ -345,6 +373,7 @@ describe("the bridge object with other modes on", () => {
       await settle();
     }
     expect(puts).toHaveLength(MAX_ARCHIVE_PUTS);
+    expect(feed.status().live!.archive).toMatchObject({ behind: 3, failed: 0 });
     const said = db.prepare("SELECT detail FROM events WHERE kind = 'archive-behind'").all();
     expect(said).toHaveLength(1);
     release();
@@ -353,5 +382,38 @@ describe("the bridge object with other modes on", () => {
     inside().archiveOthers([spot]);
     await settle();
     expect(puts).toHaveLength(MAX_ARCHIVE_PUTS + 1);
+  });
+
+  it("a failing bucket costs other-mode spots only: FT8 and FT4 go on into memory and the capture, the loss is counted and said once", async () => {
+    failOthers = true;
+    await start();
+    await feed.alarm();
+    await settle();
+    push!(CONNACK);
+    push!(SUBACK);
+    await settle();
+    const tick = async (...publishes: Uint8Array[]) => {
+      for (const p of publishes) push!(p);
+      await settle();
+      vi.setSystemTime(Date.now() + 30_000);
+      await feed.alarm();
+      await inside().storing;
+      await settle();
+    };
+    for (let i = 0; i < 5; i++) {
+      const t = Math.floor(Date.now() / 1000);
+      await tick(feedSpot("FT8", "20m", t), feedSpot("CW", "40m", t), feedSpot("JS8", "20m", t));
+    }
+    expect(inside().store.stats().ringSpots).toBe(5);
+    expect(puts.filter((p) => p.key.startsWith("capture/"))).toHaveLength(5);
+    expect(puts.filter((p) => p.key.startsWith("other-modes/"))).toHaveLength(0);
+    expect(feed.status().live!.archive).toMatchObject({ spots: 10, behind: 0, failed: 10 });
+    expect(db.prepare("SELECT detail FROM events WHERE kind = 'archive-failed'").all()).toEqual([{ detail: "other modes: bucket down" }]);
+    expect((inside() as unknown as { archiving: number }).archiving).toBe(0);
+    failOthers = false;
+    await tick(feedSpot("CW", "40m", Math.floor(Date.now() / 1000)));
+    expect(puts.filter((p) => p.key.startsWith("other-modes/"))).toHaveLength(1);
+    expect(feed.status().live!.archive).toMatchObject({ spots: 11, failed: 10 });
+    expect(sockets).toHaveLength(1);
   });
 });
