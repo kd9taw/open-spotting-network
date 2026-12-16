@@ -10,7 +10,21 @@
 //!   lines, `yyyy-MM-dd hh:mm  14.074 MHz  FT8`, written at start, when a decode's time of day
 //!   is below the last one (a new day), and when the dial changes below 30 MHz only.
 //!   Transmissions: `write_transmit_entry`, `yyMMdd_hhmmss  Transmitting 14.074 MHz  FT8:  msg`,
-//!   stamped with the slot start.
+//!   stamped with the slot start. So a decode's dial may be stale: a move to 30 MHz or above
+//!   writes nothing. The dial is proven (decision 206) when it is below 30 MHz and the next
+//!   line with a dial is a transmission on that same dial, stamped after the decodes, with no
+//!   header between: in FT8 a move away and back writes a header, as every dial change updates
+//!   `m_lastDialFreq` and a change below 30 MHz is written (`MainWindow::handle_transceiver_update`,
+//!   the same in 1.8.0, 1.9.1 and 2.0.0, read 2026-12-16). Two exceptions there are accepted
+//!   as very unlikely: in WSPR mode a change updates `m_lastDialFreq` but writes no header,
+//!   and in MSK144 with "Tx CQ" ticked a change does neither; a stale FT8 decode through
+//!   either needs a silent move away (FT8 at or above 30 MHz without transmitting), then the
+//!   dial set back by hand in that mode and FT8 resumed without a retune. WSPR leaves nothing
+//!   in ALL.TXT, so the file cannot show it. The reader holds such decodes until then and gives
+//!   them with the transmission. Others are left out and counted, as are held decodes followed
+//!   by a line that could stand for a change of dial or of recording: a header, a decode of
+//!   another mode, one off the slot grid or going back in time (a .wav replayed from disk is
+//!   written with the recording's time of day and no header), or any line not of this layout.
 //! - WSJT-X 2.0.1 to 3.3.0-beta13 (the same SourceForge repository to wsjtx-2.7.0;
 //!   https://github.com/WSJTX/wsjtx tags v3.0.0 to v3.3.0-beta13): `MainWindow::write_all`,
 //!   `yyMMdd_hhmmss`, the dial as `%10.3f `, `Rx` or `Tx`, the mode left-justified in 6, then
@@ -77,9 +91,6 @@ pub struct HistoryDecode {
     /// only on an a-priori decode, but it is taken with or without the a-priori mark.
     pub lowq: bool,
     pub layout: Layout,
-    /// The dial comes from a line that may be out of date: WSJT-X before 2.0.1 writes no line
-    /// when the dial moves to 30 MHz or above.
-    pub dial_unsure: bool,
 }
 
 /// One of this station's transmissions. Read to learn the callsign; its text is not sent.
@@ -121,6 +132,8 @@ pub struct HistoryCounts {
     pub ambiguous_date: u64,
     /// Decodes stamped off their mode's slot grid: a recording decoded from disk, or damage.
     pub off_grid: u64,
+    /// WSJT-X 1.8.0 to 2.0.0 decodes whose dial was not proven (module notes), left out.
+    pub dial_unsure: u64,
 }
 
 /// What one line turned out to be.
@@ -133,7 +146,14 @@ enum Got {
     NoContext,
     Ambiguous,
     OffGrid,
+    /// A WSJT-X 1.8.0 to 2.0.0 decode held until its dial is proven or not.
+    Held,
+    /// A WSJT-X 1.8.0 to 2.0.0 decode on a dial at or above 30 MHz, which cannot be proven.
+    DialUnsure,
 }
+
+/// WSJT-X 1.8.0 to 2.0.0 write a header for a dial change below this only.
+const HEADER_BELOW_HZ: u64 = 30_000_000;
 
 /// The date, dial and latest time a layout without them on every line has told so far.
 #[derive(Debug, Default)]
@@ -151,6 +171,10 @@ pub struct HistoryReader {
     counts: HistoryCounts,
     old: Clock,
     jtdx: Clock,
+    /// WSJT-X 1.8.0 to 2.0.0 decodes since the last line with a dial, all on its dial.
+    held: Vec<HistoryDecode>,
+    /// Held decodes proven by a transmission, to be given before it.
+    ready: Vec<HistoryLine>,
 }
 
 impl HistoryReader {
@@ -158,14 +182,17 @@ impl HistoryReader {
         Self::default()
     }
 
+    /// What became of the lines read so far; decodes still held at the end are left out.
     pub fn counts(&self) -> HistoryCounts {
-        self.counts.clone()
+        HistoryCounts { dial_unsure: self.counts.dial_unsure + self.held.len() as u64, ..self.counts.clone() }
     }
 
-    /// Reads one line, with or without its line end.
-    pub fn read(&mut self, line: &[u8]) -> Option<HistoryLine> {
+    /// Reads one line, with or without its line end, and gives the lines it settles, in the
+    /// order written: that line, or none, after any held decodes it proves (module notes).
+    pub fn read(&mut self, line: &[u8]) -> Vec<HistoryLine> {
         self.counts.lines += 1;
         let got = self.classify(line);
+        let mut out = std::mem::take(&mut self.ready);
         let c = &mut self.counts;
         match got {
             Got::Line(l) => {
@@ -173,7 +200,7 @@ impl HistoryReader {
                     HistoryLine::Decode(_) => c.decodes += 1,
                     HistoryLine::Tx(_) => c.transmissions += 1,
                 }
-                return Some(l);
+                out.push(l);
             }
             Got::Context => c.context += 1,
             Got::OtherMode => c.other_mode += 1,
@@ -182,24 +209,54 @@ impl HistoryReader {
             Got::NoContext => c.no_context += 1,
             Got::Ambiguous => c.ambiguous_date += 1,
             Got::OffGrid => c.off_grid += 1,
+            Got::Held => {}
+            Got::DialUnsure => c.dial_unsure += 1,
         }
-        None
+        out
+    }
+
+    /// The held decodes meet a line that ends their run: a transmission (`tx`: its dial and
+    /// stamp) on their dial and stamped after them proves it and they are given; anything else
+    /// leaves them out, counted.
+    fn settle(&mut self, tx: Option<(u64, u64)>) {
+        let held = std::mem::take(&mut self.held);
+        let proven = |(dial_hz, t): (u64, u64)| held.iter().all(|d| d.dial_hz == dial_hz && d.slot_start < t);
+        if !held.is_empty() && tx.is_some_and(proven) {
+            self.counts.decodes += held.len() as u64;
+            self.ready.extend(held.into_iter().map(HistoryLine::Decode));
+        } else {
+            self.counts.dial_unsure += held.len() as u64;
+        }
     }
 
     fn classify(&mut self, line: &[u8]) -> Got {
         let line = line.strip_suffix(b"\n").unwrap_or(line);
         let line = line.strip_suffix(b"\r").unwrap_or(line);
-        let Some(s) = std::str::from_utf8(line).ok().filter(|s| s.is_ascii()) else { return Got::Unreadable };
+        let Some(s) = std::str::from_utf8(line).ok().filter(|s| s.is_ascii()) else {
+            self.settle(None);
+            return Got::Unreadable;
+        };
+        let b = s.as_bytes();
+        let lead = b.iter().take_while(|c| c.is_ascii_digit()).count();
+        match (lead, b.get(lead)) {
+            (6, Some(b'_')) if s.get(13..).is_some_and(|r| r.starts_with("  Transmitting ")) => return self.old_tx(s),
+            (6, Some(b' ')) => {
+                let got = self.old_decode(s);
+                if !matches!(got, Got::Held) {
+                    self.settle(None);
+                }
+                return got;
+            }
+            _ => {}
+        }
+        // Any other line may stand for a change of dial the held decodes did not see.
+        self.settle(None);
         // JTDX's debug entries go on over lines that start with spaces, and it lists counters.
         if s.starts_with(' ') || s.starts_with("Counters: ") {
             return Got::Context;
         }
-        let b = s.as_bytes();
-        let lead = b.iter().take_while(|c| c.is_ascii_digit()).count();
         match (lead, b.get(lead)) {
-            (6, Some(b'_')) if s.get(13..).is_some_and(|r| r.starts_with("  Transmitting ")) => self.old_tx(s),
             (6, Some(b'_')) => wsjtx_line(s),
-            (6, Some(b' ')) => self.old_decode(s),
             (4, Some(b'-')) => self.old_header(s),
             // JT4, JT9 and JT65 decodes are timed to the minute: `hhmm`, then the mode's mark.
             (4, Some(b' ')) if b.get(19).is_some_and(|m| b"#@$:+&`".contains(m)) => Got::OtherMode,
@@ -223,8 +280,9 @@ impl HistoryReader {
 
     /// `yyMMdd_hhmmss  Transmitting 14.074 MHz  FT8:  message`.
     fn old_tx(&mut self, s: &str) -> Got {
-        let Some(t) = yymmdd_time(&s[..13]) else { return Got::Unreadable };
-        let Some((dial_hz, mode, message)) = transmission(&s[13 + "  Transmitting ".len()..]) else { return Got::Unreadable };
+        let parsed = yymmdd_time(&s[..13]).zip(transmission(&s[13 + "  Transmitting ".len()..]));
+        self.settle(parsed.as_ref().map(|(t, (dial_hz, ..))| (*dial_hz, *t)));
+        let Some((t, (dial_hz, mode, message))) = parsed else { return Got::Unreadable };
         self.old = Clock { date: Some(t - t % DAY), dial_hz: Some(dial_hz), last: Some(t) };
         tx(t, dial_hz, &mode, message, Layout::WsjtxOld)
     }
@@ -255,7 +313,14 @@ impl HistoryReader {
         };
         self.old.last = Some(slot_start);
         let mode = "FT8";
-        decode(HistoryDecode { slot_start, dial_hz, band: "", mode, snr, dt, df, message, ap, lowq, layout: Layout::WsjtxOld, dial_unsure: true })
+        match decode(HistoryDecode { slot_start, dial_hz, band: "", mode, snr, dt, df, message, ap, lowq, layout: Layout::WsjtxOld }) {
+            Got::Line(HistoryLine::Decode(_)) if dial_hz >= HEADER_BELOW_HZ => Got::DialUnsure,
+            Got::Line(HistoryLine::Decode(d)) => {
+                self.held.push(d);
+                Got::Held
+            }
+            got => got,
+        }
     }
 
     fn jtdx_line(&mut self, s: &str) -> Got {
@@ -312,7 +377,7 @@ impl HistoryReader {
         };
         self.jtdx.last = Some(slot_start);
         let message = message.to_string();
-        decode(HistoryDecode { slot_start, dial_hz, band: "", mode, snr, dt, df, message, ap: false, lowq: false, layout: Layout::Jtdx, dial_unsure: false })
+        decode(HistoryDecode { slot_start, dial_hz, band: "", mode, snr, dt, df, message, ap: false, lowq: false, layout: Layout::Jtdx })
     }
 
     /// `yyyyMMdd_hhmmss.zzz(offset)` (no offset in rc149), then what happened.
@@ -375,7 +440,7 @@ fn wsjtx_line(s: &str) -> Got {
         return if is_message(&message) { tx(t, dial_hz, mode, message, Layout::Wsjtx) } else { Got::Unreadable };
     }
     let Some((message, ap, lowq)) = decoder_marks(&s[48..], 37) else { return Got::Unreadable };
-    decode(HistoryDecode { slot_start: t, dial_hz, band: "", mode, snr, dt, df, message, ap, lowq, layout: Layout::Wsjtx, dial_unsure: false })
+    decode(HistoryDecode { slot_start: t, dial_hz, band: "", mode, snr, dt, df, message, ap, lowq, layout: Layout::Wsjtx })
 }
 
 /// Fills in the band, or counts a dial outside the bands or a stamp off the slot grid.
