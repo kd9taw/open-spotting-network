@@ -7,32 +7,48 @@
 //
 //   issued/v1/bands/<day>/<asOf>.json.gz        bands/now.json each time a run makes it the served
 //                                               one; every reply is fieldReply(doc, field)
-//   issued/v1/reach/<day>/<asOf>.json.gz        reach/now.json likewise; every reply is
-//                                               reachReply(doc, models, ...), the deployed models'
+//   issued/v1/reach/<day>/<asOf>.jsonl.gz       line 1 {"cuts": {field, offset}}, the fit cuts of
+//                                               the deployed models; line 2 reach/now.json as
+//                                               stored; every reply is reachReply(doc, models, ...)
 //   issued/v1/dxcc-next/<day>/<asOf>.jsonl.gz   each hour: line 1 dxcc/next.json, then each field's
 //                                               dxcc/next/<FIELD>.json in the index's order, each
 //                                               line the exact text stored
-//   issued/v1/dxcc-heard/<day>/<nextAsOf>/<FIELD>-<band|all>.json.gz
-//                                               each GET /v0/dxcc/heard reply made on an edge-cache
-//                                               miss, the exact body; one pass gives every edge
-//                                               the same bytes, so they write one object
+//   issued/v1/dxcc-heard/<day>/<nextAsOf>.json.gz
+//                                               each pass the bridge makes for GET /v0/dxcc/heard
+//                                               (at most one a minute, whoever asks), every field
+//                                               in one object (heardSnapshot); every reply of the
+//                                               pass is heardReply(fieldOf(snapshot, field), ...)
+//
+// Each is written by what makes it, once per issue: never by a request, so no write grows with
+// requests, data centres or probers. At most 96 + 96 + 24 + 1,440 a day.
 //
 // The daily fingerprint, on its own trigger at 00:40Z, for each UTC day not yet chained:
-//   manifest = one line "<sha256>  <key>\n" per object of the day under the four prefixes,
-//              sorted by key (sha256sum's form; empty for a day with none)
+//   lines    = one line "<sha256>  <key>\n" per object of the day under the four prefixes, by key
+//              (sha256sum's form): the kinds in key order, each as the bucket lists it, which is
+//              key order, so nothing is sorted or held whole
+//   parts    = the lines in runs of PART_LINES (the last shorter; none for a day with none), each
+//              written as issued/v1/days/<day>/<n>.sha256, n from 000001
+//   manifest = one line "<SHA-256 of the part>\n" per part, in order, as issued/v1/days/<day>.sha256
 //   hash     = SHA-256(previous hash + "\n" + day + "\n" + SHA-256(manifest)), the first day's
 //              previous hash being GENESIS: decision 118's link, with the day for the hour
-// written as issued/v1/days/<day>.sha256 (the manifest), issued/v1/days/<day>.json
-// ({v, day, files, manifest, prev, hash}) and issued/v1/chain.json (the last day chained).
+// then issued/v1/days/<day>.json ({v, day, files, parts, manifest, prev, hash}) and
+// issued/v1/chain.json (the last day chained). A run holds one part and the part hashes, so a day
+// of a million copies takes a few MB. Private: the chain is as tamper-evident as the owner's last
+// pull of it (tools/fetch-capture.mjs), nothing more; it is not decision 118's outside copy.
 import { GENESIS, link, sha256 } from "./fingerprints";
 
 export const ISSUED = "issued/v1/";
-export const KINDS = ["bands", "reach", "dxcc-next", "dxcc-heard"] as const;
+/** In key order: the manifest takes them in this order. */
+export const KINDS = ["bands", "dxcc-heard", "dxcc-next", "reach"] as const;
 export type IssuedKind = (typeof KINDS)[number];
 /** The fingerprint's trigger: daily, after the last of the day's forecasts has been written. */
 export const DAILY_CRON = "40 0 * * *";
 /** Days chained in one run, at most: a run after an outage catches up over the next runs. */
 export const DAYS_PER_RUN = 7;
+/** Lines in one part of a day's manifest. */
+export const PART_LINES = 1000;
+/** No further day is begun in a run once it has listed this many copies. */
+export const FILES_PER_RUN = 1_000_000;
 const CHAIN_KEY = `${ISSUED}chain.json`;
 const DAY_MS = 86_400_000;
 
@@ -51,13 +67,14 @@ export interface DayRecord {
   v: 1;
   day: string;
   files: number;
+  parts: number;
   manifest: string;
   prev: string;
   hash: string;
 }
 
 const dayName = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-const extension = (kind: IssuedKind) => (kind === "dxcc-next" ? "jsonl" : "json");
+const extension = (kind: IssuedKind) => (kind === "dxcc-next" || kind === "reach" ? "jsonl" : "json");
 
 async function gzip(text: string): Promise<Uint8Array> {
   return new Uint8Array(await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
@@ -79,9 +96,20 @@ export async function keepIssued(bucket: PutBucket, kind: IssuedKind, name: stri
   }
 }
 
-/** The manifest of one day: every object kept under the four prefixes, by key. */
-async function manifestOf(bucket: ListBucket, day: string): Promise<string[]> {
-  const lines: [string, string][] = [];
+/**
+ * Hashes and writes one day's parts, page by page; answers the part hashes and the copies counted.
+ * The bucket lists each prefix in key order (R2 guarantees it), and the kinds are taken in key
+ * order, so the lines come in key order without being held.
+ */
+async function writeParts(bucket: ListBucket, day: string): Promise<{ hashes: string[]; files: number }> {
+  const hashes: string[] = [];
+  let part: string[] = [], files = 0;
+  const flush = async () => {
+    const text = part.join("");
+    hashes.push(await sha256(text));
+    await bucket.put(`${ISSUED}days/${day}/${String(hashes.length).padStart(6, "0")}.sha256`, text);
+    part = [];
+  };
   for (const kind of KINDS) {
     let cursor: string | undefined;
     do {
@@ -94,12 +122,15 @@ async function manifestOf(bucket: ListBucket, day: string): Promise<string[]> {
           if (!got) continue;
           hash = await sha256(await gunzip(await got.arrayBuffer()));
         }
-        lines.push([o.key, `${hash}  ${o.key}\n`]);
+        part.push(`${hash}  ${o.key}\n`);
+        files++;
+        if (part.length === PART_LINES) await flush();
       }
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor);
   }
-  return lines.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, line]) => line);
+  if (part.length) await flush();
+  return { hashes, files };
 }
 
 /**
@@ -113,11 +144,13 @@ export async function fingerprintIssued(at: number, bucket: ListBucket): Promise
   let prev = chain?.hash ?? GENESIS;
   let day = chain ? dayName(Date.parse(chain.day) + DAY_MS) : last;
   const done: DayRecord[] = [];
-  while (day <= last && done.length < DAYS_PER_RUN) {
-    const lines = await manifestOf(bucket, day);
-    const manifest = lines.join("");
+  let listed = 0;
+  while (day <= last && done.length < DAYS_PER_RUN && listed < FILES_PER_RUN) {
+    const { hashes, files } = await writeParts(bucket, day);
+    listed += files;
+    const manifest = hashes.map((h) => `${h}\n`).join("");
     const digest = await sha256(manifest);
-    const record: DayRecord = { v: 1, day, files: lines.length, manifest: digest, prev, hash: await link(prev, day, digest) };
+    const record: DayRecord = { v: 1, day, files, parts: hashes.length, manifest: digest, prev, hash: await link(prev, day, digest) };
     await bucket.put(`${ISSUED}days/${day}.sha256`, manifest);
     await bucket.put(`${ISSUED}days/${day}.json`, JSON.stringify(record));
     // Last: a run stopped before it chains the same day again, to the same hash.

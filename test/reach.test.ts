@@ -463,14 +463,22 @@ describe("positions", () => {
 });
 
 describe("kept as issued (decision 203)", () => {
+  it("the cuts kept with each issued document are the shipped models' own", async () => {
+    const [field, offset] = await Promise.all([import("../src/reach-model.json"), import("../src/reach-offset-model.json")]);
+    expect(R.REACH_CUTS).toEqual({ field: field.default.cut, offset: offset.default.cut });
+  });
+
   it("each inputs document made the served one is kept byte for byte under the day it was written; one superseded is not", async () => {
     vi.useFakeTimers({ now: END + 1_000, toFake: ["Date"] });
     try {
       storeWindows(bucket, END);
       await run();
       const issued = () => [...bucket.held.keys()].filter((k) => k.startsWith("issued/v1/reach/")).sort();
-      expect(issued()).toEqual([`issued/v1/reach/2026-12-10/${END / 1000}.json.gz`]);
-      expect(gunzipSync(bucket.held.get(issued()[0]!) as unknown as Uint8Array).toString("utf8")).toBe(bucket.held.get("reach/now.json"));
+      expect(issued()).toEqual([`issued/v1/reach/2026-12-10/${END / 1000}.jsonl.gz`]);
+      const [cuts, doc, end] = gunzipSync(bucket.held.get(issued()[0]!) as unknown as Uint8Array).toString("utf8").split("\n");
+      expect(JSON.parse(cuts!)).toEqual({ cuts: { field: "2026-12-12T00:00:00Z", offset: "2026-12-12T00:00:00Z" } });
+      expect(doc).toBe(bucket.held.get("reach/now.json"));
+      expect(end).toBe("");
       storeWindows(bucket, END - Q);
       await run(END - Q + 1_000);
       expect(issued()).toHaveLength(1);

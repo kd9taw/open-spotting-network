@@ -32,7 +32,7 @@ const nowS = () => Math.floor(Date.now() / 1000);
 const slotT = (back = 0) => Math.floor(nowS() / 15) * 15 - 15 * (back + 1);
 const decode = (msg = "CQ Q0ABC EN52") => ({ df: 1234, snr: -12, dt: 0.3, msg });
 const batch = (extra: Record<string, unknown> = {}) => ({
-  v: 1, kind: "heard", call: "Q0TEST", me: "EN52", app: "OSN Companion 0.4.0", src: "WSJT-X 2.7.0", band: "20m", dial: 14_074_000, mode: "FT8",
+  v: 1, kind: "heard", call: "Q0TEST", me: "EN52", app: "osn-companion/0.4.0", src: "WSJT-X 2.7.0", band: "20m", dial: 14_074_000, mode: "FT8",
   slots: [{ t: slotT(2), dec: [decode(), decode("CQ Q0DEF FN31")] }, { t: slotT(1), tx: true }, { t: slotT(0), dec: [] }],
   ...extra,
 });
@@ -86,7 +86,7 @@ const counts = async (auth = `Bearer ${TOKEN}`) => {
   const r = await worker.fetch(new Request("https://api.openspotting.org/v0/heard/counts", { headers: { authorization: auth } }), env as unknown as Env);
   return { r, body: r.status === 200 ? ((await r.json()) as { counts: Record<string, unknown>[]; parts: Record<string, unknown>[] }) : null };
 };
-const row = (o: Record<string, unknown>) => ({ day: "2026-12-20", kind: "live", src: "WSJT-X", app: "OSN Companion 0.4.0", band: "20m", ...o });
+const row = (o: Record<string, unknown>) => ({ day: "2026-12-20", kind: "live", src: "WSJT-X", app: "osn-companion", band: "20m", ...o });
 
 describe("the count is right on made-up batches", () => {
   it("live: batches, slots and decodes stored, by day, kind, program without its version, app as sent and band", async () => {
@@ -104,6 +104,13 @@ describe("the count is right on made-up batches", () => {
     await send([batch({ band: "11m" })]);
     await send([batch({ slots: "none" })]);
     expect((await counts()).body!.counts).toEqual([row({ batches: 2, slots: 4, decodes: 6 })]);
+  });
+
+  it("app is counted by its listed program name, version dropped; any other text as other or unknown, never as sent", async () => {
+    await send([batch({ app: "osn-companion/0.5.1" }), batch({ app: "Q0XYZ-logger/1.0", band: "40m", dial: 7_074_000 }), batch({ app: "free text Q0XYZ", band: "15m", dial: 21_074_000 })]);
+    const got = (await counts()).body!.counts;
+    expect(got.map((r) => [r.band, r.app])).toEqual([["15m", "unknown"], ["20m", "osn-companion"], ["40m", "other"]]);
+    expect(JSON.stringify(got)).not.toContain("Q0XYZ");
   });
 
   it("a batch whose every slot was a repeat stores nothing and counts nothing", async () => {

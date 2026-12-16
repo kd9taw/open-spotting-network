@@ -12,7 +12,9 @@ import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 
 export const GENESIS = "0".repeat(64);
-const KINDS = ["bands", "reach", "dxcc-next", "dxcc-heard"];
+const KINDS = ["bands", "dxcc-heard", "dxcc-next", "reach"];
+/** As src/issued.ts: lines in one part of a day's manifest. */
+export const PART_LINES = 1000;
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 
 /** Every file under `dir`, as paths relative to `root`, with "/" between parts. */
@@ -31,11 +33,18 @@ function filesUnder(root, dir) {
   return out;
 }
 
-/** The day's manifest, worked out from the files: "<sha256 of the text>  <key>\n", by key. */
-export function manifestFromFiles(root, day) {
+/** The day's lines, worked out from the files: "<sha256 of the text>  <key>\n", by key. */
+export function linesFromFiles(root, day) {
   const keys = KINDS.flatMap((kind) => filesUnder(root, `issued/v1/${kind}/${day}`));
   keys.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  return keys.map((key) => `${sha256(gunzipSync(readFileSync(join(root, key))))}  ${key}\n`).join("");
+  return keys.map((key) => `${sha256(gunzipSync(readFileSync(join(root, key))))}  ${key}\n`);
+}
+
+/** The day's manifest from its lines: the SHA-256 of each run of PART_LINES lines, one a line. */
+export function manifestOf(lines) {
+  let manifest = "";
+  for (let i = 0; i < lines.length; i += PART_LINES) manifest += `${sha256(lines.slice(i, i + PART_LINES).join(""))}\n`;
+  return manifest;
 }
 
 /** Every day the server chained, checked from the files. */
@@ -46,14 +55,14 @@ export function checkIssued(root) {
   let prev = GENESIS;
   for (const day of days) {
     const record = JSON.parse(readFileSync(join(dir, `${day}.json`), "utf8"));
-    const manifest = manifestFromFiles(root, day);
-    const digest = sha256(manifest);
+    const lines = linesFromFiles(root, day);
+    const digest = sha256(manifestOf(lines));
     const hash = sha256(`${prev}\n${day}\n${digest}`);
     const why = [];
     if (record.prev !== prev) why.push("does not link to the day before");
     if (record.manifest !== digest) why.push("the files do not give its manifest");
     if (record.hash !== hash) why.push("its hash is not the link worked out from the files");
-    results.push({ day, files: manifest ? manifest.split("\n").length - 1 : 0, hash, ok: why.length === 0, why });
+    results.push({ day, files: lines.length, hash, ok: why.length === 0, why });
     prev = record.hash;
   }
   return results;

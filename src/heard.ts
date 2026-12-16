@@ -59,8 +59,10 @@ export interface HeardSlot {
   powerSrc?: "radio" | "typed";
 }
 /**
- * One row of the owner's private count (decision 203): what was stored for one program (`src`
- * without its version), sending app (as sent) and band. No callsign and no locator.
+ * One row of the owner's private count (decision 203): what was stored for one decoding program
+ * (`src` without its version), sending app and band. `app` is as sent here; the Heard object
+ * counts it by its listed program name (programOf, src/outcomes.ts), so no free text is kept.
+ * `slots` counts every slot stored, transmitting ones included; `decodes` only what is in `dec`.
  */
 export type HeardTally = {
   src: string;

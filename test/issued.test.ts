@@ -110,8 +110,9 @@ describe("the daily fingerprint", () => {
     await writeDay(D1 + DAY, ',"x":1');
     const done = await I.fingerprintIssued(D1 + 2 * DAY + 40 * 60_000, bucket);
     expect(done.map((r) => r.day)).toEqual([day(D1 + DAY)]);
-    const manifest = new TextDecoder().decode(bucket.held.get(`issued/v1/days/${day(D1 + DAY)}.sha256`)!.bytes);
-    const lines = manifest.split("\n").filter(Boolean);
+    const read = (key: string) => new TextDecoder().decode(bucket.held.get(key)!.bytes);
+    const part = read(`issued/v1/days/${day(D1 + DAY)}/000001.sha256`);
+    const lines = part.split("\n").filter(Boolean);
     expect(lines).toHaveLength(8);
     expect(lines.map((l) => l.split("  ")[1])).toEqual([...lines.map((l) => l.split("  ")[1]!)].sort());
     // Each line is the text's hash and the key: the copies of the other day are not in it.
@@ -120,8 +121,10 @@ describe("the daily fingerprint", () => {
       expect(key.split("/")[3]).toBe(day(D1 + DAY));
       expect(hash).toBe(await hex(text(bucket, key)));
     }
+    const manifest = read(`issued/v1/days/${day(D1 + DAY)}.sha256`);
+    expect(manifest).toBe(`${await hex(part)}\n`);
     const r = record(bucket, day(D1 + DAY));
-    expect(r).toEqual({ v: 1, day: day(D1 + DAY), files: 8, manifest: await hex(manifest), prev: GENESIS, hash: await hex(`${GENESIS}\n${day(D1 + DAY)}\n${await hex(manifest)}`) });
+    expect(r).toEqual({ v: 1, day: day(D1 + DAY), files: 8, parts: 1, manifest: await hex(manifest), prev: GENESIS, hash: await hex(`${GENESIS}\n${day(D1 + DAY)}\n${await hex(manifest)}`) });
     expect(JSON.parse(new TextDecoder().decode(bucket.held.get("issued/v1/chain.json")!.bytes))).toEqual({ day: day(D1 + DAY), hash: r.hash });
   });
 
@@ -135,6 +138,7 @@ describe("the daily fingerprint", () => {
     expect(done[0]!.prev).toBe(record(bucket, day(D1)).hash);
     expect(done[1]!.prev).toBe(done[0]!.hash);
     expect(done[1]!.manifest).toBe(await hex(""));
+    expect(done[1]!.parts).toBe(0);
     expect(done[2]!.prev).toBe(done[1]!.hash);
     const before = new Map(bucket.held);
     expect(await I.fingerprintIssued(D1 + 4 * DAY + 50 * 60_000, bucket)).toEqual([]);
@@ -151,14 +155,71 @@ describe("the daily fingerprint", () => {
   it("reads every page of a long day, and hashes a copy kept without its hash", async () => {
     bucket = fakeR2(3);
     await writeDay(D1);
-    const key = `issued/v1/reach/${day(D1)}/odd.json.gz`;
+    const key = `issued/v1/reach/${day(D1)}/odd.jsonl.gz`;
     await I.keepIssued(bucket, "reach", "odd", '{"odd":1}');
     bucket.held.get(key)!.meta = undefined;
     const [r] = await I.fingerprintIssued(D1 + DAY + 40 * 60_000, bucket);
     expect(r!.files).toBe(9);
-    const manifest = new TextDecoder().decode(bucket.held.get(`issued/v1/days/${day(D1)}.sha256`)!.bytes);
+    const manifest = new TextDecoder().decode(bucket.held.get(`issued/v1/days/${day(D1)}/000001.sha256`)!.bytes);
     expect(manifest).toContain(`${await hex('{"odd":1}')}  ${key}\n`);
   });
+});
+
+describe("a day of a million copies", () => {
+  it(`is chained page by page in parts of ${I.PART_LINES} lines, in bounded memory, to the hash worked out independently`, async () => {
+    const N = 1_000_000, d = day(D1);
+    const keyOf = (i: number) => `issued/v1/bands/${d}/${String(i).padStart(7, "0")}.json.gz`;
+    const hashOf = (i: number) => (i % 16).toString(16).repeat(64);
+    const puts: { key: string; size: number }[] = [];
+    let chain: string | null = null, peak = 0;
+    const base = (globalThis as { process?: { memoryUsage(): { heapUsed: number } } }).process!.memoryUsage().heapUsed;
+    // A listing generated as it is read, 1,000 a page, as R2 gives it: nothing of it is held here.
+    const large = {
+      async put(key: string, value: Uint8Array | string) {
+        puts.push({ key, size: value.length });
+        if (key === "issued/v1/chain.json") chain = value as string;
+      },
+      async get(key: string) {
+        return key === "issued/v1/chain.json" && chain ? { text: async () => chain!, arrayBuffer: async () => new ArrayBuffer(0) } : null;
+      },
+      async list(o: { prefix: string; cursor?: string }) {
+        if (!o.prefix.startsWith("issued/v1/bands/")) return { objects: [], truncated: false };
+        const from = Number(o.cursor ?? 0), to = Math.min(from + 1000, N);
+        peak = Math.max(peak, (globalThis as { process?: { memoryUsage(): { heapUsed: number } } }).process!.memoryUsage().heapUsed - base);
+        const objects = Array.from({ length: to - from }, (_, k) => ({ key: keyOf(from + k), customMetadata: { sha256: hashOf(from + k) } }));
+        return { objects, truncated: to < N, cursor: String(to) };
+      },
+    };
+    const [r] = await I.fingerprintIssued(D1 + DAY + 40 * 60_000, large);
+    expect(r).toMatchObject({ day: d, files: N, parts: N / I.PART_LINES });
+    expect(puts.filter((p) => p.key.startsWith(`issued/v1/days/${d}/`))).toHaveLength(N / I.PART_LINES);
+    expect(Math.max(...puts.map((p) => p.size))).toBeLessThan(200_000);
+    expect(peak).toBeLessThan(100 * 1024 * 1024);
+    // The same rule written out plainly: parts of PART_LINES lines, their hashes, the link.
+    let manifest = "";
+    for (let i = 0; i < N; i += I.PART_LINES) {
+      let part = "";
+      for (let j = i; j < i + I.PART_LINES; j++) part += `${hashOf(j)}  ${keyOf(j)}\n`;
+      manifest += `${await hex(part)}\n`;
+    }
+    expect(r!.hash).toBe(await hex(`${GENESIS}\n${d}\n${await hex(manifest)}`));
+  }, 300_000);
+
+  it(`a run begins no further day once it has listed ${I.FILES_PER_RUN.toLocaleString("en")} copies; the next run goes on`, async () => {
+    const days = new Map([[day(D1), I.FILES_PER_RUN], [day(D1 + DAY), 3]]);
+    const held = new Map<string, string>([["issued/v1/chain.json", JSON.stringify({ day: day(D1 - DAY), hash: GENESIS })]]);
+    const lazy = {
+      async put(key: string, value: Uint8Array | string) { if (!key.includes("/days/")) held.set(key, value as string); },
+      async get(key: string) { const v = held.get(key); return v ? { text: async () => v, arrayBuffer: async () => new ArrayBuffer(0) } : null; },
+      async list(o: { prefix: string; cursor?: string }) {
+        const n = o.prefix.startsWith("issued/v1/bands/") ? (days.get(o.prefix.split("/")[3]!) ?? 0) : 0;
+        const from = Number(o.cursor ?? 0), to = Math.min(from + 1000, n);
+        return { objects: Array.from({ length: to - from }, (_, k) => ({ key: `${o.prefix}${String(from + k).padStart(7, "0")}`, customMetadata: { sha256: "a".repeat(64) } })), truncated: to < n, cursor: String(to) };
+      },
+    };
+    expect((await I.fingerprintIssued(D1 + 3 * DAY + 40 * 60_000, lazy)).map((r) => [r.day, r.files])).toEqual([[day(D1), I.FILES_PER_RUN]]);
+    expect((await I.fingerprintIssued(D1 + 3 * DAY + 50 * 60_000, lazy)).map((r) => [r.day, r.files])).toEqual([[day(D1 + DAY), 3], [day(D1 + 2 * DAY), 0]]);
+  }, 120_000);
 });
 
 describe("tools/check-issued.mjs rebuilds the chain from the files (the fingerprint reproduces)", () => {

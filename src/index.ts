@@ -12,7 +12,7 @@ import { cardRoute, isCardPath, isStationCardPath } from "./cards";
 import { runProvisional } from "./provisional";
 import { timingId, timingRecord } from "./timing";
 import { startJobs } from "./jobs";
-import { DAILY_CRON, fingerprintIssued, keepIssued } from "./issued";
+import { DAILY_CRON, fingerprintIssued } from "./issued";
 import { copyRoute } from "./copy";
 
 export { FeedBridge } from "./feed-bridge";
@@ -35,18 +35,18 @@ const reachTrees = () =>
     }));
 
 export default {
-  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const method = PUBLIC[url.pathname] ?? (isCardPath(url.pathname) ? "GET" : undefined);
     // The owner's routes get no CORS headers, so no web page can read them.
-    if (!method) return route(request, env, url, ctx);
+    if (!method) return route(request, env, url);
     if (request.method === "OPTIONS") {
       return new Response(null, {
         status: 204,
         headers: { "access-control-allow-origin": "*", "access-control-allow-methods": method, "access-control-allow-headers": "content-type", "access-control-max-age": "86400", ...(isStationCardPath(url.pathname) && { "x-robots-tag": "noindex" }) },
       });
     }
-    const answer = await route(request, env, url, ctx);
+    const answer = await route(request, env, url);
     const out = new Response(answer.body, answer);
     out.headers.set("access-control-allow-origin", "*");
     // Search engines keep station report cards out, as the website does (decision 200). Set
@@ -99,8 +99,8 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-async function route(request: Request, env: Env, url: URL, ctx?: ExecutionContext): Promise<Response> {
-    if (url.pathname.startsWith("/v0/")) return v0(request, env, url, ctx);
+async function route(request: Request, env: Env, url: URL): Promise<Response> {
+    if (url.pathname.startsWith("/v0/")) return v0(request, env, url);
     // One bridge, one connection: always the same object.
     const bridge = env.BRIDGE.getByName("feed");
     if (url.pathname === "/health") return Response.json({ ok: true });
@@ -136,7 +136,7 @@ async function route(request: Request, env: Env, url: URL, ctx?: ExecutionContex
 }
 
 /** What clients send in and ask for. Of it the bridge is given only what a score request or GET /v0/dxcc/heard needs. */
-async function v0(request: Request, env: Env, url: URL, ctx?: ExecutionContext): Promise<Response> {
+async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   if (["/v0/removal", "/v0/removals", "/v0/export"].includes(url.pathname)) return removal(request, env, url);
   if (url.pathname === "/v0/versions" || url.pathname.startsWith("/v0/versions/")) return versions(request, env, url);
   if (url.pathname === "/v0/bands/now") {
@@ -150,12 +150,7 @@ async function v0(request: Request, env: Env, url: URL, ctx?: ExecutionContext):
   // How long ago each entity was last heard in a field: from the bridge's memory (src/dxcc-heard.ts).
   if (url.pathname === "/v0/dxcc/heard") {
     if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
-    // Each reply made is kept as issued (src/issued.ts), after the reply is sent.
-    const keep = (name: string, text: string) => {
-      const kept = keepIssued(env.ARCHIVE, "dxcc-heard", name, text);
-      if (ctx) ctx.waitUntil(kept);
-    };
-    return dxccHeard(url, { bridge: env.BRIDGE.getByName("feed"), cache: caches.default, now: Date.now(), keep });
+    return dxccHeard(url, { bridge: env.BRIDGE.getByName("feed"), cache: caches.default, now: Date.now() });
   }
   // Who may hear a square, by field: areas and counts only (src/reach.ts).
   if (url.pathname === "/v0/reach") return reachRoute(request, { bucket: env.ARCHIVE, cache: caches.default, now: Date.now(), models: reachTrees });

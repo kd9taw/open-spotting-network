@@ -20,6 +20,13 @@ export const FIELD_FEATURES = ["a60", "a15", "n60", "n15", "r60", "r15", "aY", "
 export const OFFSET_FEATURES = [...FIELD_FEATURES, "off", "has"] as const;
 /** Past this age the inputs are not "now": three quarters, so two missed runs in a row. */
 export const STALE_MS = 45 * 60_000;
+/**
+ * The fit cuts of the two shipped models (src/reach-model.json, src/reach-offset-model.json),
+ * kept with each issued inputs document (src/issued.ts) so a kept reply can be made again with
+ * the right models. Here, not read from the files: the cron never loads the 7.5 MB of trees.
+ * test/reach.test.ts fails when a model is changed and these are not.
+ */
+export const REACH_CUTS = { field: "2026-12-12T00:00:00Z", offset: "2026-12-12T00:00:00Z" };
 /** Each run's inputs are kept this long, for the live grading. */
 export const INPUTS_KEPT_MS = 8 * DAY_MS;
 /** The offset a request may give, dB either way. */
@@ -168,8 +175,9 @@ export async function storeReach(bucket: Bucket, now: number, window: Window, ye
   const keptAsOf = kept ? (await kept.json<ReachDoc>()).asOf : -Infinity;
   if (keptAsOf <= doc.asOf) {
     await bucket.put(NOW_KEY, text);
-    // The inputs every reply is made from, kept as issued (src/issued.ts); never throws.
-    await keepIssued(bucket, "reach", String(doc.asOf), text);
+    // The inputs every reply is made from, kept as issued (src/issued.ts) after the models' cuts,
+    // one line each; never throws.
+    await keepIssued(bucket, "reach", String(doc.asOf), `${JSON.stringify({ cuts: REACH_CUTS })}\n${text}\n`);
   }
   await bucket.delete(inputsKey((now - INPUTS_KEPT_MS - QUARTER_MS) / 1000));
 }

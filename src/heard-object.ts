@@ -18,6 +18,7 @@ import { base } from "./gate0";
 import { HEARD_BANDS_AT_ONCE, HEARD_CALL_PER_HOUR, HEARD_IP_PER_HOUR, HEARD_MAX_BATCHES, HEARD_OFF_WHY, addTally, checkHeard, type HeardBatch, type HeardSlot, type HeardTally } from "./heard";
 import { HISTORY_BYTES_A_DAY_AN_ADDRESS, HISTORY_MAX_BYTES_A_CALL, HISTORY_NOT_OWNER_WHY, HISTORY_PARTS_A_DAY, HISTORY_PARTS_A_DAY_AN_ADDRESS, checkHistoryPart, splitOf, splitToRead, toNextDay, type HistoryAnswer, type HistoryPart } from "./heard-history";
 import { MAX_BODY_BYTES, markerFor, readCapped } from "./intake";
+import { programOf } from "./outcomes";
 
 const MINUTE = 60_000;
 const HOUR = 3_600_000;
@@ -341,12 +342,17 @@ export class Heard extends DurableObject<Env> {
     };
   }
 
+  /**
+   * Adds tallies to the day's rows. `app` is counted by its listed program name, as the program
+   * totals are (programOf, src/outcomes.ts: a listed name, else "other" or "unknown"), so the rows
+   * are bounded and keep no text a sender chose.
+   */
   #count(now: number, kind: "live" | "history", tallies: Iterable<HeardTally>) {
     const day = new Date(now).toISOString().slice(0, 10);
     for (const t of tallies) {
       this.ctx.storage.sql.exec(
         "INSERT INTO heard_count (day, kind, src, app, band, batches, slots, decodes) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (day, kind, src, app, band) DO UPDATE SET batches = batches + excluded.batches, slots = slots + excluded.slots, decodes = decodes + excluded.decodes",
-        day, kind, t.src, t.app, t.band, t.batches, t.slots, t.decodes,
+        day, kind, t.src, programOf(t.app, null).program, t.band, t.batches, t.slots, t.decodes,
       );
     }
   }
