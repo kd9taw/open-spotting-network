@@ -850,6 +850,35 @@ describe("the hourly rebuild: earlier hours made in one run of their own, taken 
     expect(holding(b)).toEqual([]);
   });
 
+  it("a removal undone makes nothing again; undone, a run killed at any step, and removed again, the station is in no figure", async () => {
+    const rows = hours(END - 6 * H, END + 4 * H);
+    const start = fakeBucket();
+    start.held.set(WITHHELD_KEY, removalsList(["Q0RD"]));
+    await run(END + 7 * MIN, tiny(), fakeBridge(rows), start);
+    await rebuild(END + 12 * MIN, rows, start);
+    await run(END + Q + 7 * MIN, tiny(), fakeBridge(rows), start);
+    const before = stateOf(start).hours;
+    start.held.set(WITHHELD_KEY, removalsList([]));
+    // Undone: every hour stays held, and neither job makes one again.
+    const undone = pausing(copy(start), -1, async () => {});
+    expect((await rebuild(END + 12 * MIN, rows, undone.bucket)).made).toEqual([]);
+    const asked = undone.calls();
+    const r = await run(END + 2 * Q + 7 * MIN, tiny(), fakeBridge(rows), undone.bucket);
+    expect(r.quarters).toBe(1);
+    expect(r.made).toEqual([]);
+    expect(stateOf(undone.bucket).hours).toEqual(before);
+    for (let n = 0; n < undone.calls() - asked; n++) {
+      const b = copy(start), p = pausing(b, n, async () => { throw new Error("killed"); });
+      await expect(run(END + 2 * Q + 7 * MIN, tiny(), fakeBridge(rows), p.bucket)).rejects.toThrow("killed");
+      b.held.set(WITHHELD_KEY, removalsList(["Q0RD"]));
+      for (let k = 3; k <= 8; k++) {
+        await run(END + k * Q + 7 * MIN, tiny(), fakeBridge(rows), b);
+        sound(b, true, `step ${n}, run ${k}`);
+        if (k === 4) await rebuild(END + H + 12 * MIN, rows, b);
+      }
+    }
+  }, 60_000);
+
   it("a rebuild killed at any step leaves the hours it finished, and the next makes only the rest", async () => {
     const rows = hours(END - 6 * H, END + H);
     const start = fakeBucket();

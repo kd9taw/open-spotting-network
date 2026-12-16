@@ -217,8 +217,12 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
   const rm = [...withheld].sort((a, b) => a - b);
   if (!madeWithout(state.rm, withheld)) {
     await forget(d.bucket);
-    state = { v: 1, hours: [], known: [], rm };
-    // Recorded at once: a run stopped after this must not make the next one forget again.
+    state = { v: 1, hours: [], known: [] };
+  }
+  // Recorded before anything is counted: a run stopped after this must not make the next one forget
+  // again, nor, when a removal was undone, leave a list naming a station it counted.
+  if (rm.join() !== (state.rm ?? []).join()) {
+    state.rm = rm;
     await d.bucket.put(STATE_KEY, JSON.stringify(state));
   }
   const held = new Set(state.hours);
