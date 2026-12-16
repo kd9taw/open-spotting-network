@@ -1,0 +1,357 @@
+// Other modes on the feed (decision 204): every mode on the one connection, and the spots in
+// modes the products do not take go to the bucket only. Every callsign here is made up (Q0).
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Spot } from "../src/spot";
+
+vi.mock("cloudflare:workers", () => ({
+  DurableObject: class {
+    constructor(public ctx: unknown, public env: unknown) {}
+  },
+}));
+/** Every socket the bridge object opens, and the far end of the latest. */
+let sockets: { host: string; port: number; sent: Uint8Array[] }[] = [];
+let push: ((bytes: Uint8Array) => void) | undefined;
+vi.mock("cloudflare:sockets", () => ({
+  connect: (to: { hostname: string; port: number }) => {
+    const s = { host: to.hostname, port: to.port, sent: [] as Uint8Array[] };
+    sockets.push(s);
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    push = (bytes) => stream.enqueue(bytes);
+    return {
+      opened: Promise.resolve(),
+      readable: new ReadableStream({ start: (c) => void (stream = c) }),
+      writable: new WritableStream({ write: (b) => void s.sent.push(b) }),
+      close: async () => {},
+    };
+  },
+}));
+
+const { Bridge, MAX_ARCHIVE_BATCH, topicMatches } = await import("../src/bridge");
+const { FeedBridge, MAX_ARCHIVE_PUTS } = await import("../src/feed-bridge");
+const { gunzipSpots } = await import("../src/band-store");
+
+const CONNACK = Uint8Array.from([0x20, 2, 0, 0]);
+const SUBACK = Uint8Array.from([0x90, 3, 0, 1, 0]);
+const PRODUCTS = ["pskr/filter/v2/+/FT8/#", "pskr/filter/v2/+/FT4/#"];
+const ALL = ["pskr/filter/v2/#"];
+
+/** The live configuration, as published in wrangler.jsonc. */
+const vars = (() => {
+  const text = readFileSync("wrangler.jsonc", "utf8").replace(/^\s*\/\/.*$/gm, "");
+  return (JSON.parse(text) as { vars: Record<string, string> }).vars;
+})();
+
+function packetOf(header: number, body: number[]): Uint8Array {
+  const len: number[] = [];
+  let n = body.length;
+  do {
+    let d = n % 128;
+    n = Math.floor(n / 128);
+    if (n > 0) d |= 0x80;
+    len.push(d);
+  } while (n > 0);
+  return Uint8Array.from([header, ...len, ...body]);
+}
+const utf8 = new TextEncoder();
+function publish(topic: string, payload: string): Uint8Array {
+  const t = utf8.encode(topic);
+  return packetOf(0x30, [t.length >> 8, t.length & 0xff, ...t, ...utf8.encode(payload)]);
+}
+let sq = 0;
+/** One spot as the feed sends it, on the topic the feed would give it. */
+function feedSpot(mode: string, band = "20m", t = 1_800_000_000, over: Record<string, unknown> = {}) {
+  const o = { sq: ++sq, f: 14_074_000, b: band, md: mode, rp: -7, t, sc: "Q0AA", sl: "FN31pr12", sa: 291, rc: "Q0RB", rl: "JO22ab", ra: 230, ...over };
+  return publish(`pskr/filter/v2/${band}/${mode}/Q0AA/Q0RB/FN31/JO22/291/230`, JSON.stringify(o));
+}
+const subscribed = (bytes: Uint8Array) => {
+  // SUBSCRIBE: fixed header, packet id, then (length, filter, QoS) per filter.
+  const out: string[] = [];
+  let i = 2;
+  while (bytes[i - 1]! & 0x80) i++;
+  for (i += 2; i < bytes.length; ) {
+    const n = (bytes[i]! << 8) | bytes[i + 1]!;
+    out.push(new TextDecoder().decode(bytes.subarray(i + 2, i + 2 + n)));
+    i += 3 + n;
+  }
+  return out;
+};
+
+describe("topic matching, as MQTT does it", () => {
+  it("+ is one level, # the rest, anything else exactly", () => {
+    expect(topicMatches("pskr/filter/v2/+/FT8/#", "pskr/filter/v2/20m/FT8/Q0AA/Q0RB/FN31/JO22/291/230")).toBe(true);
+    expect(topicMatches("pskr/filter/v2/+/FT8/#", "pskr/filter/v2/20m/FT4/Q0AA/Q0RB/FN31/JO22/291/230")).toBe(false);
+    expect(topicMatches("pskr/filter/v2/+/FT8/#", "pskr/filter/v2/20m/FT8X/Q0AA")).toBe(false);
+    expect(topicMatches("pskr/filter/v2/+/FT8/#", "pskr/filter/v2raw/20m/FT8/Q0AA")).toBe(false);
+    expect(topicMatches("pskr/filter/v2/#", "pskr/filter/v2/40m/CW/Q0AA")).toBe(true);
+    expect(topicMatches("pskr/filter/v2/#", "pskr/filter/v2")).toBe(true);
+    expect(topicMatches("a/+", "a/b/c")).toBe(false);
+    expect(topicMatches("a/b", "a/b")).toBe(true);
+  });
+});
+
+describe("the bridge with other modes on", () => {
+  let now: number;
+  let batches: Spot[][], archived: Spot[][], rows: unknown[], events: string[];
+  let dials: number, sent: Uint8Array[], h: { onData(b: Uint8Array): void } | undefined;
+
+  beforeEach(() => {
+    now = 1_800_000_000_000;
+    batches = [];
+    archived = [];
+    rows = [];
+    events = [];
+    dials = 0;
+    sent = [];
+  });
+
+  function make(archiveTopics?: string[]) {
+    return new Bridge({
+      dial: async (handlers) => {
+        dials++;
+        h = handlers;
+        sent = [];
+        return { write: (b) => void sent.push(b), close() {} };
+      },
+      now: () => now,
+      random: () => 1,
+      clientId: "osn-bridge-TEST-00000000",
+      topics: PRODUCTS,
+      archiveTopics,
+      onBatch: (s) => void batches.push(s),
+      onArchive: (s) => void archived.push(s),
+      onMinute: (m) => void rows.push(structuredClone(m)),
+      onEvent: (kind, detail) => void events.push(`${kind}: ${detail}`),
+      onBackoff() {},
+    });
+  }
+  async function connected(archiveTopics?: string[]) {
+    const b = make(archiveTopics);
+    await b.tick();
+    h!.onData(CONNACK);
+    h!.onData(SUBACK);
+    return b;
+  }
+
+  it("promise 1: one connection, one SUBSCRIBE, carrying only the all-modes filter", async () => {
+    const b = await connected(ALL);
+    expect(dials).toBe(1);
+    const subs = sent.filter((p) => p[0] === 0x82);
+    expect(subs).toHaveLength(1);
+    expect(subscribed(subs[0]!)).toEqual(ALL);
+    expect(b.status().state).toBe("connected");
+  });
+
+  it("with no archive filters it subscribes to the products' filters, as before", async () => {
+    await connected();
+    expect(subscribed(sent.find((p) => p[0] === 0x82)!)).toEqual(PRODUCTS);
+    await connected([]);
+    expect(subscribed(sent.find((p) => p[0] === 0x82)!)).toEqual(PRODUCTS);
+  });
+
+  it("archive filters that do not cover the products' filters are not used: the products would lose spots", async () => {
+    const b = new Bridge({
+      dial: async (handlers) => {
+        h = handlers;
+        sent = [];
+        return { write: (x) => void sent.push(x), close() {} };
+      },
+      now: () => now, random: () => 1, clientId: "c",
+      topics: ["pskr/filter/v2raw_1pc/#"], archiveTopics: ALL,
+      onBatch: (s) => void batches.push(s), onArchive: (s) => void archived.push(s),
+      onMinute() {}, onEvent: (kind, detail) => void events.push(`${kind}: ${detail}`), onBackoff() {},
+    });
+    await b.tick();
+    h!.onData(CONNACK);
+    expect(subscribed(sent.find((p) => p[0] === 0x82)!)).toEqual(["pskr/filter/v2raw_1pc/#"]);
+    expect(b.status().archive).toBeNull();
+    expect(events).toContain("archive-off: pskr/filter/v2/# does not cover pskr/filter/v2raw_1pc/#");
+  });
+
+  it("promise 2: the FT8 and FT4 path is the same, spot for spot and row for row, whatever else arrives", async () => {
+    // The same FT8 and FT4 publishes, with a duplicate and a malformed one among them; the
+    // second bridge also gets other modes between them, malformed ones included.
+    const ticks = Array.from({ length: 4 }, () => {
+      const p = [feedSpot("FT8"), feedSpot("FT4", "40m"), feedSpot("FT8", "10m"), publish("pskr/filter/v2/20m/FT8/x", "{not json")];
+      return [...p, p[0]!];
+    });
+    const others = () => [feedSpot("CW", "40m"), feedSpot("JS8"), feedSpot("WSPR", "30m"), feedSpot("PSK31"), publish("pskr/filter/v2/20m/CW/x", "{nope")];
+    const runs: { batches: string; rows: string; totals: string; dedup: number }[] = [];
+    for (const on of [false, true]) {
+      batches = [];
+      rows = [];
+      now = 1_800_000_000_000;
+      const b = await connected(on ? ALL : undefined);
+      for (const products of ticks) {
+        for (const p of products) {
+          if (on) for (const o of others()) h!.onData(o);
+          now += 1_000;
+          h!.onData(p);
+        }
+        now += 30_000;
+        await b.tick();
+      }
+      const s = b.status();
+      runs.push({ batches: JSON.stringify(batches), rows: JSON.stringify(rows), totals: JSON.stringify(s.totals), dedup: s.dedupSize });
+    }
+    expect(runs[1]).toEqual(runs[0]);
+    expect(JSON.parse(runs[0]!.batches).flat()).toHaveLength(12);
+  });
+
+  it("promise 3: a spot in another mode goes to the archive only, coarsened like the capture, and is counted apart", async () => {
+    const b = await connected(ALL);
+    h!.onData(feedSpot("FT8"));
+    h!.onData(feedSpot("CW", "40m"));
+    h!.onData(feedSpot("JS8", "20m"));
+    h!.onData(publish("pskr/filter/v2/20m/CW/x", "{nope"));
+    now += 30_000;
+    await b.tick();
+    expect(batches.flat().map((s) => s.mode)).toEqual(["FT8"]);
+    expect(archived.flat().map((s) => s.mode)).toEqual(["CW", "JS8"]);
+    expect(archived.flat()[0]!.senderGrid).toBe("FN31pr");
+    const row = rows.at(-1) as { spots: number; malformed: number };
+    expect([row.spots, row.malformed]).toEqual([1, 0]);
+    expect(b.status().totals).toEqual({ spots: 1, duplicates: 0, malformed: 0 });
+    expect(b.status().archive).toEqual({ topics: ALL, spots: 2, malformed: 1, dropped: 0 });
+  });
+
+  it("with other modes off nothing is archived and the status has no archive part", async () => {
+    const b = await connected();
+    h!.onData(feedSpot("FT8"));
+    now += 30_000;
+    await b.tick();
+    expect(archived).toEqual([]);
+    expect(b.status().archive).toBeNull();
+  });
+
+  it("promise 4: a burst holds at most MAX_ARCHIVE_BATCH spots until the tick; the rest are counted as dropped, with one event", async () => {
+    const b = await connected(ALL);
+    const burst = MAX_ARCHIVE_BATCH + 500;
+    for (let i = 0; i < burst; i++) h!.onData(feedSpot("CW", "40m"));
+    h!.onData(feedSpot("FT8"));
+    expect(b.status().archive).toMatchObject({ spots: MAX_ARCHIVE_BATCH, dropped: 500 });
+    now += 30_000;
+    await b.tick();
+    expect(archived).toHaveLength(1);
+    expect(archived[0]).toHaveLength(MAX_ARCHIVE_BATCH);
+    expect(batches.flat()).toHaveLength(1); // the products lose nothing
+    expect(events.filter((e) => e.startsWith("archive-full"))).toHaveLength(1);
+    // The next tick starts empty again.
+    for (let i = 0; i < 10; i++) h!.onData(feedSpot("CW", "40m"));
+    now += 30_000;
+    await b.tick();
+    expect(archived[1]).toHaveLength(10);
+  });
+});
+
+describe("the bridge object with other modes on", () => {
+  let db: DatabaseSync;
+  let puts: { key: string; data: Uint8Array }[];
+  let hold: Promise<void> | undefined;
+  const START = Date.UTC(2027, 0, 15, 8);
+  type Inside = { storing: Promise<void>; archiveOthers(spots: Spot[]): void; store: { stats(): { ringSpots: number } } };
+  let feed: InstanceType<typeof FeedBridge>;
+  const inside = () => feed as unknown as Inside;
+
+  function ctxOver() {
+    const sql = {
+      databaseSize: 0,
+      exec(query: string, ...bindings: unknown[]) {
+        const args = bindings.map((b) => (b instanceof ArrayBuffer ? new Uint8Array(b) : b)) as never[];
+        const rows = db.prepare(query).all(...args) as Record<string, unknown>[];
+        return { toArray: () => rows, one: () => rows[0]!, [Symbol.iterator]: () => rows[Symbol.iterator]() };
+      },
+    };
+    const kv = new Map<string, unknown>();
+    return {
+      storage: { sql, kv: { get: (k: string) => kv.get(k), put: (k: string, v: unknown) => void kv.set(k, v) }, sync: async () => {}, getAlarm: async () => null, setAlarm: async () => {} },
+      blockConcurrencyWhile: (f: () => Promise<void>) => f(),
+    };
+  }
+  async function start(over: Record<string, string> = {}) {
+    const ARCHIVE = {
+      put: async (key: string, data: Uint8Array) => {
+        puts.push({ key, data });
+        await hold;
+      },
+      get: async () => null,
+    };
+    feed = new FeedBridge(ctxOver() as never, { ARCHIVE, ...vars, CLIENT_CONTACT: "TEST", FEED_HOST: "127.0.0.1", FEED_PORT: "9", FEED_TLS: "off", ...over } as never);
+    await inside().storing;
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 5));
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ now: START, toFake: ["Date"] });
+    db = new DatabaseSync(":memory:");
+    puts = [];
+    hold = undefined;
+    sockets = [];
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("the published configuration takes the products from FT8 and FT4 and subscribes once to every mode", () => {
+    expect(vars.FEED_TOPICS).toBe(PRODUCTS.join(","));
+    expect(vars.FEED_ARCHIVE_TOPICS).toBe(ALL.join(","));
+  });
+
+  it("promise 1 and 3 end to end: one socket, every mode subscribed; other modes reach other-modes/ only, FT8 the capture", async () => {
+    await start();
+    await feed.alarm(); // dials
+    await settle();
+    push!(CONNACK);
+    push!(SUBACK);
+    await settle();
+    expect(sockets).toHaveLength(1);
+    const subs = sockets[0]!.sent.filter((p) => p[0] === 0x82);
+    expect(subs.map(subscribed)).toEqual([ALL]);
+    push!(feedSpot("FT8", "20m", START / 1000));
+    push!(feedSpot("CW", "40m", START / 1000));
+    push!(feedSpot("RTTY", "20m", START / 1000));
+    await settle();
+    vi.setSystemTime(START + 30_000);
+    await feed.alarm();
+    await inside().storing;
+    await settle();
+    expect(sockets).toHaveLength(1);
+    const capture = puts.filter((p) => p.key.startsWith("capture/"));
+    const others = puts.filter((p) => p.key.startsWith("other-modes/"));
+    expect(capture.length + others.length).toBe(puts.length);
+    expect((await Promise.all(capture.map((p) => gunzipSpots(p.data)))).flat().map((s) => s.mode)).toEqual(["FT8"]);
+    expect(others.map((p) => p.key)).toEqual([`other-modes/2027-01-15/${START + 30_000}.gz`]);
+    expect((await gunzipSpots(others[0]!.data)).map((s) => s.mode)).toEqual(["CW", "RTTY"]);
+    expect(inside().store.stats().ringSpots).toBe(1);
+    expect(db.prepare("SELECT SUM(spots) AS n FROM capture").get()).toEqual({ n: 1 });
+  });
+
+  it("with FEED_ARCHIVE_TOPICS empty the subscription is the products' filters, as before", async () => {
+    await start({ FEED_ARCHIVE_TOPICS: "" });
+    await feed.alarm();
+    await settle();
+    push!(CONNACK);
+    await settle();
+    expect(sockets[0]!.sent.filter((p) => p[0] === 0x82).map(subscribed)).toEqual([PRODUCTS]);
+  });
+
+  it("promise 4: a slow bucket holds at most MAX_ARCHIVE_PUTS batches; later ones are dropped and said once", async () => {
+    await start();
+    let release!: () => void;
+    hold = new Promise((r) => (release = r));
+    const spot = { sq: 1, freqHz: 7_030_000, band: "40m", mode: "CW", snrDb: 12, rxTime: START / 1000, senderCall: "Q0AA", senderGrid: "FN31", senderDxcc: 291, receiverCall: "Q0RB", receiverGrid: "JO22", receiverDxcc: 230 };
+    for (let i = 0; i < MAX_ARCHIVE_PUTS + 3; i++) {
+      vi.setSystemTime(START + i * 30_000);
+      inside().archiveOthers([spot]);
+      await settle();
+    }
+    expect(puts).toHaveLength(MAX_ARCHIVE_PUTS);
+    const said = db.prepare("SELECT detail FROM events WHERE kind = 'archive-behind'").all();
+    expect(said).toHaveLength(1);
+    release();
+    await settle();
+    vi.setSystemTime(START + 10 * 30_000);
+    inside().archiveOthers([spot]);
+    await settle();
+    expect(puts).toHaveLength(MAX_ARCHIVE_PUTS + 1);
+  });
+});

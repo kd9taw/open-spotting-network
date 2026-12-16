@@ -38,10 +38,18 @@ export interface BridgeOptions {
   clientId: string;
   /** Topic filters for the one subscription. They must not overlap, or spots arrive twice. */
   topics: string[];
+  /**
+   * Other modes (decision 204). When given and not empty, the one subscription is these
+   * filters instead of `topics`, and a spot whose topic matches none of `topics` goes to
+   * `onArchive` and nowhere else: not to `onBatch`, the minute rows or the totals.
+   */
+  archiveTopics?: string[];
   backoff?: BackoffState;
   /** The saved row for the minute in progress, if the bridge was restarted during it. */
   row?: MinuteRow;
   onBatch(spots: Spot[]): void;
+  /** Called once per tick with the archive-only spots since the last, if there are any. */
+  onArchive?(spots: Spot[]): void;
   onMinute(row: MinuteRow): void;
   onEvent(kind: string, detail: string): void;
   onBackoff(state: BackoffState): void;
@@ -57,6 +65,21 @@ const BACKOFF_MIN_MS = 5_000;
 const BACKOFF_MAX_MS = 120_000;
 const DEDUP_MS = 300_000;
 const MINUTE = 60_000;
+/**
+ * The most archive-only spots held between ticks: past it they are counted as dropped. At
+ * 30 s a tick, 333 a second, more than the whole feed's usual rate (a few hundred a second).
+ */
+export const MAX_ARCHIVE_BATCH = 10_000;
+
+/** Whether an MQTT topic filter matches a topic: `+` is one level, `#` the rest. */
+export function topicMatches(filter: string, topic: string): boolean {
+  const f = filter.split("/"), t = topic.split("/");
+  for (let i = 0; i < f.length; i++) {
+    if (f[i] === "#") return true;
+    if (i >= t.length || (f[i] !== "+" && f[i] !== t[i])) return false;
+  }
+  return f.length === t.length;
+}
 
 type State = "idle" | "connecting" | "connected";
 
@@ -76,9 +99,21 @@ export class Bridge {
   private accountedTo: number;
   private row: MinuteRow;
   private totals = { spots: 0, duplicates: 0, malformed: 0 };
+  /** What is subscribed: `archiveTopics` when there are any, else `topics`. */
+  private subscribed: string[];
+  private archived: Spot[] = [];
+  private archive = { spots: 0, malformed: 0, dropped: 0 };
+  /** Whether this tick's overflow has been said. */
+  private saidFull = false;
 
   constructor(private o: BridgeOptions) {
     const now = o.now();
+    // The archive filters are used only if every products' filter falls inside one of them
+    // (a .dev.vars with the 1% sample, say, does not), or the products would lose spots.
+    const archive = o.archiveTopics ?? [];
+    const uncovered = o.topics.filter((f) => !archive.some((a) => topicMatches(a, f)));
+    this.subscribed = archive.length > 0 && uncovered.length === 0 ? archive : o.topics;
+    if (archive.length > 0 && uncovered.length > 0) o.onEvent("archive-off", `${archive.join(" ")} does not cover ${uncovered.join(" ")}`);
     this.backoff = o.backoff ? { ...o.backoff } : { failures: 0, lastAttemptAt: 0 };
     this.nextAttemptAt = this.backoff.failures > 0 ? this.backoff.lastAttemptAt + this.delay() : now;
     this.accountedTo = now;
@@ -111,6 +146,12 @@ export class Bridge {
       this.batch = [];
       this.o.onBatch(spots);
     }
+    this.saidFull = false;
+    if (this.archived.length > 0) {
+      const spots = this.archived;
+      this.archived = [];
+      this.o.onArchive?.(spots);
+    }
     // Saved every tick, not only when the minute ends, so a restart loses at most one tick.
     this.o.onMinute(this.row);
     if (this.state === "idle" && now >= this.nextAttemptAt) await this.connect(now);
@@ -135,6 +176,7 @@ export class Bridge {
       nextAttemptInMs: this.state === "idle" ? Math.max(0, this.nextAttemptAt - now) : null,
       totals: { ...this.totals },
       dedupSize: this.seen.size,
+      archive: this.subscribed === this.o.topics ? null : { topics: this.subscribed, ...this.archive },
     };
   }
 
@@ -180,15 +222,17 @@ export class Bridge {
       return;
     }
     for (const p of packets) {
-      if (p.type === "publish") this.spot(p.payload, now);
-      else if (p.type === "connack") {
+      if (p.type === "publish") {
+        if (this.subscribed === this.o.topics || this.o.topics.some((f) => topicMatches(f, p.topic))) this.spot(p.payload, now);
+        else this.archiveOnly(p.payload);
+      } else if (p.type === "connack") {
         if (p.returnCode !== 0) return this.drop(`broker refused the connection, code ${p.returnCode}`);
-        this.conn!.write(subscribePacket(1, this.o.topics));
+        this.conn!.write(subscribePacket(1, this.subscribed));
       } else if (p.type === "suback") {
         if (p.granted.some((g) => g === 0x80)) return this.drop("broker refused the subscription");
         this.state = "connected";
         this.connectedAt = now;
-        this.o.onEvent("connected", this.o.topics.join(" "));
+        this.o.onEvent("connected", this.subscribed.join(" "));
       }
     }
   }
@@ -213,6 +257,25 @@ export class Bridge {
     if (bucket < 0) bucket = LAG_BUCKETS_S.length;
     this.row.lag[bucket]!++;
     this.batch.push(spot);
+  }
+
+  /** A spot in a mode the products do not take: held for the archive, never deduplicated (one filter cannot overlap itself). */
+  private archiveOnly(payload: Uint8Array): void {
+    if (this.archived.length >= MAX_ARCHIVE_BATCH) {
+      this.archive.dropped++;
+      if (!this.saidFull) {
+        this.saidFull = true;
+        this.o.onEvent("archive-full", `over ${MAX_ARCHIVE_BATCH} other-mode spots since the last tick; the rest are dropped`);
+      }
+      return;
+    }
+    const spot = parseSpot(payload);
+    if (!spot) {
+      this.archive.malformed++;
+      return;
+    }
+    this.archive.spots++;
+    this.archived.push(spot);
   }
 
   private drop(reason: string): void {

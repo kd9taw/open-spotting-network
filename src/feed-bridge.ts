@@ -2,7 +2,7 @@
 
 import { connect } from "cloudflare:sockets";
 import { DurableObject } from "cloudflare:workers";
-import { BandStore, captureRows } from "./band-store";
+import { BandStore, captureRows, gzip } from "./band-store";
 import { fieldIndex } from "./bands";
 import type { HeardTally } from "./dxcc";
 import { HEARD_HELD_S, type FieldHeard } from "./dxcc-heard";
@@ -23,6 +23,8 @@ const MAX_WAITING_BATCHES = 4;
 const CAPTURE_MAX_BYTES = 8_500_000_000;
 /** How long the built feed section of GET /v0/stats is reused. */
 const STATS_HELD_MS = 300_000;
+/** Other-mode batches on their way to the bucket at once (decision 204); past it a batch is dropped. */
+export const MAX_ARCHIVE_PUTS = 2;
 
 export class FeedBridge extends DurableObject<Env> {
   private bridge?: Bridge;
@@ -42,6 +44,10 @@ export class FeedBridge extends DurableObject<Env> {
   private tickAt = 0;
   private batchSpots = 0;
   private lastStore?: { spots: number; waitMs: number; addMs: number; gateMs: number | null };
+  /** Other-mode batches not yet in the bucket; whether a drop, or a failure, has been said since one last went in. */
+  private archiving = 0;
+  private saidBehind = false;
+  private saidFailing = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -98,9 +104,11 @@ export class FeedBridge extends DurableObject<Env> {
         random: Math.random,
         clientId: `osn-bridge-${env.CLIENT_CONTACT}-${suffix}`,
         topics: env.FEED_TOPICS.split(",").map((t) => t.trim()),
+        archiveTopics: (env.FEED_ARCHIVE_TOPICS ?? "").split(",").map((t) => t.trim()).filter(Boolean),
         backoff: kv.get<BackoffState>("backoff"),
         row: this.savedRow(),
         onBatch: (spots) => this.handOn(spots),
+        onArchive: (spots) => this.archiveOthers(spots),
         onMinute: (row) => this.minute(row),
         onEvent: (kind, detail) => {
           this.event(kind, detail);
@@ -184,6 +192,32 @@ export class FeedBridge extends DurableObject<Env> {
         this.store.missed();
       })
       .finally(() => void this.waiting--);
+  }
+
+  /**
+   * Other modes (decision 204): one gzip object a tick in the bucket, under `other-modes/`, one
+   * folder a day, in the capture's own format. Never in the capture, the memory or the counts
+   * the products read. Not waited for; at most MAX_ARCHIVE_PUTS at once, so a slow bucket
+   * costs batches, not memory.
+   */
+  private archiveOthers(spots: Spot[]): void {
+    if (this.archiving >= MAX_ARCHIVE_PUTS) {
+      if (!this.saidBehind) this.event("archive-behind", `dropped ${spots.length} other-mode spots: ${this.archiving} batches still on their way`);
+      this.saidBehind = true;
+      return;
+    }
+    this.archiving++;
+    const at = Date.now();
+    gzip(new TextEncoder().encode(spots.map((s) => JSON.stringify(s)).join("\n")))
+      .then((data) => this.env.ARCHIVE.put(`other-modes/${new Date(at).toISOString().slice(0, 10)}/${at}.gz`, data))
+      .then(
+        () => void (this.saidBehind = this.saidFailing = false),
+        (e) => {
+          if (!this.saidFailing) this.event("archive-failed", `other modes: ${e instanceof Error ? e.message : String(e)}`);
+          this.saidFailing = true;
+        },
+      )
+      .finally(() => void this.archiving--);
   }
 
   /** Adds a batch to the hour it was handed on in, and writes the hour's row, as `minute` does. */

@@ -44,6 +44,11 @@
     // must not overlap. For local development .dev.vars swaps in the 1% sample,
     // pskr/filter/v2raw_1pc/#.
     "FEED_TOPICS": "pskr/filter/v2/+/FT8/#,pskr/filter/v2/+/FT4/#",
+    // Other modes (decision 204): when not empty, the one connection subscribes to these
+    // instead, and spots outside FEED_TOPICS go only to the bucket, under other-modes/, never
+    // to the products. Empty turns it off, as does a FEED_TOPICS these do not cover (the 1%
+    // sample in .dev.vars).
+    "FEED_ARCHIVE_TOPICS": "pskr/filter/v2/#",
     // The feed asks for a contact in the client ID, and the bridge will not connect
     // without one. CLIENT_CONTACT is deliberately not set here: this file is published,
     // and a copy of this code must not connect to PSK Reporter under this project's name.

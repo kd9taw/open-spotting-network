@@ -850,7 +850,7 @@ async function pipe(bytes: Uint8Array, through: CompressionStream | Decompressio
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-const gzip = (bytes: Uint8Array) => pipe(bytes, new CompressionStream("gzip"));
+export const gzip = (bytes: Uint8Array) => pipe(bytes, new CompressionStream("gzip"));
 
 export async function gunzipSpots(data: Uint8Array): Promise<Spot[]> {
   const text = new TextDecoder().decode(await pipe(data, new DecompressionStream("gzip")));
