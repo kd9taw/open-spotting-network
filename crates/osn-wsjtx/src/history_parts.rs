@@ -156,7 +156,7 @@ pub fn day_parts(day: &HistoryDay, book: &GridBook, today: Today, app: &str, bef
             let unfit = builders.values().map(HeardBuilder::unfit).sum();
             // Every slot of the day has closed by then, and none is older than the server's limit.
             let batches: Vec<HistoryBatch> =
-                builders.values_mut().flat_map(|b| b.tick((day.day + 1) * DAY + 3600)).map(|batch| HistoryBatch { batch, hist: true, settings }).collect();
+                builders.values_mut().flat_map(|b| b.tick((day.day + 1) * DAY + 3600)).map(|batch| HistoryBatch { batch, hist: true, settings, left: day.left }).collect();
             let slots = batches.iter().map(|b| b.batch.slots.len() as u64).sum();
             let decodes = batches.iter().flat_map(|b| &b.batch.slots).map(|s| s.dec.as_ref().map_or(0, Vec::len) as u64).sum();
             DayPart { call, date: day.date.clone(), day: day.day, group, other_call, settings, batches, slots, decodes, unfit, mine_only }

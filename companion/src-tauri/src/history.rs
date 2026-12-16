@@ -238,7 +238,10 @@ impl Days {
             }
         }
         self.last = Some(day);
-        Ok(days.finish(&self.my_call).pop())
+        // Every line of the day has been read, and the first of the next, which settles the
+        // decodes held at the day's end: the day's count of those left out is complete.
+        let left = self.cursors.iter().map(|c| c.reader.left_on(day)).sum();
+        Ok(days.finish(&self.my_call).pop().map(|d| osn_wsjtx::HistoryDay { left, ..d }))
     }
 
     /// Lines read that were not used: not shaped as any writer writes them, or without the

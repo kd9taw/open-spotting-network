@@ -979,3 +979,21 @@ fn a_transmission_keyed_a_second_before_midnight_goes_with_the_next_day() {
     assert_eq!(slots, vec![vec![(D1 + DAY - 15, false)], vec![(D1 + DAY, true), (D1 + DAY + 15, false)]]);
     assert_eq!(s.view().unreadable, 0);
 }
+
+// Decision 212 (rev 57): a day sent with decodes left out because their band was not certain
+// says how many, as `left` on each of its batches; the other days say nothing.
+#[test]
+fn a_day_with_decodes_left_out_says_how_many() {
+    let s = Station::new();
+    let t = D1 + 3 * DAY + 3600;
+    let st = stamp(t);
+    let header = format!("20{}-{}-{} {}:{}  14.074 MHz  FT8\n", &st[0..2], &st[2..4], &st[4..6], &st[7..9], &st[9..11]);
+    let old = format!("{header}{} -12  0.3 1234 ~  CQ Q0OLDA FN42          \n{} -15  0.2 1500 ~  CQ Q0OLDB EM12          \n", &stamp(t + 15)[7..], &stamp(t + 30)[7..]);
+    append(&s.folder.join("ALL.TXT"), &(old + &rx(t + 60, "CQ Q0GOOD FN42")));
+    let http = stored(3);
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    let left: Vec<(u64, Vec<serde_json::Value>)> = requests(&http).into_iter().map(|(_, l)| (day_of(&l), l.iter().map(|b| b["left"].clone()).collect())).collect();
+    assert_eq!(left, vec![(D1 / DAY, vec![serde_json::Value::Null]), (D1 / DAY + 1, vec![serde_json::Value::Null]), (D1 / DAY + 3, vec![serde_json::json!(2)])]);
+    assert!(!all_sent(&http).contains("Q0OLD"));
+}

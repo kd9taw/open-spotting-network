@@ -269,6 +269,8 @@ fn a_decode_whose_dial_is_not_proven_is_left_out_and_counted() {
         let mut r = HistoryReader::new();
         let given: Vec<HistoryLine> = text.iter().flat_map(|l| r.read(format!("{l}\n").as_bytes())).collect();
         assert_eq!((r.counts().decodes, r.counts().dial_unsure), (0, 1), "{case}: {given:?}");
+        // Decision 212: counted on its day, for that day's batches (`left`).
+        assert_eq!((r.left_on(17_697), r.left_on(17_696), r.left_on(17_698)), (1, 0, 0), "{case}");
         assert_eq!(given.len(), after.len(), "{case}: the transmission is given");
     }
 }
@@ -395,4 +397,16 @@ fn a_transmission_keyed_a_second_before_midnight_is_the_next_days() {
     assert_eq!(p.iter().map(|p| p.date.as_str()).collect::<Vec<_>>(), vec!["2023-10-01", "2023-10-02"]);
     assert_eq!(slot_list(&p[..1]), vec![(next - 30, false, 1)]);
     assert_eq!(slot_list(&p[1..]), vec![(next, true, 0), (next + 30, false, 1)]);
+}
+
+// Decision 212 (rev 57): a day whose decodes were left out because their band was not certain
+// says how many on every batch of the day; a day with none says nothing.
+#[test]
+fn a_day_with_decodes_left_out_says_how_many_on_each_batch() {
+    let text = [rx("231001", "120000", "CQ Q0XYZ FN42"), tx("231001", "120015", "Q0XYZ Q0AAA EN52"), rx("231002", "120000", "CQ Q0BBB FN42")];
+    let (mut days, book) = days(&text);
+    days[0].left = 2;
+    let p: Vec<DayPart> = days.iter().flat_map(|d| day_parts(d, &book, TODAY, APP, LATER, false)).collect();
+    let left: Vec<Vec<Value>> = p.iter().map(|p| json(&p.batches).iter().map(|b| b["left"].clone()).collect()).collect();
+    assert_eq!(left, vec![vec![json!(2)], vec![Value::Null]]);
 }

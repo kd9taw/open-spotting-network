@@ -160,8 +160,9 @@ enum Got {
     OffGrid,
     /// A WSJT-X 1.8.0 to 2.0.0 decode held until its dial is proven or not.
     Held,
-    /// A WSJT-X 1.8.0 to 2.0.0 decode on a dial at or above 30 MHz, which cannot be proven.
-    DialUnsure,
+    /// A WSJT-X 1.8.0 to 2.0.0 decode on a dial at or above 30 MHz, which cannot be proven;
+    /// its slot's start.
+    DialUnsure(u64),
 }
 
 /// WSJT-X 1.8.0 to 2.0.0 write a header for a dial change below this only.
@@ -187,6 +188,8 @@ pub struct HistoryReader {
     held: Vec<HistoryDecode>,
     /// Held decodes proven by a transmission, to be given before it.
     ready: Vec<HistoryLine>,
+    /// By UTC day, the decodes left out as `dial_unsure` (decision 212's `left`).
+    left: BTreeMap<u64, u64>,
 }
 
 impl HistoryReader {
@@ -197,6 +200,13 @@ impl HistoryReader {
     /// What became of the lines read so far; decodes still held at the end are left out.
     pub fn counts(&self) -> HistoryCounts {
         HistoryCounts { dial_unsure: self.counts.dial_unsure + self.held.len() as u64, ..self.counts.clone() }
+    }
+
+    /// The decodes of UTC day `day` (days since 1970) left out so far because their dial was
+    /// not proven, those still held included: counted in `dial_unsure`, sent as the day's
+    /// `left` (decision 212).
+    pub fn left_on(&self, day: u64) -> u64 {
+        self.left.get(&day).copied().unwrap_or(0) + self.held.iter().filter(|d| d.slot_start / DAY == day).count() as u64
     }
 
     /// Reads one line, with or without its line end, and gives the lines it settles, in the
@@ -222,7 +232,10 @@ impl HistoryReader {
             Got::Ambiguous => c.ambiguous_date += 1,
             Got::OffGrid => c.off_grid += 1,
             Got::Held => {}
-            Got::DialUnsure => c.dial_unsure += 1,
+            Got::DialUnsure(t) => {
+                c.dial_unsure += 1;
+                *self.left.entry(t / DAY).or_default() += 1;
+            }
         }
         out
     }
@@ -238,6 +251,9 @@ impl HistoryReader {
             self.ready.extend(held.into_iter().map(HistoryLine::Decode));
         } else {
             self.counts.dial_unsure += held.len() as u64;
+            for d in &held {
+                *self.left.entry(d.slot_start / DAY).or_default() += 1;
+            }
         }
     }
 
@@ -326,7 +342,7 @@ impl HistoryReader {
         self.old.last = Some(slot_start);
         let mode = "FT8";
         match decode(HistoryDecode { slot_start, dial_hz, band: "", mode, snr, dt, df, message, ap, lowq, layout: Layout::WsjtxOld }) {
-            Got::Line(HistoryLine::Decode(_)) if dial_hz >= HEADER_BELOW_HZ => Got::DialUnsure,
+            Got::Line(HistoryLine::Decode(_)) if dial_hz >= HEADER_BELOW_HZ => Got::DialUnsure(slot_start),
             Got::Line(HistoryLine::Decode(d)) => {
                 self.held.push(d);
                 Got::Held
@@ -583,6 +599,9 @@ pub struct HistoryDay {
     pub decodes: Vec<HistoryDecode>,
     pub tx: Vec<HistoryTx>,
     pub station: DayStation,
+    /// Decodes of the day left out because their band was not certain, as the reader counted
+    /// them ([`HistoryReader::left_on`]); 0 until the caller sets it. Sent as `left`.
+    pub left: u64,
     /// Skip unless the operator ticks it: the day's transmissions show a callsign other than
     /// the operator's, more than one, or none that can be read.
     pub other_call: bool,
@@ -639,7 +658,7 @@ impl HistoryDays {
                     DayStation::Mixed(_) | DayStation::Unknown => true,
                     DayStation::NoTransmissions => false,
                 };
-                HistoryDay { day, date: civil_date(day), decodes: lines.decodes, tx: lines.tx, station, other_call }
+                HistoryDay { day, date: civil_date(day), decodes: lines.decodes, tx: lines.tx, station, other_call, left: 0 }
             })
             .collect()
     }

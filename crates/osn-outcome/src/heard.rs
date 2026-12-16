@@ -171,7 +171,9 @@ pub struct HeardBatch {
 
 /// A batch of the history upload (decisions 165 and 167 e): the live record's batch, marked
 /// `hist`, and `settings` when its callsign and locator are today's settings rather than what
-/// that day's own transmissions showed.
+/// that day's own transmissions showed. `left` (decision 212, rev 57): the decodes of its UTC
+/// day left out because their band was not certain, the same on every batch of the day, and
+/// left out when none.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct HistoryBatch {
     #[serde(flatten)]
@@ -180,6 +182,12 @@ pub struct HistoryBatch {
     pub hist: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub settings: bool,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub left: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// Band, mode, dial.
