@@ -383,8 +383,10 @@ callsign's parts. A part may say its format with `?fmt=` (rev 56), 1 when left o
 whose transmitting slots carry only `tx: true`, as the OSN Companion 0.4.0 sends; 2 is a part whose
 transmitting slots carry `msg` and `df` where known (rev 54). Any other value is answered 400. A
 part in a higher format replaces the one held for the same day and part, even when shorter; a part
-in a lower format is answered 200 `"newer held"` and not taken. Within one format the longer part
-is kept, as before. Treat `"newer held"` as you treat `"longer held"`: the part is done.
+in a lower format than the one held for the same day and part is answered 200 `"newer held"` and
+not taken. A lower-format part of a day held split another way is answered `"stored"` but is not
+read while a complete split in a higher format is held. Within one format the longer part is kept,
+as before. Treat `"newer held"` as you treat `"longer held"`: the part is done.
 
 ### Task E. Describe the station (optional)
 
