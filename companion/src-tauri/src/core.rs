@@ -1556,20 +1556,21 @@ pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn F
     };
     let today = osn_wsjtx::Today { call: &job.call, grid: &job.grid };
     let mut sent_one = false;
-    // JTDX lines left out as written with "decoded messages" off, counted with those not used.
-    let mut mine_only = 0;
+    // JTDX lines left out as written with "decoded messages" off, and decodes left out as their
+    // dial is not known for sure, counted with those not used.
+    let mut left_out = 0;
     loop {
         let day = match days.next_day(&go) {
             Ok(Some(day)) => day,
             Ok(None) => break,
-            Err(e) => return failed(e, days.unreadable() + mine_only),
+            Err(e) => return failed(e, days.unreadable() + left_out),
         };
         for part in osn_wsjtx::day_parts(&day, &scan.book, today, APP, job.before) {
             if part.other_call && !core.lock().unwrap().history_ticked(&part.group) {
                 core.lock().unwrap().history_counted(HistoryOutcome::Stop, false);
                 continue;
             }
-            mine_only += part.mine_only;
+            left_out += part.mine_only + part.dial_unsure;
             if part.batches.is_empty() {
                 continue;
             }
@@ -1588,14 +1589,14 @@ pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn F
                     wait(history::PACE_S);
                 }
                 if !core.lock().unwrap().history_may_send() {
-                    return end(false, days.unreadable() + mine_only, None);
+                    return end(false, days.unreadable() + left_out, None);
                 }
                 sent_one = true;
                 let result = http.post_gzip(&format!("{}?part={}&of={}", job.url, piece.part, piece.of), &job.key, &piece.gz);
                 // Bound first: a guard in the match itself would still be held in `end`.
                 let answered = core.lock().unwrap().history_result(&key, &piece.hash, result);
                 match answered {
-                    HistoryOutcome::Stop => return end(false, days.unreadable() + mine_only, None),
+                    HistoryOutcome::Stop => return end(false, days.unreadable() + left_out, None),
                     HistoryOutcome::Refused => outcome = HistoryOutcome::Refused,
                     HistoryOutcome::Stored if outcome == HistoryOutcome::Held => outcome = HistoryOutcome::Stored,
                     _ => {}
@@ -1604,5 +1605,5 @@ pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn F
             core.lock().unwrap().history_counted(outcome, part.settings);
         }
     }
-    end(true, days.unreadable() + mine_only, None);
+    end(true, days.unreadable() + left_out, None);
 }

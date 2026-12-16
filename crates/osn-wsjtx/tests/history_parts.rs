@@ -195,3 +195,67 @@ fn free_text_transmissions_give_no_callsign() {
         assert_eq!(p[0].group.as_str(), call, "{standard}");
     }
 }
+
+// WSJT-X 1.8.0 to 2.0.0 write no dial line when the dial moves to 30 MHz or above, so the
+// reader marks every decode of that layout `dial_unsure`. Here the operator tunes from 20 m to
+// 6 m at about 12:05 with nothing written; the 12:10 decode was heard on 6 m, as the 12:20
+// transmission on 50.313 shows, but the file still says 14.074. Such decodes are left out and
+// counted; the transmission, which carries its own dial, is sent.
+#[test]
+fn decodes_marked_dial_unsure_are_not_sent_under_a_band_and_are_counted() {
+    let text: Vec<String> = [
+        "2018-06-15 12:00  14.074 MHz  FT8",
+        "120000 -12  0.3 1234 ~  CQ Q0XYZ FN42           ",
+        "121000 -15  0.2 1500 ~  CQ Q0EEE EM12           ",
+        "180615_122000  Transmitting 50.313 MHz  FT8:  Q0EEE Q0AAA EN52",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let unsure: Vec<String> = lines(&text)
+        .into_iter()
+        .filter_map(|l| match l {
+            HistoryLine::Decode(d) if d.dial_unsure => Some(format!("{} {} {}", d.band, d.dial_hz, d.message)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(unsure, ["20m 14074000 CQ Q0XYZ FN42", "20m 14074000 CQ Q0EEE EM12"], "the reader flags both");
+    let p = parts(&text, LATER);
+    let sent: Vec<(Value, Value)> = p
+        .iter()
+        .flat_map(|p| json(&p.batches))
+        .flat_map(|b| {
+            let band = b["band"].clone();
+            b["slots"].as_array().unwrap().iter().flat_map(|s| s["dec"].as_array().cloned().unwrap_or_default()).map(move |d| (band.clone(), d["msg"].clone())).collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(sent, Vec::<(Value, Value)>::new(), "decodes the reader marked dial_unsure were sent under a definite band");
+    assert_eq!(p.iter().map(|p| p.dial_unsure).sum::<u64>(), 2, "the decodes left out are counted");
+    let bands: Vec<Value> = p.iter().flat_map(|p| json(&p.batches)).map(|b| b["band"].clone()).collect();
+    assert_eq!(bands, vec![json!("6m")], "the transmission still goes, on its own dial");
+}
+
+// A day of only flagged decodes sends nothing, but its part stays to say how many were left out.
+#[test]
+fn a_day_of_only_dial_unsure_decodes_is_kept_to_be_counted() {
+    let text: Vec<String> = ["2018-06-15 12:00  14.074 MHz  FT8", "120000 -12  0.3 1234 ~  CQ Q0XYZ FN42           "].iter().map(|s| s.to_string()).collect();
+    let p = parts(&text, LATER);
+    assert_eq!((p.len(), p.first().map(|p| (p.batches.len(), p.dial_unsure))), (1, Some((0, 1))));
+}
+
+// Decodes that are not flagged are sent exactly as before: a day mixing WSJT-X 2.x lines with
+// 1.8-2.0.0 ones makes the same parts as the same day with the flagged decode lines taken out.
+#[test]
+fn unflagged_lines_make_the_same_parts_as_without_the_flagged_ones() {
+    let old_decodes = ["120000 -12  0.3 1234 ~  CQ Q0XYZ FN42           ", "121000 -15  0.2 1500 ~  CQ Q0EEE EM12           "];
+    let mut mixed: Vec<String> = vec!["2023-10-01 12:00  14.074 MHz  FT8".to_string(), old_decodes[0].to_string(), old_decodes[1].to_string()];
+    mixed.push("231001_122000  Transmitting 14.074 MHz  FT8:  CQ Q0AAA EN52".to_string());
+    mixed.extend([rx("231001", "130000", "CQ Q0BBB FN42"), tx("231001", "130015", "Q0BBB Q0AAA EN52"), rx("231001", "130030", "Q0AAA Q0BBB -05")]);
+    mixed.push(rx("231002", "080000", "CQ Q0CCC JO22"));
+    let without: Vec<String> = mixed.iter().filter(|l| !old_decodes.contains(&l.as_str())).cloned().collect();
+    let shape = |p: &[DayPart]| -> Vec<(String, String, Vec<Value>, u64, u64)> { p.iter().map(|p| (p.call.clone(), p.date.clone(), json(&p.batches), p.slots, p.decodes)).collect() };
+    let (a, b) = (parts(&mixed, LATER), parts(&without, LATER));
+    assert_eq!(shape(&a), shape(&b));
+    assert_eq!(a.iter().map(|p| p.decodes).sum::<u64>(), 3, "every unflagged decode is still sent");
+    assert_eq!(a.iter().map(|p| p.dial_unsure).sum::<u64>(), 2);
+}

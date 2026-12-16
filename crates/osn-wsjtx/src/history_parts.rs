@@ -90,6 +90,10 @@ pub struct DayPart {
     pub unfit: u64,
     /// JTDX lines left out: JTDX's share of the day held only decodes with the callsign in them.
     pub mine_only: u64,
+    /// Decodes left out because the dial they were heard on is not known for sure
+    /// (`HistoryDecode::dial_unsure`: WSJT-X 1.8.0 to 2.0.0 write no line when the dial moves
+    /// to 30 MHz or above), so they are never sent under a band they may not be from.
+    pub dial_unsure: u64,
 }
 
 /// `day` as parts, one per callsign, in callsign order. `before`: the moment live `heard`
@@ -139,7 +143,8 @@ pub fn day_parts(day: &HistoryDay, book: &GridBook, today: Today, app: &str, bef
             let settings = grid.is_none();
             let grid = grid.unwrap_or(today.grid);
             let mut builders: BTreeMap<&'static str, HeardBuilder> = BTreeMap::new();
-            for d in decodes {
+            let dial_unsure = decodes.iter().filter(|d| d.dial_unsure).count() as u64;
+            for d in decodes.into_iter().filter(|d| !d.dial_unsure) {
                 let decode = HeardDecode { df: d.df, snr: d.snr, dt: d.dt, msg: d.message.clone(), ap: d.ap, lowq: d.lowq };
                 builder(&mut builders, d.layout, &call, grid, app).decoded(d.slot_start, d.band, d.dial_hz, d.mode, decode);
             }
@@ -155,9 +160,9 @@ pub fn day_parts(day: &HistoryDay, book: &GridBook, today: Today, app: &str, bef
                 builders.values_mut().flat_map(|b| b.tick((day.day + 1) * DAY + 3600)).map(|batch| HistoryBatch { batch, hist: true, settings }).collect();
             let slots = batches.iter().map(|b| b.batch.slots.len() as u64).sum();
             let decodes = batches.iter().flat_map(|b| &b.batch.slots).map(|s| s.dec.as_ref().map_or(0, Vec::len) as u64).sum();
-            DayPart { call, date: day.date.clone(), day: day.day, group, other_call, settings, batches, slots, decodes, unfit, mine_only }
+            DayPart { call, date: day.date.clone(), day: day.day, group, other_call, settings, batches, slots, decodes, unfit, mine_only, dial_unsure }
         })
-        .filter(|p| !p.batches.is_empty() || p.mine_only > 0)
+        .filter(|p| !p.batches.is_empty() || p.mine_only > 0 || p.dial_unsure > 0)
         .collect();
     out.sort_by(|a, b| (&a.call, &a.group).cmp(&(&b.call, &b.group)));
     out

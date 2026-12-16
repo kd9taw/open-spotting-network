@@ -514,6 +514,24 @@ fn a_jtdx_day_with_only_my_decodes_is_left_out_and_counted() {
     assert_eq!((s.view().unreadable, s.view().phase.as_str()), (2, "done"));
 }
 
+/// WSJT-X 1.8.0 to 2.0.0 write no dial line when the dial moves to 30 MHz or above, so their
+/// decodes may carry a stale band: they are left out, and counted with the lines not used.
+#[test]
+fn decodes_whose_dial_is_not_known_for_sure_are_left_out_and_counted() {
+    let s = Station::new();
+    let t = D1 + 3 * DAY + 3600;
+    let st = stamp(t);
+    let header = format!("20{}-{}-{} {}:{}  14.074 MHz  FT8\n", &st[0..2], &st[2..4], &st[4..6], &st[7..9], &st[9..11]);
+    let old = format!("{header}{} -12  0.3 1234 ~  CQ Q0OLDA FN42          \n{} -15  0.2 1500 ~  CQ Q0OLDB EM12          \n", &stamp(t + 15)[7..], &stamp(t + 30)[7..]);
+    append(&s.folder.join("ALL.TXT"), &old);
+    let http = stored(3);
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    assert!(!all_sent(&http).contains("Q0OLD"), "no flagged decode is sent");
+    assert_eq!(requests(&http).len(), 2, "the other days still go");
+    assert_eq!((s.view().unreadable, s.view().phase.as_str()), (2, "done"));
+}
+
 /// One line stamped in the future (a clock set wrong) does not hide the days after it.
 #[test]
 fn a_line_stamped_in_the_future_is_dropped_and_counted_and_the_days_after_it_still_go() {
