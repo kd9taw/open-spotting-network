@@ -8,6 +8,7 @@ import {
   HourBuilder,
   MINIMUMS,
   MIN_JUDGED,
+  PASSES,
   bearing,
   cardParts,
   checkCoverage,
@@ -298,6 +299,9 @@ describe("promise 2: streaming one hour at a time", () => {
 describe("promise 4: the daily checks (decision 170)", () => {
   it("next-day error cut: the figure, and the 10% floor", () => {
     expect(FLOORS.nextDayCut).toBe(0.1);
+    // The balance's mutual-pair check (decision 208): 65%, where a balance that means nothing holds about half the time.
+    expect(FLOORS.balance).toBe(0.65);
+    expect([PASSES.balance(0.65), PASSES.balance(0.649)]).toEqual([true, false]);
     expect(checkNextDay({ rows: 100, senders: 5, before: 100, after: 85 })).toEqual({ figure: 0.15, n: 100, pass: true });
     expect(checkNextDay({ rows: 100, senders: 5, before: 100, after: 95 })).toEqual({ figure: expect.closeTo(0.05, 9), n: 100, pass: false });
     expect(checkNextDay({ rows: 0, senders: 0, before: 0, after: 0 })).toEqual({ figure: null, n: 0, pass: false });
@@ -372,8 +376,8 @@ describe("promise 4: the daily checks (decision 170)", () => {
     expect(checkDayNight(dn(120, () => 2.9), dn(100, () => 1)).n).toBe(0);
   });
 
-  it("a check judges at least 100 items (direction, day and night) or 250 (coverage), or is withheld", () => {
-    expect(MIN_JUDGED).toEqual({ direction: 100, dayNight: 100, coverage: 250 });
+  it("a check judges at least 100 items (direction, day and night, the balance's mutual pairs) or 250 (coverage), or is withheld", () => {
+    expect(MIN_JUDGED).toEqual({ direction: 100, dayNight: 100, coverage: 250, balance: 100 });
     const passes = (f: number) => f >= 0.8;
     for (const min of [MIN_JUDGED.direction, MIN_JUDGED.coverage]) {
       expect(pooled({ held: min, n: min }, [], min, passes)).toEqual({ figure: 1, n: min, held: min, pass: true, runs: 1 });

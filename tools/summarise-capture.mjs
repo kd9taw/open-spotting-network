@@ -18,13 +18,14 @@ register(
       return next(s, c);
     }`),
 );
-const { HourSummary, SUMMARY_VERSION, summaryCsv } = await import("../src/summary.ts");
-export { SUMMARY_VERSION };
+const { HourSummary, LEDGER_VERSION, SUMMARY_VERSION, ledgerCsv, summaryCsv } = await import("../src/summary.ts");
+export { LEDGER_VERSION, SUMMARY_VERSION, ledgerCsv };
 const GRACE_MS = 10 * 60_000;
 
 /**
  * The day's summary from the capture files in `dir`: its hours in order, each with its
- * gzipped CSV (`gz`) and counts, and the day's aggregates. Only hours with reports are made.
+ * gzipped CSV (`gz`), its ledger rows (`ledger`, decision 208) and counts, and the day's
+ * aggregates. Only hours with reports are made.
  */
 export function summariseDir(day, dir) {
   const start = Date.parse(`${day}T00:00:00Z`), end = start + 86_400_000;
@@ -52,7 +53,7 @@ export function summariseDir(day, dir) {
     hours.push({
       hour: iso.slice(11, 13), rows: rows.length, cells: cells.length, worldRows: world.length,
       reports: total, inCells: cells.reduce((a, r) => a + r.reports, 0),
-      csvBytes: Buffer.byteLength(csv), gzBytes: gz.length, gz,
+      csvBytes: Buffer.byteLength(csv), gzBytes: gz.length, gz, ledger: s.ledger(),
     });
   };
 
@@ -90,7 +91,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const { files, hours: made, late, offDay, lagMs, peakHeap } = summariseDir(day, dir);
   mkdirSync(`${outDir}/v${SUMMARY_VERSION}/${day}`, { recursive: true });
   for (const h of made) writeFileSync(`${outDir}/v${SUMMARY_VERSION}/${day}/${h.hour}.csv.gz`, h.gz);
-  const hours = made.map(({ gz, ...h }) => h);
+  const hours = made.map(({ gz, ledger, ...h }) => h);
   const sum = (k) => hours.reduce((a, h) => a + h[k], 0);
   lagMs.sort((a, b) => a - b);
   const q = (p) => Math.round(lagMs[Math.min(lagMs.length - 1, Math.floor(p * lagMs.length))] / 1000);

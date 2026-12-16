@@ -316,18 +316,24 @@
           ]
         },
         "balance": {
-          "description": "Sending less hearing, dB.",
+          "description": "Sending less hearing, dB, with its own ± (decision 208). Positive: heard better than it hears, against the middle station of its area; negative: hears better than it is heard.",
           "oneOf": [
             {
               "type": "object",
               "additionalProperties": false,
               "required": [
-                "db"
+                "db",
+                "pm"
               ],
               "properties": {
                 "db": {
                   "description": "dB, to one decimal.",
                   "type": "number"
+                },
+                "pm": {
+                  "description": "The balance's ±, dB: how far 8 in 10 balances of the same pair-hours moved between two halves of a week.",
+                  "type": "number",
+                  "minimum": 0
                 }
               }
             },
