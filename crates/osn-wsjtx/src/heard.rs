@@ -13,25 +13,16 @@ use crate::{band_of, parse, AllTxtLine, Message, ProgramSettings};
 /// (decision 202) never gives a finer location than the default: `Q0TEST Q2DX JO22OI` is sent
 /// `Q0TEST Q2DX JO22`, `QTH JO22OI45.` is sent `QTH JO22.`. A locator is a run of letters and
 /// digits (between spaces or `.` `/` `+` `-` `?`) of two letters A-R, two digits, then pairs of
-/// two letters A-X and two digits, ending in letters or digits, any case. Spared only where
-/// FT8's grammar makes the word a callsign: `me`, my callsign, wherever it stands, and the
-/// first word of a message whose second word is mine, the station I call. A callsign
-/// elsewhere shaped as a locator is cut too: it loses detail, never location. Anything else,
-/// spacing included, is left as it is.
+/// two letters A-X and two digits, ending in letters or digits, any case. Only `me`, my own
+/// callsign, is spared, wherever it stands: any other word shaped as a locator is cut, a
+/// callsign of that shape included (it loses detail, never location; "JO22OI Q0TEST" can be
+/// free text). Anything else, spacing included, is left as it is.
 pub fn cut_locators(message: &str, me: &str) -> String {
     let me = base_call(me);
     let is_me = |w: &str| !me.is_empty() && base_call(w) == me;
-    let called = message.split_whitespace().nth(1).is_some_and(is_me);
-    let mut word = 0;
     message
         .split(' ')
-        .map(|w| {
-            if w.is_empty() {
-                return String::new();
-            }
-            word += 1;
-            if is_me(w) || (word == 1 && called) { w.to_string() } else { cut_word(w) }
-        })
+        .map(|w| if is_me(w) { w.to_string() } else { cut_word(w) })
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -52,7 +43,7 @@ fn cut_word(w: &str) -> String {
 }
 
 /// Two letters A-R, two digits, then one or more pairs, two letters A-X and two digits in turn.
-fn locator(run: &str) -> bool {
+pub(crate) fn locator(run: &str) -> bool {
     let b = run.to_ascii_uppercase().into_bytes();
     b.len() >= 6
         && b.len() % 2 == 0

@@ -531,3 +531,23 @@ fn a_transmission_keeps_its_audio_offset_where_written() {
     let dfs: Vec<Option<u32>> = got.iter().filter_map(|l| if let HistoryLine::Tx(t) = l { Some(t.df) } else { None }).collect();
     assert_eq!(dfs, vec![Some(1712), Some(1500), Some(1600), None, None]);
 }
+
+// Review of 49bfa75 (decision 210): a locator of 6 characters or more is never taken for a
+// callsign, so "Q2DX JO22OI" (telling a station my locator) names no sender and splits no day.
+#[test]
+fn a_locator_is_never_taken_for_the_sender() {
+    for (message, from) in [
+        ("Q2DX JO22OI", None),
+        ("JO22OI Q0TEST", None),
+        ("Q2DX JO22OI 73", None),
+        ("CQ JO22OI", None),
+        ("CQ DX JO22OI", None),
+        ("<Q2DX> <JO22OI>", None),
+        ("Q2DX JO22OI45", None),
+        ("Q2DX Q0TEST EN52", Some("Q0TEST")),
+        ("Q2DX Q0TEST", Some("Q0TEST")),
+        ("CQ Q0TEST FN42", Some("Q0TEST")),
+    ] {
+        assert_eq!(osn_wsjtx::tx_sender(message).as_deref(), from, "{message}");
+    }
+}

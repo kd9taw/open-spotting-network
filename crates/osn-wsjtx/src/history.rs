@@ -731,6 +731,8 @@ fn is_call(w: &str) -> bool {
         && w.bytes().any(|b| b.is_ascii_digit())
         && w.bytes().any(|b| b.is_ascii_alphabetic())
         && !is_grid(w)
+        // Nor one of 6 characters or more (decision 210): "Q2DX JO22OI" tells my locator.
+        && !crate::heard::locator(w)
 }
 
 fn is_grid(w: &str) -> bool {

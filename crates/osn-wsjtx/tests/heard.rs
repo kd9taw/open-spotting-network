@@ -363,8 +363,9 @@ fn a_dropped_file_decode_keeps_its_slot_from_being_inferred_empty() {
 
 // Decision 210: a 6-character locator in my own transmitted message is cut to 4 characters,
 // wherever it stands in the message (the reviewer's probes of 8cabdca are the first rows).
-// Spared only where FT8's grammar makes the word a callsign: my own, and the station I call
-// in a message whose second word is mine. Never another word: RR73, reports, 4-character grids.
+// Spared only when the word is my own callsign (review of 49bfa75: "JO22OI Q0TEST" went out
+// whole when the station called was spared). Never another word: RR73, reports, 4-character
+// grids.
 #[test]
 fn a_six_character_locator_in_my_message_is_cut_to_four() {
     for (me, given, sent) in [
@@ -387,9 +388,12 @@ fn a_six_character_locator_in_my_message_is_cut_to_four() {
         ("Q0ABC", "Q0TEST Q0ABC jo22oi", "Q0TEST Q0ABC jo22"),
         ("Q0ABC", "Q0TEST Q0ABC RR73AB", "Q0TEST Q0ABC RR73"),
         ("Q0ABC", "TNX  JO22OI", "TNX  JO22"),
-        // A callsign by the grammar is kept, even shaped as a locator.
-        ("Q0ABC", "HF22AB Q0ABC JO22OI", "HF22AB Q0ABC JO22"),
-        ("Q0ABC", "AR00AX Q0ABC RR00AA", "AR00AX Q0ABC RR00"),
+        ("Q0TEST", "JO22OI Q0TEST", "JO22 Q0TEST"),
+        ("Q0TEST", "JO22OI Q0TEST 73", "JO22 Q0TEST 73"),
+        ("Q0TEST", "<JO22OI> Q0TEST", "<JO22> Q0TEST"),
+        // A station shaped as a locator loses detail, never location; my own call is kept.
+        ("Q0ABC", "HF22AB Q0ABC JO22OI", "HF22 Q0ABC JO22"),
+        ("Q0ABC", "AR00AX Q0ABC RR00AA", "AR00 Q0ABC RR00"),
         ("HF22AB", "CQ HF22AB", "CQ HF22AB"),
         ("HF22AB", "CQ DX HF22AB JO22OI", "CQ DX HF22AB JO22"),
         ("HF22AB", "Q0TEST HF22AB -10", "Q0TEST HF22AB -10"),
