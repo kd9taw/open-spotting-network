@@ -466,10 +466,10 @@ describe("the work: one pass a minute, whoever asks", () => {
 });
 
 describe("the request", () => {
-  it("is a public GET, in api-changes.json with no draft mark, not yet in effect", async () => {
+  it("is a public GET, in api-changes.json with no draft mark, in effect from 2026-12-16", async () => {
     expect(PUBLIC["/v0/dxcc/heard"]).toBe("GET");
     const { entries } = JSON.parse(readFileSync("api-changes.json", "utf8")) as { entries: { applies: string[]; title: string; effective: string | null }[] };
-    expect(entries.find((e) => e.applies.includes("GET /v0/dxcc/heard"))).toMatchObject({ title: expect.not.stringContaining("DRAFT"), effective: null });
+    expect(entries.find((e) => e.applies.includes("GET /v0/dxcc/heard"))).toMatchObject({ title: expect.not.stringContaining("DRAFT"), effective: "2026-12-16" });
     expect(schema.description).not.toContain("DRAFT");
     const r = await worker.fetch(new Request("https://api.openspotting.org/v0/dxcc/heard?field=EN", { method: "POST" }), env);
     expect(r.status).toBe(405);
