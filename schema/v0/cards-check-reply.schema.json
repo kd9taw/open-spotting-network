@@ -105,7 +105,7 @@
                   "$ref": "#/$defs/check"
                 },
                 "balance": {
-                  "description": "The balance's mutual-pair check (decision 208): of the pairs of stations that heard each other in the same hour on a band on the judged day, both with a balance and the two 3 dB or more apart, the share where the station with the higher balance was heard the better of the two; floor 65%.",
+                  "description": "The balance's mutual-pair check (decision 208): of the pairs of stations that heard each other in the same hour on a band on the judged day, both with a balance and their balances as fitted, before each area's middle station is taken off, 3 dB or more apart, the share where the station with the higher balance was heard the better of the two; floor 65%.",
                   "$ref": "#/$defs/check"
                 },
                 "atOtherEnd": {
@@ -249,7 +249,7 @@
                   "$ref": "#/$defs/check"
                 },
                 "balance": {
-                  "description": "The balance's mutual-pair check (decision 208): of the pairs of stations that heard each other in the same hour on a band on the judged day, both with a balance and the two 3 dB or more apart, the share where the station with the higher balance was heard the better of the two; floor 65%.",
+                  "description": "The balance's mutual-pair check (decision 208): of the pairs of stations that heard each other in the same hour on a band on the judged day, both with a balance and their balances as fitted, before each area's middle station is taken off, 3 dB or more apart, the share where the station with the higher balance was heard the better of the two; floor 65%.",
                   "$ref": "#/$defs/check"
                 },
                 "atOtherEnd": {
