@@ -428,8 +428,12 @@ describe("what a part may hold", () => {
     expect(await refused([batch({ hist: undefined })])).toEqual([400, "line 1: hist: must be true"]);
     expect(await refused([batch(), batch({ mode: "WSPR" })])).toEqual([400, "line 2: mode: must be one of FT8, FT4"]);
     expect(await refused([batch({ me: "EN52wa" })])).toEqual([400, "line 1: me: must be a four-character locator"]);
-    expect(await refused([batch({ slots: [{ t: DAY_S + 3600, tx: true, msg: "CQ Q0TEST EN52" }] })])).toEqual([400, "line 1: slots[0].msg: not a known field"]);
+    expect(await refused([batch({ slots: [{ t: DAY_S + 3600, dec: [], msg: "CQ Q0TEST EN52" }] })])).toEqual([400, "line 1: slots[0]: msg, df, powerW and powerSrc only on a slot with tx: true"]);
     expect(await refused(["{"])).toEqual([400, "line 1: not JSON"]);
+  });
+
+  it("a transmitting slot with what was sent, its offset and its power, as the live record takes it (decision 202)", async () => {
+    expect((await post(part([batch({ slots: [{ t: DAY_S + 3600, tx: true, msg: "CQ Q0TEST EN52", df: 1500, powerW: 50, powerSrc: "typed" }] })]))).status).toBe(200);
   });
 
   it("settings: true marks a day whose callsign and locator came from today's settings; false and null are refused", async () => {

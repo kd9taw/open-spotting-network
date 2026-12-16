@@ -159,6 +159,22 @@ describe("counting by program", () => {
     expect(counted().map((c) => [c.program, c.version, c.n])).toEqual([["js8call", "2.2.0", 1], ["n1mm", "1.0", 1]]);
   });
 
+  // Decision 207 (the owner, 2026-12-16): jimmynext is listed, on equal terms.
+  it("counts jimmynext under its own name, as it sends it, and near names still as other", async () => {
+    await post("/v0/outcome", { records: [record({ app: "jimmynext/2.0.94" }), record({ app: "jimmynext/2.0.95" })] });
+    await post("/v0/score", ask({ app: "jimmynext/2.0.95" }));
+    await post("/v0/score", ask({ app: "jimmy/2.0.95" }));
+    await post("/v0/score", ask({ app: "jimmynext2/2.0.95" }));
+    await post("/v0/outcome", { records: [record()] });
+    expect(counted().map((c) => [c.program, c.version, c.kind, c.n])).toEqual([
+      ["jimmynext", "2.0.94", "outcome", 1],
+      ["jimmynext", "2.0.95", "outcome", 1],
+      ["jimmynext", "2.0.95", "score", 1],
+      ["nexus", "1.2.3", "outcome", 1],
+      ["other", "-", "score", 2],
+    ]);
+  });
+
   // The OSN Companion 0.1.0 to 0.2.2 put companion/<version> in its records' app field.
   it("counts the Companion's old name, companion, as osn-companion", async () => {
     await post("/v0/outcome", { records: [record({ app: "companion/0.2.2" }), record({ app: "Companion/0.1.2+dxcall" })] });

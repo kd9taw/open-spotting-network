@@ -1556,8 +1556,7 @@ pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn F
     };
     let today = osn_wsjtx::Today { call: &job.call, grid: &job.grid };
     let mut sent_one = false;
-    // JTDX lines left out as written with "decoded messages" off, and decodes left out as their
-    // dial is not known for sure, counted with those not used.
+    // JTDX lines left out as written with "decoded messages" off, counted with those not used.
     let mut left_out = 0;
     loop {
         let day = match days.next_day(&go) {
@@ -1570,7 +1569,7 @@ pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn F
                 core.lock().unwrap().history_counted(HistoryOutcome::Stop, false);
                 continue;
             }
-            left_out += part.mine_only + part.dial_unsure;
+            left_out += part.mine_only;
             if part.batches.is_empty() {
                 continue;
             }

@@ -57,7 +57,7 @@ type Listed = ReturnType<Outcomes["listVersions"]>["versions"][number];
 export const LISTED_PROGRAMS = [
   "osn-companion", "nexus", "wsjt-x", "jtdx", "mshv", "js8call", "n1mm", "n3fjp", "log4om", "dx4win", "ve7cc",
   "gridtracker", "fldigi", "cqrlog", "dxlab", "hrd", "swisslog", "logger32", "aclog", "rumlog", "maclogger",
-  "dxspider", "ar-cluster", "cc-cluster",
+  "dxspider", "ar-cluster", "cc-cluster", "jimmynext",
 ];
 /** Names a listed program sent before it took its listed name, counted under the listed one. */
 const OLD_NAMES = new Map([["companion", "osn-companion"]]); // the Companion 0.1.0 to 0.2.2

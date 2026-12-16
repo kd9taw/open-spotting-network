@@ -4,6 +4,7 @@ export type Schema = Record<string, unknown>;
 const KNOWN = new Set([
   "$schema", "$id", "$defs", "$ref", "title", "description", "deprecated", "type", "enum", "const", "required", "properties",
   "additionalProperties", "items", "minimum", "maximum", "minLength", "maxLength", "pattern", "minItems", "maxItems", "oneOf", "if", "then", "multipleOf",
+  "dependentRequired",
 ]);
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const typeOf = (v: unknown) =>
@@ -43,6 +44,8 @@ export function valid(root: Schema, value: unknown, s: Schema = root): boolean {
   if (typeOf(value) === "object") {
     const o = value as Record<string, unknown>;
     if (s.required && !(s.required as string[]).every((k) => Object.hasOwn(o, k))) return false;
+    const needs = (s.dependentRequired ?? {}) as Record<string, string[]>;
+    for (const [k, also] of Object.entries(needs)) if (Object.hasOwn(o, k) && !also.every((a) => Object.hasOwn(o, a))) return false;
     const props = (s.properties ?? {}) as Record<string, Schema>;
     for (const [k, v] of Object.entries(o)) {
       if (Object.hasOwn(props, k)) {

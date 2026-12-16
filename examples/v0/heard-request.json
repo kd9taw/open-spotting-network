@@ -37,7 +37,11 @@
         },
         {
           "t": 1796342415,
-          "tx": true
+          "tx": true,
+          "msg": "Q2DX Q0TEST -03",
+          "df": 1500,
+          "powerW": 50,
+          "powerSrc": "radio"
         },
         {
           "t": 1796342430,
