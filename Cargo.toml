@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/osn-outcome", "crates/osn-wsjtx"]
+members = ["crates/osn-outcome", "crates/osn-replay", "crates/osn-wsjtx"]
 
 [workspace.package]
 edition = "2021"

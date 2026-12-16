@@ -23,6 +23,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "osn-replay"
+version = "0.1.0"
+dependencies = [
+ "osn-outcome",
+ "osn-wsjtx",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "osn-wsjtx"
 version = "0.2.0"
 dependencies = [

@@ -51,8 +51,16 @@ jobs:
           persist-credentials: false
       # The same toolchain as the companion: the locked tauri 2.13 crates require rustc 1.92.
       - uses: dtolnay/rust-toolchain@1.92
+        with:
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
+      # The call rules as the WebAssembly module the server loads (decision 212), held to the
+      # native build's output.
+      - name: Rules as WebAssembly
+        run: tools/build-replay-wasm.sh build/osn-replay.wasm
+      - name: WebAssembly gives what native gives
+        run: node crates/osn-replay/check-wasm.mjs build/osn-replay.wasm
 
   companion:
     name: Companion

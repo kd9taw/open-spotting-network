@@ -10,3 +10,4 @@ target/
 .claude/
 # Made at build time from the Companion's lock (companion/src-tauri/notices.rs).
 companion/THIRD-PARTY-LICENSES
+build/

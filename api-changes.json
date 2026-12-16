@@ -1,7 +1,7 @@
 {
   "api": "v0",
   "policy": "This file is the one record of the changes to the Open Spotting Network's public API, its schemas, its examples and the shared rules library that a program would notice. During the trial (API v0) no notice period is promised: a change, including one that breaks a program, may take effect on the day the server is deployed. Every such change gets an entry here, numbered by rev, which counts up from 1 and is never reused. Note the rev your program was built against and read the entries after it. kind is added, changed, deprecated, removed, fixed or notice. applies names the public calls concerned. do says what a program must change, or Nothing. effective is the day the live server does it, or null when the entry is not about the server or the server does not do it yet; the entry says which. sunset is the day an old form stops, given only on a deprecation. surface is the digest of the schemas, the examples, the public calls and the limits as they stood with that entry, or null on entries written before the digest existed.",
-  "crates": { "osn-outcome": "0.2.2", "osn-wsjtx": "0.2.0" },
+  "crates": { "osn-outcome": "0.2.2", "osn-replay": "0.1.0", "osn-wsjtx": "0.2.0" },
   "entries": [
     {
       "rev": 1, "date": "2026-12-06", "kind": "notice", "applies": [],
@@ -386,7 +386,7 @@
       "title": "The report card's balance has its own ± and its own daily check",
       "what": "In GET /v0/stations/{call}/card?band=, balance (sending less hearing, dB against the middle station of the station's area) now carries pm, its ±: as for sending and hearing, how far 8 in 10 balances with the same pair-hours (the fewer of its two figures') moved between the two halves of the fit week. A balance with no ± measured for its pair-hours is null, why \"no ± measured for this many pair-hours\". GET /v0/cards/check gives, for each mode, coverage.balance, the share of balances that stayed inside that ± from the second half of the week to the judged day (floor 75-85%, 250 judged), and balance, the mutual-pair check (decision 208): of the pairs of stations that heard each other in the same hour on a band on the judged day, both with a balance and their balances as fitted, before each area's middle station is taken off, 3 dB or more apart, the share where the station with the higher balance was heard the better of the two (100 judged, pooled as the others; floor 65%, where a balance that means nothing holds about half the time); floors.balance is 0.65. While either check fails or has too few to judge, every card's balance is null with that reason. Sending and hearing are unchanged. Replies change from the first daily run after the change; schema/v0/card-reply.schema.json, cards-check-reply.schema.json and their examples say the same.",
       "do": "A program that shows the balance shows its ± with it, and treats a null balance with its why as the other parts.",
-      "effective": "2026-12-17", "sunset": null, "surface": "sha256:13a6b1c5e0e081c912e9f6bea2ae5a57154877c6e7b8451019d542bb34dbd674"
+      "effective": "2026-12-16", "sunset": null, "surface": "sha256:13a6b1c5e0e081c912e9f6bea2ae5a57154877c6e7b8451019d542bb34dbd674"
     },
     {
       "rev": 56, "date": "2026-12-16", "kind": "changed", "applies": ["POST /v0/heard/history"],
