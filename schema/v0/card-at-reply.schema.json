@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/card-at-reply.schema.json",
-  "title": "DRAFT GET /v0/stations/{call}/at/{other} reply",
-  "description": "DRAFT: the shape and every text wait for the owner's approval. The report the other station is expected to give the asking one, from the report the asker hears it at (snr) and the two stations' figures: c + a x snr + b x (sending gap) + d x (hearing gap), refitted daily; the plain line, without hearing, when either has no hearing figure (line plain, and why says so). Only the one number and its typical error: neither station's figures.",
+  "title": "GET /v0/stations/{call}/at/{other} reply",
+  "description": "The report the other station is expected to give the asking one, from the report the asker hears it at (snr) and the two stations' figures: c + a x snr + b x (sending gap) + d x (hearing gap), refitted daily; the plain line, without hearing, when either has no hearing figure (line plain, and why says so). Only the one number and its typical error: neither station's figures.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -114,7 +114,7 @@
       "type": "boolean"
     },
     "limits": {
-      "description": "DRAFT. What the figures can and cannot say. Show them with the figures.",
+      "description": "What the figures can and cannot say. Show them with the figures.",
       "type": "array",
       "items": {
         "type": "string",

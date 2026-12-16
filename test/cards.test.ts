@@ -322,8 +322,18 @@ describe("promise 3: the three GETs answer per their schemas, with credit, CORS 
     expect((await json("/v0/cards/check")).body).toEqual(checkExample);
   });
 
-  it("every schema and example is marked DRAFT until the owner approves the public shape", () => {
-    for (const s of [cardSchema, atSchema, checkSchema]) expect((s as { title: string }).title).toMatch(/^DRAFT /);
+  it("is no longer a DRAFT (owner, 2026-12-16), but the RBN check still is", () => {
+    const { rbn: rbnSchema, ...checkProps } = checkSchema.properties;
+    const { rbn: rbnExample, ...checkRest } = checkExample;
+    const checkText = JSON.stringify({ ...checkSchema, properties: checkProps }).replace("the monthly RBN station check (DRAFT)", "");
+    for (const text of [JSON.stringify([cardSchema, atSchema, cardExample, bandExample, atExample, checkRest]), checkText]) expect(text).not.toContain("DRAFT");
+    expect(JSON.stringify(rbnSchema)).toContain("DRAFT");
+    expect(JSON.stringify(rbnExample)).toContain("DRAFT");
+    const entries = (JSON.parse(readFileSync("api-changes.json", "utf8")) as { entries: { rev: number; kind: string; title: string; what: string; effective: string | null }[] }).entries;
+    const rev = (n: number) => entries.find((e) => e.rev === n)!;
+    for (const n of [39, 44]) expect(rev(n).title + rev(n).what).not.toContain("DRAFT");
+    expect(rev(45).title).toMatch(/^DRAFT: /);
+    expect(entries.find((e) => e.kind === "notice" && e.title.startsWith("The station report card"))).toMatchObject({ rev: 51, effective: "2026-12-16" });
   });
 
   it("no key or text in a schema or example assumes the other station's gender: the line is atOtherEnd", () => {

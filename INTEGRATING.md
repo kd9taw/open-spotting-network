@@ -8,7 +8,7 @@ what it built.
 
 - Give the agent this whole file, not a part of it. Section 1 holds the rules it must not break.
   Section 3 is the list you check the result against.
-- It describes version 0 of the public API as of 2026-12-06 (rev 15 of `api-changes.json`, the
+- It describes version 0 of the public API as of 2026-12-16 (rev 51 of `api-changes.json`, the
   record of changes). OSN is in a trial and no notice period is promised: a change may take effect
   on the day the server is deployed. Note the rev you built against and read the entries after it.
 - It is a practical guide, not a standard. Where it and the server disagree, the server is right.
@@ -27,6 +27,8 @@ sign-up and no authentication header.
 1. It asks for scores about once a minute for the stations the radio is decoding.
 2. It reports how each call ended: one record for each station the operator called at least twice.
 3. If the operator wants, it describes the station: power, antenna, locator.
+
+A fourth, optional: sending what the radio decodes, `POST /v0/heard` (rev 37 of `api-changes.json`).
 
 It may also show two forecasts about areas, each from one `GET` request: where the operator is likely
 to be heard, and which DXCC entities are likely heard in the next hour (Tasks H and I). A third
@@ -138,7 +140,7 @@ hello@openspotting.org or by opening an issue on the public repository
 (<https://github.com/kd9taw/open-spotting-network/issues>).
 
 **Check.** Every `POST` in a captured session carries the same `app` and an equal `User-Agent`. A
-`GET` of Task H or I carries the same `User-Agent` and no `app`, which the server would refuse.
+`GET` of Task H, I or J carries the same `User-Agent` and no `app`, which the server would refuse.
 
 ### Task B. Ask for scores once a minute
 
@@ -577,10 +579,9 @@ where a receiver is likely to report it in the next hour.
     take away the `chance` beside it.
 - `attribution`: the credit to show.
 
-**`offset`, from the report card (DRAFT).** The report card, `GET /v0/stations/{call}/card`, is
-still a DRAFT: its shape (`schema/v0/card-reply.schema.json`) and wording may change, and so may
-what is written here. If you use it, `offset` is the operator's own measured sending figure on that
-card for FT8 and the band asked about (`sending.db`), as in
+**`offset`, from the report card.** The report card is `GET /v0/stations/{call}/card`, in the shape
+of `schema/v0/card-reply.schema.json`. If you use it, `offset` is the operator's own measured
+sending figure on that card for FT8 and the band asked about (`sending.db`), as in
 `GET /v0/reach?square=EN52&band=20m&offset=3`.
 
 - It is a number of dB from -30 to 30, with at most one decimal and no plus sign. The server rounds

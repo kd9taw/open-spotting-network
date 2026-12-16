@@ -5,9 +5,6 @@
 //   GET /v0/cards/check                         the daily proof, with no callsigns
 // One callsign per request and no listing of any kind (decision 161: no rankings; decision
 // 171: no bulk collection of station figures). A card is one shard read.
-//
-// DRAFT: the reply shapes, and every text a person reads (src/card-shape.ts), wait for the
-// owner's approval of the public shape before any deploy (decision 170).
 import { ATTRIBUTION, isCall } from "./intake";
 import { station } from "./stats";
 import { BANDS, CALL, MODES } from "./station-model";

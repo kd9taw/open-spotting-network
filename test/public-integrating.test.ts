@@ -17,6 +17,7 @@ import heardSchema from "../schema/v0/dxcc-heard-reply.schema.json";
 import { dxccHeard } from "../src/dxcc-heard";
 import { HEARD_WINDOW_S } from "../src/dxcc";
 import cardSchema from "../schema/v0/card-reply.schema.json";
+import { HEARD_BANDS_AT_ONCE, HEARD_CALL_PER_HOUR, HEARD_IP_PER_HOUR } from "../src/heard";
 import { valid } from "./json-schema";
 
 const guide = readFileSync("INTEGRATING.md", "utf8");
@@ -184,6 +185,18 @@ describe("INTEGRATING.md", () => {
       expect(flat).toContain(said);
     }
     expect(flat.match(/With the example's own times, which are long past, no figures appear/g)).toHaveLength(2);
+  });
+
+  it("treats the report card as no longer a DRAFT, and states the rev, Task J's GET and the decode upload (site audit, 2026-12-16)", () => {
+    const flat = guide.replace(/\s+/g, " ");
+    const llms = readFileSync("llms.txt", "utf8");
+    for (const text of [flat, llms]) expect(text).not.toContain("still a DRAFT");
+    expect(flat).not.toContain("report card (DRAFT)");
+    expect(flat).toContain("as of 2026-12-16 (rev 51 of `api-changes.json`");
+    expect(flat).toContain("A `GET` of Task H, I or J carries the same `User-Agent` and no `app`");
+    expect(flat).toContain("A fourth, optional: sending what the radio decodes, `POST /v0/heard` (rev 37 of `api-changes.json`).");
+    expect(llms).toContain("programs send contact-outcome records and, with the operator's consent, what the radio decoded, and read figures built from public reception reports");
+    expect(llms).toContain(`decode batches (POST /v0/heard): ${HEARD_CALL_PER_HOUR} an hour from one callsign at one address, ${HEARD_IP_PER_HOUR} from one address, ${HEARD_BANDS_AT_ONCE} bands at once.`);
   });
 
   it("names the card's status value that rules out offset", () => {

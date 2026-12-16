@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/cards-check-reply.schema.json",
-  "title": "DRAFT GET /v0/cards/check reply",
-  "description": "DRAFT: the shape and every text wait for the owner's approval. The daily proof behind the report cards (decision 170): for each mode, the offsets fitted on the 7 days before the judged day and judged against it. A part whose check fails, or has too few judged items (100 for direction and day-night, 250 for coverage, pooling up to the last 7 daily runs), is withheld on every card. The provisional check judges the provisional figures of stations the daily run had not yet seen (100 judged, pooled the same way); while it fails or has too few, those figures are null. No callsign. wspr is the monthly WSPR hearing check, published here only and never on a card; it is derived from wspr.live and licensed apart, under its licence field. rbn is the monthly RBN station check (DRAFT), also published here only and never on a card: FT8 figures against CW Skimmer spots from the Reverse Beacon Network, by direction only; null when none was made. It carries RBN's credit and claims no licence.",
+  "title": "GET /v0/cards/check reply",
+  "description": "The daily proof behind the report cards (decision 170): for each mode, the offsets fitted on the 7 days before the judged day and judged against it. A part whose check fails, or has too few judged items (100 for direction and day-night, 250 for coverage, pooling up to the last 7 daily runs), is withheld on every card. The provisional check judges the provisional figures of stations the daily run had not yet seen (100 judged, pooled the same way); while it fails or has too few, those figures are null. No callsign. wspr is the monthly WSPR hearing check, published here only and never on a card; it is derived from wspr.live and licensed apart, under its licence field. rbn is the monthly RBN station check (DRAFT), also published here only and never on a card: FT8 figures against CW Skimmer spots from the Reverse Beacon Network, by direction only; null when none was made. It carries RBN's credit and claims no licence.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -103,7 +103,7 @@
                   "$ref": "#/$defs/check"
                 },
                 "provisional": {
-                  "description": "DRAFT. The provisional figures' check: each provisional sending figure the server held when the daily run read them, against the same station-band's daily figure, by how many receivers had heard the station (10-29, 30+). The figure is the mean difference in dB; floor 2.5 dB at 10-29, 2.0 dB at 30+.",
+                  "description": "The provisional figures' check: each provisional sending figure the server held when the daily run read them, against the same station-band's daily figure, by how many receivers had heard the station (10-29, 30+). The figure is the mean difference in dB; floor 2.5 dB at 10-29, 2.0 dB at 30+.",
                   "type": "object",
                   "additionalProperties": false,
                   "required": [
@@ -233,7 +233,7 @@
                   "$ref": "#/$defs/check"
                 },
                 "provisional": {
-                  "description": "DRAFT. The provisional figures' check: each provisional sending figure the server held when the daily run read them, against the same station-band's daily figure, by how many receivers had heard the station (10-29, 30+). The figure is the mean difference in dB; floor 2.5 dB at 10-29, 2.0 dB at 30+.",
+                  "description": "The provisional figures' check: each provisional sending figure the server held when the daily run read them, against the same station-band's daily figure, by how many receivers had heard the station (10-29, 30+). The figure is the mean difference in dB; floor 2.5 dB at 10-29, 2.0 dB at 30+.",
                   "type": "object",
                   "additionalProperties": false,
                   "required": [

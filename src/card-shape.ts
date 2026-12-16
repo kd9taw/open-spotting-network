@@ -2,9 +2,6 @@
 // (src/cards.ts) and the daily run's assembly (src/card-build.ts): how shards are named, what a
 // stored card holds, and every text a person reads. It imports nothing at run time, so the
 // daily run can load it under Node.
-//
-// DRAFT: the shapes and every text here (LIMITS, TEXT) wait for the owner's approval
-// of the public shape before any deploy (decision 170).
 /** Shards a run writes: the first three hex digits of a hash of the station's base call. */
 export const SHARDS = 4096;
 /**
@@ -47,7 +44,7 @@ export function shardOf(call: string): string {
   return ((h >>> 0) % SHARDS).toString(16).padStart(3, "0");
 }
 
-/** DRAFT. What every card says about itself (the design's section 1). */
+/** What every card says about itself (the design's section 1). */
 export const LIMITS = [
   "It shows association, not an experiment.",
   "Decode-only data compresses differences: 10 dB of power shows as about 3 dB.",
@@ -56,7 +53,7 @@ export const LIMITS = [
   "Hearing figures exist only for stations that report spots.",
   "It makes no claim about contacts or about hardware.",
 ];
-/** DRAFT. Every reason and label a reply gives. */
+/** Every reason and label a reply gives. */
 export const TEXT = {
   notEnough: "not enough data",
   tooFew: "too few to judge",
@@ -72,7 +69,7 @@ export const TEXT = {
   rbnSource: "Derived from CW Skimmer spots in the Reverse Beacon Network's daily files",
   rbnCredit: "CW spots from the Reverse Beacon Network (reversebeacon.net).",
   rbnTerms: "DRAFT: the Reverse Beacon Network gives its data for study and analysis and grants no licence; none is claimed here.",
-  /** DRAFT. A provisional card's reason for every part but sending (decision 170 (4)). */
+  /** A provisional card's reason for every part but sending (decision 170 (4)). */
   firstCard: "shown from the station's first daily card",
 } as const;
 export const WHY = TEXT;

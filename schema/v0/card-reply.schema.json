@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/card-reply.schema.json",
-  "title": "DRAFT GET /v0/stations/{call}/card reply",
-  "description": "DRAFT: the shape and every text wait for the owner's approval. One station's report card (decisions 161 and 170), built daily from PSK Reporter's spots of the last 7 full UTC days, FT8 and FT4. Without band: each band's sending and hearing. With ?band=: that band's full card, each mode. One callsign per request; there is no list or ranking of stations. status is full when the station has a sending or hearing figure over its minimum on some band (a daily check may still hold every figure back, each null with its reason), thin when the station is known but under every minimum, withheld when it was removed on request (it still counts in its area's figures), none when the run never saw it. DRAFT (decision 170 (4)): a station the daily run never saw, heard since, is provisional once 10+ receivers have heard it on some band and thin before; its card is rebuilt every 15 minutes, sending is its only figure, with pm null and its receivers, and every other part is null until its first daily card. The server follows a bounded number of such stations at once (at most 20,000), keeping those heard by most receivers: one past that has the none reply, as a station nobody has heard, and if it is followed again later its card counts only what was heard from then. A part that is not shown is null with its reason in why.",
+  "title": "GET /v0/stations/{call}/card reply",
+  "description": "One station's report card (decisions 161 and 170), built daily from PSK Reporter's spots of the last 7 full UTC days, FT8 and FT4. Without band: each band's sending and hearing. With ?band=: that band's full card, each mode. One callsign per request; there is no list or ranking of stations. status is full when the station has a sending or hearing figure over its minimum on some band (a daily check may still hold every figure back, each null with its reason), thin when the station is known but under every minimum, withheld when it was removed on request (it still counts in its area's figures), none when the run never saw it. Decision 170 (4): a station the daily run never saw, heard since, is provisional once 10+ receivers have heard it on some band and thin before; its card is rebuilt every 15 minutes, sending is its only figure, with pm null and its receivers, and every other part is null until its first daily card. The server follows a bounded number of such stations at once (at most 20,000), keeping those heard by most receivers: one past that has the none reply, as a station nobody has heard, and if it is followed again later its card counts only what was heard from then. A part that is not shown is null with its reason in why.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -66,7 +66,7 @@
       }
     },
     "limits": {
-      "description": "DRAFT. What the figures can and cannot say. Show them with the figures.",
+      "description": "What the figures can and cannot say. Show them with the figures.",
       "type": "array",
       "items": {
         "type": "string",
@@ -164,7 +164,7 @@
       "maxItems": 2
     },
     "why": {
-      "description": "For each part that is null, why: not enough data (below decision 170's minimum), its daily check failed, too few to judge, not yet checked, no ± measured for this many pair-hours, no swing of 6 dB, or, on a provisional card, shown from the station's first daily card. DRAFT wording.",
+      "description": "For each part that is null, why: not enough data (below decision 170's minimum), its daily check failed, too few to judge, not yet checked, no ± measured for this many pair-hours, no swing of 6 dB, or, on a provisional card, shown from the station's first daily card.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -228,7 +228,7 @@
           "$ref": "#/$defs/band"
         },
         "receivers": {
-          "description": "DRAFT. On a card of a station the daily run never saw (status provisional or thin): how many distinct stations have heard it on this band so far, whether or not a sending figure is shown.",
+          "description": "On a card of a station the daily run never saw (status provisional or thin): how many distinct stations have heard it on this band so far, whether or not a sending figure is shown.",
           "type": "integer",
           "minimum": 1
         },
@@ -288,7 +288,7 @@
           "$ref": "#/$defs/band"
         },
         "receivers": {
-          "description": "DRAFT. On a card of a station the daily run never saw (status provisional or thin): how many distinct stations have heard it on this band so far, whether or not a sending figure is shown.",
+          "description": "On a card of a station the daily run never saw (status provisional or thin): how many distinct stations have heard it on this band so far, whether or not a sending figure is shown.",
           "type": "integer",
           "minimum": 1
         },
@@ -614,7 +614,7 @@
       }
     },
     "provisionalFigure": {
-      "description": "DRAFT. A provisional sending figure (decision 170 (4)): dB against the middle station of the station's area on the band, from the daily run's frozen offsets; pm is null, as no ± is measured for a provisional figure; pairHours is how many sender-receiver hours it rests on so far, receivers how many distinct stations heard it. Shown only while its own daily check passes: each daily run judges the provisional figures against the full figures it then fits (floor: a mean difference of 2.5 dB at 10-29 receivers, 2.0 dB at 30+, from 100 judged, pooling up to the last 7 daily runs); until a run has judged them sending is null, \"not yet checked\", and after a failed or thin check \"its daily check failed\" or \"too few to judge\".",
+      "description": "A provisional sending figure (decision 170 (4)): dB against the middle station of the station's area on the band, from the daily run's frozen offsets; pm is null, as no ± is measured for a provisional figure; pairHours is how many sender-receiver hours it rests on so far, receivers how many distinct stations heard it. Shown only while its own daily check passes: each daily run judges the provisional figures against the full figures it then fits (floor: a mean difference of 2.5 dB at 10-29 receivers, 2.0 dB at 30+, from 100 judged, pooling up to the last 7 daily runs); until a run has judged them sending is null, \"not yet checked\", and after a failed or thin check \"its daily check failed\" or \"too few to judge\".",
       "type": "object",
       "additionalProperties": false,
       "required": [
