@@ -1,0 +1,18 @@
+[package]
+name = "osn-replay"
+version = "0.1.0"
+license = "Apache-2.0"
+description = "Past calls from a stored decode history: a day's history slots fed through the live call rules (osn-wsjtx's Session), unchanged. Built for WebAssembly so the server runs the same rules as the Companion."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# cdylib: the .wasm the server loads (tools/build-replay-wasm.sh); rlib: the tests.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+osn-outcome = { path = "../osn-outcome" }
+osn-wsjtx = { path = "../osn-wsjtx" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

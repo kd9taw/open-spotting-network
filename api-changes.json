@@ -1,7 +1,7 @@
 {
   "api": "v0",
   "policy": "This file is the one record of the changes to the Open Spotting Network's public API, its schemas, its examples and the shared rules library that a program would notice. During the trial (API v0) no notice period is promised: a change, including one that breaks a program, may take effect on the day the server is deployed. Every such change gets an entry here, numbered by rev, which counts up from 1 and is never reused. Note the rev your program was built against and read the entries after it. kind is added, changed, deprecated, removed, fixed or notice. applies names the public calls concerned. do says what a program must change, or Nothing. effective is the day the live server does it, or null when the entry is not about the server or the server does not do it yet; the entry says which. sunset is the day an old form stops, given only on a deprecation. surface is the digest of the schemas, the examples, the public calls and the limits as they stood with that entry, or null on entries written before the digest existed.",
-  "crates": { "osn-outcome": "0.2.2", "osn-wsjtx": "0.2.0" },
+  "crates": { "osn-outcome": "0.2.2", "osn-replay": "0.1.0", "osn-wsjtx": "0.2.0" },
   "entries": [
     {
       "rev": 1, "date": "2026-12-06", "kind": "notice", "applies": [],
