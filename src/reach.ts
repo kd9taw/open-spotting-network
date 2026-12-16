@@ -11,6 +11,7 @@
 import { DAY_MS, HOUR_MS, NOW_BANDS, QUARTER_MS, cellParts, chance, fieldCode, fieldIndex, type QuarterJson, type Tree, type Window } from "./bands";
 import type { Bucket } from "./bands-now";
 import { ATTRIBUTION } from "./intake";
+import { keepIssued } from "./issued";
 import { FLOOR } from "./stats";
 
 /** The field model's inputs, in order (src/reach-model.json): areas and counts, and positions. */
@@ -165,7 +166,11 @@ export async function storeReach(bucket: Bucket, now: number, window: Window, ye
   await bucket.put(inputsKey(doc.asOf), text);
   const kept = await bucket.get(NOW_KEY);
   const keptAsOf = kept ? (await kept.json<ReachDoc>()).asOf : -Infinity;
-  if (keptAsOf <= doc.asOf) await bucket.put(NOW_KEY, text);
+  if (keptAsOf <= doc.asOf) {
+    await bucket.put(NOW_KEY, text);
+    // The inputs every reply is made from, kept as issued (src/issued.ts); never throws.
+    await keepIssued(bucket, "reach", String(doc.asOf), text);
+  }
   await bucket.delete(inputsKey((now - INPUTS_KEPT_MS - QUARTER_MS) / 1000));
 }
 

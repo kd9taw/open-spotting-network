@@ -357,15 +357,18 @@ describe("promise 5: unconfirmed, and in no live product", () => {
     // setHistoryAside and undoHistoryAside, on a removal and its undo, answer only how many
     // parts they set aside or brought back; historyToRead names the stored parts a reader takes
     // as a callsign's day, never what they hold, and no route or live product calls it.
-    expect(methods).toEqual(["add", "addHistory", "alarm", "historyToRead", "setHistoryAside", "undoHistoryAside"]);
+    // decodeCounts, historyHeld and holdsPart answer the owner alone (decision 203): counts with
+    // no callsign, and the history parts held, for the owner's second copy (src/copy.ts).
+    expect(methods).toEqual(["add", "addHistory", "alarm", "decodeCounts", "historyHeld", "historyToRead", "holdsPart", "setHistoryAside", "undoHistoryAside"]);
   });
 
   it("no live product reads it: only the router and its own module name the Heard object or binding", () => {
     const users = readdirSync("src")
       .filter((f) => f.endsWith(".ts") && !["heard.ts", "heard-object.ts", "intake.ts"].includes(f))
       .filter((f) => /\.\/heard(-object)?"|\bHEARD\b/.test(readFileSync(`src/${f}`, "utf8")));
-    // The history upload's route (src/heard-history.ts) only writes, as the live one does.
-    expect(users).toEqual(["heard-history.ts", "index.ts"]);
+    // The history upload's route (src/heard-history.ts) only writes, as the live one does. The
+    // owner's copy routes (src/copy.ts) read the parts held, behind the token, for the owner only.
+    expect(users).toEqual(["copy.ts", "heard-history.ts", "index.ts"]);
     // The router only passes POST /v0/heard on, and a removal to the history's owner.
     const index = readFileSync("src/index.ts", "utf8");
     expect(index.match(/\bheardRoute\b|\bHEARD\b/g)).toEqual(["heardRoute", "heardRoute"]);

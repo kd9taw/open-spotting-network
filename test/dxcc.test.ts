@@ -2,7 +2,7 @@
 // the hourly tally on its own cron trigger and GET /v0/dxcc/next. Every callsign here is
 // made up (Q0 prefix).
 import { readFileSync } from "node:fs";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DxModel, FieldDoc, Hour } from "../src/dxcc";
 
@@ -187,10 +187,10 @@ const get = (query: string) => worker.fetch(new Request(`https://api.openspottin
 describe("its own cron trigger, hourly, never in the way of bands (owner's answer 2)", () => {
   const tick = (at: number, cron: string) => worker.scheduled!({ scheduledTime: at, cron, noRetry() {} } as never, env);
 
-  it("the published configuration has the crons, the DXCC one 7 minutes after each quarter, its rebuild once an hour, and names nothing secret", () => {
+  it("the published configuration has the crons, the DXCC one 7 minutes after each quarter, its rebuild once an hour, the kept forecasts' fingerprint once a day, and names nothing secret", () => {
     const text = readFileSync("wrangler.jsonc", "utf8");
     const config = JSON.parse(text.replace(/^\s*\/\/.*$/gm, "")) as { triggers?: { crons?: string[] }; vars: Record<string, string> };
-    expect(config.triggers?.crons).toEqual(["*/15 * * * *", DXCC_CRON, REBUILD_CRON]);
+    expect(config.triggers?.crons).toEqual(["*/15 * * * *", DXCC_CRON, REBUILD_CRON, "40 0 * * *"]);
     expect(X.DXCC_CRON).toBe(DXCC_CRON);
     expect(X.REBUILD_CRON).toBe(REBUILD_CRON);
     expect(config.vars).not.toHaveProperty("CLIENT_CONTACT");
@@ -1301,5 +1301,34 @@ describe("the live grade, stored privately; next withheld by itself when the sto
 
   it("no route serves the grade", async () => {
     for (const p of ["/v0/dxcc/check", "/v0/dxcc/grade"]) expect(PUBLIC[p]).toBeUndefined();
+  });
+});
+
+describe("kept as issued (decision 203)", () => {
+  it("each hour's figures are kept as one file: the index, then each field's document in the index's order, each line the exact text stored", async () => {
+    vi.useFakeTimers({ now: END + 7 * 60_000, toFake: ["Date"] });
+    try {
+      await run(END + 7 * 60_000);
+      const issued = [...bucket.held.keys()].filter((k) => k.startsWith("issued/v1/dxcc-next/"));
+      expect(issued).toEqual([`issued/v1/dxcc-next/2026-12-10/${END / 1000}.jsonl.gz`]);
+      const lines = gunzipSync(bucket.held.get(issued[0]!) as unknown as Uint8Array).toString("utf8").split("\n");
+      expect(lines.pop()).toBe("");
+      const index = JSON.parse(lines[0]!) as { fields: string[] };
+      expect(lines[0]).toBe(bucket.held.get("dxcc/next.json"));
+      expect(index.fields.length).toBeGreaterThan(0);
+      expect(lines.slice(1)).toEqual(index.fields.map((f) => bucket.held.get(`dxcc/next/${f}.json`)));
+      // Every reply is dxccReply of a line: the route serves what was kept.
+      const doc = JSON.parse(lines[1 + index.fields.indexOf("EN")]!) as FieldDoc;
+      expect(await (await get("?field=EN&band=20m")).text()).toBe(JSON.stringify(X.dxccReply(doc, "EN", "20m")));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a run at :22 that gives no figures keeps nothing", async () => {
+    await run(END + 7 * 60_000);
+    const before = [...bucket.held.keys()].filter((k) => k.startsWith("issued/")).length;
+    await run(END + 22 * 60_000);
+    expect([...bucket.held.keys()].filter((k) => k.startsWith("issued/")).length).toBe(before);
   });
 });

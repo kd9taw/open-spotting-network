@@ -12,6 +12,7 @@ import {
   type History, type Model, type QuarterJson, type SpotLike, type Window, type WindowJson,
 } from "./bands";
 import { ATTRIBUTION } from "./intake";
+import { keepIssued } from "./issued";
 import { storeReach, tryFieldCounts } from "./reach";
 import { DOMINANCE, FLOOR } from "./stats";
 
@@ -36,7 +37,7 @@ const wKey = (end: number) => `bands/w/${end}.json`;
 
 export interface Bucket {
   get(key: string): Promise<{ json<T>(): Promise<T> } | null>;
-  put(key: string, value: string): Promise<unknown>;
+  put(key: string, value: string | Uint8Array, options?: { customMetadata?: Record<string, string> }): Promise<unknown>;
   delete(key: string): Promise<void>;
 }
 export interface Capture {
@@ -169,7 +170,12 @@ export async function refreshBands(at: number, d: { bucket: Bucket; capture: Cap
   // Runs can overlap: one that finishes after a later run's must not put older figures back.
   const stored = await d.bucket.get(NOW_KEY);
   const storedAsOf = stored ? (await stored.json<BandsDoc>()).asOf : -Infinity;
-  if (storedAsOf <= doc.asOf) await d.bucket.put(NOW_KEY, JSON.stringify(doc));
+  if (storedAsOf <= doc.asOf) {
+    const text = JSON.stringify(doc);
+    await d.bucket.put(NOW_KEY, text);
+    // The document every reply is made from, kept as issued (src/issued.ts); never throws.
+    await keepIssued(d.bucket, "bands", String(doc.asOf), text);
+  }
   await d.bucket.delete(qKey(now - QUARTERS_KEPT_MS - QUARTER_MS));
   await d.bucket.delete(wKey(now - WINDOWS_KEPT_MS - QUARTER_MS));
   // After bands is stored: a failure here fails the run, and never bands/now.

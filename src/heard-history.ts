@@ -36,7 +36,7 @@
 // and the write are the Heard object's (src/heard-object.ts), in an instance of its own
 // ("history") so it never shares memory with live batches, behind the same off switch.
 
-import { HEARD_OFF_WHY, checkHeard } from "./heard";
+import { HEARD_OFF_WHY, addTally, checkHeard, type HeardTally } from "./heard";
 
 /** At most this much gzipped in one part. */
 export const HISTORY_MAX_PART_BYTES = 4 * 1024 * 1024;
@@ -79,6 +79,8 @@ export interface HistoryPart {
   raw: number;
   gz: Uint8Array;
   ip?: string;
+  /** Its lines counted for the owner's private count (decision 203), added once the part is stored. */
+  tally?: HeardTally[];
 }
 export interface HistoryAnswer {
   status: 200 | 403 | 409 | 429 | 503;
@@ -109,6 +111,7 @@ export async function checkHistoryPart(request: Request, nowS: number): Promise<
   const lines = text.split("\n").filter((l) => l !== "");
   if (!lines.length) return { ok: false, status: 400, why: "a part holds at least one line" };
   const kept: string[] = [];
+  const tally = new Map<string, HeardTally>();
   let call: string | undefined;
   let day: number | undefined;
   for (const [i, line] of lines.entries()) {
@@ -129,6 +132,7 @@ export async function checkHistoryPart(request: Request, nowS: number): Promise<
       if (Math.floor(s.t / 86_400) !== day) return refuse(`slots[${j}].t: every slot of a part is on one UTC day`);
     }
     kept.push(JSON.stringify(batch));
+    addTally(tally, batch, batch.slots);
   }
   const bytes = new TextEncoder().encode(`${kept.join("\n")}\n`);
   const date = new Date(day! * DAY_MS).toISOString().slice(0, 10);
@@ -137,7 +141,7 @@ export async function checkHistoryPart(request: Request, nowS: number): Promise<
   const key = `heard/v1/history/${call!.replaceAll("/", "_")}/${owner}/${date}${of > 1 ? `.${part}of${of}` : ""}.gz`;
   const hash = await sha256(bytes);
   const gz = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
-  return { ok: true, part: { call: call!, owner, key, hash, raw: bytes.length, gz }, day: date };
+  return { ok: true, part: { call: call!, owner, key, hash, raw: bytes.length, gz, tally: [...tally.values()] }, day: date };
 }
 
 async function sha256(bytes: Uint8Array): Promise<string> {

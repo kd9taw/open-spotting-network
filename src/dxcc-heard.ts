@@ -28,6 +28,8 @@ interface Deps {
   bridge: { dxccHeard(field: string): Promise<FieldHeard> };
   cache: Pick<Cache, "match" | "put">;
   now: number;
+  /** Keeps a reply made here as issued (src/issued.ts), after the reply: its name and exact body. */
+  keep?: (name: string, text: string) => void;
 }
 
 /** GET /v0/dxcc/heard?field=XX[&band=20m]. */
@@ -71,5 +73,8 @@ export async function dxccHeard(url: URL, d: Deps): Promise<Response> {
   const age = Math.min(HEARD_HELD_S, Math.max(1, Math.floor(got.nextAsOf - d.now / 1000)));
   const r = Response.json(reply, { headers: { "cache-control": `public, max-age=${age}` } });
   await d.cache.put(key, r.clone());
+  // The body is JSON.stringify(reply), as Response.json writes it. One pass gives every edge the
+  // same bytes, so the pass's nextAsOf, the field and the band name one copy.
+  d.keep?.(`${got.nextAsOf}/${field}-${band ?? "all"}`, JSON.stringify(reply));
   return r;
 }

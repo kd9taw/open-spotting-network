@@ -51,6 +51,30 @@ export interface HeardSlot {
   tx?: true;
   inf?: true;
 }
+/**
+ * One row of the owner's private count (decision 203): what was stored for one program (`src`
+ * without its version), sending app (as sent) and band. No callsign and no locator.
+ */
+export type HeardTally = {
+  src: string;
+  app: string;
+  band: string;
+  batches: number;
+  slots: number;
+  decodes: number;
+};
+
+/** Adds one batch's stored slots to `into`, keyed by program, app and band. */
+export function addTally(into: Map<string, HeardTally>, batch: HeardBatch, slots: HeardSlot[]): void {
+  const src = batch.src.split(" ")[0]!;
+  const key = JSON.stringify([src, batch.app, batch.band]);
+  const t = into.get(key) ?? { src, app: batch.app, band: batch.band, batches: 0, slots: 0, decodes: 0 };
+  t.batches++;
+  t.slots += slots.length;
+  for (const s of slots) t.decodes += s.dec?.length ?? 0;
+  into.set(key, t);
+}
+
 export interface HeardBatch {
   v: 1;
   kind: "heard";

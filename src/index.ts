@@ -7,11 +7,13 @@ import { reachModels, reachRoute, type ReachModel, type ReachModels } from "./re
 import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, type Refusal } from "./intake";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
-import { heardHistoryRoute, heardRoute, setHistoryAsideOf } from "./heard-object";
+import { heardCountsRoute, heardHistoryRoute, heardRoute, setHistoryAsideOf } from "./heard-object";
 import { cardRoute, isCardPath, isStationCardPath } from "./cards";
 import { runProvisional } from "./provisional";
 import { timingId, timingRecord } from "./timing";
 import { startJobs } from "./jobs";
+import { DAILY_CRON, fingerprintIssued, keepIssued } from "./issued";
+import { copyRoute } from "./copy";
 
 export { FeedBridge } from "./feed-bridge";
 export { Outcomes } from "./outcomes";
@@ -33,18 +35,18 @@ const reachTrees = () =>
     }));
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const method = PUBLIC[url.pathname] ?? (isCardPath(url.pathname) ? "GET" : undefined);
     // The owner's routes get no CORS headers, so no web page can read them.
-    if (!method) return route(request, env, url);
+    if (!method) return route(request, env, url, ctx);
     if (request.method === "OPTIONS") {
       return new Response(null, {
         status: 204,
         headers: { "access-control-allow-origin": "*", "access-control-allow-methods": method, "access-control-allow-headers": "content-type", "access-control-max-age": "86400", ...(isStationCardPath(url.pathname) && { "x-robots-tag": "noindex" }) },
       });
     }
-    const answer = await route(request, env, url);
+    const answer = await route(request, env, url, ctx);
     const out = new Response(answer.body, answer);
     out.headers.set("access-control-allow-origin", "*");
     // Search engines keep station report cards out, as the website does (decision 200). Set
@@ -80,6 +82,8 @@ export default {
     }
     // Once an hour, alone too: the earlier hours those figures read and the bucket lacks.
     if (controller.cron === REBUILD_CRON) return void (await rebuildDxcc(at, { bucket: env.ARCHIVE, capture }));
+    // Once a day, alone: the fingerprint of the forecasts kept as issued (src/issued.ts).
+    if (controller.cron === DAILY_CRON) return void (await fingerprintIssued(at, env.ARCHIVE));
     const first = await Promise.allSettled([
       refreshBands(at, { bucket: env.ARCHIVE, capture, model: bandsModel as Model }),
       at % 86_400_000 < 15 * 60_000 && env.OUTCOMES.getByName("log").writeCardsWithheld(at),
@@ -95,8 +99,8 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-async function route(request: Request, env: Env, url: URL): Promise<Response> {
-    if (url.pathname.startsWith("/v0/")) return v0(request, env, url);
+async function route(request: Request, env: Env, url: URL, ctx?: ExecutionContext): Promise<Response> {
+    if (url.pathname.startsWith("/v0/")) return v0(request, env, url, ctx);
     // One bridge, one connection: always the same object.
     const bridge = env.BRIDGE.getByName("feed");
     if (url.pathname === "/health") return Response.json({ ok: true });
@@ -116,6 +120,8 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
       const minutes = Math.min(Math.max(Number(url.searchParams.get("minutes")) || 25, 1), 25);
       return Response.json(await bridge.heard(call, minutes, url.searchParams.get("band") ?? undefined));
     }
+    // The owner's second copy of the decode files and the kept forecasts (src/copy.ts).
+    if (url.pathname === "/capture/objects" || url.pathname === "/capture/object") return copyRoute(request, env, url);
     if (url.pathname === "/capture") {
       const after = Number(url.searchParams.get("after")) || 0;
       return Response.json(await bridge.captureList(after, 1000));
@@ -130,7 +136,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 }
 
 /** What clients send in and ask for. Of it the bridge is given only what a score request or GET /v0/dxcc/heard needs. */
-async function v0(request: Request, env: Env, url: URL): Promise<Response> {
+async function v0(request: Request, env: Env, url: URL, ctx?: ExecutionContext): Promise<Response> {
   if (["/v0/removal", "/v0/removals", "/v0/export"].includes(url.pathname)) return removal(request, env, url);
   if (url.pathname === "/v0/versions" || url.pathname.startsWith("/v0/versions/")) return versions(request, env, url);
   if (url.pathname === "/v0/bands/now") {
@@ -144,7 +150,12 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   // How long ago each entity was last heard in a field: from the bridge's memory (src/dxcc-heard.ts).
   if (url.pathname === "/v0/dxcc/heard") {
     if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
-    return dxccHeard(url, { bridge: env.BRIDGE.getByName("feed"), cache: caches.default, now: Date.now() });
+    // Each reply made is kept as issued (src/issued.ts), after the reply is sent.
+    const keep = (name: string, text: string) => {
+      const kept = keepIssued(env.ARCHIVE, "dxcc-heard", name, text);
+      if (ctx) ctx.waitUntil(kept);
+    };
+    return dxccHeard(url, { bridge: env.BRIDGE.getByName("feed"), cache: caches.default, now: Date.now(), keep });
   }
   // Who may hear a square, by field: areas and counts only (src/reach.ts).
   if (url.pathname === "/v0/reach") return reachRoute(request, { bucket: env.ARCHIVE, cache: caches.default, now: Date.now(), models: reachTrees });
@@ -154,6 +165,12 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   // What receivers decoded: its own object, behind its own switch (src/heard-object.ts).
   if (url.pathname === "/v0/heard") return heardRoute(request, env);
   if (url.pathname === "/v0/heard/history") return heardHistoryRoute(request, env);
+  // The owner's private count of decode records (decision 203): the token only, no CORS.
+  if (url.pathname === "/v0/heard/counts") {
+    if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
+    if (!(await authorised(request, env))) return new Response("Unauthorized", { status: 401 });
+    return heardCountsRoute(env);
+  }
   const posts = ["/v0/outcome", "/v0/station", "/v0/score", "/v0/check"];
   const gets = ["/v0/outcomes", "/v0/stations", "/v0/scores", "/v0/programs", "/v0/stats", "/v0/fingerprints"];
   const method = posts.includes(url.pathname) ? "POST" : gets.includes(url.pathname) ? "GET" : null;

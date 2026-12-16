@@ -530,3 +530,55 @@ describe("areas and entities only", () => {
     expect(valid(schema, { ...example, stations: 3 })).toBe(false);
   });
 });
+
+describe("kept as issued (decision 203)", () => {
+  let kept: Map<string, { bytes: Uint8Array; meta?: Record<string, string> }>;
+  let waits: Promise<unknown>[];
+  const ctx = { waitUntil: (p: Promise<unknown>) => void waits.push(p), passThroughOnException() {} } as unknown as ExecutionContext;
+  beforeEach(() => {
+    kept = new Map();
+    waits = [];
+    env = { ...env, ARCHIVE: { put: async (key: string, bytes: Uint8Array, o?: { customMetadata?: Record<string, string> }) => void kept.set(key, { bytes, meta: o?.customMetadata }) } } as unknown as Env;
+  });
+  const fetchKept = async (query: string) => {
+    const r = await worker.fetch(new Request(`https://api.openspotting.org/v0/dxcc/heard${query}`), env, ctx);
+    const text = await r.text();
+    await Promise.all(waits);
+    return { r, text };
+  };
+  const unzip = (key: string) => new Response(new Blob([kept.get(key)!.bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+
+  it("each reply made is kept byte for byte, after the reply, under the pass and the field and band asked", async () => {
+    await batch(spot(230, 600), spot(291, 60, { band: "40m" }));
+    const all = await fetchKept("?field=EN");
+    const one = await fetchKept("?field=EN&band=40m");
+    expect(all.r.headers.get("content-type")).toBe("application/json");
+    const { nextAsOf } = JSON.parse(all.text) as Reply;
+    const day = new Date(Date.now()).toISOString().slice(0, 10);
+    expect([...kept.keys()].sort()).toEqual([`issued/v1/dxcc-heard/${day}/${nextAsOf}/EN-40m.json.gz`, `issued/v1/dxcc-heard/${day}/${nextAsOf}/EN-all.json.gz`]);
+    expect(await unzip(`issued/v1/dxcc-heard/${day}/${nextAsOf}/EN-all.json.gz`)).toBe(all.text);
+    expect(await unzip(`issued/v1/dxcc-heard/${day}/${nextAsOf}/EN-40m.json.gz`)).toBe(one.text);
+  });
+
+  it("a reply from the edge's cache, or a refusal, keeps nothing more", async () => {
+    await batch(spot(230, 600));
+    await fetchKept("?field=EN");
+    await fetchKept("?field=EN");
+    expect(kept.size).toBe(1);
+    await fetchKept("?field=XX");
+    expect(kept.size).toBe(1);
+  });
+
+  it("a copy that fails costs the reply nothing", async () => {
+    await batch(spot(230, 600));
+    env = { ...env, ARCHIVE: { put: async () => { throw new Error("bucket down"); } } } as unknown as Env;
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { r, text } = await fetchKept("?field=EN");
+      expect(r.status).toBe(200);
+      expect((JSON.parse(text) as Reply).entities.map((e) => e.id)).toEqual([230]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+});

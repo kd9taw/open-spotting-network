@@ -1,7 +1,7 @@
 // GET /v0/reach: by receiving field, the chance that a station sending FT8 from one square
 // is reported there in the next hour, from areas and counts only, and the cron step behind
 // it. Every callsign here is made up (Q0 prefix).
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Window } from "../src/bands";
 import type { ReachDoc, ReachModel, ReachReply } from "../src/reach";
@@ -459,5 +459,23 @@ describe("positions", () => {
   it("reads a square from its centre and a field from the field's centre", () => {
     expect(R.squareCentre("EN52")).toEqual({ lat: 42.5, lon: -89 });
     expect(R.squareCentre("EN")).toEqual({ lat: 45, lon: -90 });
+  });
+});
+
+describe("kept as issued (decision 203)", () => {
+  it("each inputs document made the served one is kept byte for byte under the day it was written; one superseded is not", async () => {
+    vi.useFakeTimers({ now: END + 1_000, toFake: ["Date"] });
+    try {
+      storeWindows(bucket, END);
+      await run();
+      const issued = () => [...bucket.held.keys()].filter((k) => k.startsWith("issued/v1/reach/")).sort();
+      expect(issued()).toEqual([`issued/v1/reach/2026-12-10/${END / 1000}.json.gz`]);
+      expect(gunzipSync(bucket.held.get(issued()[0]!) as unknown as Uint8Array).toString("utf8")).toBe(bucket.held.get("reach/now.json"));
+      storeWindows(bucket, END - Q);
+      await run(END - Q + 1_000);
+      expect(issued()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

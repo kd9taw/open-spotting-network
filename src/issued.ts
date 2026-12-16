@@ -1,0 +1,130 @@
+// Every forecast kept as it was issued, with a daily fingerprint (decision 203). Private: no
+// route serves anything under issued/; the owner's copy (src/copy.ts, tools/fetch-capture.mjs)
+// takes it, and tools/check-issued.mjs rebuilds every fingerprint from the files.
+//
+// Kept in the osn-capture bucket, gzipped, the SHA-256 of the text (not of the gzip) in the
+// object's customMetadata `sha256`, under the UTC day it was written:
+//
+//   issued/v1/bands/<day>/<asOf>.json.gz        bands/now.json each time a run makes it the served
+//                                               one; every reply is fieldReply(doc, field)
+//   issued/v1/reach/<day>/<asOf>.json.gz        reach/now.json likewise; every reply is
+//                                               reachReply(doc, models, ...), the deployed models'
+//   issued/v1/dxcc-next/<day>/<asOf>.jsonl.gz   each hour: line 1 dxcc/next.json, then each field's
+//                                               dxcc/next/<FIELD>.json in the index's order, each
+//                                               line the exact text stored
+//   issued/v1/dxcc-heard/<day>/<nextAsOf>/<FIELD>-<band|all>.json.gz
+//                                               each GET /v0/dxcc/heard reply made on an edge-cache
+//                                               miss, the exact body; one pass gives every edge
+//                                               the same bytes, so they write one object
+//
+// The daily fingerprint, on its own trigger at 00:40Z, for each UTC day not yet chained:
+//   manifest = one line "<sha256>  <key>\n" per object of the day under the four prefixes,
+//              sorted by key (sha256sum's form; empty for a day with none)
+//   hash     = SHA-256(previous hash + "\n" + day + "\n" + SHA-256(manifest)), the first day's
+//              previous hash being GENESIS: decision 118's link, with the day for the hour
+// written as issued/v1/days/<day>.sha256 (the manifest), issued/v1/days/<day>.json
+// ({v, day, files, manifest, prev, hash}) and issued/v1/chain.json (the last day chained).
+import { GENESIS, link, sha256 } from "./fingerprints";
+
+export const ISSUED = "issued/v1/";
+export const KINDS = ["bands", "reach", "dxcc-next", "dxcc-heard"] as const;
+export type IssuedKind = (typeof KINDS)[number];
+/** The fingerprint's trigger: daily, after the last of the day's forecasts has been written. */
+export const DAILY_CRON = "40 0 * * *";
+/** Days chained in one run, at most: a run after an outage catches up over the next runs. */
+export const DAYS_PER_RUN = 7;
+const CHAIN_KEY = `${ISSUED}chain.json`;
+const DAY_MS = 86_400_000;
+
+export interface PutBucket {
+  put(key: string, value: Uint8Array | string, options?: { customMetadata?: Record<string, string> }): Promise<unknown>;
+}
+interface ListBucket extends PutBucket {
+  get(key: string): Promise<{ text(): Promise<string>; arrayBuffer(): Promise<ArrayBuffer> } | null>;
+  list(o: { prefix: string; cursor?: string; include?: "customMetadata"[] }): Promise<{
+    objects: { key: string; customMetadata?: Record<string, string> }[];
+    truncated: boolean;
+    cursor?: string;
+  }>;
+}
+export interface DayRecord {
+  v: 1;
+  day: string;
+  files: number;
+  manifest: string;
+  prev: string;
+  hash: string;
+}
+
+const dayName = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+const extension = (kind: IssuedKind) => (kind === "dxcc-next" ? "jsonl" : "json");
+
+async function gzip(text: string): Promise<Uint8Array> {
+  return new Uint8Array(await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
+}
+async function gunzip(bytes: ArrayBuffer): Promise<string> {
+  return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+}
+
+/**
+ * Keeps `text`, exactly as served, as issued/v1/<kind>/<today>/<name>.<json|jsonl>.gz. Never
+ * throws: a copy that fails is logged and costs the run or the reply nothing.
+ */
+export async function keepIssued(bucket: PutBucket, kind: IssuedKind, name: string, text: string): Promise<void> {
+  const key = `${ISSUED}${kind}/${dayName(Date.now())}/${name}.${extension(kind)}.gz`;
+  try {
+    await bucket.put(key, await gzip(text), { customMetadata: { sha256: await sha256(text) } });
+  } catch (e) {
+    console.error(`issued: keeping ${kind} ${name} failed:`, e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** The manifest of one day: every object kept under the four prefixes, by key. */
+async function manifestOf(bucket: ListBucket, day: string): Promise<string[]> {
+  const lines: [string, string][] = [];
+  for (const kind of KINDS) {
+    let cursor: string | undefined;
+    do {
+      const page = await bucket.list({ prefix: `${ISSUED}${kind}/${day}/`, include: ["customMetadata"], ...(cursor ? { cursor } : {}) });
+      for (const o of page.objects) {
+        let hash = o.customMetadata?.sha256;
+        // Every copy is written with its hash; one without is read and hashed, never left out.
+        if (!hash) {
+          const got = await bucket.get(o.key);
+          if (!got) continue;
+          hash = await sha256(await gunzip(await got.arrayBuffer()));
+        }
+        lines.push([o.key, `${hash}  ${o.key}\n`]);
+      }
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+  }
+  return lines.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, line]) => line);
+}
+
+/**
+ * The daily run: every UTC day before `at`'s not yet chained, oldest first, at most DAYS_PER_RUN.
+ * With nothing chained yet it starts at the day before `at`'s.
+ */
+export async function fingerprintIssued(at: number, bucket: ListBucket): Promise<DayRecord[]> {
+  const last = dayName(at - DAY_MS);
+  const kept = await bucket.get(CHAIN_KEY);
+  const chain = kept ? (JSON.parse(await kept.text()) as { day: string; hash: string }) : null;
+  let prev = chain?.hash ?? GENESIS;
+  let day = chain ? dayName(Date.parse(chain.day) + DAY_MS) : last;
+  const done: DayRecord[] = [];
+  while (day <= last && done.length < DAYS_PER_RUN) {
+    const lines = await manifestOf(bucket, day);
+    const manifest = lines.join("");
+    const digest = await sha256(manifest);
+    const record: DayRecord = { v: 1, day, files: lines.length, manifest: digest, prev, hash: await link(prev, day, digest) };
+    await bucket.put(`${ISSUED}days/${day}.sha256`, manifest);
+    await bucket.put(`${ISSUED}days/${day}.json`, JSON.stringify(record));
+    // Last: a run stopped before it chains the same day again, to the same hash.
+    await bucket.put(CHAIN_KEY, JSON.stringify({ day, hash: record.hash }));
+    done.push(record);
+    prev = record.hash;
+    day = dayName(Date.parse(day) + DAY_MS);
+  }
+  return done;
+}
