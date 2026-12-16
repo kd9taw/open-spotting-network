@@ -118,11 +118,12 @@ pub fn day_parts(day: &HistoryDay, book: &GridBook, today: Today, app: &str, bef
             heard.entry(from).or_default().push(d.slot_start);
         }
     }
-    // So is a station the day's own transmissions sent an exchange to, all day: live keeps it
-    // whole as WSJT-X's DX call, which history does not have.
+    // So is a station the day's own transmissions sent an exchange to and that was decoded
+    // sending that day, all day: live keeps it whole as WSJT-X's DX call, which history does
+    // not have. Never one not decoded that day ("JO22OI Q0AAA 73"): live would cut it too.
     let exchanges: HashSet<(String, String)> = day.tx.iter().filter_map(|x| exchanged(&x.message)).collect();
     let worked = |message: &str, me: &str, t: u64| {
-        called(message, me).filter(|c| exchanges.contains(&(base_call(me), c.clone())) || heard.get(c).is_some_and(|ts| ts.iter().any(|&h| h <= t && t <= h + WORKED_HEARD_S)))
+        called(message, me).filter(|c| (exchanges.contains(&(base_call(me), c.clone())) && heard.contains_key(c)) || heard.get(c).is_some_and(|ts| ts.iter().any(|&h| h <= t && t <= h + WORKED_HEARD_S)))
     };
     senders.sort();
     let owner = |t: u64| -> Option<String> {

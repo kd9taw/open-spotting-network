@@ -406,21 +406,28 @@ fn a_free_text_cq_with_a_locator_makes_no_group_and_is_cut() {
 }
 
 // Review of ecf566c, should-fix 2: a station the day's own transmissions worked (an exchange
-// to it: a report, R-report, RRR, RR73 or 73, which free text of 13 characters cannot hold
-// after two callsigns) is the call being worked all day, as WSJT-X's DX call keeps it live;
-// not only when decoded in the 10 minutes before. Free text to a locator is still cut.
+// to it: a report, R-report, RRR, RR73 or 73) and that was decoded sending that day is the
+// call being worked all day, as WSJT-X's DX call keeps it live; not only when decoded in the
+// 10 minutes before. Review of 8e91891: one never decoded that day is not (live would cut it
+// too), so "JO22OI Q0AAA 73" is cut. Free text to a locator is still cut.
 #[test]
-fn a_station_the_days_transmissions_worked_is_never_cut() {
+fn a_station_the_days_transmissions_worked_and_decoded_is_never_cut() {
     let text = [
         tx("231001", "120015", "RP80AB Q0AAA FN31"),
         tx("231001", "120045", "RP80AB Q0AAA R-12"),
         tx("231001", "120115", "RP80AB Q0AAA 73"),
         tx("231001", "120145", "JO22OI Q0AAA"),
+        tx("231001", "130015", "JO22OI Q0AAA 73"),
+        tx("231001", "130045", "JO22OI Q0AAA"),
+        rx("231001", "180000", "CQ RP80AB KO85"),
     ];
     let (days, book) = days(&text);
     let p: Vec<DayPart> = days.iter().flat_map(|d| day_parts(d, &book, TODAY, APP, LATER, true)).collect();
     let msgs: Vec<Value> = tx_slots(&p).into_iter().map(|s| s["msg"].clone()).collect();
-    assert_eq!(msgs, vec![json!("RP80AB Q0AAA FN31"), json!("RP80AB Q0AAA R-12"), json!("RP80AB Q0AAA 73"), json!("JO22 Q0AAA")]);
+    assert_eq!(
+        msgs,
+        vec![json!("RP80AB Q0AAA FN31"), json!("RP80AB Q0AAA R-12"), json!("RP80AB Q0AAA 73"), json!("JO22 Q0AAA"), json!("JO22 Q0AAA 73"), json!("JO22 Q0AAA")]
+    );
 }
 
 /// The slots of all parts, as (t in half seconds, tx, decodes).
