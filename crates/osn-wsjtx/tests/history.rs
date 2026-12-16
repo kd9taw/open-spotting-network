@@ -347,8 +347,8 @@ fn an_old_wsjtx_decode_that_goes_back_in_time_is_skipped() {
     let (got, r) = read_lines(&[
         "2018-12-20 09:30  10.136 MHz  FT8",
         "093000 -15  0.4 1500 ~  CQ Q0XYZ FN42",
-        "080000 -15  0.4 1500 ~  CQ Q0XYZ FN42",
         "181220_093015  Transmitting 10.136 MHz  FT8:  CQ Q0ABC EN52",
+        "080000 -15  0.4 1500 ~  CQ Q0XYZ FN42",
     ]);
     assert_eq!(decodes(&got).len(), 1);
     assert_eq!(r.counts().ambiguous_date, 1);

@@ -12,11 +12,19 @@
 //!   Transmissions: `write_transmit_entry`, `yyMMdd_hhmmss  Transmitting 14.074 MHz  FT8:  msg`,
 //!   stamped with the slot start. So a decode's dial may be stale: a move to 30 MHz or above
 //!   writes nothing. The dial is proven (decision 206) when it is below 30 MHz and the next
-//!   line with a dial is a transmission on that same dial, with no header between: any move
-//!   away and back would have written a header (`MainWindow::handle_transceiver_update`, the
-//!   same in 1.8.0, 1.9.1 and 2.0.0, read 2026-12-16). The reader holds such decodes until
-//!   then and gives them with the transmission; others are left out and counted, as are held
-//!   decodes followed by any line that could stand for a change of dial.
+//!   line with a dial is a transmission on that same dial, stamped after the decodes, with no
+//!   header between: in FT8 a move away and back writes a header, as every dial change updates
+//!   `m_lastDialFreq` and a change below 30 MHz is written (`MainWindow::handle_transceiver_update`,
+//!   the same in 1.8.0, 1.9.1 and 2.0.0, read 2026-12-16). Two exceptions there are accepted
+//!   as very unlikely: in WSPR mode a change updates `m_lastDialFreq` but writes no header,
+//!   and in MSK144 with "Tx CQ" ticked a change does neither; a stale FT8 decode through
+//!   either needs a silent move away (FT8 at or above 30 MHz without transmitting), then the
+//!   dial set back by hand in that mode and FT8 resumed without a retune. WSPR leaves nothing
+//!   in ALL.TXT, so the file cannot show it. The reader holds such decodes until then and gives
+//!   them with the transmission. Others are left out and counted, as are held decodes followed
+//!   by a line that could stand for a change of dial or of recording: a header, a decode of
+//!   another mode, one off the slot grid or going back in time (a .wav replayed from disk is
+//!   written with the recording's time of day and no header), or any line not of this layout.
 //! - WSJT-X 2.0.1 to 3.3.0-beta13 (the same SourceForge repository to wsjtx-2.7.0;
 //!   https://github.com/WSJTX/wsjtx tags v3.0.0 to v3.3.0-beta13): `MainWindow::write_all`,
 //!   `yyMMdd_hhmmss`, the dial as `%10.3f `, `Rx` or `Tx`, the mode left-justified in 6, then
@@ -207,11 +215,13 @@ impl HistoryReader {
         out
     }
 
-    /// The held decodes meet a line with a dial: a transmission on theirs (`tx_dial`) proves
-    /// it and they are given; anything else leaves them out, counted.
-    fn settle(&mut self, tx_dial: Option<u64>) {
+    /// The held decodes meet a line that ends their run: a transmission (`tx`: its dial and
+    /// stamp) on their dial and stamped after them proves it and they are given; anything else
+    /// leaves them out, counted.
+    fn settle(&mut self, tx: Option<(u64, u64)>) {
         let held = std::mem::take(&mut self.held);
-        if held.first().is_some_and(|d| Some(d.dial_hz) == tx_dial) {
+        let proven = |(dial_hz, t): (u64, u64)| held.iter().all(|d| d.dial_hz == dial_hz && d.slot_start < t);
+        if !held.is_empty() && tx.is_some_and(proven) {
             self.counts.decodes += held.len() as u64;
             self.ready.extend(held.into_iter().map(HistoryLine::Decode));
         } else {
@@ -232,14 +242,11 @@ impl HistoryReader {
             (6, Some(b'_')) if s.get(13..).is_some_and(|r| r.starts_with("  Transmitting ")) => return self.old_tx(s),
             (6, Some(b' ')) => {
                 let got = self.old_decode(s);
-                if matches!(got, Got::Unreadable) {
+                if !matches!(got, Got::Held) {
                     self.settle(None);
                 }
                 return got;
             }
-            // JT4, JT9 and JT65 decodes are timed to the minute: `hhmm`, then the mode's mark.
-            // Written by WSJT-X before 2.0.1 without a dial, so held decodes stay held.
-            (4, Some(b' ')) if b.get(19).is_some_and(|m| b"#@$:+&`".contains(m)) => return Got::OtherMode,
             _ => {}
         }
         // Any other line may stand for a change of dial the held decodes did not see.
@@ -251,6 +258,8 @@ impl HistoryReader {
         match (lead, b.get(lead)) {
             (6, Some(b'_')) => wsjtx_line(s),
             (4, Some(b'-')) => self.old_header(s),
+            // JT4, JT9 and JT65 decodes are timed to the minute: `hhmm`, then the mode's mark.
+            (4, Some(b' ')) if b.get(19).is_some_and(|m| b"#@$:+&`".contains(m)) => Got::OtherMode,
             (8, Some(b'_')) => self.jtdx_line(s),
             _ => Got::Unreadable,
         }
@@ -272,7 +281,7 @@ impl HistoryReader {
     /// `yyMMdd_hhmmss  Transmitting 14.074 MHz  FT8:  message`.
     fn old_tx(&mut self, s: &str) -> Got {
         let parsed = yymmdd_time(&s[..13]).zip(transmission(&s[13 + "  Transmitting ".len()..]));
-        self.settle(parsed.as_ref().map(|(_, (dial_hz, ..))| *dial_hz));
+        self.settle(parsed.as_ref().map(|(t, (dial_hz, ..))| (*dial_hz, *t)));
         let Some((t, (dial_hz, mode, message))) = parsed else { return Got::Unreadable };
         self.old = Clock { date: Some(t - t % DAY), dial_hz: Some(dial_hz), last: Some(t) };
         tx(t, dial_hz, &mode, message, Layout::WsjtxOld)

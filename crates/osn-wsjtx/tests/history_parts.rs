@@ -272,3 +272,54 @@ fn a_decode_whose_dial_is_not_proven_is_left_out_and_counted() {
         assert_eq!(given.len(), after.len(), "{case}: the transmission is given");
     }
 }
+
+// Review of e725f22, B1: a recording replayed from a .wav file is written with the
+// recording's time of day and no dial or header. Such a decode is never proven by a
+// transmission: one stamped at or after the transmission, or a run broken by time going
+// back, off the slot grid, or another mode, is left out and counted.
+#[test]
+fn a_replayed_or_broken_run_is_never_proven_by_a_transmission() {
+    let cases: [(&str, Vec<&str>, Vec<&str>, u64); 4] = [
+        (
+            "a replay later in the day, then a live line going back in time",
+            vec![
+                "2018-06-15 10:00  14.074 MHz  FT8",
+                "100000 -12  0.3 1234 ~  CQ Q0LIVE FN42          ",
+                "180615_100015  Transmitting 14.074 MHz  FT8:  Q0LIVE Q0AAA EN52",
+                "120000 -10  0.1 1500 ~  CQ Q0REPLAY EM12        ",
+                "100030  -8  0.2 1234 ~  Q0AAA Q0LIVE -08        ",
+                "180615_100045  Transmitting 14.074 MHz  FT8:  Q0LIVE Q0AAA R-10",
+            ],
+            vec!["CQ Q0LIVE FN42"],
+            1,
+        ),
+        (
+            "a replay stamped after the transmission",
+            vec!["2018-06-15 10:00  14.074 MHz  FT8", "120000 -10  0.1 1500 ~  CQ Q0REPLAY EM12        ", "180615_100015  Transmitting 14.074 MHz  FT8:  CQ Q0AAA EN52"],
+            vec![],
+            1,
+        ),
+        (
+            "a decode off the slot grid",
+            vec!["2018-06-15 10:00  14.074 MHz  FT8", "100000 -12  0.3 1234 ~  CQ Q0XYZ FN42           ", "100010 -12  0.3 1234 ~  CQ Q0EEE EM12           ", "180615_100015  Transmitting 14.074 MHz  FT8:  CQ Q0AAA EN52"],
+            vec![],
+            1,
+        ),
+        (
+            "a decode of another mode",
+            vec!["2018-06-15 10:00  14.074 MHz  FT8", "100000 -12  0.3 1234 ~  CQ Q0XYZ FN42           ", "1001  -5  0.2 1500 @  CQ Q0GHI FN42                    ", "180615_100115  Transmitting 14.074 MHz  FT8:  CQ Q0AAA EN52"],
+            vec![],
+            1,
+        ),
+    ];
+    for (case, text, want, unsure) in cases {
+        let text = owned(&text);
+        let msgs: Vec<String> = sent(&parts(&text, LATER)).into_iter().map(|(_, _, m)| m).collect();
+        assert_eq!(msgs, want, "{case}");
+        let mut r = HistoryReader::new();
+        for l in &text {
+            r.read(format!("{l}\n").as_bytes());
+        }
+        assert_eq!(r.counts().dial_unsure, unsure, "{case}");
+    }
+}
