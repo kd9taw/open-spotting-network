@@ -886,15 +886,16 @@ fn a_six_character_locator_in_a_transmission_is_cut_to_four() {
     // The day's callsign comes from a standard message; one with a 6-character locator is
     // not one (`sender`), so alone it would leave the day under no callsign.
     let day = rx(D1 + 3 * DAY, "CQ Q2DX JO22") + &tx(D1 + 3 * DAY + 15, "Q2DX Q0RX JO22OI") + &tx(D1 + 3 * DAY + 45, "Q2DX Q0RX EN52");
-    // Free text too (review B1 of 8cabdca): a locator told to a station, an 8-character one.
-    let day = day + &tx(D1 + 3 * DAY + 75, "Q2DX JO22OI") + &tx(D1 + 3 * DAY + 105, "QTH JO22OI45.");
+    // Free text too (review B1 of 8cabdca), an 8-character locator as well. ("Q2DX JO22OI" is
+    // in the crate's test: here `sender` would take it as from a station JO22OI, another day.)
+    let day = day + &tx(D1 + 3 * DAY + 75, "TNX JO22OI 73") + &tx(D1 + 3 * DAY + 105, "QTH JO22OI45.") + &rx(D1 + 3 * DAY + 120, "CQ Q0ZZZ FN42");
     append(&s.folder.join("ALL.TXT"), &day);
     let http = stored(3);
     s.core().history_press().unwrap();
     s.pass(&http, &mut Vec::new());
     let sent = all_sent(&http);
     assert!(sent.contains(r#""msg":"Q2DX Q0RX JO22""#), "{sent}");
-    assert!(sent.contains(r#""msg":"Q2DX JO22""#) && sent.contains(r#""msg":"QTH JO22.""#), "{sent}");
+    assert!(sent.contains(r#""msg":"TNX JO22 73""#) && sent.contains(r#""msg":"QTH JO22.""#), "{sent}");
     assert!(!sent.contains("JO22OI"), "{sent}");
 }
 
