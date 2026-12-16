@@ -113,6 +113,11 @@ export class Heard extends DurableObject<Env> {
     // the key that sent it) and, once a removal on request has set it aside, when (decision 75).
     sql.exec("CREATE TABLE IF NOT EXISTS history (key TEXT PRIMARY KEY, call TEXT NOT NULL, owner TEXT NOT NULL, hash TEXT NOT NULL, raw INTEGER NOT NULL, gz INTEGER NOT NULL, aside INTEGER)");
     sql.exec("CREATE INDEX IF NOT EXISTS history_call ON history (call)");
+    // Decision 212, added in place to a table made before it: each part's format (rows stored
+    // before are 0.4.0's, format 1) and its count of transmitting slots (NULL: not counted).
+    const columns = new Set(sql.exec<{ name: string }>("PRAGMA table_info(history)").toArray().map((c) => c.name));
+    if (!columns.has("fmt")) sql.exec("ALTER TABLE history ADD COLUMN fmt INTEGER NOT NULL DEFAULT 1");
+    if (!columns.has("tx")) sql.exec("ALTER TABLE history ADD COLUMN tx INTEGER");
     // Whose each base callsign's history is: the SHA-256 of the first install key that sent a
     // part for it (never the key). A removal on request moves it to history_aside, with when,
     // until an undo brings it back or 30 days pass.
@@ -211,7 +216,8 @@ export class Heard extends DurableObject<Env> {
 
   /**
    * One part of the history upload, checked by the route: the limits, "have it" for the same
-   * part, a longer version replacing a shorter, then the write. It says only what became of it.
+   * part, a higher format or, in one format, a longer version replacing what is held, then the
+   * write. It says only what became of it.
    */
   async addHistory(part: HistoryPart): Promise<HistoryAnswer> {
     if (!isOn(this.env)) return { status: 503, why: HEARD_OFF_WHY };
@@ -287,7 +293,7 @@ export class Heard extends DurableObject<Env> {
     if (owner === undefined) return [];
     const prefix = `heard/v1/history/${call.replaceAll("/", "_")}/${owner}/${day}.`;
     const rows = this.ctx.storage.sql
-      .exec<{ key: string; raw: number; owner: string }>("SELECT key, raw, owner FROM history WHERE call = ? AND owner = ? AND aside IS NULL", base(call), owner)
+      .exec<{ key: string; raw: number; owner: string; fmt: number }>("SELECT key, raw, owner, fmt FROM history WHERE call = ? AND owner = ? AND aside IS NULL", base(call), owner)
       .toArray()
       .filter((r) => splitOf(r.key).prefix === prefix);
     return splitToRead(rows, owner);
@@ -355,10 +361,18 @@ export class Heard extends DurableObject<Env> {
 
     // The key names the owner, so what is held there is this owner's. Set aside by a removal,
     // it counts for nothing and is replaced (the same install sending again after a removal).
-    const held = sql.exec<{ hash: string; raw: number; gz: number; aside: number | null }>("SELECT hash, raw, gz, aside FROM history WHERE key = ?", part.key).toArray()[0];
+    const held = sql.exec<{ hash: string; raw: number; gz: number; aside: number | null; fmt: number }>("SELECT hash, raw, gz, aside, fmt FROM history WHERE key = ?", part.key).toArray()[0];
     const mine = held?.aside === null ? held : undefined;
-    if (mine?.hash === part.hash) return { status: 200, result: "have it" };
-    if (mine && mine.raw >= part.raw) return { status: 200, result: "longer held" };
+    if (mine?.hash === part.hash) {
+      if (mine.fmt >= part.fmt) return { status: 200, result: "have it" };
+      // The same bytes in a higher format (a day with nothing transmitted reads the same in
+      // both): held as that format, nothing written, and the day's other splits compared again.
+      sql.exec("UPDATE history SET fmt = ?, tx = ? WHERE key = ?", part.fmt, part.tx, part.key);
+      await this.#retireOtherSplits(call, prefix, of);
+      return { status: 200, result: "have it" };
+    }
+    if (mine && mine.fmt > part.fmt) return { status: 200, result: "newer held" };
+    if (mine && mine.fmt === part.fmt && mine.raw >= part.raw) return { status: 200, result: "longer held" };
     // Everything held for the callsign and not set aside counts: only its owner's parts are.
     const total = sql.exec<{ n: number | null }>("SELECT SUM(gz) AS n FROM history WHERE call = ? AND aside IS NULL", call).one().n ?? 0;
     if (total - (mine?.gz ?? 0) + part.gz.length > HISTORY_MAX_BYTES_A_CALL) return { status: 403, why: "limit: 2 GB of history for one callsign, until it is looked at" };
@@ -376,30 +390,42 @@ export class Heard extends DurableObject<Env> {
     // is set aside with the rest, from now, and changes nothing else.
     const aside = this.#ownerOf(call) === part.owner ? null : now;
     sql.exec(
-      "INSERT INTO history (key, call, owner, hash, raw, gz, aside) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET owner = excluded.owner, hash = excluded.hash, raw = excluded.raw, gz = excluded.gz, aside = excluded.aside",
-      part.key, call, part.owner, part.hash, part.raw, part.gz.length, aside,
+      "INSERT INTO history (key, call, owner, hash, raw, gz, aside, fmt, tx) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET owner = excluded.owner, hash = excluded.hash, raw = excluded.raw, gz = excluded.gz, aside = excluded.aside, fmt = excluded.fmt, tx = excluded.tx",
+      part.key, call, part.owner, part.hash, part.raw, part.gz.length, aside, part.fmt, part.tx,
     );
     if (aside !== null) {
       await this.#alarmBy(now + SET_ASIDE_KEPT_MS);
       return { status: 200, result: "stored" };
     }
-    // The same day held split another way stays until this split has all its parts and they
-    // add up to more bytes unzipped; then its parts go. A shorter upload, or one stopped part
-    // way, never takes the place of a longer one. Readers take the complete split with the most
-    // bytes, a split missing parts only when none is complete (splitToRead, src/heard-history.ts).
-    // Only this owner's parts not set aside are compared or deleted (the prefix names the owner):
-    // what a removal set aside stays until its 30 days are up.
-    const splits = new Map<number, { keys: string[]; raw: number }>();
-    for (const r of sql.exec<{ key: string; raw: number }>("SELECT key, raw FROM history WHERE call = ? AND aside IS NULL AND substr(key, 1, ?) = ?", call, prefix.length, prefix)) {
+    await this.#retireOtherSplits(call, prefix, of);
+    return { status: 200, result: mine ? "replaced" : "stored" };
+  }
+
+  /**
+   * The same day held split another way stays until the split of `of` parts has all its parts
+   * and is in a higher format, or in the same format adds up to more bytes unzipped; then its
+   * parts go. A split's format is its lowest part's. A lower format, a shorter upload, or one
+   * stopped part way, never takes the place of what is held. Readers take the complete split in
+   * the highest format, then with the most bytes, a split missing parts only when none is
+   * complete (splitToRead, src/heard-history.ts). Only this owner's parts not set aside are
+   * compared or deleted (the prefix names the owner): what a removal set aside stays until its
+   * 30 days are up.
+   */
+  async #retireOtherSplits(call: string, prefix: string, of: number) {
+    const sql = this.ctx.storage.sql;
+    const splits = new Map<number, { keys: string[]; raw: number; fmt: number }>();
+    for (const r of sql.exec<{ key: string; raw: number; fmt: number }>("SELECT key, raw, fmt FROM history WHERE call = ? AND aside IS NULL AND substr(key, 1, ?) = ?", call, prefix.length, prefix)) {
       const s = splitOf(r.key);
       if (s.prefix !== prefix) continue;
-      const split = splits.get(s.of) ?? { keys: [], raw: 0 };
+      const split = splits.get(s.of) ?? { keys: [], raw: 0, fmt: Infinity };
       split.keys.push(r.key);
       split.raw += r.raw;
+      split.fmt = Math.min(split.fmt, r.fmt);
       splits.set(s.of, split);
     }
     const these = splits.get(of)!;
-    const stale = these.keys.length < of ? [] : [...splits].filter(([n, split]) => n !== of && split.raw < these.raw).flatMap(([, split]) => split.keys);
+    const below = (split: { raw: number; fmt: number }) => split.fmt < these.fmt || (split.fmt === these.fmt && split.raw < these.raw);
+    const stale = these.keys.length < of ? [] : [...splits].filter(([n, split]) => n !== of && below(split)).flatMap(([, split]) => split.keys);
     if (stale.length) {
       try {
         await this.env.ARCHIVE.delete(stale);
@@ -408,7 +434,6 @@ export class Heard extends DurableObject<Env> {
         console.error("heard history: deleting a day's earlier parts failed:", e instanceof Error ? e.message : String(e));
       }
     }
-    return { status: 200, result: mine ? "replaced" : "stored" };
   }
 
   /**

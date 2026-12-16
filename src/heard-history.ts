@@ -20,6 +20,15 @@
 // owner's parts that are not set aside are read (the Heard object's historyToRead), so the parts
 // of two keys never mix into one split.
 //
+// `?fmt=` is the part's format (decision 212), 1 when left out: 1 as the OSN Companion 0.4.0
+// sends, 2 once its transmitting slots carry what was sent. A higher format replaces a lower
+// one for the same part, whatever the lengths, and a lower one never replaces a higher
+// ("newer held"); between parts of one format the longer is kept, as above. The same bytes
+// sent again in a higher format are "have it" and held as that format. A split counts as its
+// lowest part's format: a complete split in a higher format retires the day's other splits in
+// a lower one, and a reader takes, among complete splits, the highest format first, then the
+// most bytes. The transmitting slots of each part are counted as it is stored.
+//
 // Every part carries the sending install's key, the osn-install-key header: random, made by
 // the install on its first run, the same on every part it sends. The server keeps only its
 // SHA-256. A callsign's history belongs to the first key that sends a part for it: a part
@@ -53,6 +62,8 @@ export const HISTORY_MAX_BYTES_A_CALL = 2 * 1024 ** 3;
  */
 export const HISTORY_PARTS_A_DAY_AN_ADDRESS = 2000;
 export const HISTORY_BYTES_A_DAY_AN_ADDRESS = 2 * 1024 ** 3;
+/** The newest history format the server takes (decision 212); ?fmt= is 1 to this. */
+export const HISTORY_FORMAT_NEWEST = 2;
 /** The most parts one day may be split into. */
 export const HISTORY_MAX_PARTS_OF_A_DAY = 64;
 
@@ -78,11 +89,15 @@ export interface HistoryPart {
   /** The stored text's length in bytes, unzipped. */
   raw: number;
   gz: Uint8Array;
+  /** The part's format: 1 to HISTORY_FORMAT_NEWEST, 1 when the request leaves it out. */
+  fmt: number;
+  /** The slots with tx: true in the part, over all its lines. */
+  tx: number;
   ip?: string;
 }
 export interface HistoryAnswer {
   status: 200 | 403 | 409 | 429 | 503;
-  result?: "stored" | "replaced" | "have it" | "longer held";
+  result?: "stored" | "replaced" | "have it" | "longer held" | "newer held";
   why?: string;
   retryAfter?: number;
 }
@@ -100,6 +115,8 @@ export async function checkHistoryPart(request: Request, nowS: number): Promise<
   if (!Number.isInteger(part) || !Number.isInteger(of) || part < 1 || part > of || of > HISTORY_MAX_PARTS_OF_A_DAY) {
     return { ok: false, status: 400, why: `part and of: whole numbers, 1 <= part <= of <= ${HISTORY_MAX_PARTS_OF_A_DAY}` };
   }
+  const fmt = number("fmt");
+  if (!Number.isInteger(fmt) || fmt < 1 || fmt > HISTORY_FORMAT_NEWEST) return { ok: false, status: 400, why: "fmt: 1 or 2, the history format (1 when left out)" };
   const body = await readBytes(request, HISTORY_MAX_PART_BYTES);
   if (!body) return { ok: false, status: 413, why: `body over ${HISTORY_MAX_PART_BYTES} bytes` };
   const text = await gunzip(body, HISTORY_MAX_RAW_BYTES);
@@ -111,6 +128,7 @@ export async function checkHistoryPart(request: Request, nowS: number): Promise<
   const kept: string[] = [];
   let call: string | undefined;
   let day: number | undefined;
+  let tx = 0;
   for (const [i, line] of lines.entries()) {
     const refuse = (why: string) => ({ ok: false as const, status: 400 as const, why: `line ${i + 1}: ${why}` });
     let json: unknown;
@@ -128,6 +146,7 @@ export async function checkHistoryPart(request: Request, nowS: number): Promise<
       day ??= Math.floor(s.t / 86_400);
       if (Math.floor(s.t / 86_400) !== day) return refuse(`slots[${j}].t: every slot of a part is on one UTC day`);
     }
+    tx += batch.slots.filter((s) => s.tx).length;
     kept.push(JSON.stringify(batch));
   }
   const bytes = new TextEncoder().encode(`${kept.join("\n")}\n`);
@@ -137,7 +156,7 @@ export async function checkHistoryPart(request: Request, nowS: number): Promise<
   const key = `heard/v1/history/${call!.replaceAll("/", "_")}/${owner}/${date}${of > 1 ? `.${part}of${of}` : ""}.gz`;
   const hash = await sha256(bytes);
   const gz = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
-  return { ok: true, part: { call: call!, owner, key, hash, raw: bytes.length, gz }, day: date };
+  return { ok: true, part: { call: call!, owner, key, hash, raw: bytes.length, gz, fmt, tx }, day: date };
 }
 
 async function sha256(bytes: Uint8Array): Promise<string> {
@@ -152,22 +171,24 @@ export function splitOf(key: string): { prefix: string; of: number } {
 
 /**
  * The keys a reader takes as a day held split more than one way, from `owner`'s parts only (the
- * callsign's current owner): the complete split (all its parts held) with the most bytes
- * unzipped, on a tie the one in fewer parts; a split missing parts is read only when no split is
- * complete, and then the one with the most bytes.
+ * callsign's current owner): the complete split (all its parts held) in the highest format (a
+ * split's is its lowest part's; 1 when not given), then with the most bytes unzipped, on a tie
+ * the one in fewer parts; a split missing parts is read only when no split is complete, and then
+ * by the same order.
  */
-export function splitToRead(held: { key: string; raw: number; owner: string }[], owner: string): string[] {
-  const splits = new Map<number, { keys: string[]; raw: number }>();
+export function splitToRead(held: { key: string; raw: number; owner: string; fmt?: number }[], owner: string): string[] {
+  const splits = new Map<number, { keys: string[]; raw: number; fmt: number }>();
   for (const h of held) {
     if (h.owner !== owner) continue;
     const { of } = splitOf(h.key);
-    const split = splits.get(of) ?? { keys: [], raw: 0 };
+    const split = splits.get(of) ?? { keys: [], raw: 0, fmt: Infinity };
     split.keys.push(h.key);
     split.raw += h.raw;
+    split.fmt = Math.min(split.fmt, h.fmt ?? 1);
     splits.set(of, split);
   }
   const complete = (of: number, split: { keys: string[] }) => Number(split.keys.length === of);
-  const best = [...splits].sort(([a, x], [b, y]) => complete(b, y) - complete(a, x) || y.raw - x.raw || a - b)[0];
+  const best = [...splits].sort(([a, x], [b, y]) => complete(b, y) - complete(a, x) || y.fmt - x.fmt || y.raw - x.raw || a - b)[0];
   return best ? best[1].keys.sort() : [];
 }
 
