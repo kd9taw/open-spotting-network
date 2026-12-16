@@ -901,6 +901,37 @@ fn a_six_character_locator_in_a_transmission_is_cut_to_four() {
     assert!(!sent.contains("JO22OI"), "{sent}");
 }
 
+// Decision 210 with callsigns shaped as locators (cty.dat: RP Victory-Day calls, GB22GD): a
+// QSO with RP80AB keeps the peer whole, as the station decoded sending before my call, and the
+// day stays mine; a day I sent as GB22GD is that callsign's group, never a cut "GB22".
+#[test]
+fn a_qso_with_a_station_shaped_as_a_locator_keeps_its_callsign() {
+    let s = Station::new();
+    let qso = rx(D1 + 3 * DAY, "CQ RP80AB KO85") + &tx(D1 + 3 * DAY + 15, "RP80AB Q0RX EN52") + &rx(D1 + 3 * DAY + 30, "Q0RX RP80AB -05") + &tx(D1 + 3 * DAY + 45, "RP80AB Q0RX R-12") + &tx(D1 + 3 * DAY + 75, "RP80AB Q0RX 73");
+    let special = tx(D1 + 4 * DAY + 15, "CQ GB22GD IO91") + &rx(D1 + 4 * DAY + 30, "GB22GD Q2DX EN52") + &tx(D1 + 4 * DAY + 45, "Q2DX GB22GD -05");
+    append(&s.folder.join("ALL.TXT"), &(qso + &special));
+    let http = stored(3);
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    let sent = all_sent(&http);
+    for msg in ["RP80AB Q0RX EN52", "RP80AB Q0RX R-12", "RP80AB Q0RX 73"] {
+        assert!(sent.contains(&format!(r#""msg":"{msg}""#)), "{msg}: {sent}");
+    }
+    let groups: Vec<String> = s.view().groups.iter().map(|g| g.group.clone()).collect();
+    assert_eq!(groups, vec!["GB22GD".to_string(), "Q0OLD".to_string()]);
+}
+
+// The first reading reads a locator-shaped sender beside a plain word 1 as the days do: today's
+// callsign RA27AA in "Q2DX RA27AA -05" is mine, so that day makes no group to tick.
+#[test]
+fn the_first_reading_takes_todays_callsign_shaped_as_a_locator_for_mine() {
+    let s = Station::new();
+    append(&s.folder.join("ALL.TXT"), &(rx(D1 + 4 * DAY, "CQ Q2DX FN42") + &tx(D1 + 4 * DAY + 15, "Q2DX RA27AA -05")));
+    let files = history::all_txt_files(&s.found());
+    let groups: Vec<String> = history::scan(&files, "RA27AA", T0, &|| true).unwrap().groups.into_iter().map(|g| g.group).collect();
+    assert_eq!(groups, vec!["Q0OLD".to_string(), "Q0RX".to_string()]);
+}
+
 // Decision 212: every part goes as format 2.
 #[test]
 fn every_part_goes_as_format_2() {

@@ -100,6 +100,10 @@ pub fn scan(files: &[PathBuf], my_call: &str, before: u64, go: &dyn Fn() -> bool
     let mut book = GridBook::new();
     // By day, the base callsigns its transmissions show; empty for a day whose show none.
     let mut calls: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
+    // A locator-shaped sender beside a plain word 1 (decision 210: RP80AB is a callsign, "Q2DX
+    // JO22OI" tells a locator) is read as the reader's days read it: a callsign the day shows
+    // by its place, which is already in its set, or today's.
+    let mine = osn_outcome::base_call(my_call);
     let mut first: Option<u64> = None;
     let mut bytes = 0;
     for path in files {
@@ -115,11 +119,10 @@ pub fn scan(files: &[PathBuf], my_call: &str, before: u64, go: &dyn Fn() -> bool
             if let HistoryLine::Tx(x) = &line {
                 book.add(x);
                 let day = calls.entry(t / DAY).or_default();
-                day.extend(osn_wsjtx::tx_sender(&x.message).map(|c| osn_outcome::base_call(&c)));
+                day.extend(osn_wsjtx::tx_sender_known(&x.message, &|c| c == mine).map(|c| osn_outcome::base_call(&c)));
             }
         }
     }
-    let mine = osn_outcome::base_call(my_call);
     let mut groups: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
     for (day, shown) in calls {
         let others = if shown.is_empty() { vec![String::new()] } else { shown.into_iter().collect() };

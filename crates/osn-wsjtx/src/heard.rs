@@ -1,30 +1,56 @@
 //! Feeds what WSJT-X or JTDX decoded, from ALL.TXT lines or UDP datagrams, into a `heard`
 //! builder. It reads what it is given and opens no file or socket of its own.
 
+use std::collections::HashMap;
+
 use osn_outcome::base_call;
 use osn_outcome::heard::{HeardBatch, HeardBuilder, HeardDecode, PowerSrc, TxSent};
 
 use crate::session::{slot_start_near, tx_slot, LIVE_S};
 use crate::files::decoder_marks;
-use crate::{band_of, parse, AllTxtLine, Message, ProgramSettings};
+use crate::{band_of, parse, parse_text, AllTxtLine, Message, ProgramSettings, Text};
 
 /// `message` with every Maidenhead locator of 6 characters or more in it cut to its
 /// 4-character square (decision 210), so a transmitted message sent with a decode record
 /// (decision 202) never gives a finer location than the default: `Q0TEST Q2DX JO22OI` is sent
 /// `Q0TEST Q2DX JO22`, `QTH JO22OI45.` is sent `QTH JO22.`. A locator is a run of letters and
 /// digits (between spaces or `.` `/` `+` `-` `?`) of two letters A-R, two digits, then pairs of
-/// two letters A-X and two digits, ending in letters or digits, any case. Only `me`, my own
-/// callsign, is spared, wherever it stands: any other word shaped as a locator is cut, a
-/// callsign of that shape included (it loses detail, never location; "JO22OI Q0TEST" can be
-/// free text). Anything else, spacing included, is left as it is.
-pub fn cut_locators(message: &str, me: &str) -> String {
-    let me = base_call(me);
-    let is_me = |w: &str| !me.is_empty() && base_call(w) == me;
+/// two letters A-X and two digits, ending in letters or digits, any case. A callsign can have
+/// that shape (cty.dat: the RP Victory-Day calls, GB22GD, PA38MW/LH), so three words are never
+/// cut: `me`, my own callsign, and `worked`, the call being worked, each whole or as the base
+/// call around a `/`; and a hashed `<call>` (free text cannot hold a `<`). Any other word
+/// shaped as a locator is cut, a callsign not being worked included (it loses detail, never
+/// location; "JO22OI Q0TEST" can be free text). Anything else, spacing included, is left as
+/// it is.
+pub fn cut_locators(message: &str, me: &str, worked: &str) -> String {
+    let kept = [base_call(me), base_call(worked)];
+    let keep = |w: &str| (w.starts_with('<') && w.ends_with('>')) || kept.iter().any(|c| !c.is_empty() && base_call(w) == *c);
     message
         .split(' ')
-        .map(|w| if is_me(w) { w.to_string() } else { cut_word(w) })
+        .map(|w| if keep(w) { w.to_string() } else { cut_word(w) })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// How long before my transmission a station decoded sending is still the one my message
+/// calls: longer than any exchange takes to answer.
+pub(crate) const WORKED_HEARD_S: u64 = 600;
+
+/// The base call of the station my `message` calls (a standard message, word 2 my callsign).
+/// Whether it is the call being worked is for the caller to say, by having decoded it sending.
+pub(crate) fn called(message: &str, me: &str) -> Option<String> {
+    match parse_text(message) {
+        Text::Directed { to, from, .. } if base_call(&from) == base_call(me) => Some(base_call(&to)),
+        _ => None,
+    }
+}
+
+/// The base call of the station that sent a decoded `message`, when it names one.
+pub(crate) fn decoded_sender(message: &str) -> Option<String> {
+    match parse_text(message) {
+        Text::Cq { from } | Text::Directed { from, .. } => Some(base_call(&from)),
+        Text::Unknown => None,
+    }
 }
 
 /// `w` with each run of letters and digits that is a locator of 6 characters or more cut to 4.
@@ -72,12 +98,16 @@ pub struct HeardReader {
     unmarked: u64,
     /// The power the operator typed, given on transmitting slots while what was sent is.
     power_w: Option<f64>,
+    /// The DX call of the last UDP Status: the call being worked, when set.
+    dx_call: String,
+    /// Each station decoded sending in the last `WORKED_HEARD_S`, by base call: its latest slot.
+    heard: HashMap<String, u64>,
 }
 
 impl HeardReader {
     /// Decodes come from ALL.TXT; UDP only shows the program decoding or transmitting.
     pub fn new(builder: HeardBuilder) -> Self {
-        Self { builder, station: None, whole: true, udp_decodes: false, unmarked: 0, power_w: None }
+        Self { builder, station: None, whole: true, udp_decodes: false, unmarked: 0, power_w: None, dx_call: String::new(), heard: HashMap::new() }
     }
 
     /// Decodes come from UDP, for a client that reads no files; ALL.TXT's decodes are left out.
@@ -129,9 +159,24 @@ impl HeardReader {
         self.power_w = power_w;
     }
 
-    fn sent(&self, message: Option<&str>, df: Option<u32>) -> TxSent {
-        let msg = message.map(str::trim).filter(|m| !m.is_empty()).map(|m| cut_locators(m, self.builder.call()));
+    /// What was sent in the slot starting at `t`. The call being worked (decision 210) is the
+    /// station my message calls when it was decoded sending in the `WORKED_HEARD_S` before,
+    /// else the DX call the last Status gave.
+    fn sent(&self, t: u64, message: Option<&str>, df: Option<u32>) -> TxSent {
+        let me = self.builder.call();
+        let msg = message.map(str::trim).filter(|m| !m.is_empty()).map(|m| {
+            let heard = called(m, me).filter(|c| self.heard.get(c).is_some_and(|&h| h <= t && t <= h + WORKED_HEARD_S));
+            cut_locators(m, me, heard.as_deref().unwrap_or(&self.dx_call))
+        });
         TxSent { msg, df, power: self.power_w.map(|w| (w, PowerSrc::Typed)) }
+    }
+
+    /// A decode in the slot starting at `t`: its sender may be the call being worked.
+    fn note_sender(&mut self, t: u64, message: &str) {
+        if let Some(from) = decoded_sender(message) {
+            self.heard.retain(|_, h| *h + WORKED_HEARD_S >= t);
+            self.heard.insert(from, t);
+        }
     }
 
     /// One line of ALL.TXT.
@@ -147,13 +192,15 @@ impl HeardReader {
                     self.builder.decode_seen(*slot_start, band, *dial_hz, mode);
                     return;
                 };
+                self.note_sender(*slot_start, &msg);
                 let d = HeardDecode { df: *df, snr: *snr, dt: *dt, msg, ap, lowq };
                 self.builder.decoded(*slot_start, band, *dial_hz, mode, d);
             }
             AllTxtLine::Tx { t, dial_hz, mode, df, message } => {
                 let Some(band) = band_of(*dial_hz) else { return };
-                let sent = self.sent(Some(message), *df);
-                self.builder.transmitted_with(tx_slot(*t, mode) / 2, band, *dial_hz, mode, sent);
+                let slot = tx_slot(*t, mode) / 2;
+                let sent = self.sent(slot, Some(message), *df);
+                self.builder.transmitted_with(slot, band, *dial_hz, mode, sent);
             }
         }
     }
@@ -168,9 +215,11 @@ impl HeardReader {
                 let band = band_of(s.dial_hz).filter(|_| matches!(s.mode.as_str(), "FT8" | "FT4"));
                 self.station = band.map(|band| (band, s.dial_hz, s.mode.clone()));
                 let Some((band, dial, mode)) = self.station.clone() else { return };
+                self.dx_call = s.dx_call.clone();
                 if s.transmitting {
-                    let sent = self.sent(s.tx_message.as_deref(), Some(s.tx_df));
-                    self.builder.transmitted_with(tx_slot(now, &mode) / 2, band, dial, &mode, sent);
+                    let slot = tx_slot(now, &mode) / 2;
+                    let sent = self.sent(slot, s.tx_message.as_deref(), Some(s.tx_df));
+                    self.builder.transmitted_with(slot, band, dial, &mode, sent);
                 } else if s.decoding {
                     let period = if mode == "FT4" { 15 } else { 30 };
                     let h = (2 * now).saturating_sub(decoding_lag_halves(&mode)) / period * period;
@@ -190,6 +239,7 @@ impl HeardReader {
                 }
                 let (band, dial, mode) = (*band, *dial, mode.clone());
                 let Some((msg, ap, lowq)) = self.marks(&d.message) else { return };
+                self.note_sender(slot_start, &msg);
                 let h = HeardDecode { df: d.df, snr: d.snr, dt: d.dt, msg, ap, lowq: lowq || d.low_confidence };
                 self.builder.decoded(slot_start, band, dial, &mode, h);
             }

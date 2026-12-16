@@ -532,22 +532,66 @@ fn a_transmission_keeps_its_audio_offset_where_written() {
     assert_eq!(dfs, vec![Some(1712), Some(1500), Some(1600), None, None]);
 }
 
-// Review of 49bfa75 (decision 210): a locator of 6 characters or more is never taken for a
-// callsign, so "Q2DX JO22OI" (telling a station my locator) names no sender and splits no day.
+// Decision 210 and the Nexus team's finding: callsigns can be shaped as 6-character locators
+// (cty.dat: 357 RP Victory-Day calls, GB22GD, RA27AA, PA38MW/LH). A word is a callsign by its
+// place in an FT8/FT4 message, never by shape alone: the station after CQ, a hashed <call>
+// (free text has no '<'), the called station (word 1), and the sender (word 2) when word 1 is
+// hashed. A locator-shaped sender beside a plain word 1 may be free text ("Q2DX JO22OI" tells
+// a station my locator): alone it names no sender (the day's context may, below).
 #[test]
-fn a_locator_is_never_taken_for_the_sender() {
+fn a_callsign_is_read_by_its_place_and_a_locator_is_never_taken_for_the_sender() {
     for (message, from) in [
         ("Q2DX JO22OI", None),
-        ("JO22OI Q0TEST", None),
         ("Q2DX JO22OI 73", None),
-        ("CQ JO22OI", None),
-        ("CQ DX JO22OI", None),
-        ("<Q2DX> <JO22OI>", None),
         ("Q2DX JO22OI45", None),
+        ("JO22OI 100W", None),
+        ("Q2DX RP80AB -05", None),
+        ("JO22OI Q0TEST", Some("Q0TEST")),
+        ("RP80AB Q0TEST EN52", Some("Q0TEST")),
+        ("RP80AB Q0TEST R-05", Some("Q0TEST")),
+        ("<RP80AB> Q0TEST RR73", Some("Q0TEST")),
+        ("GB22GD/P Q0TEST 73", Some("Q0TEST")),
+        ("PA38MW/LH Q0TEST -10", Some("Q0TEST")),
+        ("CQ RP80AB", Some("RP80AB")),
+        ("CQ RP80AB KO85", Some("RP80AB")),
+        ("CQ DX RP80AB", Some("RP80AB")),
+        ("CQ PA38MW/LH JO22", Some("PA38MW/LH")),
+        ("Q2DX <RP80AB> -05", Some("RP80AB")),
+        ("<Q2DX> RP80AB RR73", Some("RP80AB")),
+        ("<Q2DX> <JO22OI>", Some("JO22OI")),
+        ("Q2DX PA38MW/LH R-05", Some("PA38MW/LH")),
         ("Q2DX Q0TEST EN52", Some("Q0TEST")),
         ("Q2DX Q0TEST", Some("Q0TEST")),
         ("CQ Q0TEST FN42", Some("Q0TEST")),
     ] {
         assert_eq!(osn_wsjtx::tx_sender(message).as_deref(), from, "{message}");
     }
+}
+
+// The day's context: a locator-shaped sender beside a plain word 1 is the sender when the
+// same day shows that callsign by its place (a CQ, a hashed call), or it is today's callsign;
+// otherwise it is a locator and splits no day.
+#[test]
+fn a_locator_shaped_sender_is_read_by_the_days_context() {
+    let (got, _) = read_lines(&[
+        "230509_120015    14.074 Tx FT8      0  0.0 1500 CQ RP80AB KO85",
+        "230509_120115    14.074 Tx FT8      0  0.0 1500 Q2DX RP80AB",
+        "230509_120145    14.074 Tx FT8      0  0.0 1500 Q2DX RP80AB RR73",
+        "230510_120015    14.074 Tx FT8      0  0.0 1500 CQ Q0TEST FN42",
+        "230510_120115    14.074 Tx FT8      0  0.0 1500 Q2DX JO22OI",
+        "230511_120115    14.074 Tx FT8      0  0.0 1500 Q2DX RA27AA -05",
+        "230512_120115    14.074 Tx FT8      0  0.0 1500 Q2DX JO22OI",
+    ]);
+    let mut days = HistoryDays::new();
+    got.into_iter().for_each(|l| days.add(l));
+    let stations: Vec<_> = days.finish("RA27AA").into_iter().map(|d| d.station).collect();
+    assert_eq!(
+        stations,
+        vec![
+            DayStation::Call { call: "RP80AB".into(), grid: Some("KO85".into()) },
+            DayStation::Call { call: "Q0TEST".into(), grid: Some("FN42".into()) },
+            DayStation::Call { call: "RA27AA".into(), grid: None },
+            DayStation::Unknown,
+        ]
+    );
 }

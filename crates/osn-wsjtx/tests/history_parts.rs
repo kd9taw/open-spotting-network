@@ -354,6 +354,39 @@ fn transmitting_slots_carry_what_was_sent_only_when_turned_on() {
     assert_eq!(tx_slots(&off), vec![json!({"t":old,"tx":true}), json!({"t":t,"tx":true})]);
 }
 
+// Decision 210 with callsigns shaped as locators: a QSO with RP80AB keeps the peer whole
+// (decoded sending before my call, so it is the call being worked), and the day stays mine; free
+// text is still cut. On a day I was RP80AB (a special-event call), my own call is kept whole and
+// the day is RP80AB's, its "Q2DX RP80AB -05" read by the day's CQ.
+#[test]
+fn a_qso_with_a_station_shaped_as_a_locator_keeps_its_callsign() {
+    let text = [
+        rx("231001", "120000", "CQ RP80AB KO85"),
+        tx("231001", "120015", "RP80AB Q0AAA FN31"),
+        rx("231001", "120030", "Q0AAA RP80AB -05"),
+        tx("231001", "120045", "RP80AB Q0AAA R-12"),
+        rx("231001", "120100", "Q0AAA RP80AB RR73"),
+        tx("231001", "120115", "RP80AB Q0AAA 73"),
+        tx("231001", "120145", "JO22OI Q0AAA"),
+        tx("231001", "120215", "RA27AA Q0AAA FN31"),
+        tx("231002", "120015", "CQ RP80AB KO85"),
+        rx("231002", "120030", "RP80AB Q2DX EN52"),
+        tx("231002", "120045", "Q2DX RP80AB -05"),
+    ];
+    let (days, book) = days(&text);
+    let p: Vec<DayPart> = days.iter().flat_map(|d| day_parts(d, &book, TODAY, APP, LATER, true)).collect();
+    let who: Vec<(&str, &str, bool)> = p.iter().map(|p| (p.call.as_str(), p.group.as_str(), p.other_call)).collect();
+    assert_eq!(who, vec![("Q0AAA", "Q0AAA", false), ("RP80AB", "RP80AB", true)]);
+    let msgs: Vec<Value> = tx_slots(&p).into_iter().map(|s| s["msg"].clone()).collect();
+    assert_eq!(
+        msgs,
+        vec![
+            json!("RP80AB Q0AAA FN31"), json!("RP80AB Q0AAA R-12"), json!("RP80AB Q0AAA 73"), json!("JO22 Q0AAA"), json!("RA27 Q0AAA FN31"),
+            json!("CQ RP80AB KO85"), json!("Q2DX RP80AB -05"),
+        ]
+    );
+}
+
 /// The slots of all parts, as (t in half seconds, tx, decodes).
 fn slot_list(p: &[DayPart]) -> Vec<(u64, bool, usize)> {
     p.iter()

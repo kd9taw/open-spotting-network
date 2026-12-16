@@ -24,7 +24,9 @@ use osn_outcome::base_call;
 use osn_outcome::heard::{HeardBuilder, HeardDecode, HistoryBatch, TxSent};
 
 use crate::cut_locators;
-use crate::history::{own_grid, sender, DayStation, HistoryDay, HistoryDecode, HistoryTx, Layout};
+
+use crate::heard::{called, decoded_sender, WORKED_HEARD_S};
+use crate::history::{own_grid, sender, sender_known, DayStation, HistoryDay, HistoryDecode, HistoryTx, Layout};
 
 const DAY: u64 = 86_400;
 
@@ -99,8 +101,26 @@ pub struct DayPart {
 /// (decisions 202, 210 and 212); never a power, which ALL.TXT does not hold.
 pub fn day_parts(day: &HistoryDay, book: &GridBook, today: Today, app: &str, before: u64, tx_text: bool) -> Vec<DayPart> {
     let mine = base_call(today.call);
-    // Transmissions showing a callsign, in time order, for a day showing more than one.
-    let mut senders: Vec<(u64, String)> = day.tx.iter().filter_map(|x| sender(&x.message).map(|c| (x.t, base_call(&c)))).collect();
+    // Transmissions showing a callsign, in time order, for a day showing more than one: read
+    // as the day's station was, a locator-shaped sender by the callsigns the day shows.
+    let shown = |c: &str| match &day.station {
+        DayStation::Call { call, .. } => call == c,
+        DayStation::Mixed(calls) => calls.iter().any(|x| x == c),
+        DayStation::Unknown | DayStation::NoTransmissions => false,
+    };
+    let mut senders: Vec<(u64, String)> = day.tx.iter().filter_map(|x| sender_known(&x.message, &shown).map(|c| (x.t, base_call(&c)))).collect();
+    // Each station decoded sending, by base call: the slots it was heard in. The station my
+    // message calls is the call being worked when it was heard in the `WORKED_HEARD_S` before
+    // (decision 210), as live.
+    let mut heard: HashMap<String, Vec<u64>> = HashMap::new();
+    for d in &day.decodes {
+        if let Some(from) = decoded_sender(&d.message) {
+            heard.entry(from).or_default().push(d.slot_start);
+        }
+    }
+    let worked = |message: &str, me: &str, t: u64| {
+        called(message, me).filter(|c| heard.get(c).is_some_and(|ts| ts.iter().any(|&h| h <= t && t <= h + WORKED_HEARD_S)))
+    };
     senders.sort();
     let owner = |t: u64| -> Option<String> {
         match &day.station {
@@ -150,7 +170,8 @@ pub fn day_parts(day: &HistoryDay, book: &GridBook, today: Today, app: &str, bef
                 // Stamped with the slot start, the second the line was written within it, or
                 // up to a second before it: the live rule's slot (0.4.0 took the slot before).
                 let start = x.slot_half() / 2;
-                let sent = TxSent { msg: Some(cut_locators(&x.message, &call)), df: x.df, power: None };
+                let msg = cut_locators(&x.message, &call, &worked(&x.message, &call, start).unwrap_or_default());
+                let sent = TxSent { msg: Some(msg), df: x.df, power: None };
                 builder(&mut builders, x.layout, &call, grid, app, tx_text).transmitted_with(start, x.band, x.dial_hz, x.mode, sent);
             }
             let unfit = builders.values().map(HeardBuilder::unfit).sum();
