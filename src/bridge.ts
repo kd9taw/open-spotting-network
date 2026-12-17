@@ -15,9 +15,15 @@ export interface Handlers {
 export type Dial = (handlers: Handlers) => Promise<Conn>;
 
 export interface BackoffState {
-  /** Connection attempts since a connection last stayed up for STABLE_MS. */
+  /**
+   * Connection attempts since a connection last stayed up for STABLE_MS. A drop for no
+   * spots puts back the count its attempt set, so such a connection never counts as stable.
+   */
   failures: number;
+  /** The last attempt, or the last drop for no spots: the wait is counted from it. */
   lastAttemptAt: number;
+  /** Set by a drop for no spots, cleared by the next attempt: the wait may then reach QUIET_MAX_MS. */
+  quiet?: boolean;
 }
 
 export interface MinuteRow {
@@ -65,6 +71,8 @@ const HANDSHAKE_MS = 30_000;
 const STABLE_MS = 60_000;
 const BACKOFF_MIN_MS = 5_000;
 const BACKOFF_MAX_MS = 120_000;
+/** The longest wait after a drop for no spots (2026-12-17): about 2 dials an hour in a long outage. */
+const QUIET_MAX_MS = 1_800_000;
 const DEDUP_MS = 300_000;
 const MINUTE = 60_000;
 /**
@@ -136,9 +144,12 @@ export class Bridge {
       if (now - this.lastRxAt > SILENCE_MS) {
         this.drop("silent for 90 s");
       } else if (now - this.lastSpotAt > NO_SPOTS_MS) {
-        // Not a stable connection after all: keep backing off, so a long outage at the
-        // source brings growing waits, not a dial every 10 minutes.
+        // Not a stable connection after all: put back this attempt's count, undoing any
+        // reset at STABLE_MS, and let the wait double past BACKOFF_MAX_MS to QUIET_MAX_MS.
+        // Saved with the drop as the reference, so a restart waits the same.
         this.backoff.failures = this.failuresAtConnect;
+        this.backoff.lastAttemptAt = now;
+        this.backoff.quiet = true;
         this.o.onBackoff(this.backoff);
         this.drop("no spots for 10 min");
       } else {
@@ -201,6 +212,7 @@ export class Bridge {
     this.backoff.failures++;
     this.failuresAtConnect = this.backoff.failures;
     this.backoff.lastAttemptAt = now;
+    this.backoff.quiet = undefined;
     this.o.onBackoff(this.backoff);
     this.o.onEvent("connecting", `attempt ${this.backoff.failures}`);
     try {
@@ -309,10 +321,10 @@ export class Bridge {
     this.o.onEvent("disconnected", was === "connected" ? `${reason}; was up ${Math.round((now - this.connectedAt) / 1000)} s` : reason);
   }
 
-  /** The wait before the next attempt: 5 s doubling to 120 s, shortened by up to a quarter. */
+  /** The wait before the next attempt: 5 s doubling to 120 s (30 min after a drop for no spots), shortened by up to a quarter. */
   private delay(): number {
     const n = Math.max(this.backoff.failures, 1);
-    const full = Math.min(BACKOFF_MAX_MS, BACKOFF_MIN_MS * 2 ** (n - 1));
+    const full = Math.min(this.backoff.quiet ? QUIET_MAX_MS : BACKOFF_MAX_MS, BACKOFF_MIN_MS * 2 ** (n - 1));
     return Math.round(full * (0.75 + 0.25 * this.o.random()));
   }
 
