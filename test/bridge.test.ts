@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { Bridge, type Conn, type Handlers, type MinuteRow } from "../src/bridge";
+import { Bridge, type BackoffState, type Conn, type Handlers, type MinuteRow } from "../src/bridge";
 import type { Spot } from "../src/spot";
 
 const CONNACK = Uint8Array.from([0x20, 2, 0, 0]);
@@ -46,9 +46,9 @@ let minutes: MinuteRow[];
 const finished = () => minutes.filter((m) => m.minute + 60_000 <= now);
 let events: string[];
 let details: string[];
-let saved: { failures: number; lastAttemptAt: number }[];
+let saved: BackoffState[];
 
-function make(restored?: { failures: number; lastAttemptAt: number }, row?: MinuteRow) {
+function make(restored?: BackoffState, row?: MinuteRow) {
   return new Bridge({
     dial: broker.dial,
     now: () => now,
@@ -507,5 +507,54 @@ describe("a connection that delivers no spots", () => {
     expect(broker.dials.at(-1)! - droppedAt).toBe(640_000);
     expect(events.at(-1)).toBe("connecting");
     expect(details.at(-1)).toBe("attempt 9");
+  });
+
+  it("starts again from 5 s when a connection that delivered spots and stayed up later goes quiet", async () => {
+    broker.failDial = true;
+    const b = make();
+    await untilDials(b, 10);
+    broker.failDial = false;
+    await untilDials(b, 11);
+    broker.accept();
+    // Six hours of spots, one a minute.
+    for (let i = 1; i <= 360; i++) {
+      await pings(b, 60_000);
+      broker.h!.onData(publish(spot(i, now / 1000)));
+    }
+    expect(saved.at(-1)!.failures).toBe(0);
+    await pings(b, 630_000);
+    expect(details.at(-1)).toMatch(/^no spots for 10 min/);
+    expect(b.status().nextAttemptInMs).toBe(5_000);
+  });
+
+  it("does not count a connection as stable at 60 s until it has delivered a spot", async () => {
+    broker.failDial = true;
+    const b = make();
+    await untilDials(b, 3);
+    broker.failDial = false;
+    await untilDials(b, 4);
+    broker.accept();
+    await pings(b, 90_000);
+    expect(saved.at(-1)!.failures).toBe(4);
+    broker.h!.onData(publish(spot(1, now / 1000)));
+    await pings(b, 30_000);
+    expect(saved.at(-1)!.failures).toBe(0);
+  });
+
+  it("keeps the count across a restart during a quiet connection", async () => {
+    const b = make();
+    await quietDrops(b, 8);
+    await untilDials(b, 9);
+    broker.accept();
+    await pings(b, 300_000);
+    expect(b.status().state).toBe("connected");
+    expect(saved.at(-1)!.failures).toBe(9);
+    const restarted = make(saved.at(-1));
+    await untilDials(restarted, 10);
+    expect(details.at(-1)).toBe("attempt 10");
+    broker.accept();
+    for (let t = 0; t < 40 && restarted.status().state === "connected"; t++) await pings(restarted, 30_000);
+    expect(details.at(-1)).toMatch(/^no spots for 10 min/);
+    expect(restarted.status().nextAttemptInMs).toBe(1_800_000);
   });
 });
