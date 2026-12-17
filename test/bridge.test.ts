@@ -6,8 +6,8 @@ const CONNACK = Uint8Array.from([0x20, 2, 0, 0]);
 const SUBACK = Uint8Array.from([0x90, 3, 0, 1, 0]);
 const PINGRESP = Uint8Array.from([0xd0, 0]);
 
-function publish(spot: Record<string, unknown>): Uint8Array {
-  const topic = new TextEncoder().encode("t");
+function publish(spot: Record<string, unknown>, on = "t"): Uint8Array {
+  const topic = new TextEncoder().encode(on);
   const payload = new TextEncoder().encode(JSON.stringify(spot));
   const n = 2 + topic.length + payload.length;
   return Uint8Array.from([0x30, (n % 128) | (n > 127 ? 0x80 : 0), ...(n > 127 ? [n >> 7] : []), 0, topic.length, ...topic, ...payload]);
@@ -45,6 +45,7 @@ let saved_rows: Map<number, MinuteRow>;
 let minutes: MinuteRow[];
 const finished = () => minutes.filter((m) => m.minute + 60_000 <= now);
 let events: string[];
+let details: string[];
 let saved: { failures: number; lastAttemptAt: number }[];
 
 function make(restored?: { failures: number; lastAttemptAt: number }, row?: MinuteRow) {
@@ -61,7 +62,10 @@ function make(restored?: { failures: number; lastAttemptAt: number }, row?: Minu
       saved_rows.set(m.minute, structuredClone(m));
       minutes = [...saved_rows.values()];
     },
-    onEvent: (kind) => void events.push(kind),
+    onEvent: (kind, detail) => {
+      events.push(kind);
+      details.push(detail);
+    },
     onBackoff: (b) => void saved.push({ ...b }),
   });
 }
@@ -88,6 +92,7 @@ beforeEach(() => {
   minutes = [];
   saved_rows = new Map();
   events = [];
+  details = [];
   saved = [];
 });
 
@@ -347,5 +352,93 @@ describe("minute counters", () => {
     now += 60_000;
     await b.tick();
     expect(saved_rows.get(1_800_000_060_000)).toMatchObject({ spots: 0, connectedMs: 0 });
+  });
+});
+
+describe("a connection that delivers no spots", () => {
+  /** Ticks every 30 s for `ms`, the broker answering every ping and nothing else. */
+  async function pings(b: Bridge, ms: number) {
+    for (const end = now + ms; now + 30_000 <= end; ) {
+      now += 30_000;
+      broker.h!.onData(PINGRESP);
+      await b.tick();
+    }
+  }
+
+  it("is dropped after 10 minutes without a spot, though it answers pings, and dials again", async () => {
+    const b = await connected();
+    await pings(b, 600_000);
+    expect(b.status().state).toBe("connected");
+    await pings(b, 30_000);
+    expect(b.status().state).toBe("idle");
+    expect(broker.closed).toBe(1);
+    expect(events.at(-1)).toBe("disconnected");
+    expect(details.at(-1)).toMatch(/^no spots for 10 min; was up 630 s$/);
+    await untilDials(b, 2);
+    expect(broker.dials).toHaveLength(2);
+  });
+
+  it("starts the 10 minutes when the subscription is granted, not when it dialled", async () => {
+    const b = make();
+    await b.tick();
+    broker.h!.onData(CONNACK);
+    now += 25_000;
+    broker.h!.onData(SUBACK);
+    await pings(b, 600_000);
+    expect(b.status().state).toBe("connected");
+    await pings(b, 30_000);
+    expect(b.status().state).toBe("idle");
+  });
+
+  it("starts the 10 minutes again on every spot", async () => {
+    const b = await connected();
+    await pings(b, 540_000);
+    broker.h!.onData(publish(spot(1, now / 1000)));
+    await pings(b, 600_000);
+    expect(b.status().state).toBe("connected");
+    await pings(b, 30_000);
+    expect(b.status().state).toBe("idle");
+  });
+
+  it("starts the 10 minutes again on a spot that goes only to the archive", async () => {
+    const b = new Bridge({
+      dial: broker.dial, now: () => now, random: () => 1, clientId: "c",
+      topics: ["a/FT8/#"], archiveTopics: ["a/#"],
+      onBatch() {}, onArchive() {}, onMinute() {}, onEvent() {}, onBackoff() {},
+    });
+    await b.tick();
+    broker.accept();
+    await pings(b, 540_000);
+    broker.h!.onData(publish(spot(1, now / 1000), "a/CW/x"));
+    expect(b.status().archive!.spots).toBe(1);
+    await pings(b, 600_000);
+    expect(b.status().state).toBe("connected");
+    await pings(b, 30_000);
+    expect(b.status().state).toBe("idle");
+  });
+
+  it("is never dropped while spots keep coming, however slowly", async () => {
+    const b = await connected();
+    for (let i = 1; i <= 6; i++) {
+      await pings(b, 570_000);
+      broker.h!.onData(publish(spot(i, now / 1000)));
+    }
+    expect(b.status().state).toBe("connected");
+    expect(events).toEqual(["connecting", "connected"]);
+  });
+
+  it("backs off further on each drop, so a long outage does not bring a dial every 10 minutes", async () => {
+    const b = make();
+    const gaps: number[] = [];
+    let droppedAt = 0;
+    for (let n = 1; n <= 5; n++) {
+      await untilDials(b, n);
+      if (gaps.length < n - 1) gaps.push((broker.dials.at(-1)! - droppedAt) / 1000);
+      broker.accept();
+      for (let i = 0; i < 40 && b.status().state === "connected"; i++) await pings(b, 30_000);
+      droppedAt = now;
+    }
+    expect(gaps).toEqual([5, 10, 20, 40]);
+    expect(saved.at(-1)!.failures).toBe(5);
   });
 });
