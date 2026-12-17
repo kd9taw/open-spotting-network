@@ -427,18 +427,85 @@ describe("a connection that delivers no spots", () => {
     expect(events).toEqual(["connecting", "connected"]);
   });
 
-  it("backs off further on each drop, so a long outage does not bring a dial every 10 minutes", async () => {
-    const b = make();
+  /** Dials, accepts and lets the connection go quiet until it is dropped, `n` times; returns each wait from drop to dial, in s. */
+  async function quietDrops(b: Bridge, n: number) {
     const gaps: number[] = [];
-    let droppedAt = 0;
-    for (let n = 1; n <= 5; n++) {
-      await untilDials(b, n);
-      if (gaps.length < n - 1) gaps.push((broker.dials.at(-1)! - droppedAt) / 1000);
+    for (let i = 0; i < n; i++) {
+      const droppedAt = now;
+      await untilDials(b, broker.dials.length + 1);
+      if (i > 0) gaps.push((broker.dials.at(-1)! - droppedAt) / 1000);
       broker.accept();
-      for (let i = 0; i < 40 && b.status().state === "connected"; i++) await pings(b, 30_000);
-      droppedAt = now;
+      for (let t = 0; t < 40 && b.status().state === "connected"; t++) await pings(b, 30_000);
+      expect(details.at(-1)).toMatch(/^no spots for 10 min/);
     }
-    expect(gaps).toEqual([5, 10, 20, 40]);
-    expect(saved.at(-1)!.failures).toBe(5);
+    return gaps;
+  }
+
+  it("backs off further on each drop, up to 30 minutes, so a long outage brings about 2 dials an hour", async () => {
+    const b = make();
+    const gaps = await quietDrops(b, 13);
+    expect(gaps).toEqual([5, 10, 20, 40, 80, 160, 320, 640, 1280, 1800, 1800, 1800]);
+    // What a drop saves: the count of the attempt that opened it, and the drop as the reference.
+    expect(saved.at(-1)).toEqual({ failures: 13, lastAttemptAt: now, quiet: true });
+  });
+
+  it("keeps the 120 s cap for every other kind of drop, even after drops for no spots", async () => {
+    const b = make();
+    await quietDrops(b, 9);
+    // The broker refuses the dial.
+    broker.failDial = true;
+    await untilDials(b, broker.dials.length + 1);
+    expect(b.status().nextAttemptInMs).toBe(120_000);
+    // The handshake times out.
+    broker.failDial = false;
+    await untilDials(b, broker.dials.length + 1);
+    while (b.status().state === "connecting") {
+      now = b.nextTickAt();
+      await b.tick();
+    }
+    expect(details.at(-1)).toBe("handshake timed out");
+    expect(b.status().nextAttemptInMs).toBe(120_000);
+    // The broker refuses the connection.
+    await untilDials(b, broker.dials.length + 1);
+    broker.h!.onData(Uint8Array.from([0x20, 2, 0, 2]));
+    expect(b.status().nextAttemptInMs).toBe(120_000);
+    // And the dials that follow stay at 120 s.
+    broker.failDial = true;
+    const from = broker.dials.length;
+    await untilDials(b, from + 3);
+    expect(broker.dials.slice(from).map((t, i) => (t - broker.dials[from - 1 + i]!) / 1000)).toEqual([120, 120, 120]);
+  });
+
+  it("returns to the normal backoff once a connection delivers spots and stays up", async () => {
+    const b = make();
+    await quietDrops(b, 11);
+    await untilDials(b, broker.dials.length + 1);
+    broker.accept();
+    broker.h!.onData(publish(spot(1, now / 1000)));
+    await pings(b, 60_000);
+    expect(saved.at(-1)!.failures).toBe(0);
+    broker.h!.onClose("reset");
+    broker.failDial = true;
+    const from = broker.dials.length;
+    const droppedAt = now;
+    await untilDials(b, from + 7);
+    const dials = [droppedAt, ...broker.dials.slice(from)];
+    expect(dials.slice(1).map((t, i) => (t - dials[i]!) / 1000)).toEqual([5, 5, 10, 20, 40, 80, 120]);
+  });
+
+  it("keeps the wait and the count across a restart right after a drop", async () => {
+    const b = make();
+    await quietDrops(b, 8);
+    const droppedAt = now;
+    expect(b.status().nextAttemptInMs).toBe(640_000);
+    now += 1_000;
+    const restarted = make(saved.at(-1));
+    await restarted.tick();
+    expect(broker.dials).toHaveLength(8);
+    expect(restarted.status().nextAttemptInMs).toBe(639_000);
+    await untilDials(restarted, 9);
+    expect(broker.dials.at(-1)! - droppedAt).toBe(640_000);
+    expect(events.at(-1)).toBe("connecting");
+    expect(details.at(-1)).toBe("attempt 9");
   });
 });
