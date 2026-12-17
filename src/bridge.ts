@@ -59,6 +59,8 @@ export const TICK_MS = 30_000;
 export const LAG_BUCKETS_S = [5, 15, 30, 60, 120, 300, 600, 1800];
 const KEEPALIVE_S = 60;
 const SILENCE_MS = 90_000;
+/** A connection that answers pings but delivers no spot for this long is dropped (2026-12-17). */
+const NO_SPOTS_MS = 600_000;
 const HANDSHAKE_MS = 30_000;
 const STABLE_MS = 60_000;
 const BACKOFF_MIN_MS = 5_000;
@@ -94,6 +96,10 @@ export class Bridge {
   private attemptAt = 0;
   private connectedAt = 0;
   private lastRxAt = 0;
+  /** The last PUBLISH, or the SUBACK if none since. */
+  private lastSpotAt = 0;
+  /** `backoff.failures` as this connection's attempt set it, before any stable reset. */
+  private failuresAtConnect = 0;
   private batch: Spot[] = [];
   private seen = new Map<number, number>();
   private accountedTo: number;
@@ -129,6 +135,12 @@ export class Bridge {
     if (this.state === "connected") {
       if (now - this.lastRxAt > SILENCE_MS) {
         this.drop("silent for 90 s");
+      } else if (now - this.lastSpotAt > NO_SPOTS_MS) {
+        // Not a stable connection after all: keep backing off, so a long outage at the
+        // source brings growing waits, not a dial every 10 minutes.
+        this.backoff.failures = this.failuresAtConnect;
+        this.o.onBackoff(this.backoff);
+        this.drop("no spots for 10 min");
       } else {
         if (this.backoff.failures > 0 && now - this.connectedAt >= STABLE_MS) {
           this.backoff.failures = 0;
@@ -187,6 +199,7 @@ export class Bridge {
     this.lastRxAt = now;
     this.decoder = new Decoder();
     this.backoff.failures++;
+    this.failuresAtConnect = this.backoff.failures;
     this.backoff.lastAttemptAt = now;
     this.o.onBackoff(this.backoff);
     this.o.onEvent("connecting", `attempt ${this.backoff.failures}`);
@@ -223,6 +236,7 @@ export class Bridge {
     }
     for (const p of packets) {
       if (p.type === "publish") {
+        this.lastSpotAt = now;
         if (this.subscribed === this.o.topics || this.o.topics.some((f) => topicMatches(f, p.topic))) this.spot(p.payload, now);
         else this.archiveOnly(p.payload);
       } else if (p.type === "connack") {
@@ -232,6 +246,7 @@ export class Bridge {
         if (p.granted.some((g) => g === 0x80)) return this.drop("broker refused the subscription");
         this.state = "connected";
         this.connectedAt = now;
+        this.lastSpotAt = now;
         this.o.onEvent("connected", this.subscribed.join(" "));
       }
     }
