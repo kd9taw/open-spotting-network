@@ -2,8 +2,8 @@
 // decode records (heard/v1/live/, every operator's lines a minute to a file) and the "Send
 // history" parts. GET /v0/export says how many live files hold the callsign's lines and lists its
 // history parts; GET /v0/export/decodes gives the lines a page at a time, at most
-// LIVE_FILES_AN_ALARM files and about LIVE_CHARS_AN_ALARM characters read a request, with the key
-// to go on from; GET /v0/export/history gives one part as stored, streamed. The object runs here
+// EXPORT_FILES_A_PAGE files and about EXPORT_CHARS_A_PAGE characters read a request, with the
+// request for the next page; GET /v0/export/history gives one part as stored, streamed. The object runs here
 // on node:sqlite in place of its Durable Object storage, the bucket on a Map.
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,7 +15,7 @@ vi.mock("cloudflare:workers", () => ({
 }));
 vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sockets in tests"); } }));
 
-const { Heard, heardRoute, LIVE_FILES_AN_ALARM } = await import("../src/heard-object");
+const { Heard, heardRoute, EXPORT_FILES_A_PAGE } = await import("../src/heard-object");
 const { Outcomes } = await import("../src/outcomes");
 const { default: worker } = await import("../src/index");
 
@@ -150,15 +150,26 @@ describe("promise 4: the copy holds the callsign's live decode records and histo
     expect(new Uint8Array(await r.arrayBuffer())).toEqual(part);
   });
 
-  it("pages at most LIVE_FILES_AN_ALARM files a request, each page's next going on from the last file read", async () => {
-    const files = LIVE_FILES_AN_ALARM * 2 + 3;
-    for (let i = 0; i < files; i++) await minute(["Q0TEST", "W9XYZ"]);
+  it("pages at most EXPORT_FILES_A_PAGE (200) files a request, each page's next going on from the last file read", async () => {
+    expect(EXPORT_FILES_A_PAGE).toBe(200);
+    const files = EXPORT_FILES_A_PAGE + 3;
+    for (let i = 0; i < files; i++) await minute(["Q0TEST"]);
     const copy = await json(await get("/v0/export?call=Q0TEST"));
     expect(copy.decodes.files).toBe(files);
     const { lines, pages } = await allPages("Q0TEST");
     expect(lines).toHaveLength(files);
-    expect(pages).toBe(3);
+    expect(pages).toBe(2);
     expect(new Set(lines.map((l) => l.at)).size).toBe(files);
+  });
+
+  it("keeps each file's key once (live_files) and the callsigns by the file's number (live_calls), for size", async () => {
+    await minute(["Q0TEST", "W9XYZ", "Q0ABC"]);
+    await minute(["Q0TEST", "W9XYZ", "Q0ABC"]);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM live_files").get()).toEqual({ n: 2 });
+    expect((db.prepare("PRAGMA table_info(live_calls)").all() as { name: string }[]).map((c) => c.name)).toEqual(["call", "file"]);
+    expect(db.prepare("SELECT COUNT(*) AS n, SUM(typeof(file) = 'integer') AS ints FROM live_calls").get()).toEqual({ n: 6, ints: 6 });
+    // Written again under the same key (a write repeated after a restart), nothing is added.
+    expect((await allPages("W9XYZ")).lines).toHaveLength(2);
   });
 
   it("stops reading files for a page once about EXPORT_CHARS_A_PAGE (4 million) characters are read", async () => {
@@ -169,7 +180,8 @@ describe("promise 4: the copy holds the callsign's live decode records and histo
     for (let i = 0; i < 4; i++) {
       const key = `heard/v1/live/2026-12-13/${1797000000000 + i}-${i}.gz`;
       objects.set(key, await gzip(`${big}\n`));
-      db.prepare("INSERT INTO live_calls (call, key) VALUES (?, ?)").all("Q0TEST", key);
+      const { id } = db.prepare("INSERT INTO live_files (key) VALUES (?) RETURNING id").get(key) as { id: number };
+      db.prepare("INSERT INTO live_calls (call, file) VALUES (?, ?)").all("Q0TEST", id);
     }
     const sizes: number[] = [];
     let path: string | null = "/v0/export/decodes?call=Q0TEST";
