@@ -152,7 +152,9 @@ DRAFT (rev 59): `msg` is stored with every locator of six characters or more in 
 first four characters (decision 210), as the OSN Companion sends it; a word shaped as a locator is
 kept whole only when it is your own callsign, or the station your message calls and you decoded
 sending in the 600 s before. Cut it the same way before sending, so what you show as sent is what
-is kept.
+is kept. The server judges "being worked" only from the decodes it was sent: a callsign shaped as a
+locator that your program kept whole for another reason (such as WSJT-X's DX call, as the OSN
+Companion does) is cut too.
 None of the four is taken on any other slot. Send a slot again only exactly as first sent:
 one that differs in any field is stored a second time. A decode may carry `ap: true` (decoded with a-priori information) and `lowq: true`
 (WSJT-X's `?` mark); the message is sent without those marks. A slot the program was not

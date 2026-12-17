@@ -43,11 +43,12 @@ export const LIVE_FILES_AN_ALARM = 20;
 const LIVE_CHARS_AN_ALARM = 16_000_000;
 /**
  * A page of the owner's copy of a callsign's live decode records (GET /v0/export/decodes) reads
- * at most LIVE_FILES_AN_ALARM files, and no file more once this much text is read: with a file of
- * at most OBJECT_MAX_CHARS, a page holds under 12 million characters, well inside the memory of
- * the object and the Worker.
+ * no file more once this much text is read: with a file of at most OBJECT_MAX_CHARS, a page holds
+ * under 12 million characters, well inside the memory of the object and the Worker...
  */
 const EXPORT_CHARS_A_PAGE = 4_000_000;
+/** ...and at most this many files, one bucket read each, well under a request's subrequest limit. */
+export const EXPORT_FILES_A_PAGE = 200;
 /** The live_state names of the two one-time catch-ups: files with transmission parts, and every callsign's files. */
 const TX_INDEX = { until: "until", cursor: "cursor", caught: "caught" };
 const CALLS_INDEX = { until: "calls_until", cursor: "calls_cursor", caught: "calls_caught" };
@@ -171,7 +172,7 @@ export async function decodesOf(env: Env, call: string): Promise<{ decodes: Reco
  * (Heard.exportDecodes), as the reply's JSON text, each line put in as stored, never parsed
  * again; `next` is the request for the next page, or null after the last.
  */
-export async function decodesPageOf(env: Env, call: string, after: string): Promise<string> {
+export async function decodesPageOf(env: Env, call: string, after: number): Promise<string> {
   const page = await env.HEARD.getByName("heard").exportDecodes(call, after);
   const next = page.after === null ? null : `/v0/export/decodes?call=${encodeURIComponent(call)}&after=${encodeURIComponent(page.after)}`;
   return `{"decodes":[${page.lines.join(",")}],"next":${JSON.stringify(next)}}`;
@@ -232,10 +233,12 @@ export class Heard extends DurableObject<Env> {
     sql.exec("CREATE INDEX IF NOT EXISTS live_aside_key ON live_aside (key)");
     sql.exec("CREATE TABLE IF NOT EXISTS live_state (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
     // Which live files hold lines of a base callsign, for the owner's copy of its records (legal
-    // audit P2-4.2). Kept from `calls_until` in live_state, the first file this code wrote;
-    // the files up to it are indexed once by a catch-up of their own (`calls_cursor`,
-    // `calls_caught`), as live_tx's are.
-    sql.exec("CREATE TABLE IF NOT EXISTS live_calls (call TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (call, key)) WITHOUT ROWID");
+    // audit P2-4.2): each file's key once, numbered (live_files), and the callsigns by that
+    // number (live_calls), about a quarter of the size of a key a row. Kept from `calls_until` in
+    // live_state, the first file this code wrote; the files up to it are indexed once by a
+    // catch-up of their own (`calls_cursor`, `calls_caught`), as live_tx's are.
+    sql.exec("CREATE TABLE IF NOT EXISTS live_files (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE)");
+    sql.exec("CREATE TABLE IF NOT EXISTS live_calls (call TEXT NOT NULL, file INTEGER NOT NULL, PRIMARY KEY (call, file)) WITHOUT ROWID");
     // Live files that could not be read or written: left out until `retry`, then indexed again.
     sql.exec("CREATE TABLE IF NOT EXISTS live_bad (key TEXT PRIMARY KEY, tries INTEGER NOT NULL, retry INTEGER NOT NULL)");
     // A random salt a day for the address marker, deleted the next day.
@@ -503,19 +506,22 @@ export class Heard extends DurableObject<Env> {
 
   /**
    * A page of `call`'s live decode records (by its base callsign), as stored, one JSON line each:
-   * from the files after `after` (a key a page gave, "" for the first), at most
-   * LIVE_FILES_AN_ALARM files and no file more once EXPORT_CHARS_A_PAGE characters are read; and
-   * the last file read, when more files follow. Lines still waiting to be written (under a minute
+   * from the files numbered after `after` (a number a page gave, 0 for the first), in the order
+   * they were indexed, at most EXPORT_FILES_A_PAGE files and no file more once
+   * EXPORT_CHARS_A_PAGE characters are read; and the number of the last file read, when more
+   * follow. Each line carries its time (`at`). Lines still waiting to be written (under a minute
    * old) are not in it.
    */
-  async exportDecodes(call: string, after: string): Promise<{ lines: string[]; after: string | null }> {
+  async exportDecodes(call: string, after: number): Promise<{ lines: string[]; after: number | null }> {
     const sql = this.ctx.storage.sql;
     const c = base(call);
-    const keys = sql.exec<{ key: string }>("SELECT key FROM live_calls WHERE call = ? AND key > ? ORDER BY key LIMIT ?", c, after, LIVE_FILES_AN_ALARM).toArray().map((r) => r.key);
+    const files = sql
+      .exec<{ file: number; key: string }>("SELECT c.file, f.key FROM live_calls c JOIN live_files f ON f.id = c.file WHERE c.call = ? AND c.file > ? ORDER BY c.file LIMIT ?", c, after, EXPORT_FILES_A_PAGE)
+      .toArray();
     const lines: string[] = [];
     let chars = 0;
-    let last: string | undefined;
-    for (const key of keys) {
+    let last: number | undefined;
+    for (const { file, key } of files) {
       if (chars >= EXPORT_CHARS_A_PAGE) break;
       const text = (await this.#readPart(key)) ?? "";
       chars += text.length;
@@ -523,9 +529,9 @@ export class Heard extends DurableObject<Env> {
         const of = line ? (JSON.parse(line) as Partial<LiveLine>).call : undefined;
         if (typeof of === "string" && base(of) === c) lines.push(line);
       }
-      last = key;
+      last = file;
     }
-    const more = last !== undefined && sql.exec("SELECT 1 FROM live_calls WHERE call = ? AND key > ? LIMIT 1", c, last).toArray().length > 0;
+    const more = last !== undefined && sql.exec("SELECT 1 FROM live_calls WHERE call = ? AND file > ? LIMIT 1", c, last).toArray().length > 0;
     return { lines, after: more ? last! : null };
   }
 
@@ -927,7 +933,11 @@ export class Heard extends DurableObject<Env> {
       const call = line ? (JSON.parse(line) as Partial<LiveLine>).call : undefined;
       if (typeof call === "string") calls.add(base(call));
     }
-    for (const c of calls) this.ctx.storage.sql.exec("INSERT OR IGNORE INTO live_calls (call, key) VALUES (?, ?)", c, key);
+    if (!calls.size) return;
+    const sql = this.ctx.storage.sql;
+    sql.exec("INSERT OR IGNORE INTO live_files (key) VALUES (?)", key);
+    const file = sql.exec<{ id: number }>("SELECT id FROM live_files WHERE key = ?", key).one().id;
+    for (const c of calls) sql.exec("INSERT OR IGNORE INTO live_calls (call, file) VALUES (?, ?)", c, file);
   }
 
   #liveState(k: string): string | undefined {

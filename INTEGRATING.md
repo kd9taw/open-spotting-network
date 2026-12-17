@@ -32,7 +32,9 @@ A fourth, optional: sending what the radio decodes, `POST /v0/heard` (rev 37 of 
 Since rev 54 a transmitting slot may also carry what was sent (`msg`), its audio offset (`df`) and the
 power (`powerW` with `powerSrc`), each left out when not known; `examples/v0/README.md` gives the rules.
 DRAFT (rev 59): the server stores `msg` with any locator of six characters or more in it cut to four,
-by the OSN Companion's rule; cut it the same way before sending.
+by the OSN Companion's rule; cut it the same way before sending. A callsign shaped as a locator is
+kept whole only when the server saw it as your own or as the station you called and decoded sending
+in the 600 s before; one the sender kept whole for another reason (such as WSJT-X's DX call) is cut.
 
 It may also show two forecasts about areas, each from one `GET` request: where the operator is likely
 to be heard, and which DXCC entities are likely heard in the next hour (Tasks H and I). A third

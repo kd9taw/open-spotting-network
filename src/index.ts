@@ -293,9 +293,9 @@ async function removal(request: Request, env: Env, url: URL): Promise<Response> 
 
 /** GET /v0/export/decodes, the owner's only: a page of the callsign's live decode records, as stored. */
 async function decodesPage(env: Env, url: URL, call: string): Promise<Response> {
-  const after = url.searchParams.get("after") ?? "";
-  if (after !== "" && !/^heard\/v1\/live\/[0-9A-Za-z/._-]{1,100}$/.test(after)) return refuse({ status: 400, why: "after: the key the page before gave in next" });
-  return new Response(await decodesPageOf(env, call, after), { headers: { "content-type": "application/json" } });
+  const after = url.searchParams.get("after") ?? "0";
+  if (!/^[0-9]{1,15}$/.test(after)) return refuse({ status: 400, why: "after: the number the page before gave in next" });
+  return new Response(await decodesPageOf(env, call, Number(after)), { headers: { "content-type": "application/json" } });
 }
 
 /** GET /v0/export/history?key=, the owner's only: one history part held and not set aside, as stored (gzipped JSON lines), streamed. */
