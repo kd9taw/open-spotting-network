@@ -362,8 +362,10 @@ describe("promise 5: unconfirmed, and in no live product", () => {
     // pastCallsOf and pastCallsCount give the past calls worked out from the history to the
     // owner's routes only (test/past-calls.test.ts); setLiveAside and undoLiveAside, on a removal
     // and its undo, answer only how many live files or lines they will change, and liveStatus
-    // gives the owner's route how far that has got (decision 215).
-    expect(methods).toEqual(["add", "addHistory", "alarm", "historyToRead", "liveStatus", "pastCallsCount", "pastCallsOf", "setHistoryAside", "setLiveAside", "undoHistoryAside", "undoLiveAside"]);
+    // gives the owner's route how far that has got (decision 215). liveDecodesOf, exportDecodes,
+    // historyPartsOf and historyPartHeld give the owner's copy of one callsign's records its
+    // decodes, only behind the owner's token (legal audit P2-4.2, test/export-decodes.test.ts).
+    expect(methods).toEqual(["add", "addHistory", "alarm", "exportDecodes", "historyPartHeld", "historyPartsOf", "historyToRead", "liveDecodesOf", "liveStatus", "pastCallsCount", "pastCallsOf", "setHistoryAside", "setLiveAside", "undoHistoryAside", "undoLiveAside"]);
   });
 
   it("no live product reads it: only the router and its own module name the Heard object or binding", () => {
@@ -378,6 +380,8 @@ describe("promise 5: unconfirmed, and in no live product", () => {
     expect(index.match(/\bsetHistoryAsideOf\b/g)).toEqual(["setHistoryAsideOf", "setHistoryAsideOf"]);
     // And the past calls to the owner's copy and count, each behind the owner's token.
     expect(index.match(/\bpastCalls(Of|Count)\b/g)).toEqual(["pastCallsCount", "pastCallsOf", "pastCallsOf", "pastCallsCount"]);
+    // And the decodes to the owner's copy (legal audit P2-4.2), behind the same token.
+    expect(index.match(/\b(decodesOf|decodesPageOf|historyPartOf)\b/g)).toEqual(["decodesOf", "decodesPageOf", "historyPartOf", "decodesOf", "decodesPageOf", "historyPartOf"]);
     expect(index).not.toMatch(/historyToRead/);
   });
 });

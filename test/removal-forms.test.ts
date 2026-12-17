@@ -81,9 +81,9 @@ async function send(call: string) {
 /** One of each kind stored as before 2026-12-05, under `call` exactly as sent (no base taken). */
 function storeOld(call: string) {
   const at = Date.now() - 1000;
-  db.prepare("INSERT INTO outcome_rows (at, sender, record) VALUES (?, ?, ?)").run(at, "old-marker", JSON.stringify({ ...record("Q0TEST"), call }));
-  db.prepare("INSERT INTO station_rows (at, record) VALUES (?, ?)").run(at, JSON.stringify({ v: 1, call, powerW: 5, antenna: null, grid: "EN52" }));
-  db.prepare("INSERT INTO score_rows (at, note) VALUES (?, ?)").run(at, JSON.stringify({ call, band: "20m", mode: "FT8", scores: [] }));
+  db.prepare("INSERT INTO outcome_rows (at, sender, record) VALUES (?, ?, ?)").all(at, "old-marker", JSON.stringify({ ...record("Q0TEST"), call }));
+  db.prepare("INSERT INTO station_rows (at, record) VALUES (?, ?)").all(at, JSON.stringify({ v: 1, call, powerW: 5, antenna: null, grid: "EN52" }));
+  db.prepare("INSERT INTO score_rows (at, note) VALUES (?, ?)").all(at, JSON.stringify({ call, band: "20m", mode: "FT8", scores: [] }));
 }
 
 const call = (method: string, path: string, body?: unknown, token: string | null = TOKEN) =>

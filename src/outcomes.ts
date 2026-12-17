@@ -105,6 +105,12 @@ const CALL: Record<Table, string> = {
   station_rows: "station_rows.record ->> 'call'",
   score_rows: "score_rows.note ->> 'call'",
 };
+/** The same, unqualified, for the partial indexes of the forms with a prefix or suffix. */
+const HELD: Record<Table, string> = { outcome_rows: "record ->> 'call'", station_rows: "record ->> 'call'", score_rows: "note ->> 'call'" };
+/** True for a row held under a callsign with a prefix or suffix (Q0TEST/P), the index's condition. */
+const SUFFIXED = (t: Table) => `instr(${HELD[t]}, '/') > 0`;
+/** `?, ?, ...`, one for each of `values`. */
+const marks = (values: unknown[]) => values.map(() => "?").join(", ");
 /** True for a row stored no later than a removal request for its callsign. */
 const SET_ASIDE = Object.fromEntries(
   TABLES.map((t) => [t, `EXISTS (SELECT 1 FROM set_aside s WHERE s.call = ${CALL[t]} AND ${t}.at <= s.at)`]),
@@ -192,6 +198,11 @@ export class Outcomes extends DurableObject<Env> {
     // of calls can be matched to by theirs (notesFor), each a range of an index, not a scan.
     sql.exec("CREATE INDEX IF NOT EXISTS outcome_rows_t ON outcome_rows (record ->> 't')");
     sql.exec("CREATE INDEX IF NOT EXISTS score_rows_at ON score_rows (at)");
+    // Rows stored before 2026-12-05 under a callsign with a prefix or suffix (Q0TEST/P) were
+    // never moved to the base callsign the intake has stored since, and none are stored so now:
+    // indexed apart, so a removal or copy finds a callsign's other forms (formsOf) by reading
+    // those rows only, not every row.
+    for (const t of TABLES) sql.exec(`CREATE INDEX IF NOT EXISTS ${t}_suffixed ON ${t} (${HELD[t]}) WHERE ${SUFFIXED(t)}`);
 
     const rows: IntakeRows = {
       insertOutcome: (at, r, from) => {
@@ -655,33 +666,63 @@ export class Outcomes extends DurableObject<Env> {
     }
   }
 
-  /** How many rows under `call` are set aside, by kind. */
-  private setAsideCounts(call: string) {
+  /** How many rows held under any of `forms` are set aside, by kind. */
+  private setAsideCounts(forms: string[]) {
     const sql = this.ctx.storage.sql;
     const [outcomes, stations, scores] = TABLES.map(
-      (table) => sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table} WHERE ${CALL[table]} = ? AND ${SET_ASIDE[table]}`, call).one().n,
+      (table) => sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table} WHERE ${CALL[table]} IN (${marks(forms)}) AND ${SET_ASIDE[table]}`, ...forms).one().n,
     );
     return { outcomes: outcomes!, stations: stations!, scores: scores! };
   }
 
-  /** Sets aside everything now held under `call`. What is sent in later is not touched. */
-  setAside(call: string) {
-    const now = Date.now();
-    this.ctx.storage.sql.exec("INSERT OR IGNORE INTO set_aside (call, at) VALUES (?, ?)", call, now);
-    this.ctx.storage.sql.exec("INSERT OR IGNORE INTO cards_withheld (call, at) VALUES (?, ?)", call, now);
-    this.markChainRows(call, false);
-    this.tryStoreStats("removal", () => this.storeStats());
-    return this.setAsideCounts(call);
+  /**
+   * Every form `call` is held under, whichever form it is given in: its base callsign, under
+   * which everything has been stored since 2026-12-05, and each form with a prefix or suffix
+   * whose base it is that rows from before then, removal requests or withheld cards are held
+   * under (legal audit P2-4.1).
+   */
+  private formsOf(call: string): string[] {
+    const sql = this.ctx.storage.sql;
+    const c = base(call);
+    const held = TABLES.flatMap((t) => sql.exec<{ call: string }>(`SELECT DISTINCT ${HELD[t]} AS call FROM ${t} WHERE ${SUFFIXED(t)} AND instr(${HELD[t]}, ?) > 0`, c).toArray());
+    const asked = sql.exec<{ call: string }>("SELECT call FROM set_aside UNION SELECT call FROM cards_withheld").toArray();
+    return [...new Set([c, ...[...held, ...asked].map((r) => r.call).filter((f) => base(f) === c)])];
   }
 
-  /** Undoes a set-aside not yet deleted, for a request made by mistake. Returns what came back. */
+  /** Sets aside everything now held under `call`, in every form. What is sent in later is not touched. */
+  setAside(call: string) {
+    const now = Date.now();
+    const forms = this.formsOf(call);
+    for (const f of forms) {
+      this.ctx.storage.sql.exec("INSERT OR IGNORE INTO set_aside (call, at) VALUES (?, ?)", f, now);
+      this.markChainRows(f, false);
+    }
+    this.ctx.storage.sql.exec("INSERT OR IGNORE INTO cards_withheld (call, at) VALUES (?, ?)", call, now);
+    this.tryStoreStats("removal", () => this.storeStats());
+    return this.setAsideCounts(forms);
+  }
+
+  /** Undoes a set-aside not yet deleted, for a request made by mistake, in every form. Returns what came back. */
   undoSetAside(call: string) {
-    const back = this.setAsideCounts(call);
-    this.markChainRows(call, true);
-    this.ctx.storage.sql.exec("DELETE FROM set_aside WHERE call = ?", call);
-    this.ctx.storage.sql.exec("DELETE FROM cards_withheld WHERE call = ?", call);
+    const forms = this.formsOf(call);
+    const back = this.setAsideCounts(forms);
+    for (const f of forms) {
+      this.markChainRows(f, true);
+      this.ctx.storage.sql.exec("DELETE FROM set_aside WHERE call = ?", f);
+      this.ctx.storage.sql.exec("DELETE FROM cards_withheld WHERE call = ?", f);
+    }
     this.tryStoreStats("undo", () => this.storeStats());
     return back;
+  }
+
+  /**
+   * The owner's check (GET /v0/removals/suffixed): how many rows are held under a callsign with a
+   * prefix or suffix, by kind, from before 2026-12-05. Counts only, no callsign.
+   */
+  suffixedCounts() {
+    const sql = this.ctx.storage.sql;
+    const [outcomes, stations, scores] = TABLES.map((t) => sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${t} WHERE ${SUFFIXED(t)}`).one().n);
+    return { outcomes: outcomes!, stations: stations!, scores: scores! };
   }
 
   /** The callsigns set aside and not yet deleted, with the times of the requests. */
@@ -692,7 +733,7 @@ export class Outcomes extends DurableObject<Env> {
          FROM (SELECT call FROM set_aside UNION SELECT call FROM cards_withheld) c LEFT JOIN cards_withheld w ON w.call = c.call ORDER BY c.call`,
       )
       .toArray();
-    return calls.map((r) => ({ call: r.call, at: JSON.parse(r.at) as number[], withheld: r.withheld, ...this.setAsideCounts(r.call) }));
+    return calls.map((r) => ({ call: r.call, at: JSON.parse(r.at) as number[], withheld: r.withheld, ...this.setAsideCounts([r.call]) }));
   }
 
   /** The callsigns whose cards are withheld, as stored (decision 170 (6)). */
@@ -712,19 +753,20 @@ export class Outcomes extends DurableObject<Env> {
     return write;
   }
 
-  /** A copy of everything held under `call` and not set aside, for sending to the operator. */
+  /** A copy of everything held under `call`, in every form, and not set aside, for sending to the operator. */
   exportCall(call: string) {
     const sql = this.ctx.storage.sql;
-    const mine = (t: Table) => `${CALL[t]} = ? AND NOT ${SET_ASIDE[t]} ORDER BY id`;
+    const forms = this.formsOf(call);
+    const mine = (t: Table) => `${CALL[t]} IN (${marks(forms)}) AND NOT ${SET_ASIDE[t]} ORDER BY id`;
     return {
       call,
-      outcomes: sql.exec<{ id: number; at: number; sender: string; record: string }>(`SELECT id, at, sender, record FROM outcome_rows WHERE ${mine("outcome_rows")}`, call)
+      outcomes: sql.exec<{ id: number; at: number; sender: string; record: string }>(`SELECT id, at, sender, record FROM outcome_rows WHERE ${mine("outcome_rows")}`, ...forms)
         .toArray()
         .map((r) => ({ id: r.id, at: r.at, from: r.sender, record: JSON.parse(r.record) as Outcome })),
-      stations: sql.exec<{ at: number; record: string }>(`SELECT at, record FROM station_rows WHERE ${mine("station_rows")}`, call)
+      stations: sql.exec<{ at: number; record: string }>(`SELECT at, record FROM station_rows WHERE ${mine("station_rows")}`, ...forms)
         .toArray()
         .map((r) => ({ at: r.at, record: JSON.parse(r.record) as Station })),
-      scores: sql.exec<{ id: number; at: number; note: string }>(`SELECT id, at, note FROM score_rows WHERE ${mine("score_rows")}`, call)
+      scores: sql.exec<{ id: number; at: number; note: string }>(`SELECT id, at, note FROM score_rows WHERE ${mine("score_rows")}`, ...forms)
         .toArray()
         .map((r) => ({ id: r.id, at: r.at, note: JSON.parse(r.note) as ScoreNote })),
     };

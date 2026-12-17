@@ -6,7 +6,7 @@
 // sender's own or the station being worked, which, as on the Companion, is the station the
 // message calls when it was decoded sending in the 600 s before (never word 1 by its place).
 import { readFileSync } from "node:fs";
-import { gzipSync, gunzipSync } from "node:zlib";
+import { gzipSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -27,6 +27,7 @@ const rx = (msg: string, t = NOW_S - 60) => ({ t, dec: [{ df: 1234, snr: -12, dt
 const batch = (call: string, ...slots: unknown[]) => ({
   v: 1, kind: "heard", call, me: "EN52", app: "Some Client 1.0", src: "WSJT-X", band: "20m", dial: 14_074_000, mode: "FT8", slots,
 });
+const gunzip = (data: Uint8Array) => new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
 const sentIn = (got: ReturnType<typeof checkHeard>) => {
   if (!got.ok) throw new Error(got.why);
   return got.record.slots.filter((s) => s.tx).map((s) => s.msg);
@@ -75,7 +76,7 @@ describe("promise 5: intake cuts a 6-character locator in what was sent", () => 
     const request = new Request("https://api.example/v0/heard/history?fmt=2", { method: "POST", body: gzipSync(`${JSON.stringify(line)}\n`), headers: { "osn-install-key": "a".repeat(40) } });
     const got = await checkHistoryPart(request, NOW_S);
     expect(got.ok).toBe(true);
-    const stored = JSON.parse(gunzipSync(got.ok ? got.part.gz : new Uint8Array()).toString().trim());
+    const stored = JSON.parse((await gunzip(got.ok ? got.part.gz : new Uint8Array())).trim());
     expect(stored.slots[1].msg).toBe("Q1XYZ Q0TEST EN52");
   });
 });
@@ -121,8 +122,8 @@ describe("promise 5, live: the station being worked may have been decoded in an 
       alarmAt = null;
       await heard.alarm();
     }
-    const lines = await Promise.all([...objects.values()].map((v) => gunzipSync(v).toString()));
-    return lines.join("\n").split("\n").filter(Boolean).flatMap((l) => JSON.parse(l).slots.filter((s: any) => s.tx).map((s: any) => s.msg));
+    const lines = await Promise.all([...objects.values()].map(gunzip));
+    return lines.join("\n").split("\n").filter(Boolean).flatMap((l: string) => JSON.parse(l).slots.filter((s: any) => s.tx).map((s: any) => s.msg));
   };
 
   it("a decode in the request before keeps the worked station whole; another callsign's decodes do not", async () => {

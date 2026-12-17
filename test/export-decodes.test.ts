@@ -132,9 +132,9 @@ describe("promise 4: the copy holds the callsign's live decode records and histo
     await minute(["W9XYZ"]);
     const part = await gzip('{"v":1}\n');
     objects.set("heard/v1/history/Q0TEST_P/owner1/2026-12-01.gz", part);
-    db.prepare("INSERT INTO history (key, call, owner, hash, raw, gz, aside, fmt) VALUES (?, ?, ?, ?, ?, ?, NULL, 2)").run("heard/v1/history/Q0TEST_P/owner1/2026-12-01.gz", "Q0TEST", "owner1", "h", 8, part.length);
+    db.prepare("INSERT INTO history (key, call, owner, hash, raw, gz, aside, fmt) VALUES (?, ?, ?, ?, ?, ?, NULL, 2)").all("heard/v1/history/Q0TEST_P/owner1/2026-12-01.gz", "Q0TEST", "owner1", "h", 8, part.length);
     objects.set("heard/v1/history/W9XYZ/owner2/2026-12-01.gz", part);
-    db.prepare("INSERT INTO history (key, call, owner, hash, raw, gz, aside, fmt) VALUES (?, ?, ?, ?, ?, ?, NULL, 2)").run("heard/v1/history/W9XYZ/owner2/2026-12-01.gz", "W9XYZ", "owner2", "h", 8, part.length);
+    db.prepare("INSERT INTO history (key, call, owner, hash, raw, gz, aside, fmt) VALUES (?, ?, ?, ?, ?, ?, NULL, 2)").all("heard/v1/history/W9XYZ/owner2/2026-12-01.gz", "W9XYZ", "owner2", "h", 8, part.length);
 
     for (const given of ["Q0TEST", "Q0TEST/P"]) {
       const copy = await json(await get(`/v0/export?call=${encodeURIComponent(given)}`));
@@ -161,6 +161,28 @@ describe("promise 4: the copy holds the callsign's live decode records and histo
     expect(new Set(lines.map((l) => l.at)).size).toBe(files);
   });
 
+  it("stops reading files for a page once about EXPORT_CHARS_A_PAGE (4 million) characters are read", async () => {
+    await minute(["Q0TEST"]); // so the catch-up is through
+    // Four big files, about 1.5 million characters of the callsign's lines each.
+    const line = JSON.stringify({ at: 1, from: "m", confirmed: false, ...batch("Q0TEST", "x".repeat(30)) });
+    const big = Array.from({ length: Math.ceil(1_500_000 / line.length) }, () => line).join("\n");
+    for (let i = 0; i < 4; i++) {
+      const key = `heard/v1/live/2026-12-13/${1797000000000 + i}-${i}.gz`;
+      objects.set(key, await gzip(`${big}\n`));
+      db.prepare("INSERT INTO live_calls (call, key) VALUES (?, ?)").all("Q0TEST", key);
+    }
+    const sizes: number[] = [];
+    let path: string | null = "/v0/export/decodes?call=Q0TEST";
+    while (path) {
+      const page = await json(await get(path));
+      sizes.push(page.decodes.length);
+      path = page.next;
+    }
+    const perFile = big.split("\n").length;
+    // The written file (one line), then three big ones read before the bound; the fourth on its own page.
+    expect(sizes).toEqual([1 + 3 * perFile, perFile]);
+  });
+
   it("files written before the index was kept are indexed once by the alarm; until then the copy says it is not caught up", async () => {
     // As the live server has them: files from before this code, written by the code before it.
     const old = (call: string, at: number) => JSON.stringify({ at, from: "m", confirmed: false, ...batch(call) });
@@ -177,10 +199,11 @@ describe("promise 4: the copy holds the callsign's live decode records and histo
   it("history set aside by a removal is neither listed nor given", async () => {
     const key = "heard/v1/history/Q0TEST/owner1/2026-12-01.gz";
     objects.set(key, await gzip("x\n"));
-    db.prepare("INSERT INTO history (key, call, owner, hash, raw, gz, aside, fmt) VALUES (?, ?, ?, ?, ?, ?, ?, 1)").run(key, "Q0TEST", "owner1", "h", 2, 20, Date.now());
+    db.prepare("INSERT INTO history (key, call, owner, hash, raw, gz, aside, fmt) VALUES (?, ?, ?, ?, ?, ?, ?, 1)").all(key, "Q0TEST", "owner1", "h", 2, 20, Date.now());
     expect((await json(await get("/v0/export?call=Q0TEST"))).history).toEqual([]);
     expect((await get(`/v0/export/history?key=${encodeURIComponent(key)}`)).status).toBe(404);
-    expect((await get(`/v0/export/history?key=${encodeURIComponent("heard/v1/live/2026-12-12/1-1.gz")}`)).status).toBe(404);
+    // A live file's key is not a history part's: refused.
+    expect((await get(`/v0/export/history?key=${encodeURIComponent("heard/v1/live/2026-12-12/1-1.gz")}`)).status).toBe(400);
   });
 
   it("the new routes are the owner's only, GET only, and check what they are given", async () => {

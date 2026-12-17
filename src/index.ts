@@ -7,7 +7,7 @@ import { reachModels, reachRoute, type ReachModel, type ReachModels } from "./re
 import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, type Refusal } from "./intake";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
-import { heardHistoryRoute, heardRoute, liveStatusOf, pastCallsCount, pastCallsOf, setHistoryAsideOf, setLiveAsideOf } from "./heard-object";
+import { decodesOf, decodesPageOf, heardHistoryRoute, heardRoute, historyPartOf, liveStatusOf, pastCallsCount, pastCallsOf, setHistoryAsideOf, setLiveAsideOf } from "./heard-object";
 import { cardRoute, isCardPath, isStationCardPath } from "./cards";
 import { runProvisional } from "./provisional";
 import { timingId, timingRecord } from "./timing";
@@ -131,7 +131,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 
 /** What clients send in and ask for. Of it the bridge is given only what a score request or GET /v0/dxcc/heard needs. */
 async function v0(request: Request, env: Env, url: URL): Promise<Response> {
-  if (["/v0/removal", "/v0/removals", "/v0/removals/live", "/v0/export"].includes(url.pathname)) return removal(request, env, url);
+  if (["/v0/removal", "/v0/removals", "/v0/removals/live", "/v0/removals/suffixed", "/v0/export", "/v0/export/decodes", "/v0/export/history"].includes(url.pathname)) return removal(request, env, url);
   if (url.pathname === "/v0/past-calls") return pastCalls(request, env);
   if (url.pathname === "/v0/versions" || url.pathname.startsWith("/v0/versions/")) return versions(request, env, url);
   if (url.pathname === "/v0/bands/now") {
@@ -268,6 +268,9 @@ async function removal(request: Request, env: Env, url: URL): Promise<Response> 
   if (url.pathname === "/v0/removals") return Response.json(await outcomes.listSetAside());
   // How far the live part of removals has got (decision 215): files still to strip, by callsign.
   if (url.pathname === "/v0/removals/live") return Response.json(await liveStatusOf(env));
+  // How many rows are still held under a callsign with a prefix or suffix (legal audit P2-4.1).
+  if (url.pathname === "/v0/removals/suffixed") return Response.json(await outcomes.suffixedCounts());
+  if (url.pathname === "/v0/export/history") return historyPart(env, url);
 
   let given: unknown = url.searchParams.get("call");
   if (url.pathname === "/v0/removal") {
@@ -278,13 +281,30 @@ async function removal(request: Request, env: Env, url: URL): Promise<Response> 
   // Stored callsigns are in capitals, as the intake requires.
   const call = typeof given === "string" ? given.trim().toUpperCase() : "";
   if (!isCall(call)) return refuse({ status: 400, why: "call: must be a callsign, at most 11 characters" });
-  if (url.pathname === "/v0/export") return Response.json({ ...(await outcomes.exportCall(call)), pastCalls: await pastCallsOf(env, call) });
+  if (url.pathname === "/v0/export") return Response.json({ ...(await outcomes.exportCall(call)), pastCalls: await pastCallsOf(env, call), ...(await decodesOf(env, call)) });
+  if (url.pathname === "/v0/export/decodes") return decodesPage(env, url, call);
   const set = request.method === "POST";
   const done = await (set ? outcomes.setAside(call) : outcomes.undoSetAside(call));
   await outcomes.writeCardsWithheld(Date.now());
   // Then the callsign's decode history (src/heard-history.ts) and the transmission parts in its
   // live decode records (decision 215), neither of which ever fails the removal.
   return Response.json({ ...done, history: await setHistoryAsideOf(env, call, set), live: await setLiveAsideOf(env, call, set) });
+}
+
+/** GET /v0/export/decodes, the owner's only: a page of the callsign's live decode records, as stored. */
+async function decodesPage(env: Env, url: URL, call: string): Promise<Response> {
+  const after = url.searchParams.get("after") ?? "";
+  if (after !== "" && !/^heard\/v1\/live\/[0-9A-Za-z/._-]{1,100}$/.test(after)) return refuse({ status: 400, why: "after: the key the page before gave in next" });
+  return new Response(await decodesPageOf(env, call, after), { headers: { "content-type": "application/json" } });
+}
+
+/** GET /v0/export/history?key=, the owner's only: one history part held and not set aside, as stored (gzipped JSON lines), streamed. */
+async function historyPart(env: Env, url: URL): Promise<Response> {
+  const key = url.searchParams.get("key") ?? "";
+  if (!key.startsWith("heard/v1/history/")) return refuse({ status: 400, why: "key: a history part's key, as the copy lists it" });
+  const body = await historyPartOf(env, key);
+  if (!body) return Response.json({ why: "key: no such history part is held" }, { status: 404 });
+  return new Response(body, { headers: { "content-type": "application/gzip" } });
 }
 
 /** GET /v0/past-calls, the owner's only: how many past calls are worked out, and how many days wait. */
