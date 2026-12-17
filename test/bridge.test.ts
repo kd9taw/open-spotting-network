@@ -197,13 +197,14 @@ describe("backoff", () => {
     expect(b.nextTickAt() - now).toBe(3_750);
   });
 
-  it("starts again from 5 s once a connection has lasted 60 s", async () => {
+  it("starts again from 5 s once a connection has delivered a spot and lasted 60 s", async () => {
     broker.failDial = true;
     const b = make();
     await untilDials(b, 4);
     broker.failDial = false;
     await untilDials(b, 5);
     broker.accept();
+    broker.h!.onData(publish(spot(1, now / 1000)));
     now += 30_000;
     broker.h!.onData(PINGRESP);
     await b.tick();
@@ -539,6 +540,19 @@ describe("a connection that delivers no spots", () => {
     broker.h!.onData(publish(spot(1, now / 1000)));
     await pings(b, 30_000);
     expect(saved.at(-1)!.failures).toBe(0);
+  });
+
+  it("does not carry a spot from an earlier connection over to a quiet one", async () => {
+    const b = make();
+    await b.tick();
+    broker.accept();
+    broker.h!.onData(publish(spot(1, now / 1000)));
+    now += 10_000;
+    broker.h!.onClose("reset");
+    await untilDials(b, 2);
+    broker.accept();
+    await pings(b, 90_000);
+    expect(saved.at(-1)!.failures).toBe(2);
   });
 
   it("keeps the count across a restart during a quiet connection", async () => {

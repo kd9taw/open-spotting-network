@@ -16,8 +16,8 @@ export type Dial = (handlers: Handlers) => Promise<Conn>;
 
 export interface BackoffState {
   /**
-   * Connection attempts since a connection last stayed up for STABLE_MS. A drop for no
-   * spots puts back the count its attempt set, so such a connection never counts as stable.
+   * Connection attempts since a connection last delivered a spot and stayed up for
+   * STABLE_MS. A connection that delivers no spot never resets it.
    */
   failures: number;
   /** The last attempt, or the last drop for no spots: the wait is counted from it. */
@@ -106,8 +106,8 @@ export class Bridge {
   private lastRxAt = 0;
   /** The last PUBLISH, or the SUBACK if none since. */
   private lastSpotAt = 0;
-  /** `backoff.failures` as this connection's attempt set it, before any stable reset. */
-  private failuresAtConnect = 0;
+  /** Whether this connection has delivered a PUBLISH since its SUBACK. */
+  private gotSpot = false;
   private batch: Spot[] = [];
   private seen = new Map<number, number>();
   private accountedTo: number;
@@ -144,16 +144,15 @@ export class Bridge {
       if (now - this.lastRxAt > SILENCE_MS) {
         this.drop("silent for 90 s");
       } else if (now - this.lastSpotAt > NO_SPOTS_MS) {
-        // Not a stable connection after all: put back this attempt's count, undoing any
-        // reset at STABLE_MS, and let the wait double past BACKOFF_MAX_MS to QUIET_MAX_MS.
+        // The count stands (zero if this connection delivered spots and stayed up, else this
+        // attempt's), and the wait may double past BACKOFF_MAX_MS to QUIET_MAX_MS.
         // Saved with the drop as the reference, so a restart waits the same.
-        this.backoff.failures = this.failuresAtConnect;
         this.backoff.lastAttemptAt = now;
         this.backoff.quiet = true;
         this.o.onBackoff(this.backoff);
         this.drop("no spots for 10 min");
       } else {
-        if (this.backoff.failures > 0 && now - this.connectedAt >= STABLE_MS) {
+        if (this.backoff.failures > 0 && this.gotSpot && now - this.connectedAt >= STABLE_MS) {
           this.backoff.failures = 0;
           this.o.onBackoff(this.backoff);
         }
@@ -210,7 +209,6 @@ export class Bridge {
     this.lastRxAt = now;
     this.decoder = new Decoder();
     this.backoff.failures++;
-    this.failuresAtConnect = this.backoff.failures;
     this.backoff.lastAttemptAt = now;
     this.backoff.quiet = undefined;
     this.o.onBackoff(this.backoff);
@@ -249,6 +247,7 @@ export class Bridge {
     for (const p of packets) {
       if (p.type === "publish") {
         this.lastSpotAt = now;
+        this.gotSpot = true;
         if (this.subscribed === this.o.topics || this.o.topics.some((f) => topicMatches(f, p.topic))) this.spot(p.payload, now);
         else this.archiveOnly(p.payload);
       } else if (p.type === "connack") {
@@ -259,6 +258,7 @@ export class Bridge {
         this.state = "connected";
         this.connectedAt = now;
         this.lastSpotAt = now;
+        this.gotSpot = false;
         this.o.onEvent("connected", this.subscribed.join(" "));
       }
     }
