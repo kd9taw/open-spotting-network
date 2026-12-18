@@ -208,6 +208,45 @@ describe("promise 4: the copy holds the callsign's live decode records and histo
     expect((await allPages("Q0TEST")).lines.map((l) => l.call).sort()).toEqual(["Q0TEST", "Q0TEST", "Q0TEST/P"]);
   });
 
+  it("with no upload ever, the catch-up starts on its own: the copy says not caught up until the older files are indexed", async () => {
+    const old = (call: string, at: number) => JSON.stringify({ at, from: "m", confirmed: false, ...batch(call) });
+    objects.set("heard/v1/live/2026-12-12/1765000000000-1.gz", await gzip(`${old("Q0TEST", 1765000000000)}\n${old("W9XYZ", 1765000000000)}\n`));
+    objects.set("heard/v1/live/2026-12-12/1765000060000-2.gz", await gzip(`${old("Q0TEST/P", 1765000060000)}\n`));
+    const removals = () => worker.fetch(new Request("https://api.example/v0/removals/live", { headers: { authorization: "Bearer owner-token" } }), env as never);
+    expect((await json(await get("/v0/export?call=Q0TEST"))).decodes).toMatchObject({ files: 0, caughtUp: false });
+    expect((await json(await removals())).caughtUp).toBe(false);
+    expect(alarmAt).not.toBeNull();
+    await drain(10 * MINUTE);
+    expect((await json(await get("/v0/export?call=Q0TEST"))).decodes).toMatchObject({ files: 2, caughtUp: true });
+    expect((await json(await removals())).caughtUp).toBe(true);
+    expect((await allPages("Q0TEST")).lines.map((l) => l.call).sort()).toEqual(["Q0TEST", "Q0TEST/P"]);
+  });
+
+  it("a file written while the self-started catch-up runs is indexed once, and no older file is skipped", async () => {
+    const old = (at: number) => JSON.stringify({ at, from: "m", confirmed: false, ...batch("Q0TEST") });
+    const oldFiles = 60;
+    for (let i = 0; i < oldFiles; i++) {
+      const at = 1765000000000 + i * MINUTE;
+      objects.set(`heard/v1/live/2026-12-12/${at}-${i + 1}.gz`, await gzip(`${old(at)}\n`));
+    }
+    // A batch held and not yet written when the catch-up starts: its file's key sorts before the start's.
+    vi.setSystemTime(START + 28_000);
+    await send([batch("Q0TEST")]);
+    vi.setSystemTime(START + 29_000);
+    expect((await json(await get("/v0/export?call=Q0TEST"))).decodes.caughtUp).toBe(false);
+    // The catch-up is a few alarms long and the held batch is written at the minute, between them.
+    await drain(10 * MINUTE);
+    // And another upload after it.
+    await minute(["Q0TEST"]);
+    const all = oldFiles + 2;
+    expect((await json(await get("/v0/export?call=Q0TEST"))).decodes).toMatchObject({ files: all, caughtUp: true });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM live_files").get()).toEqual({ n: all });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM live_tx WHERE call = 'Q0TEST'").get()).toEqual({ n: all });
+    const { lines } = await allPages("Q0TEST");
+    expect(lines).toHaveLength(all);
+    expect(new Set(lines.map((l) => l.at)).size).toBe(all);
+  });
+
   it("history set aside by a removal is neither listed nor given", async () => {
     const key = "heard/v1/history/Q0TEST/owner1/2026-12-01.gz";
     objects.set(key, await gzip("x\n"));
