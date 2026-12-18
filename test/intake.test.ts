@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
-  Intake, checkOutcome, checkScore, checkStation, readCapped, scoreReply, shows, markerFor, parseContact,
+  Intake, MAX_BODY_BYTES, checkOutcome, checkScore, checkStation, readCapped, scoreReply, shows, markerFor, parseContact,
   canonical, type IntakeRows, type Outcome, type ScoreNote, type Station,
 } from "../src/intake";
 
@@ -523,11 +523,20 @@ describe("a score request", () => {
     expect(why(checkScore(ask({ keep: "yes" })))).toMatch(/^keep: /);
   });
 
-  it("takes up to 100 targets and refuses more", () => {
-    const targets = Array.from({ length: 101 }, (_, i) => `Q1A${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(65 + Math.floor(i / 26))}`);
-    expect(why(checkScore(ask({ targets: targets.slice(0, 100) })))).toBe("accepted");
-    expect(why(checkScore(ask({ targets })))).toMatch(/^targets: .*100/);
+  it("takes up to 250 targets and refuses more, with the same why as any other bad list", () => {
+    const targets = Array.from({ length: 251 }, (_, i) => `Q1A${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(65 + Math.floor(i / 26))}`);
+    expect(why(checkScore(ask({ targets: targets.slice(0, 101) })))).toBe("accepted");
+    expect(why(checkScore(ask({ targets: targets.slice(0, 250).map((call, i) => (i % 2 ? { call, snr: -20 } : call)) })))).toBe("accepted");
+    expect(why(checkScore(ask({ targets })))).toBe(BAD_ITEM);
     expect(why(checkScore(ask({ targets: [] })))).toBe("accepted");
+  });
+
+  // The program's name/version is checked as an outcome record's `app` is, and kept with the request.
+  it("keeps the program that sent it, checked as an outcome record's app; none when not sent", () => {
+    expect(checkScore(ask({ app: "nexus/1.26.1" }))).toEqual({ ok: true, request: { ...ask(), app: "nexus/1.26.1" } });
+    expect(checkScore(ask({ app: null }))).toEqual({ ok: true, request: ask() });
+    expect(checkScore(ask())).toEqual({ ok: true, request: ask() });
+    for (const app of ["", "x".repeat(41), 3, "caf\u00e9/1"]) expect(why(checkScore(ask({ app })))).toBe("app: must be null or 1 to 40 printable characters");
   });
 
   it.each([
@@ -562,7 +571,7 @@ describe("a score request", () => {
     expect(checkScore(ask({ targets: [{ call: "K1ABC" }, { call: "QA1XYZ", snr: null }] }))).toEqual({ ok: true, request: ask() });
   });
 
-  const BAD_ITEM = "targets: must be a list of at most 100 items, each a callsign in capitals or {call, snr} with snr a whole number from -40 to 60";
+  const BAD_ITEM = "targets: must be a list of at most 250 items, each a callsign in capitals or {call, snr} with snr a whole number from -40 to 60";
   it.each([
     ["a decimal", { call: "K1ABC", snr: -12.5 }],
     ["a number as text", { call: "K1ABC", snr: "-12" }],
@@ -578,10 +587,13 @@ describe("a score request", () => {
     expect(why(checkScore(ask({ targets: ["QA1XYZ", { call: "QL1AA", snr: -3 }, item] })))).toBe(BAD_ITEM);
   });
 
-  it("takes up to 100 items as objects", () => {
-    const targets = Array.from({ length: 101 }, (_, i) => ({ call: `Q1A${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(65 + Math.floor(i / 26))}`, snr: -24 + (i % 40) }));
-    expect(why(checkScore(ask({ targets: targets.slice(0, 100) })))).toBe("accepted");
+  it("takes up to 250 items as objects, and the longest such request fits in a body", () => {
+    const targets = Array.from({ length: 251 }, (_, i) => ({ call: `Q1A${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(65 + Math.floor(i / 26))}`, snr: -24 + (i % 40) }));
+    expect(why(checkScore(ask({ targets: targets.slice(0, 250) })))).toBe("accepted");
     expect(why(checkScore(ask({ targets })))).toBe(BAD_ITEM);
+    const longest = ask({ app: "x".repeat(40), targets: Array.from({ length: 250 }, () => ({ call: "Q1ABC/QRP/P", snr: -40 })) });
+    expect(why(checkScore(longest))).toBe("accepted");
+    expect(JSON.stringify(longest).length).toBeLessThan(MAX_BODY_BYTES);
   });
 
   // contact = logistic(a + b * logit(h) + c * dB / 10) where the request carried a dB, and
@@ -619,6 +631,16 @@ describe("answering a score request", () => {
     expect(intake.listScores(0, 10)).toEqual([{ id: 1, at: now, note: { call: "KD9TAW", band: "20m", mode: "FT8", scores: [
       { call: "K1ABC", p: null, show: false, h: null, basis: null, version: 0 }, { call: "QA1XYZ", p: null, show: false, h: null, basis: null, version: 0 },
     ] } }]);
+  });
+
+  it("keeps the program that sent the request with its copy, and nothing when it named none", () => {
+    intake.score(ask({ call: "Q0TEST", app: "nexus/1.26.1" }), "1.2.3.4");
+    intake.score(ask({ call: "Q0TEST" }), "1.2.3.4");
+    intake.score(ask({ call: "Q0TEST", app: null }), "1.2.3.4");
+    const [named, none, nulled] = intake.listScores(0, 10).map((s) => s.note);
+    expect(named).toMatchObject({ call: "Q0TEST", app: "nexus/1.26.1" });
+    expect(Object.keys(named!)).toEqual(["call", "band", "mode", "app", "scores"]);
+    for (const note of [none, nulled]) expect(Object.keys(note!)).toEqual(["call", "band", "mode", "scores"]);
   });
 
   it("keeps, with its copy, how likely it thought each station was to hear the operator and on what basis", () => {
