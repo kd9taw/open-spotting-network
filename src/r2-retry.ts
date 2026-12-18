@@ -8,7 +8,9 @@
  */
 export const R2_RETRY_MS = 1_000;
 
-const retryable = (e: unknown) => e instanceof Error && e.message.endsWith("(10001)");
+const retryable = (e: unknown) => e instanceof Error && e.message.endsWith("(10001)") && !retried.has(e);
+/** Errors a retry already gave: a put wrapped twice (a retrying bucket handed to keepIssued) is still retried once. */
+const retried = new WeakSet<Error>();
 
 export async function putOnceMore<T>(put: () => Promise<T>): Promise<T> {
   try {
@@ -16,6 +18,11 @@ export async function putOnceMore<T>(put: () => Promise<T>): Promise<T> {
   } catch (e) {
     if (!retryable(e)) throw e;
     await new Promise((r) => setTimeout(r, R2_RETRY_MS));
-    return put();
+    try {
+      return await put();
+    } catch (again) {
+      if (again instanceof Error) retried.add(again);
+      throw again;
+    }
   }
 }

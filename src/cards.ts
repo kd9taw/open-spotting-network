@@ -10,6 +10,7 @@ import { station } from "./stats";
 import { BANDS, CALL, MODES } from "./station-model";
 import { LIMITS, META_KEY, RBN_KEY, STALE_S, TEXT, WITHHELD_KEY, WSPR_KEY, shardKey, shardOf, type Shard } from "./card-shape";
 import { PROVISIONAL_KEY, RECEIVERS, type ProvisionalDoc } from "./provisional";
+import { putOnceMore } from "./r2-retry";
 
 export * from "./card-shape";
 const CACHE_S = 3600;
@@ -30,7 +31,7 @@ export function cardCall(given: string): string | null {
  * reads the list back.
  */
 export async function keepCardsWithheld(bucket: { put(key: string, value: string): Promise<unknown> }, calls: string[], atMs: number): Promise<void> {
-  await bucket.put(WITHHELD_KEY, JSON.stringify({ v: 1, at: Math.floor(atMs / 1000), calls }));
+  await putOnceMore(() => bucket.put(WITHHELD_KEY, JSON.stringify({ v: 1, at: Math.floor(atMs / 1000), calls })));
 }
 
 const CARD = /^\/v0\/stations\/([^/]+)\/card$/;

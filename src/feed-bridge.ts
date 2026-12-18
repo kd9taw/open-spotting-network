@@ -76,8 +76,9 @@ export class FeedBridge extends DurableObject<Env> {
       delete: (at: number) => (this.writes++, capture.delete(at)),
     };
     // The capture here holds seven days. Each row also goes to the bucket, one folder a
-    // day, where it stays (decision 52).
-    const archive = (at: number, data: Uint8Array) => env.ARCHIVE.put(`capture/${new Date(at).toISOString().slice(0, 10)}/${at}.gz`, data);
+    // day, where it stays (decision 52). Not waited for; a row refused with 10001 is put once
+    // more a second later (src/r2-retry.ts).
+    const archive = (at: number, data: Uint8Array) => putOnceMore(() => env.ARCHIVE.put(`capture/${new Date(at).toISOString().slice(0, 10)}/${at}.gz`, data));
     // The place table, saved every 5 minutes so a reload reads 30 minutes of rows, not two
     // hours: one row, about 150 KB at the busiest hour seen.
     sql.exec("CREATE TABLE IF NOT EXISTS place_snapshot (id INTEGER PRIMARY KEY, data BLOB)");

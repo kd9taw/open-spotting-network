@@ -36,6 +36,7 @@
 // of a million copies takes a few MB. Private: the chain is as tamper-evident as the owner's last
 // pull of it (tools/fetch-capture.mjs), nothing more; it is not decision 118's outside copy.
 import { GENESIS, link, sha256 } from "./fingerprints";
+import { putOnceMore } from "./r2-retry";
 
 export const ISSUED = "issued/v1/";
 /** In key order: the manifest takes them in this order. */
@@ -90,7 +91,8 @@ async function gunzip(bytes: ArrayBuffer): Promise<string> {
 export async function keepIssued(bucket: PutBucket, kind: IssuedKind, name: string, text: string): Promise<void> {
   const key = `${ISSUED}${kind}/${dayName(Date.now())}/${name}.${extension(kind)}.gz`;
   try {
-    await bucket.put(key, await gzip(text), { customMetadata: { sha256: await sha256(text) } });
+    const body = await gzip(text), hash = await sha256(text);
+    await putOnceMore(() => bucket.put(key, body, { customMetadata: { sha256: hash } }));
   } catch (e) {
     console.error(`issued: keeping ${kind} ${name} failed:`, e instanceof Error ? e.message : String(e));
   }
@@ -107,7 +109,7 @@ async function writeParts(bucket: ListBucket, day: string): Promise<{ hashes: st
   const flush = async () => {
     const text = part.join("");
     hashes.push(await sha256(text));
-    await bucket.put(`${ISSUED}days/${day}/${String(hashes.length).padStart(6, "0")}.sha256`, text);
+    await putOnceMore(() => bucket.put(`${ISSUED}days/${day}/${String(hashes.length).padStart(6, "0")}.sha256`, text));
     part = [];
   };
   for (const kind of KINDS) {
@@ -151,10 +153,10 @@ export async function fingerprintIssued(at: number, bucket: ListBucket): Promise
     const manifest = hashes.map((h) => `${h}\n`).join("");
     const digest = await sha256(manifest);
     const record: DayRecord = { v: 1, day, files, parts: hashes.length, manifest: digest, prev, hash: await link(prev, day, digest) };
-    await bucket.put(`${ISSUED}days/${day}.sha256`, manifest);
-    await bucket.put(`${ISSUED}days/${day}.json`, JSON.stringify(record));
+    await putOnceMore(() => bucket.put(`${ISSUED}days/${day}.sha256`, manifest));
+    await putOnceMore(() => bucket.put(`${ISSUED}days/${day}.json`, JSON.stringify(record)));
     // Last: a run stopped before it chains the same day again, to the same hash.
-    await bucket.put(CHAIN_KEY, JSON.stringify({ day, hash: record.hash }));
+    await putOnceMore(() => bucket.put(CHAIN_KEY, JSON.stringify({ day, hash: record.hash })));
     done.push(record);
     prev = record.hash;
     day = dayName(Date.parse(day) + DAY_MS);

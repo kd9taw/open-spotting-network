@@ -22,6 +22,7 @@ import { HISTORY_BYTES_A_DAY_AN_ADDRESS, HISTORY_MAX_BYTES_A_CALL, HISTORY_NOT_O
 import { MAX_BODY_BYTES, markerFor, readCapped } from "./intake";
 import { exportPage } from "./export-page";
 import { programOf } from "./outcomes";
+import { putOnceMore } from "./r2-retry";
 import { PAST_CALLS_MAX_INPUT, PAST_CALLS_QUIET_MS, PAST_CALLS_TRIES, RULES, dayInput, edgeLines, runRules, withoutShortEdges, type NotWorkedOut } from "./past-calls";
 
 const MINUTE = 60_000;
@@ -878,7 +879,7 @@ export class Heard extends DurableObject<Env> {
     // parts sent at once cannot pass the limit together; a failed write gives them back.
     sql.exec("UPDATE history_addr SET gz = gz + ? WHERE marker = ? AND day = ?", part.gz.length, from, today);
     try {
-      await this.env.ARCHIVE.put(part.key, part.gz, { customMetadata: { sha256: part.hash, owner: part.owner, at: String(now), from } });
+      await putOnceMore(() => this.env.ARCHIVE.put(part.key, part.gz, { customMetadata: { sha256: part.hash, owner: part.owner, at: String(now), from } }));
     } catch (e) {
       console.error("heard history: writing to the bucket failed:", e instanceof Error ? e.message : String(e));
       sql.exec("UPDATE history_addr SET gz = gz - ? WHERE marker = ? AND day = ?", part.gz.length, from, today);
@@ -1009,7 +1010,7 @@ export class Heard extends DurableObject<Env> {
     let bytes = 0;
     try {
       const body = await gzip(`${rows.map((r) => r.lines).join("\n")}\n`);
-      await this.env.ARCHIVE.put(key, body);
+      await putOnceMore(() => this.env.ARCHIVE.put(key, body));
       bytes = body.length;
     } catch (e) {
       console.error("heard: writing to the bucket failed:", e instanceof Error ? e.message : String(e));
@@ -1214,7 +1215,10 @@ export class Heard extends DurableObject<Env> {
       aside.push({ call: base(o.call), line: i, parts: JSON.stringify(parts), at });
       changed = true;
     });
-    if (changed) await this.env.ARCHIVE.put(key, await gzip(lines.join("\n")));
+    if (changed) {
+      const body = await gzip(lines.join("\n"));
+      await putOnceMore(() => this.env.ARCHIVE.put(key, body));
+    }
     // After the write, as things now stand: parts of a removal undone meanwhile come back on
     // the next file; the index is the file's own.
     const still = new Map(sql.exec<{ call: string; at: number }>("SELECT call, at FROM live_removed").toArray().map((r) => [r.call, r.at]));

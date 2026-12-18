@@ -51,6 +51,7 @@ import {
 import entityList from "./dxcc-entities.json";
 import { ATTRIBUTION } from "./intake";
 import { keepIssued } from "./issued";
+import { putOnceMore } from "./r2-retry";
 
 /** The trigger: 7 minutes after each quarter hour, when the quarter's capture rows are all stored. */
 export const DXCC_CRON = "7,22,37,52 * * * *";
@@ -224,7 +225,7 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
   // again, nor, when a removal was undone, leave a list naming a station it counted.
   if (rm.join() !== (state.rm ?? []).join()) {
     state.rm = rm;
-    await d.bucket.put(STATE_KEY, JSON.stringify(state));
+    await putOnceMore(() => d.bucket.put(STATE_KEY, JSON.stringify(state)));
   }
   const held = new Set(state.hours);
   const known = new Map<number, number>();
@@ -236,7 +237,7 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
   const wanted = new Set([...inputHours(end), ...usualHours(end)]);
   const madeNow: number[] = [];
   const keep = async (h: Hour) => {
-    await d.bucket.put(hKey(h.end), JSON.stringify(hourToJson(h)));
+    await putOnceMore(() => d.bucket.put(hKey(h.end), JSON.stringify(hourToJson(h))));
     held.add(h.end);
     updateKnown(known, h);
     madeNow.push(h.end);
@@ -282,7 +283,7 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
   }
   // Before the sweeps: a quarter, or an hour the rebuild made, goes only once the hour is on record as held.
   knownKeys(known, end); // drops what is past the known hours
-  await d.bucket.put(STATE_KEY, JSON.stringify({ v: 1, hours: [...held].sort((a, b) => a - b), known: [...known].flat(), ...(rm.length ? { rm } : {}) } satisfies State));
+  await putOnceMore(() => d.bucket.put(STATE_KEY, JSON.stringify({ v: 1, hours: [...held].sort((a, b) => a - b), known: [...known].flat(), ...(rm.length ? { rm } : {}) } satisfies State)));
   if (built.length) await d.bucket.delete(built);
   // A quarter is kept 2 hours, then until its hour is made: swept on every run, oldest first,
   // one listing, so a quarter whose hour was made during an outage, or is no longer read, goes too.
@@ -319,7 +320,8 @@ export async function rebuildDxcc(at: number, d: Omit<Deps, "model">): Promise<{
     if (oldest - (e - HOUR_MS) > MAX_GAP_MS) continue;
     const maker = hourMaker(e, withheld);
     for (let k = 0; k < 4; k++) maker.add(await tally(d.capture, e - k * QUARTER_MS, withheld));
-    await d.bucket.put(`${BUILT}${e}.json`, JSON.stringify({ v: 1, rm: [...withheld], hour: hourToJson(maker.done()) } satisfies Built));
+    const built = JSON.stringify({ v: 1, rm: [...withheld], hour: hourToJson(maker.done()) } satisfies Built);
+    await putOnceMore(() => d.bucket.put(`${BUILT}${e}.json`, built));
     made.push(e);
   }
   return { made };
@@ -341,7 +343,7 @@ async function quarter(d: Deps, end: number, withheld: ReadonlySet<number>, budg
   budget.read++;
   // Kept even with no row: a hole stays a hole, and is not read again.
   const j = await tally(d.capture, end, withheld);
-  await d.bucket.put(qKey(end), JSON.stringify(j));
+  await putOnceMore(() => d.bucket.put(qKey(end), JSON.stringify(j)));
   return j;
 }
 
@@ -390,7 +392,7 @@ async function hourly(d: Deps, end: number, held: Set<number>, known: Map<number
     const at = new Map(t.keys.map((k, i) => [k, i]));
     const before = g.cuts[last.cut]?.hours.length ?? 0;
     g.cuts[last.cut] = addGrade(g.cuts[last.cut], end, last, (k) => t.heard[at.get(k) ?? -1] === 1);
-    if (g.cuts[last.cut]!.hours.length !== before) await d.bucket.put(gradeKey(day), JSON.stringify(g));
+    if (g.cuts[last.cut]!.hours.length !== before) await putOnceMore(() => d.bucket.put(gradeKey(day), JSON.stringify(g)));
   }
   // Withheld by itself when the stored live edge of the last 7 days is at or under zero. With no
   // grade yet for this model's cut (a new model, the first hours) the edge is null and next is
@@ -401,20 +403,20 @@ async function hourly(d: Deps, end: number, held: Set<number>, known: Map<number
   const nextWhy = live.edge !== null && live.edge <= 0 ? TEXT.nextWithheld : null;
 
   const r4 = (x: number) => Math.round(x * 10_000) / 10_000;
-  await d.bucket.put(LAST_KEY, JSON.stringify({
+  await putOnceMore(() => d.bucket.put(LAST_KEY, JSON.stringify({
     v: 1, asOf: end / 1000, cut: d.model.cut, keys: [...t.rows].map((i) => t.keys[i]!), p: [...p].map(r4), b: [...b].map(r4),
-  } satisfies Last));
+  } satisfies Last)));
 
   const docs = fieldDocs(t, nextWhy ? null : p, { cut: d.model.cut, modes: d.model.modes, nextWhy });
   const texts = new Map<string, string>();
   for (const [f, doc] of docs) {
     const text = JSON.stringify(doc);
     texts.set(fieldCode(f), text);
-    await d.bucket.put(fieldKey(fieldCode(f)), text);
+    await putOnceMore(() => d.bucket.put(fieldKey(fieldCode(f)), text));
   }
   const index: NextIndex = { v: 1, asOf: end / 1000, measured: t.measured, cut: d.model.cut, modes: d.model.modes, nextWhy, fields: [...docs.keys()].map(fieldCode).sort() };
   const indexText = JSON.stringify(index);
-  await d.bucket.put(NEXT_KEY, indexText);
+  await putOnceMore(() => d.bucket.put(NEXT_KEY, indexText));
   // The hour's figures as issued (src/issued.ts): the index, then each field's document in its
   // order, each line the text stored. Never throws.
   await keepIssued(d.bucket, "dxcc-next", String(index.asOf), [indexText, ...index.fields.map((f) => texts.get(f)!)].map((l) => `${l}\n`).join(""));
