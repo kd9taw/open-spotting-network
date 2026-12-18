@@ -7,11 +7,13 @@ import { reachModels, reachRoute, type ReachModel, type ReachModels } from "./re
 import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, type Refusal } from "./intake";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
-import { heardHistoryRoute, heardRoute, liveStatusOf, pastCallsCount, pastCallsOf, setHistoryAsideOf, setLiveAsideOf } from "./heard-object";
+import { heardCountsRoute, heardHistoryRoute, heardRoute, liveStatusOf, pastCallsCount, pastCallsOf, setHistoryAsideOf, setLiveAsideOf } from "./heard-object";
 import { cardRoute, isCardPath, isStationCardPath } from "./cards";
 import { runProvisional } from "./provisional";
 import { timingId, timingRecord } from "./timing";
 import { startJobs } from "./jobs";
+import { DAILY_CRON, fingerprintIssued } from "./issued";
+import { copyRoute } from "./copy";
 
 export { FeedBridge } from "./feed-bridge";
 export { Outcomes } from "./outcomes";
@@ -80,6 +82,8 @@ export default {
     }
     // Once an hour, alone too: the earlier hours those figures read and the bucket lacks.
     if (controller.cron === REBUILD_CRON) return void (await rebuildDxcc(at, { bucket: env.ARCHIVE, capture }));
+    // Once a day, alone: the fingerprint of the forecasts kept as issued (src/issued.ts).
+    if (controller.cron === DAILY_CRON) return void (await fingerprintIssued(at, env.ARCHIVE));
     const first = await Promise.allSettled([
       refreshBands(at, { bucket: env.ARCHIVE, capture, model: bandsModel as Model }),
       at % 86_400_000 < 15 * 60_000 && env.OUTCOMES.getByName("log").writeCardsWithheld(at),
@@ -116,6 +120,8 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
       const minutes = Math.min(Math.max(Number(url.searchParams.get("minutes")) || 25, 1), 25);
       return Response.json(await bridge.heard(call, minutes, url.searchParams.get("band") ?? undefined));
     }
+    // The owner's second copy of the decode files and the kept forecasts (src/copy.ts).
+    if (url.pathname === "/capture/objects" || url.pathname === "/capture/object") return copyRoute(request, env, url);
     if (url.pathname === "/capture") {
       const after = Number(url.searchParams.get("after")) || 0;
       return Response.json(await bridge.captureList(after, 1000));
@@ -155,6 +161,12 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   // What receivers decoded: its own object, behind its own switch (src/heard-object.ts).
   if (url.pathname === "/v0/heard") return heardRoute(request, env);
   if (url.pathname === "/v0/heard/history") return heardHistoryRoute(request, env);
+  // The owner's private count of decode records (decision 203): the token only, no CORS.
+  if (url.pathname === "/v0/heard/counts") {
+    if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
+    if (!(await authorised(request, env))) return new Response("Unauthorized", { status: 401 });
+    return heardCountsRoute(env);
+  }
   const posts = ["/v0/outcome", "/v0/station", "/v0/score", "/v0/check"];
   const gets = ["/v0/outcomes", "/v0/stations", "/v0/scores", "/v0/programs", "/v0/stats", "/v0/fingerprints"];
   const method = posts.includes(url.pathname) ? "POST" : gets.includes(url.pathname) ? "GET" : null;

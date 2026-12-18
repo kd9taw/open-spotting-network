@@ -50,6 +50,7 @@ import {
 } from "./dxcc";
 import entityList from "./dxcc-entities.json";
 import { ATTRIBUTION } from "./intake";
+import { keepIssued } from "./issued";
 
 /** The trigger: 7 minutes after each quarter hour, when the quarter's capture rows are all stored. */
 export const DXCC_CRON = "7,22,37,52 * * * *";
@@ -405,9 +406,18 @@ async function hourly(d: Deps, end: number, held: Set<number>, known: Map<number
   } satisfies Last));
 
   const docs = fieldDocs(t, nextWhy ? null : p, { cut: d.model.cut, modes: d.model.modes, nextWhy });
-  for (const [f, doc] of docs) await d.bucket.put(fieldKey(fieldCode(f)), JSON.stringify(doc));
+  const texts = new Map<string, string>();
+  for (const [f, doc] of docs) {
+    const text = JSON.stringify(doc);
+    texts.set(fieldCode(f), text);
+    await d.bucket.put(fieldKey(fieldCode(f)), text);
+  }
   const index: NextIndex = { v: 1, asOf: end / 1000, measured: t.measured, cut: d.model.cut, modes: d.model.modes, nextWhy, fields: [...docs.keys()].map(fieldCode).sort() };
-  await d.bucket.put(NEXT_KEY, JSON.stringify(index));
+  const indexText = JSON.stringify(index);
+  await d.bucket.put(NEXT_KEY, indexText);
+  // The hour's figures as issued (src/issued.ts): the index, then each field's document in its
+  // order, each line the text stored. Never throws.
+  await keepIssued(d.bucket, "dxcc-next", String(index.asOf), [indexText, ...index.fields.map((f) => texts.get(f)!)].map((l) => `${l}\n`).join(""));
   return { asOf: end / 1000, chances: nextWhy ? 0 : t.rows.length };
 }
 const hourFromJsonOrUndefined = (j: HourJson | null) => (j ? hourFromJson(j) : undefined);

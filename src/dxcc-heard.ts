@@ -4,8 +4,9 @@
 // reply is kept at the edge until the next are due. Areas and entities only: no callsign, no
 // locator finer than the field, no count. Stations under a removal are left out, as in
 // GET /v0/dxcc/next: within about two minutes, as the schema says.
-import { NOW_BANDS } from "./bands";
-import { DXCC_MODES, HEARD_WINDOW_S, type EntityHeard } from "./dxcc";
+// Each pass is kept as issued by the bridge, once (src/issued.ts); a request writes nothing.
+import { NOW_BANDS, fieldCode } from "./bands";
+import { DXCC_MODES, HEARD_WINDOW_S, type EntityHeard, type HeardTally } from "./dxcc";
 import { NAMES, fieldAndBand } from "./dxcc-next";
 import { ATTRIBUTION } from "./intake";
 
@@ -46,11 +47,20 @@ export async function dxccHeard(url: URL, d: Deps): Promise<Response> {
     const why = !got ? TEXT.failed : got.state === "cold" ? TEXT.loading : TEXT.stopped;
     return Response.json({ why, asOf: got?.asOf ?? null }, { status: 503, headers: { "cache-control": "no-store", "retry-after": "60" } });
   }
+  const reply = heardReply(got, field, band);
+  const age = Math.min(HEARD_HELD_S, Math.max(1, Math.floor(got.nextAsOf - d.now / 1000)));
+  const r = Response.json(reply, { headers: { "cache-control": `public, max-age=${age}` } });
+  await d.cache.put(key, r.clone());
+  return r;
+}
+
+/** The reply for one field and band from one pass's figures: all a reply holds, so a kept pass gives every reply it served. */
+export function heardReply(got: Extract<FieldHeard, { state: "ready" }>, field: string, band: string | null) {
   const by = new Map<number, EntityHeard[]>();
   for (const h of got.heard) if (band === null || h.band === band) by.set(h.entity, [...(by.get(h.entity) ?? []), h]);
   const order = (h: EntityHeard) => NOW_BANDS.indexOf(h.band as never);
   const latest = (hs: EntityHeard[]) => Math.max(...hs.map((h) => h.last));
-  const reply = {
+  return {
     v: 1,
     asOf: got.asOf,
     nextAsOf: got.nextAsOf,
@@ -68,8 +78,19 @@ export async function dxccHeard(url: URL, d: Deps): Promise<Response> {
       })),
     attribution: ATTRIBUTION,
   };
-  const age = Math.min(HEARD_HELD_S, Math.max(1, Math.floor(got.nextAsOf - d.now / 1000)));
-  const r = Response.json(reply, { headers: { "cache-control": `public, max-age=${age}` } });
-  await d.cache.put(key, r.clone());
-  return r;
+}
+
+/**
+ * One pass's figures for every field, kept as issued once per pass by the bridge (src/issued.ts):
+ * every reply of the pass is heardReply(fieldOf(snapshot, field), field, band).
+ */
+export function heardSnapshot(tally: Extract<HeardTally, { state: "ready" }>, nextAsOf: number): string {
+  const fields = Object.fromEntries([...tally.fields].map(([f, heard]) => [fieldCode(f), heard] as const).sort(([a], [b]) => (a < b ? -1 : 1)));
+  return JSON.stringify({ v: 1, asOf: tally.asOf, since: tally.since, nextAsOf, fields });
+}
+
+/** A field's figures as the bridge answered them, from a kept snapshot. */
+export function fieldOf(snapshot: string, field: string): Extract<FieldHeard, { state: "ready" }> {
+  const s = JSON.parse(snapshot) as { asOf: number; since: number; nextAsOf: number; fields: Record<string, EntityHeard[]> };
+  return { state: "ready", asOf: s.asOf, since: s.since, nextAsOf: s.nextAsOf, heard: s.fields[field] ?? [] };
 }

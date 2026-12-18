@@ -27,7 +27,7 @@ const { default: worker } = await import("../src/index");
 const { ATTRIBUTION, PUBLIC } = await import("../src/intake");
 const { WITHHELD_KEY } = await import("../src/card-shape");
 const { NOW_BANDS, fieldCode } = await import("../src/bands");
-const { TEXT } = await import("../src/dxcc-heard");
+const { TEXT, heardReply, fieldOf } = await import("../src/dxcc-heard");
 const { default: example } = await import("../examples/v0/dxcc-heard-reply.json");
 const { default: schema } = await import("../schema/v0/dxcc-heard-reply.schema.json");
 const { valid } = await import("./json-schema");
@@ -76,12 +76,18 @@ let cache: ReturnType<typeof fakeCache>;
 /** The removals list's text in the bucket; null for none, or a promise to answer with. */
 let removals: string | null | Promise<null>;
 let asked: number;
+/** What the bridge wrote to the bucket, and whether its writes fail. */
+let archivePuts: Map<string, Uint8Array>;
+let failPuts = false;
 const inside = (f: Feed = feed) => f as unknown as Inside;
 
 /** The bridge object over `db`, its reload done. */
 async function start(vars: Record<string, string> = {}) {
   const ARCHIVE = {
-    put: async () => {},
+    put: async (key: string, bytes: Uint8Array) => {
+      if (failPuts) throw new Error("bucket down");
+      archivePuts.set(key, bytes);
+    },
     get: async (key: string) => {
       expect(key).toBe(WITHHELD_KEY);
       const text = await removals;
@@ -100,6 +106,7 @@ beforeEach(async () => {
   (globalThis as { caches?: unknown }).caches = { default: cache };
   withhold();
   asked = 0;
+  archivePuts = new Map();
   await start();
   env = { BRIDGE: { getByName: () => ({ dxccHeard: (f: string) => (asked++, feed.dxccHeard(f)) }) } } as unknown as Env;
 });
@@ -528,5 +535,65 @@ describe("areas and entities only", () => {
     for (const extra of [{ receivers: 2 }, { stations: 2 }, { call: "Q0TEST" }, { snr: -3 }]) expect(valid(schema, withBand(extra)), JSON.stringify(extra)).toBe(false);
     expect(valid(schema, { ...example, entities: [{ ...e0, call: "Q0TEST" }] })).toBe(false);
     expect(valid(schema, { ...example, stations: 3 })).toBe(false);
+  });
+});
+
+describe("kept as issued (decision 203): one object a pass, written by the bridge, never by a request", () => {
+  const settle = () => new Promise((r) => setTimeout(r, 30));
+  const kept = () => [...archivePuts.keys()].filter((k) => k.startsWith("issued/v1/dxcc-heard/")).sort();
+  const unzip = (key: string) => new Response(new Blob([archivePuts.get(key)!]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+  /** A request from a data centre of its own: its own empty edge cache. */
+  const fromElsewhere = async (query: string) => {
+    (globalThis as { caches?: unknown }).caches = { default: fakeCache() };
+    try {
+      return await (await get(query)).text();
+    } finally {
+      (globalThis as { caches?: unknown }).caches = { default: cache };
+    }
+  };
+
+  it("many requests in one pass, same and different fields and bands, from many data centres, write one object; every reply is heardReply of it", async () => {
+    await batch(spot(230, 600), spot(291, 60, { band: "40m" }), spot(1, 30, { receiverGrid: "JO22", receiverCall: "Q0RB" }));
+    const replies = new Map<string, string>();
+    for (const q of ["?field=EN", "?field=EN&band=40m", "?field=JO", "?field=FN", "?field=EN&band=20m"]) {
+      for (let k = 0; k < 20; k++) replies.set(q, await fromElsewhere(q));
+      replies.set(q, await (await get(q)).text());
+    }
+    await settle();
+    const { nextAsOf } = JSON.parse(replies.get("?field=EN")!) as Reply;
+    const day = new Date(Date.now()).toISOString().slice(0, 10);
+    expect(kept()).toEqual([`issued/v1/dxcc-heard/${day}/${nextAsOf}.json.gz`]);
+    const snapshot = await unzip(kept()[0]!);
+    for (const [q, text] of replies) {
+      const u = new URLSearchParams(q.slice(1));
+      expect(text, q).toBe(JSON.stringify(heardReply(fieldOf(snapshot, u.get("field")!), u.get("field")!, u.get("band"))));
+    }
+  });
+
+  it("one more object only when the next pass is made, however many ask", async () => {
+    await batch(spot(230, 600));
+    for (let k = 0; k < 10; k++) await fromElsewhere(`?field=${["EN", "FN", "JO"][k % 3]}`);
+    await nextMinute();
+    for (let k = 0; k < 10; k++) await fromElsewhere(`?field=${["EN", "FN", "JO"][k % 3]}`);
+    await settle();
+    expect(kept()).toHaveLength(2);
+  });
+
+  it("no figures, nothing kept; a bucket that fails costs the reply nothing", async () => {
+    await start();
+    await fromElsewhere("?field=EN");
+    await settle();
+    expect(kept()).toEqual([]);
+    await batch(spot(230, 600));
+    failPuts = true;
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect((JSON.parse(await fromElsewhere("?field=EN")) as Reply).entities.map((e) => e.id)).toEqual([230]);
+      await settle();
+    } finally {
+      errors.mockRestore();
+      failPuts = false;
+    }
+    expect(kept()).toEqual([]);
   });
 });

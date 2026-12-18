@@ -4,6 +4,8 @@
 // osn-capture bucket. No live product reads these records back (only a removal on request,
 // to strip the operator's transmission parts from them, decision 215), and every line is
 // marked unconfirmed (only a later, offline check against the feed confirms a receiver).
+// The owner alone gets them, behind the token: a count with no callsign
+// (GET /v0/heard/counts) and a second copy of the files (src/copy.ts), decision 203.
 //
 // The off switch is HEARD_ON. Anything but exactly "on", including unset, is off: the route
 // answers 503 without reaching the object, and the object takes nothing and writes nothing.
@@ -14,9 +16,10 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { base } from "./gate0";
-import { HEARD_BANDS_AT_ONCE, HEARD_CALL_PER_HOUR, HEARD_IP_PER_HOUR, HEARD_MAX_BATCHES, HEARD_OFF_WHY, SENT, checkHeard, type HeardBatch, type HeardSlot } from "./heard";
+import { HEARD_BANDS_AT_ONCE, HEARD_CALL_PER_HOUR, HEARD_IP_PER_HOUR, HEARD_MAX_BATCHES, HEARD_OFF_WHY, SENT, addTally, checkHeard, type HeardBatch, type HeardSlot, type HeardTally } from "./heard";
 import { HISTORY_BYTES_A_DAY_AN_ADDRESS, HISTORY_MAX_BYTES_A_CALL, HISTORY_NOT_OWNER_WHY, HISTORY_PARTS_A_DAY, HISTORY_PARTS_A_DAY_AN_ADDRESS, checkHistoryPart, splitOf, splitToRead, toNextDay, type HistoryAnswer, type HistoryPart } from "./heard-history";
 import { MAX_BODY_BYTES, markerFor, readCapped } from "./intake";
+import { programOf } from "./outcomes";
 import { PAST_CALLS_MAX_INPUT, PAST_CALLS_QUIET_MS, PAST_CALLS_TRIES, RULES, dayInput, edgeLines, runRules, withoutShortEdges, type NotWorkedOut } from "./past-calls";
 
 const MINUTE = 60_000;
@@ -75,6 +78,19 @@ export async function heardHistoryRoute(request: Request, env: Env): Promise<Res
   const answer = await env.HEARD.getByName("history").addHistory({ ...got.part, ip });
   if (answer.why) return Response.json({ why: answer.why }, { status: answer.status, headers: answer.retryAfter === undefined ? undefined : { "retry-after": String(answer.retryAfter) } });
   return Response.json({ result: answer.result, call: got.part.call, day: got.day });
+}
+
+export type HeardCount = HeardTally & {
+  day: string;
+  kind: "live" | "history";
+};
+
+/** GET /v0/heard/counts, the owner's alone (the token is checked by the router): both instances' rows. */
+export async function heardCountsRoute(env: Env): Promise<Response> {
+  const [live, history] = await Promise.all([env.HEARD.getByName("heard").decodeCounts(), env.HEARD.getByName("history").decodeCounts()]);
+  const counts = [...live.counts, ...history.counts];
+  const parts = [...live.parts, ...history.parts];
+  return Response.json({ counts, parts });
 }
 
 /** The reply's `history` on a removal or undo that could not reach the Heard object. */
@@ -203,6 +219,12 @@ export class Heard extends DurableObject<Env> {
     // parts could not be read, how many times it was tried and when it is tried again.
     sql.exec("CREATE TABLE IF NOT EXISTS past_todo (sent TEXT NOT NULL, day TEXT NOT NULL, call TEXT NOT NULL, at INTEGER NOT NULL, n INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, retry INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (sent, day))");
     sql.exec("CREATE INDEX IF NOT EXISTS past_todo_call ON past_todo (call, at)");
+    // The owner's private count (decision 203), by UTC day of arrival: what was stored, live in
+    // the "heard" instance and history in the "history" one, by program, app and band; and the
+    // history parts stored or replaced, with their gzipped bytes. No callsign, locator or marker.
+    // A replaced part counts again in full: these count arrivals, not what is held.
+    sql.exec("CREATE TABLE IF NOT EXISTS heard_count (day TEXT NOT NULL, kind TEXT NOT NULL, src TEXT NOT NULL, app TEXT NOT NULL, band TEXT NOT NULL, batches INTEGER NOT NULL, slots INTEGER NOT NULL, decodes INTEGER NOT NULL, PRIMARY KEY (day, kind, src, app, band))");
+    sql.exec("CREATE TABLE IF NOT EXISTS heard_parts (day TEXT NOT NULL, result TEXT NOT NULL, parts INTEGER NOT NULL, gz INTEGER NOT NULL, PRIMARY KEY (day, result))");
     // The held size is summed in SQLite, and only keys still inside the repeat window come
     // back into memory: after a long bucket outage the store may hold far more than the
     // object's memory, and a constructor that failed would keep the alarm from draining it.
@@ -258,6 +280,7 @@ export class Heard extends DurableObject<Env> {
     const lines: string[] = [];
     const taken: string[] = [];
     const sentBy = new Set<string>();
+    const tally = new Map<string, HeardTally>();
     checked.forEach((got, i) => {
       if (!got.ok) return void out.refused.push({ i, why: got.why });
       const batch = got.record;
@@ -280,13 +303,16 @@ export class Heard extends DurableObject<Env> {
         return true;
       });
       out.accepted++;
-      if (fresh.length) lines.push(JSON.stringify({ at: now, from, confirmed: false, ...batch, slots: fresh }));
+      if (!fresh.length) return;
+      lines.push(JSON.stringify({ at: now, from, confirmed: false, ...batch, slots: fresh }));
       if (fresh.some(hasParts)) sentBy.add(call);
+      addTally(tally, batch, fresh);
     });
 
     if (lines.length) {
       const text = lines.join("\n");
       this.ctx.storage.sql.exec("INSERT INTO pending (at, lines, keys, tx) VALUES (?, ?, ?, ?)", now, text, JSON.stringify(taken), JSON.stringify([...sentBy]));
+      this.#count(now, "live", tally.values());
       this.held += text.length;
       // By the minute, whatever later alarm is set (a set-aside deletion, decision 215).
       await this.#alarmBy(nextMinute(now));
@@ -589,6 +615,45 @@ export class Heard extends DurableObject<Env> {
     return new Response(object.body.pipeThrough(new DecompressionStream("gzip"))).text();
   }
 
+  /**
+   * For the owner's second copy (src/copy.ts): the parts held and not set aside, by key, after
+   * `after`: each key, its gzipped size, and the SHA-256 of its text as its version.
+   */
+  historyHeld(after: string, limit: number): { key: string; size: number; version: string }[] {
+    return this.ctx.storage.sql
+      .exec<{ key: string; size: number; version: string }>("SELECT key, gz AS size, hash AS version FROM history WHERE aside IS NULL AND key > ? ORDER BY key LIMIT ?", after, limit)
+      .toArray();
+  }
+
+  /** Whether the part at `key` is held and not set aside (src/copy.ts). */
+  holdsPart(key: string): boolean {
+    return this.ctx.storage.sql.exec("SELECT 1 FROM history WHERE key = ? AND aside IS NULL", key).toArray().length > 0;
+  }
+
+  /** The owner's private count (decision 203): this instance's rows, by day. */
+  decodeCounts(): { counts: HeardCount[]; parts: { day: string; result: string; parts: number; gz: number }[] } {
+    const sql = this.ctx.storage.sql;
+    return {
+      counts: sql.exec<HeardCount>("SELECT day, kind, src, app, band, batches, slots, decodes FROM heard_count ORDER BY day, kind, band, src, app").toArray(),
+      parts: sql.exec<{ day: string; result: string; parts: number; gz: number }>("SELECT day, result, parts, gz FROM heard_parts ORDER BY day, result").toArray(),
+    };
+  }
+
+  /**
+   * Adds tallies to the day's rows. `app` is counted by its listed program name, as the program
+   * totals are (programOf, src/outcomes.ts: a listed name, else "other" or "unknown"), so the rows
+   * are bounded and keep no text a sender chose.
+   */
+  #count(now: number, kind: "live" | "history", tallies: Iterable<HeardTally>) {
+    const day = new Date(now).toISOString().slice(0, 10);
+    for (const t of tallies) {
+      this.ctx.storage.sql.exec(
+        "INSERT INTO heard_count (day, kind, src, app, band, batches, slots, decodes) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (day, kind, src, app, band) DO UPDATE SET batches = batches + excluded.batches, slots = slots + excluded.slots, decodes = decodes + excluded.decodes",
+        day, kind, t.src, programOf(t.app, null).program, t.band, t.batches, t.slots, t.decodes,
+      );
+    }
+  }
+
   #ownerOf(call: string): string | undefined {
     return this.ctx.storage.sql.exec<{ owner: string }>("SELECT owner FROM history_owner WHERE call = ?", call).toArray()[0]?.owner;
   }
@@ -686,6 +751,11 @@ export class Heard extends DurableObject<Env> {
     sql.exec(
       "INSERT INTO history (key, call, owner, hash, raw, gz, aside, fmt, tx) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET owner = excluded.owner, hash = excluded.hash, raw = excluded.raw, gz = excluded.gz, aside = excluded.aside, fmt = excluded.fmt, tx = excluded.tx",
       part.key, call, part.owner, part.hash, part.raw, part.gz.length, aside, part.fmt, part.tx,
+    );
+    this.#count(now, "history", part.tally ?? []);
+    sql.exec(
+      "INSERT INTO heard_parts (day, result, parts, gz) VALUES (?, ?, 1, ?) ON CONFLICT (day, result) DO UPDATE SET parts = parts + 1, gz = gz + excluded.gz",
+      today, mine ? "replaced" : "stored", part.gz.length,
     );
     if (aside !== null) {
       await this.#alarmBy(now + SET_ASIDE_KEPT_MS);

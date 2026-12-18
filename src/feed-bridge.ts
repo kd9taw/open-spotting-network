@@ -5,7 +5,8 @@ import { DurableObject } from "cloudflare:workers";
 import { BandStore, captureRows, gzip } from "./band-store";
 import { fieldIndex } from "./bands";
 import type { HeardTally } from "./dxcc";
-import { HEARD_HELD_S, type FieldHeard } from "./dxcc-heard";
+import { HEARD_HELD_S, heardSnapshot, type FieldHeard } from "./dxcc-heard";
+import { keepIssued } from "./issued";
 import { removals } from "./dxcc-next";
 import type { Curves } from "./live-score";
 import { CURVES, SCORED_BANDS, SCORED_MODES } from "./score-curves";
@@ -296,6 +297,11 @@ export class FeedBridge extends DurableObject<Env> {
       // Only figures are kept: a failure, or a memory with nothing to say, is asked again.
       const drop = () => void (this.entities === made && (this.entities = undefined));
       made.then((m) => m.tally.state !== "ready" && drop(), drop);
+      // Each pass's figures, every field in one object, kept as issued (src/issued.ts): at most one
+      // write a pass, so at most one a minute whoever asks. Never throws, never delays the answer.
+      made.then(async (m) => {
+        if (m.tally.state === "ready") await keepIssued(this.env.ARCHIVE, "dxcc-heard", String(until), heardSnapshot(m.tally, until));
+      }, () => {});
     }
     const { until, tally } = await this.entities;
     if (tally.state !== "ready") return tally;

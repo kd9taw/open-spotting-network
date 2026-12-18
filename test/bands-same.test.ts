@@ -57,7 +57,12 @@ const capture = (rows: Row[], clock: number) => ({
   captureGet: async (at: number) => rows.find((r) => r.at === at)!.data,
 });
 
-/** A bucket that logs every write and deletion in order; `failAt` makes that one operation throw. */
+/**
+ * A bucket that logs every write and deletion in order; `failAt` makes that one operation throw.
+ * The copies kept as issued (issued/, decision 203) are left out of the record and never fail
+ * here, so the record still says the run stores and serves what it did before they were added;
+ * they are tested in test/bands.test.ts and test/reach.test.ts.
+ */
 function loggedBucket(failAt = -1) {
   const held = new Map<string, string>(), log: string[] = [];
   let ops = 0;
@@ -69,7 +74,10 @@ function loggedBucket(failAt = -1) {
       const v = held.get(key);
       return v === undefined ? null : { json: async <T>() => JSON.parse(v) as T };
     },
-    async put(key: string, v: string) { step(); held.set(key, v); log.push(`put ${key} ${v}`); },
+    async put(key: string, v: string) {
+      if (key.startsWith("issued/")) return;
+      step(); held.set(key, v); log.push(`put ${key} ${v}`);
+    },
     async delete(key: string) { step(); held.delete(key); log.push(`delete ${key}`); },
   };
 }

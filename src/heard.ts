@@ -58,6 +58,32 @@ export interface HeardSlot {
   powerW?: number;
   powerSrc?: "radio" | "typed";
 }
+/**
+ * One row of the owner's private count (decision 203): what was stored for one decoding program
+ * (`src` without its version), sending app and band. `app` is as sent here; the Heard object
+ * counts it by its listed program name (programOf, src/outcomes.ts), so no free text is kept.
+ * `slots` counts every slot stored, transmitting ones included; `decodes` only what is in `dec`.
+ */
+export type HeardTally = {
+  src: string;
+  app: string;
+  band: string;
+  batches: number;
+  slots: number;
+  decodes: number;
+};
+
+/** Adds one batch's stored slots to `into`, keyed by program, app and band. */
+export function addTally(into: Map<string, HeardTally>, batch: HeardBatch, slots: HeardSlot[]): void {
+  const src = batch.src.split(" ")[0]!;
+  const key = JSON.stringify([src, batch.app, batch.band]);
+  const t = into.get(key) ?? { src, app: batch.app, band: batch.band, batches: 0, slots: 0, decodes: 0 };
+  t.batches++;
+  t.slots += slots.length;
+  for (const s of slots) t.decodes += s.dec?.length ?? 0;
+  into.set(key, t);
+}
+
 /** What a transmitting slot may carry beyond tx: true, in the order stored. */
 export const SENT = ["msg", "df", "powerW", "powerSrc"] as const;
 export interface HeardBatch {

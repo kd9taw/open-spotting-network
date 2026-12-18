@@ -2,7 +2,7 @@
 // bands document from capture rows only, and GET /v0/bands/now?field=XX. Every callsign
 // here is made up (Q0 prefix).
 import { readFileSync } from "node:fs";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Window } from "../src/bands";
 import type { BandsDoc, BandsReply, Model } from "../src/bands-now";
@@ -145,8 +145,8 @@ describe("the 15-minute cron (promise 1)", () => {
     // Every row of the hour was read, from the bridge's capture and nowhere else.
     expect(bridge.got.length).toBe(captureOf(hourSpots()).length);
     // The window ending END - Q is not kept: this capture starts at END - H, so its oldest quarter has no row.
-    // reach/ is GET /v0/reach's step after bands (test/reach.test.ts).
-    expect([...bucket.held.keys()].filter((k) => !before.has(k) && !k.startsWith("reach/")).sort()).toEqual([
+    // reach/ is GET /v0/reach's step after bands (test/reach.test.ts); issued/ the copy kept as issued (below).
+    expect([...bucket.held.keys()].filter((k) => !before.has(k) && !k.startsWith("reach/") && !k.startsWith("issued/")).sort()).toEqual([
       ...[3, 2, 1].map((k) => `bands/q/${END - k * Q}.json`), "bands/now.json", `bands/w/${END}.json`,
     ].sort());
     const stored = JSON.parse(bucket.held.get("bands/now.json")!) as BandsDoc;
@@ -566,5 +566,52 @@ describe("best and highest (promise 3)", () => {
     const m = realModel as Model;
     expect(m.features).toEqual([...B.FEATURES]);
     for (const g of golden.rows) expect(B.chance(m, g.x)).toBeCloseTo(g.p, 6);
+  });
+});
+
+describe("kept as issued (decision 203)", () => {
+  const issued = () => [...bucket.held.keys()].filter((k) => k.startsWith("issued/v1/bands/")).sort();
+  const unzip = (key: string) => gunzipSync(bucket.held.get(key) as unknown as Uint8Array).toString("utf8");
+
+  it("each document a run makes the served one is kept byte for byte under the day it was written; every reply is fieldReply of it", async () => {
+    vi.useFakeTimers({ now: END + 7_000, toFake: ["Date"] });
+    try {
+      storeWindows(bucket, heldEnds(END));
+      await N.refreshBands(END + 7_000, { bucket, capture: bridge, model: tiny() });
+      expect(issued()).toEqual([`issued/v1/bands/2026-12-10/${END / 1000}.json.gz`]);
+      const kept = unzip(issued()[0]!);
+      expect(kept).toBe(bucket.held.get("bands/now.json"));
+      for (const field of ["EN", "JO", "AA"]) {
+        expect(await (await get(`?field=${field}`)).text()).toBe(JSON.stringify(N.fieldReply(JSON.parse(kept) as BandsDoc, field)));
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a run that finishes after a later one's, and so is never served, is not kept", async () => {
+    storeWindows(bucket, heldEnds(END));
+    await N.refreshBands(END + 7_000, { bucket, capture: bridge, model: tiny() });
+    const before = issued();
+    await N.refreshBands(END - Q + 7_000, { bucket, capture: bridge, model: tiny() });
+    expect(JSON.parse(bucket.held.get("bands/now.json")!).asOf).toBe(END / 1000);
+    expect(issued()).toEqual(before);
+  });
+
+  it("a copy that fails costs the run nothing: bands/now.json is stored all the same", async () => {
+    storeWindows(bucket, heldEnds(END));
+    const put = bucket.put.bind(bucket);
+    bucket.put = async (key: string, value: string) => {
+      if (key.startsWith("issued/")) throw new Error("bucket refuses");
+      return put(key, value);
+    };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const doc = await N.refreshBands(END + 7_000, { bucket, capture: bridge, model: tiny() });
+      expect(JSON.parse(bucket.held.get("bands/now.json")!)).toEqual(doc);
+      expect(bucket.held.has("reach/now.json")).toBe(true);
+    } finally {
+      errors.mockRestore();
+    }
   });
 });
