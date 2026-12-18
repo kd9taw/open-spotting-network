@@ -365,11 +365,11 @@ describe("promise 5: unconfirmed, and in no live product", () => {
     // gives the owner's route how far that has got (decision 215). liveDecodesOf, exportDecodes,
     // historyPartsOf and historyPartHeld give the owner's copy of one callsign's records its
     // decodes, only behind the owner's token (legal audit P2-4.2, test/export-decodes.test.ts).
-    // decodeCounts, historyHeld and holdsPart answer the owner alone (decision 203): counts with
+    // decodeCounts, historyHeld and historyPartHeld answer the owner alone (decision 203): counts with
     // no callsign, and the history parts held, for the owner's second copy (src/copy.ts).
     // uploadCounts gives the owner's GET /v0/counts the day's counts of uploads, no callsign
     // (test/owner-reads.test.ts).
-    expect(methods).toEqual(["add", "addHistory", "alarm", "decodeCounts", "exportDecodes", "exportPastCalls", "historyHeld", "historyPartHeld", "historyPartsOf", "historyToRead", "holdsPart", "liveDecodesOf", "liveStatus", "pastCallsCount", "pastCallsOf", "setHistoryAside", "setLiveAside", "undoHistoryAside", "undoLiveAside", "uploadCounts"]);
+    expect(methods).toEqual(["add", "addHistory", "alarm", "decodeCounts", "exportDecodes", "exportPastCalls", "historyHeld", "historyPartHeld", "historyPartsOf", "historyToRead", "liveDecodesOf", "liveStatus", "pastCallsCount", "pastCallsOf", "setHistoryAside", "setLiveAside", "undoHistoryAside", "undoLiveAside", "uploadCounts"]);
   });
 
   it("no live product reads it: only the router and its own module name the Heard object or binding", () => {

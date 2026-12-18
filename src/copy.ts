@@ -30,7 +30,7 @@ export async function copyRoute(request: Request, env: Env, url: URL): Promise<R
   }
   const key = url.searchParams.get("key") ?? "";
   if (!COPY_PREFIXES.some((p) => key.startsWith(p))) return new Response(`key: under one of ${COPY_PREFIXES.join(", ")}`, { status: 400 });
-  if (key.startsWith(HISTORY) && !(await env.HEARD.getByName("history").holdsPart(key))) return new Response("Not found", { status: 404 });
+  if (key.startsWith(HISTORY) && !(await env.HEARD.getByName("history").historyPartHeld(key))) return new Response("Not found", { status: 404 });
   const o = await env.ARCHIVE.get(key);
   if (!o) return new Response("Not found", { status: 404 });
   return new Response(o.body, { headers: { "content-type": "application/octet-stream" } });
