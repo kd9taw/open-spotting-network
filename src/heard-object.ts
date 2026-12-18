@@ -15,6 +15,7 @@
 // change the owner makes or approves.
 
 import { DurableObject } from "cloudflare:workers";
+import { WORKED_HEARD_S, decodedSender, locator } from "./cut-locators";
 import { base } from "./gate0";
 import { HEARD_BANDS_AT_ONCE, HEARD_CALL_PER_HOUR, HEARD_IP_PER_HOUR, HEARD_MAX_BATCHES, HEARD_OFF_WHY, SENT, addTally, checkHeard, type HeardBatch, type HeardSlot, type HeardTally } from "./heard";
 import { HISTORY_BYTES_A_DAY_AN_ADDRESS, HISTORY_MAX_BYTES_A_CALL, HISTORY_NOT_OWNER_WHY, HISTORY_PARTS_A_DAY, HISTORY_PARTS_A_DAY_AN_ADDRESS, checkHistoryPart, splitOf, splitToRead, toNextDay, type HistoryAnswer, type HistoryPart } from "./heard-history";
@@ -43,6 +44,17 @@ const LIVE_PREFIX = "heard/v1/live/";
 export const LIVE_FILES_AN_ALARM = 20;
 /** ...and at most about this much text. */
 const LIVE_CHARS_AN_ALARM = 16_000_000;
+/**
+ * A page of the owner's copy of a callsign's live decode records (GET /v0/export/decodes) reads
+ * no file more once this much text is read: with a file of at most OBJECT_MAX_CHARS, a page holds
+ * under 12 million characters, well inside the memory of the object and the Worker...
+ */
+const EXPORT_CHARS_A_PAGE = 4_000_000;
+/** ...and at most this many files, one bucket read each, well under a request's subrequest limit. */
+export const EXPORT_FILES_A_PAGE = 200;
+/** The live_state names of the two one-time catch-ups: files with transmission parts, and every callsign's files. */
+const TX_INDEX = { until: "until", cursor: "cursor", caught: "caught" };
+const CALLS_INDEX = { until: "calls_until", cursor: "calls_cursor", caught: "calls_caught" };
 
 export { HEARD_OFF_WHY };
 
@@ -146,6 +158,48 @@ export async function pastCallsOf(env: Env, call: string): Promise<Record<string
   }
 }
 
+/**
+ * The decodes' share of the owner's copy of `call`'s records (GET /v0/export): how many live files
+ * hold its lines, whether the files from before that index are all indexed, and where to read
+ * them; and its history parts not set aside, each with where to read it. Either, when its object
+ * cannot be reached, is a sentence saying so, so the copy is asked for again.
+ */
+export async function decodesOf(env: Env, call: string): Promise<{ decodes: Record<string, unknown> | string; history: Record<string, unknown>[] | string }> {
+  const again = (what: string) => `not read: the ${what} could not be reached; ask for the copy again`;
+  let decodes: Record<string, unknown> | string;
+  try {
+    decodes = { ...(await env.HEARD.getByName("heard").liveDecodesOf(call)), read: `/v0/export/decodes?call=${encodeURIComponent(call)}` };
+  } catch {
+    console.error("export: the live decode records of 1 callsign could not be counted");
+    decodes = again("live decode records");
+  }
+  let history: Record<string, unknown>[] | string;
+  try {
+    history = (await env.HEARD.getByName("history").historyPartsOf(call)).map((p) => ({ ...p, read: `/v0/export/history?key=${encodeURIComponent(p.key)}` }));
+  } catch {
+    console.error("export: the decode history of 1 callsign could not be listed");
+    history = again("decode history");
+  }
+  return { decodes, history };
+}
+
+/**
+ * GET /v0/export/decodes, the owner's only: a page of `call`'s live decode records as stored
+ * (Heard.exportDecodes), as the reply's JSON text, each line put in as stored, never parsed
+ * again; `next` is the request for the next page, or null after the last.
+ */
+export async function decodesPageOf(env: Env, call: string, after: number): Promise<string> {
+  const page = await env.HEARD.getByName("heard").exportDecodes(call, after);
+  const next = page.after === null ? null : `/v0/export/decodes?call=${encodeURIComponent(call)}&after=${encodeURIComponent(page.after)}`;
+  return `{"decodes":[${page.lines.join(",")}],"next":${JSON.stringify(next)}}`;
+}
+
+/** GET /v0/export/history, the owner's only: the stored body of history part `key` when it is held and not set aside; else null. */
+export async function historyPartOf(env: Env, key: string): Promise<ReadableStream | null> {
+  if (!(await env.HEARD.getByName("history").historyPartHeld(key))) return null;
+  return (await env.ARCHIVE.get(key))?.body ?? null;
+}
+
 /** How far the live part of removals has got (GET /v0/removals/live, the owner's). */
 export const liveStatusOf = (env: Env) => env.HEARD.getByName("heard").liveStatus();
 
@@ -165,6 +219,13 @@ export class Heard extends DurableObject<Env> {
   private storing = new Set<string>();
   /** Whether this run of the object has looked for past calls worked out by other rules. */
   #rulesChecked = false;
+  /**
+   * Decision 210 across batches: by base callsign, each station shaped as a locator it decoded
+   * sending lately, with the latest slot (s), so what it sent to that station keeps the call
+   * whole (src/heard.ts). Only those: no other call is ever cut. In memory: a restart forgets,
+   * and then such a call is cut, which loses detail, never location.
+   */
+  #senders = new Map<string, Map<string, number>>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -187,6 +248,13 @@ export class Heard extends DurableObject<Env> {
     sql.exec("CREATE TABLE IF NOT EXISTS live_aside (id INTEGER PRIMARY KEY AUTOINCREMENT, call TEXT NOT NULL, key TEXT NOT NULL, line INTEGER NOT NULL, parts TEXT NOT NULL, at INTEGER NOT NULL, back INTEGER NOT NULL DEFAULT 0)");
     sql.exec("CREATE INDEX IF NOT EXISTS live_aside_key ON live_aside (key)");
     sql.exec("CREATE TABLE IF NOT EXISTS live_state (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
+    // Which live files hold lines of a base callsign, for the owner's copy of its records (legal
+    // audit P2-4.2): each file's key once, numbered (live_files), and the callsigns by that
+    // number (live_calls), about a quarter of the size of a key a row. Kept from `calls_until` in
+    // live_state, the first file this code wrote; the files up to it are indexed once by a
+    // catch-up of their own (`calls_cursor`, `calls_caught`), as live_tx's are.
+    sql.exec("CREATE TABLE IF NOT EXISTS live_files (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE)");
+    sql.exec("CREATE TABLE IF NOT EXISTS live_calls (call TEXT NOT NULL, file INTEGER NOT NULL, PRIMARY KEY (call, file)) WITHOUT ROWID");
     // Live files that could not be read or written: left out until `retry`, then indexed again.
     sql.exec("CREATE TABLE IF NOT EXISTS live_bad (key TEXT PRIMARY KEY, tries INTEGER NOT NULL, retry INTEGER NOT NULL)");
     // A random salt a day for the address marker, deleted the next day.
@@ -247,7 +315,11 @@ export class Heard extends DurableObject<Env> {
     // requests cannot both take the same slot.
     const now = Date.now();
     const from = await markerFor(this.#todaysSalt(now), ip);
-    const checked = batches.map((b) => checkHeard(b, Math.floor(now / 1000)));
+    const checked = batches.map((b) => {
+      const got = checkHeard(b, Math.floor(now / 1000), false, (me, sender) => this.#senders.get(base(me))?.get(sender));
+      if (got.ok) this.#noteSenders(got.record);
+      return got;
+    });
     const keys = await Promise.all(checked.map((got) => (got.ok ? Promise.all(got.record.slots.map((s) => slotKey(got.record, s))) : [])));
 
     const hour = Math.floor(now / HOUR);
@@ -442,7 +514,7 @@ export class Heard extends DurableObject<Env> {
    */
   liveStatus() {
     const sql = this.ctx.storage.sql;
-    const caughtUp = this.#liveState("until") === undefined || this.#liveState("caught") !== undefined;
+    const caughtUp = this.#caught(TX_INDEX);
     const unreadable = sql.exec<{ key: string; tries: number; retry: number }>("SELECT key, tries, retry FROM live_bad ORDER BY key").toArray().map((r) => ({ key: r.key, tries: r.tries, retry: r.retry }));
     const removals = sql
       .exec<{ call: string; at: number; files: number }>("SELECT r.call, r.at, (SELECT COUNT(*) FROM live_tx x WHERE x.call = r.call AND x.at <= r.at) AS files FROM live_removed r ORDER BY r.call")
@@ -450,6 +522,53 @@ export class Heard extends DurableObject<Env> {
       .map((r) => ({ call: r.call, at: r.at, files: r.files, done: caughtUp && r.files === 0 && unreadable.length === 0 }));
     const restoring = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM live_aside WHERE back = 1").one().n;
     return { caughtUp, unreadable, removals, restoring };
+  }
+
+  /** How many live files hold `call`'s lines (by its base callsign), and whether every older file is indexed yet. */
+  liveDecodesOf(call: string): { files: number; caughtUp: boolean } {
+    const files = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM live_calls WHERE call = ?", base(call)).one().n;
+    return { files, caughtUp: this.#liveState(CALLS_INDEX.caught) !== undefined };
+  }
+
+  /**
+   * A page of `call`'s live decode records (by its base callsign), as stored, one JSON line each:
+   * from the files numbered after `after` (a number a page gave, 0 for the first), in the order
+   * they were indexed, at most EXPORT_FILES_A_PAGE files and no file more once
+   * EXPORT_CHARS_A_PAGE characters are read; and the number of the last file read, when more
+   * follow. Each line carries its time (`at`). Lines still waiting to be written (under a minute
+   * old) are not in it.
+   */
+  async exportDecodes(call: string, after: number): Promise<{ lines: string[]; after: number | null }> {
+    const sql = this.ctx.storage.sql;
+    const c = base(call);
+    const files = sql
+      .exec<{ file: number; key: string }>("SELECT c.file, f.key FROM live_calls c JOIN live_files f ON f.id = c.file WHERE c.call = ? AND c.file > ? ORDER BY c.file LIMIT ?", c, after, EXPORT_FILES_A_PAGE)
+      .toArray();
+    const lines: string[] = [];
+    let chars = 0;
+    let last: number | undefined;
+    for (const { file, key } of files) {
+      if (chars >= EXPORT_CHARS_A_PAGE) break;
+      const text = (await this.#readPart(key)) ?? "";
+      chars += text.length;
+      for (const line of text.split("\n")) {
+        const of = line ? (JSON.parse(line) as Partial<LiveLine>).call : undefined;
+        if (typeof of === "string" && base(of) === c) lines.push(line);
+      }
+      last = file;
+    }
+    const more = last !== undefined && sql.exec("SELECT 1 FROM live_calls WHERE call = ? AND file > ? LIMIT 1", c, last).toArray().length > 0;
+    return { lines, after: more ? last! : null };
+  }
+
+  /** `call`'s history parts not set aside (by its base callsign), for the owner's copy. */
+  historyPartsOf(call: string): { key: string; fmt: number; raw: number; gz: number }[] {
+    return this.ctx.storage.sql.exec<{ key: string; fmt: number; raw: number; gz: number }>("SELECT key, fmt, raw, gz FROM history WHERE call = ? AND aside IS NULL ORDER BY key", base(call)).toArray();
+  }
+
+  /** Whether `key` is a history part held and not set aside (GET /v0/export/history gives only those). */
+  historyPartHeld(key: string): boolean {
+    return this.ctx.storage.sql.exec("SELECT 1 FROM history WHERE key = ? AND aside IS NULL", key).toArray().length > 0;
   }
 
   /** `call`'s past calls (by its base callsign), for the operator's copy (GET /v0/export). */
@@ -858,7 +977,8 @@ export class Heard extends DurableObject<Env> {
     }
     sql.exec("DELETE FROM pending WHERE id <= ?", last.id);
     this.held -= size;
-    // Which callsigns' transmission parts the file holds (decision 215).
+    // Which callsigns' lines the file holds, and whose transmission parts (decision 215).
+    this.#indexCalls(key, rows.map((r) => r.lines).join("\n"));
     for (const r of rows) {
       const calls = r.tx === null ? sentIn(r.lines.split("\n")) : new Map((JSON.parse(r.tx) as string[]).map((c) => [c, r.at]));
       for (const [c, at] of calls) sql.exec("INSERT INTO live_tx (call, key, at) VALUES (?, ?, ?) ON CONFLICT (call, key) DO UPDATE SET at = MIN(at, excluded.at)", c, key, at);
@@ -866,9 +986,28 @@ export class Heard extends DurableObject<Env> {
     if (full || sql.exec("SELECT 1 FROM pending LIMIT 1").toArray().length) await this.ctx.storage.setAlarm(full ? now + 1000 : nextMinute(now));
   }
 
-  /** Marks `key` as where the live index starts, if nothing is marked yet: files up to it are caught up. */
+  /** Marks `key` as where the live indexes start, if nothing is marked yet: files up to it are caught up. */
   #liveFrom(key: string) {
-    this.ctx.storage.sql.exec("INSERT INTO live_state (k, v) VALUES ('until', ?) ON CONFLICT (k) DO NOTHING", key);
+    for (const n of [TX_INDEX, CALLS_INDEX]) this.ctx.storage.sql.exec("INSERT INTO live_state (k, v) VALUES (?, ?) ON CONFLICT (k) DO NOTHING", n.until, key);
+  }
+
+  /** Whether the catch-up named by `n` is through (or has nothing to do). */
+  #caught(n: typeof TX_INDEX): boolean {
+    return this.#liveState(n.until) === undefined || this.#liveState(n.caught) !== undefined;
+  }
+
+  /** Records which base callsigns have lines in the live file `key` (live_calls). */
+  #indexCalls(key: string, text: string | null) {
+    const calls = new Set<string>();
+    for (const line of text?.split("\n") ?? []) {
+      const call = line ? (JSON.parse(line) as Partial<LiveLine>).call : undefined;
+      if (typeof call === "string") calls.add(base(call));
+    }
+    if (!calls.size) return;
+    const sql = this.ctx.storage.sql;
+    sql.exec("INSERT OR IGNORE INTO live_files (key) VALUES (?)", key);
+    const file = sql.exec<{ id: number }>("SELECT id FROM live_files WHERE key = ?", key).one().id;
+    for (const c of calls) sql.exec("INSERT OR IGNORE INTO live_calls (call, file) VALUES (?, ?)", c, file);
   }
 
   #liveState(k: string): string | undefined {
@@ -877,8 +1016,8 @@ export class Heard extends DurableObject<Env> {
 
   /**
    * The live files' share of the alarm (decision 215), at most LIVE_FILES_AN_ALARM files or
-   * LIVE_CHARS_AN_ALARM characters read: first, once, the files written before the index was
-   * kept are indexed; then each file holding parts of a removed callsign's lines from before
+   * LIVE_CHARS_AN_ALARM characters read: first, once, the files written before each index was
+   * kept are indexed (live_tx, live_calls); then each file holding parts of a removed callsign's lines from before
    * its removal, or parts to come back after an undo, is read, changed and written again under
    * its name. Only lines changed are written anew, so every other line keeps its bytes. A
    * removal or undo can come while a file is read or written: the state is read again after,
@@ -896,7 +1035,6 @@ export class Heard extends DurableObject<Env> {
       chars += text?.length ?? 0;
       return text;
     };
-    const caughtUp = () => this.#liveState("until") === undefined || this.#liveState("caught") !== undefined;
     const set = (k: string, v: string) => sql.exec("INSERT INTO live_state (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", k, v);
     const nextFile = () =>
       sql
@@ -905,44 +1043,50 @@ export class Heard extends DurableObject<Env> {
     const index = (key: string, text: string | null) => {
       for (const [c, at] of sentIn(text?.split("\n") ?? [])) sql.exec("INSERT INTO live_tx (call, key, at) VALUES (?, ?, ?) ON CONFLICT (call, key) DO UPDATE SET at = MIN(at, excluded.at)", c, key, at);
     };
+    const indexCalls = (key: string, text: string | null) => this.#indexCalls(key, text);
     // One file that cannot be read or written holds up nothing else: it is set aside by its key
     // (no callsign in the log) and indexed again an hour on.
     const bad = (key: string, e: unknown) => {
       console.error(`heard: live file ${key} could not be read or written (${e instanceof Error ? e.name : "error"}); tried again in an hour`);
       sql.exec("INSERT INTO live_bad (key, tries, retry) VALUES (?, 1, ?) ON CONFLICT (key) DO UPDATE SET tries = tries + 1, retry = excluded.retry", key, Date.now() + HOUR);
     };
-    try {
-      while (more() && !caughtUp()) {
-        const until = this.#liveState("until")!;
-        const page = await this.env.ARCHIVE.list({ prefix: LIVE_PREFIX, startAfter: this.#liveState("cursor"), limit: LIVE_FILES_AN_ALARM - files });
-        if (!page.objects.length) {
-          if (!page.truncated) set("caught", "1");
-          break;
-        }
-        let done = !page.truncated;
+    // The one-time catch-ups of the two live indexes (TX_INDEX, CALLS_INDEX), in one pass: each
+    // indexes the files up to its `until`, from its `cursor` on, and a file both still need is
+    // read once for both.
+    const indexers = new Map([[TX_INDEX, index], [CALLS_INDEX, indexCalls]]);
+    const catchUp = async () => {
+      for (let open = [...indexers.keys()].filter((n) => !this.#caught(n)); open.length && more(); open = open.filter((n) => !this.#caught(n))) {
+        const from = open.map((n) => this.#liveState(n.cursor) ?? "").reduce((a, b) => (b < a ? b : a));
+        const page = await this.env.ARCHIVE.list({ prefix: LIVE_PREFIX, startAfter: from || undefined, limit: LIVE_FILES_AN_ALARM - files });
         let stopped = false;
         for (const o of page.objects) {
-          if (o.key > until) {
-            done = true;
-            break;
-          }
+          for (const n of open) if (o.key > this.#liveState(n.until)!) set(n.caught, "1");
+          const need = open.filter((n) => !this.#caught(n) && o.key > (this.#liveState(n.cursor) ?? ""));
+          if (!need.length) continue;
           if (!more()) {
             stopped = true;
             break;
           }
           try {
-            index(o.key, await read(o.key));
+            const text = await read(o.key);
+            for (const n of need) indexers.get(n)!(o.key, text);
           } catch (e) {
             bad(o.key, e);
           }
-          set("cursor", o.key);
+          for (const n of need) set(n.cursor, o.key);
         }
-        if (done && !stopped) set("caught", "1");
+        if (!page.truncated && !stopped) for (const n of open) set(n.caught, "1");
+        if (!page.objects.length) break;
       }
+    };
+    try {
+      await catchUp();
       for (const { key } of sql.exec<{ key: string }>("SELECT key FROM live_bad WHERE retry <= ? ORDER BY retry", Date.now()).toArray()) {
         if (!more()) break;
         try {
-          index(key, await read(key));
+          const text = await read(key);
+          index(key, text);
+          indexCalls(key, text);
           sql.exec("DELETE FROM live_bad WHERE key = ?", key);
         } catch (e) {
           bad(key, e);
@@ -960,7 +1104,7 @@ export class Heard extends DurableObject<Env> {
       await this.#alarmBy(now + MINUTE);
       return;
     }
-    if (!caughtUp() || nextFile() !== undefined) await this.#alarmBy(Date.now() + 1000);
+    if (!this.#caught(TX_INDEX) || !this.#caught(CALLS_INDEX) || nextFile() !== undefined) await this.#alarmBy(Date.now() + 1000);
     // And when a file set aside is tried again, and the oldest parts set aside are deleted.
     const retry = sql.exec<{ at: number | null }>("SELECT MIN(retry) AS at FROM live_bad").one().at;
     if (retry !== null) await this.#alarmBy(retry);
@@ -1017,8 +1161,25 @@ export class Heard extends DurableObject<Env> {
     for (const [c, at] of sentIn(lines)) sql.exec("INSERT INTO live_tx (call, key, at) VALUES (?, ?, ?)", c, key, at);
   }
 
+  /** Notes the stations shaped as locators that `batch`'s receiver decoded sending (#senders). */
+  #noteSenders(batch: HeardBatch) {
+    for (const s of batch.slots) {
+      for (const d of s.dec ?? []) {
+        const from = decodedSender(d.msg);
+        if (from === undefined || !locator(from)) continue;
+        const me = base(batch.call);
+        const heard = this.#senders.get(me) ?? this.#senders.set(me, new Map()).get(me)!;
+        heard.set(from, Math.max(heard.get(from) ?? -Infinity, s.t));
+      }
+    }
+  }
+
   // Private to the object (#), so Durable Object RPC cannot call them.
   #prune(now: number) {
+    for (const [me, heard] of this.#senders) {
+      for (const [from, t] of heard) if (t + WORKED_HEARD_S < now / 1000) heard.delete(from);
+      if (!heard.size) this.#senders.delete(me);
+    }
     for (const [k, at] of this.repeats) if (at <= now - REPEATS_KEPT_MS) this.repeats.delete(k);
     for (const [who, recent] of this.bands) {
       for (const [band, at] of recent) if (at <= now - BANDS_WINDOW_MS) recent.delete(band);

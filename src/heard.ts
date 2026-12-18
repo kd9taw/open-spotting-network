@@ -5,6 +5,7 @@
 // FT8 and FT4 only; a four-character locator only. Checked field by field and rebuilt from
 // the known fields, as src/intake.ts does for outcome records.
 
+import { WORKED_HEARD_S, called, cutLocators, decodedSender } from "./cut-locators";
 import { check, oneOf, ownCall, text, whole, within, type Checked, type Field } from "./intake";
 
 /** At most this many batches in one request. */
@@ -153,9 +154,10 @@ const badMark = (json: unknown, keys: string[]) => keys.find((k) => Object.hasOw
  * `history`: a batch of the history upload (decisions 165 and 167 e), which must carry
  * `hist: true`, may carry `settings: true` (its callsign and locator are today's settings,
  * not that day's transmissions) and `left`, a whole number (decodes left out, decision 212),
- * and is not held to seven days.
+ * and is not held to seven days. `earlier`: for a live batch, the latest slot (s) in which the
+ * receiver `me` decoded `sender` sending in the batches before it, if the caller keeps them.
  */
-export function checkHeard(json: unknown, nowS: number, history = false): Checked<HeardBatch> {
+export function checkHeard(json: unknown, nowS: number, history = false, earlier?: (me: string, sender: string) => number | undefined): Checked<HeardBatch> {
   const F = FIELDS();
   let marks: Pick<HeardBatch, "hist" | "settings" | "left"> = {};
   if (history && typeof json === "object" && json !== null && !Array.isArray(json)) {
@@ -210,6 +212,21 @@ export function checkHeard(json: unknown, nowS: number, history = false): Checke
     }
     slots.push({ t, dec: decodes, ...(inf && { inf }) });
   }
+  // Decision 210, whichever program sent it: a locator of 6 characters or more in what was sent
+  // is stored cut to 4 (src/cut-locators.ts).
+  for (const s of slots) if (s.msg !== undefined) s.msg = sentAsStored(s.msg, batch.call, s.t, slots, earlier);
   batch.slots = slots;
   return { ok: true, record: { ...batch, ...marks } };
+}
+
+/**
+ * A transmitting slot's `msg` (at `t`) cut as the OSN Companion cuts it. The station being worked
+ * is, as there, the one the message calls when it was decoded sending in the WORKED_HEARD_S
+ * before: in this batch's slots, or in an earlier batch (`earlier`). Never word 1 by its place.
+ */
+function sentAsStored(msg: string, me: string, t: number, slots: HeardSlot[], earlier?: (me: string, sender: string) => number | undefined): string {
+  const to = called(msg, me);
+  const within = (h: number | undefined) => h !== undefined && h <= t && t <= h + WORKED_HEARD_S;
+  const heard = to !== undefined && (slots.some((s) => s.dec?.some((d) => decodedSender(d.msg) === to) && within(s.t)) || within(earlier?.(me, to)));
+  return cutLocators(msg, me, heard ? to : "");
 }

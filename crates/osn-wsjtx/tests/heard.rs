@@ -361,88 +361,19 @@ fn a_dropped_file_decode_keeps_its_slot_from_being_inferred_empty() {
     }
 }
 
-// Decision 210: a 6-character locator in my own transmitted message is cut to 4 characters,
-// wherever it stands in the message (the reviewer's probes of 8cabdca are the first rows).
-// Spared only when the word is my own callsign or the call being worked, or a hashed <call>
-// (review of 49bfa75: "JO22OI Q0TEST" went out whole when word 1 was spared by its place, so
-// the call being worked comes from what the station was doing, never from the message alone).
-// Never another word: RR73, reports, 4-character grids.
+// Decision 210: a 6-character locator in my own transmitted message is cut to 4 characters.
+// The rows, with why each group is there, are in cut-locators.json, shared with the server's
+// port of the rule (test/cut-locators.test.ts), so both sides are held to the same rows.
 #[test]
 fn a_six_character_locator_in_my_message_is_cut_to_four() {
-    for (me, worked, given, sent) in [
-        ("Q0ABC", "", "Q2DX JO22OI", "Q2DX JO22"),
-        ("Q0ABC", "", "Q0TEST JO22OI", "Q0TEST JO22"),
-        ("Q0ABC", "", "JO22OI 100W", "JO22 100W"),
-        ("Q0ABC", "", "CQ JO22OI", "CQ JO22"),
-        ("Q0ABC", "", "QTH JO22OI.", "QTH JO22."),
-        ("Q0ABC", "", "QTH JO22OI45", "QTH JO22"),
-        ("Q0ABC", "", "QTH JO22OI45AB", "QTH JO22"),
-        ("Q0ABC", "", "JO22OI/JO22OJ?", "JO22/JO22?"),
-        ("Q0ABC", "", "Q2DX JO22OI 73", "Q2DX JO22 73"),
-        ("Q0ABC", "", "Q0TEST Q0ABC JO22OI", "Q0TEST Q0ABC JO22"),
-        ("Q0ABC", "", "Q0TEST Q0ABC R 570001 JO22OI", "Q0TEST Q0ABC R 570001 JO22"),
-        ("Q0ABC", "", "<Q0TEST> <Q0ABC> R 570001 JO22OI", "<Q0TEST> <Q0ABC> R 570001 JO22"),
-        ("Q0ABC", "", "Q0TEST/P Q0ABC/P JO22OI", "Q0TEST/P Q0ABC/P JO22"),
-        ("Q0ABC", "", "TNX JO22OI 73", "TNX JO22 73"),
-        ("Q0ABC", "", "JO22OI 73", "JO22 73"),
-        ("Q0ABC", "", "CQ TEST Q0ABC JO22OI", "CQ TEST Q0ABC JO22"),
-        ("Q0ABC", "", "Q0TEST Q0ABC jo22oi", "Q0TEST Q0ABC jo22"),
-        ("Q0ABC", "", "Q0TEST Q0ABC RR73AB", "Q0TEST Q0ABC RR73"),
-        ("Q0ABC", "", "TNX  JO22OI", "TNX  JO22"),
-        ("Q0TEST", "", "JO22OI Q0TEST", "JO22 Q0TEST"),
-        ("Q0TEST", "", "JO22OI Q0TEST 73", "JO22 Q0TEST 73"),
-        // A station shaped as a locator that is not the one being worked loses detail, never
-        // location; my own call is kept.
-        ("Q0ABC", "", "HF22AB Q0ABC JO22OI", "HF22 Q0ABC JO22"),
-        ("Q0ABC", "", "AR00AX Q0ABC RR00AA", "AR00 Q0ABC RR00"),
-        ("HF22AB", "", "CQ HF22AB", "CQ HF22AB"),
-        ("HF22AB", "", "CQ DX HF22AB JO22OI", "CQ DX HF22AB JO22"),
-        ("HF22AB", "", "Q0TEST HF22AB -10", "Q0TEST HF22AB -10"),
-        ("HF22AB", "", "Q0TEST <HF22AB/P> RR73", "Q0TEST <HF22AB/P> RR73"),
-        // Callsigns shaped as locators (cty.dat: RP Victory-Day calls, GB22GD, RA27AA,
-        // PA38MW/LH): my own call and the call being worked are never cut, whole or around a
-        // '/'; nothing inside <...> (a hashed callsign) is cut. The Nexus team's examples first.
-        ("RP80AB", "", "CQ RP80AB KO85", "CQ RP80AB KO85"),
-        ("W9XYZ", "", "<GB22GD> W9XYZ RR73", "<GB22GD> W9XYZ RR73"),
-        ("Q0TEST", "", "<JO22OI> Q0TEST", "<JO22OI> Q0TEST"),
-        ("W9XYZ", "", "W9XYZ <RA27AA> -05", "W9XYZ <RA27AA> -05"),
-        ("W9XYZ", "", "<RP80AB/P> W9XYZ R-05", "<RP80AB/P> W9XYZ R-05"),
-        ("W9XYZ", "RP80AB", "RP80AB W9XYZ EN52", "RP80AB W9XYZ EN52"),
-        ("W9XYZ", "GB22GD", "GB22GD W9XYZ R-05", "GB22GD W9XYZ R-05"),
-        ("W9XYZ", "RP80AB", "RP80AB/P W9XYZ RR73", "RP80AB/P W9XYZ RR73"),
-        ("W9XYZ", "RP80AB/P", "RP80AB W9XYZ 73", "RP80AB W9XYZ 73"),
-        ("W9XYZ", "PA38MW/LH", "PA38MW/LH W9XYZ EN52", "PA38MW/LH W9XYZ EN52"),
-        ("W9XYZ", "RP80AB", "RP80AB W9XYZ JO22OI", "RP80AB W9XYZ JO22"),
-        ("W9XYZ", "RP80AB", "RA27AA W9XYZ EN52", "RA27 W9XYZ EN52"),
-        ("RP80AB/P", "", "Q0TEST RP80AB -10", "Q0TEST RP80AB -10"),
-        ("RP80AB", "", "CQ RP80AB/P KO85", "CQ RP80AB/P KO85"),
-        ("PA38MW/LH", "", "CQ PA38MW/LH JO22", "CQ PA38MW/LH JO22"),
-        ("PA38MW/LH", "", "Q0TEST PA38MW/LH JO22OI", "Q0TEST PA38MW/LH JO22"),
-        ("GB22GD", "RA27AA", "RA27AA GB22GD R-05", "RA27AA GB22GD R-05"),
-        // Around '/', a locator part is cut unless it is the own or worked call itself
-        // (review of ecf566c).
-        ("Q0TEST", "", "JO22OI/Q0TEST", "JO22/Q0TEST"),
-        ("K1AB", "", "K1AB/JO22OI45", "K1AB/JO22"),
-        ("K1AB", "", "JO22OI45/K1AB", "JO22/K1AB"),
-        ("Q0ABC", "Q2DX", "Q2DX/JO22OI45", "Q2DX/JO22"),
-        ("RP80AB", "", "RP80AB/JO22OI", "RP80AB/JO22"),
-        ("W9XYZ", "RP80AB", "JO22OI/RP80AB", "JO22/RP80AB"),
-        // Free text is still cut, also while working a station.
-        ("W9XYZ", "Q2DX", "QTH JO22OI", "QTH JO22"),
-        ("Q0TEST", "Q2DX", "JO22OI Q0TEST", "JO22 Q0TEST"),
-        // Unchanged: no locator of 6 characters or more in it.
-        ("Q0ABC", "", "Q0TEST Q0ABC JO22", "Q0TEST Q0ABC JO22"),
-        ("Q0ABC", "", "CQ Q0ABC EN52", "CQ Q0ABC EN52"),
-        ("Q0ABC", "", "Q0TEST Q0ABC RR73", "Q0TEST Q0ABC RR73"),
-        ("Q0ABC", "", "Q0TEST Q0ABC R-05", "Q0TEST Q0ABC R-05"),
-        ("Q0ABC", "", "Q0TEST Q0ABC 73", "Q0TEST Q0ABC 73"),
-        ("Q0ABC", "", "Q0TEST Q0ABC JO22OIX", "Q0TEST Q0ABC JO22OIX"),
-        ("Q0ABC", "", "Q0TEST Q0ABC JS22OI", "Q0TEST Q0ABC JS22OI"),
-        ("Q0ABC", "", "Q0TEST Q0ABC JO22OY", "Q0TEST Q0ABC JO22OY"),
-        ("Q0ABC", "", "Q0TEST Q0ABC JO2AOI", "Q0TEST Q0ABC JO2AOI"),
-    ] {
+    let groups: Vec<Value> = serde_json::from_str(include_str!("cut-locators.json")).unwrap();
+    let mut n = 0;
+    for case in groups.iter().flat_map(|g| g["cases"].as_array().unwrap()) {
+        let [me, worked, given, sent] = [0, 1, 2, 3].map(|i| case[i].as_str().unwrap());
         assert_eq!(cut_locators(given, me, worked), sent, "{me} working {worked}: {given}");
+        n += 1;
     }
+    assert!(n >= 61, "the rows are read: {n}");
 }
 
 // Decision 210, live: the call being worked is the DX call WSJT-X's Status gives, or a station
