@@ -362,8 +362,9 @@ describe("promise 5: unconfirmed, and in no live product", () => {
     // pastCallsOf and pastCallsCount give the past calls worked out from the history to the
     // owner's routes only (test/past-calls.test.ts); setLiveAside and undoLiveAside, on a removal
     // and its undo, answer only how many live files or lines they will change, and liveStatus
-    // gives the owner's route how far that has got (decision 215).
-    expect(methods).toEqual(["add", "addHistory", "alarm", "historyToRead", "liveStatus", "pastCallsCount", "pastCallsOf", "setHistoryAside", "setLiveAside", "undoHistoryAside", "undoLiveAside"]);
+    // gives the owner's route how far that has got (decision 215); uploadCounts gives the
+    // owner's GET /v0/counts the day's counts of uploads, no callsign (test/owner-reads.test.ts).
+    expect(methods).toEqual(["add", "addHistory", "alarm", "historyToRead", "liveStatus", "pastCallsCount", "pastCallsOf", "setHistoryAside", "setLiveAside", "undoHistoryAside", "undoLiveAside", "uploadCounts"]);
   });
 
   it("no live product reads it: only the router and its own module name the Heard object or binding", () => {
