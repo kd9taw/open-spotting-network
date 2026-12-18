@@ -172,10 +172,13 @@ describe("private, and nothing else changes", () => {
   });
 
   it("what is stored is unchanged: the minute's object holds the same lines with the count as without", async () => {
-    await send([batch()]);
+    const sent = batch();
+    await send([sent]);
+    // The minute file is written once the minute after its oldest row has begun.
+    vi.setSystemTime(START + 60_000);
     await instance("heard").alarm();
     const [bytes] = [...objects.values()];
     const text = await new Response(new Blob([bytes!]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
-    expect(JSON.parse(text.trim())).toMatchObject({ call: "Q0TEST", slots: batch().slots });
+    expect(JSON.parse(text.trim())).toMatchObject({ call: "Q0TEST", slots: sent.slots });
   });
 });
