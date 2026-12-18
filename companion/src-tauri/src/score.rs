@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::settings::Settings;
 
-pub const MAX_TARGETS: usize = 100;
+/// The most targets the server takes in one score request (decision 219).
+pub const MAX_TARGETS: usize = 250;
 const FIRST_WAIT_S: u64 = 60;
 const LONGEST_WAIT_S: u64 = 600;
 
