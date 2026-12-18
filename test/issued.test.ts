@@ -15,6 +15,7 @@ vi.mock("cloudflare:workers", () => ({
 vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sockets in tests"); } }));
 
 const I = await import("../src/issued");
+const { refuseFirstPuts, throughRetries } = await import("./r2-flaky");
 const { GENESIS } = await import("../src/fingerprints");
 const { default: worker } = await import("../src/index");
 // @ts-expect-error: a plain Node script, without types; its use here is typed by the cast.
@@ -93,6 +94,15 @@ describe("a forecast is kept exactly as served", () => {
       errors.mockRestore();
     }
   });
+
+  it("R2's internal error (10001) once: the copy is put again a second later and kept", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
+    vi.setSystemTime(D1 + 10 * 3_600_000);
+    const { tries } = refuseFirstPuts(bucket);
+    await throughRetries(I.keepIssued(bucket, "bands", "1", '{"a":1}'));
+    expect(tries).toEqual([`issued/v1/bands/${day(D1)}/1.json.gz`, `issued/v1/bands/${day(D1)}/1.json.gz`]);
+    expect(text(bucket, `issued/v1/bands/${day(D1)}/1.json.gz`)).toBe('{"a":1}');
+  });
 });
 
 describe("the daily fingerprint", () => {
@@ -104,6 +114,20 @@ describe("the daily fingerprint", () => {
       await I.keepIssued(bucket, kind, `${i}b`, `{"kind":"${kind}","n":2${tag}}`);
     }
   }
+
+  it("R2's internal error (10001) on every put once: each is put again, and the day is chained as with no error", async () => {
+    await writeDay(D1);
+    const clean = fakeR2();
+    for (const [k, v] of bucket.held) clean.held.set(k, v);
+    const want = await I.fingerprintIssued(D1 + DAY + 40 * 60_000, clean);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
+    vi.setSystemTime(D1 + 10 * 3_600_000);
+    const { tries, refused } = refuseFirstPuts(bucket);
+    expect(await throughRetries(I.fingerprintIssued(D1 + DAY + 40 * 60_000, bucket))).toEqual(want);
+    expect([...refused].sort()).toEqual([...bucket.held.keys()].filter((k) => k.startsWith("issued/v1/days/") || k === "issued/v1/chain.json").sort());
+    for (const k of refused) expect(tries.filter((t) => t === k)).toHaveLength(2);
+    expect([...bucket.held.keys()].sort()).toEqual([...clean.held.keys()].sort());
+  });
 
   it("with nothing chained, the day before the run: a manifest of every copy, by key, and the link from GENESIS", async () => {
     await writeDay(D1);

@@ -1332,3 +1332,23 @@ describe("kept as issued (decision 203)", () => {
     expect([...bucket.held.keys()].filter((k) => k.startsWith("issued/")).length).toBe(before);
   });
 });
+
+describe("R2's internal error (10001)", () => {
+  it("on every put once, in the run and the rebuild: each is put again a second later, and the bucket ends as with no error", async () => {
+    const { refuseFirstPuts, throughRetries } = await import("./r2-flaky");
+    vi.useFakeTimers({ now: END + 7 * 60_000, toFake: ["Date", "setTimeout"] });
+    try {
+      const clean = fakeBucket();
+      await run(END + 7 * 60_000, tiny(), bridge, clean);
+      await X.rebuildDxcc(END + 12 * 60_000, { bucket: clean, capture: bridge });
+      const { tries, refused } = refuseFirstPuts(bucket);
+      await throughRetries(run(END + 7 * 60_000));
+      await throughRetries(X.rebuildDxcc(END + 12 * 60_000, { bucket, capture: bridge }));
+      expect(refused.size).toBeGreaterThan(3);
+      for (const k of refused) expect(tries.filter((t) => t === k).length, k).toBeGreaterThanOrEqual(2);
+      expect([...bucket.held].sort()).toEqual([...clean.held].sort());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

@@ -39,6 +39,17 @@ describe("putOnceMore", () => {
     expect(n).toBe(2);
   });
 
+  it("one retry in all when a put already retried is wrapped again (a retrying bucket handed to keepIssued)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    let n = 0;
+    const inner = () => putOnceMore(async () => Promise.reject(new Error(`put: internal error #${++n} (10001)`)));
+    const got = putOnceMore(inner);
+    const seen = expect(got).rejects.toThrow("#2 (10001)");
+    await vi.advanceTimersByTimeAsync(4 * R2_RETRY_MS);
+    await seen;
+    expect(n).toBe(2);
+  });
+
   it("does not retry any other error", async () => {
     for (const e of [new Error("put: Unauthorized (10002)"), new Error("put: too large (100100)"), new Error("bucket down"), "10001"]) {
       let n = 0;

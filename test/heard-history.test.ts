@@ -17,6 +17,7 @@ vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sock
 const { Heard, HEARD_OFF_WHY, heardHistoryRoute } = await import("../src/heard-object");
 const { HISTORY_NOT_OWNER_WHY, HISTORY_MAX_PART_BYTES, HISTORY_MAX_RAW_BYTES, HISTORY_PARTS_A_DAY, HISTORY_MAX_BYTES_A_CALL, HISTORY_PARTS_A_DAY_AN_ADDRESS, HISTORY_BYTES_A_DAY_AN_ADDRESS, splitToRead } = await import("../src/heard-history");
 const { default: worker } = await import("../src/index");
+const { refuseFirstPuts, throughRetries } = await import("./r2-flaky");
 
 /** 2026-12-13 10:00:30 UTC. */
 const NOW = Date.UTC(2026, 11, 13, 10, 0, 30);
@@ -281,6 +282,15 @@ describe("a part is stored once per callsign and day", () => {
       expect((await post(part(five().slice(0, 2)))).status).toBe(503);
       expect((await post(part(five().slice(0, 2)))).body.why).toBe("heard: the store could not be written; send again later");
     });
+  });
+
+  it("R2's internal error (10001) once: the part is put again a second later and stored", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
+    vi.setSystemTime(NOW);
+    const { tries } = refuseFirstPuts(env.ARCHIVE as { put: (key: string, data: Uint8Array) => Promise<unknown> });
+    expect(await throughRetries(post(part([batch()])))).toMatchObject({ status: 200, body: { result: "stored" } });
+    expect(tries).toEqual([`heard/v1/history/Q0TEST/${A}/${DAY}.gz`, `heard/v1/history/Q0TEST/${A}/${DAY}.gz`]);
+    expect(await unzip(`heard/v1/history/Q0TEST/${A}/${DAY}.gz`)).toBe(JSON.stringify(batch()) + "\n");
   });
 
   it("a callsign with a slash is stored under a name without one", async () => {

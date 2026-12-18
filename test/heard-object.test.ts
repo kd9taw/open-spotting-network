@@ -15,6 +15,7 @@ vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sock
 const { Heard, heardRoute, HEARD_OFF_WHY } = await import("../src/heard-object");
 const { default: worker } = await import("../src/index");
 const { HEARD_BANDS_AT_ONCE, HEARD_CALL_PER_HOUR, HEARD_IP_PER_HOUR, HEARD_MAX_BATCHES } = await import("../src/heard");
+const { refuseFirstPuts, throughRetries } = await import("./r2-flaky");
 
 const MINUTE = 60_000;
 /** 10:00:30 UTC: inside a minute, so the next flush is at 10:01:00. */
@@ -194,6 +195,19 @@ describe("promise 2: one gzipped object a minute; nothing acknowledged is lost",
     expect(alarmAt).not.toBeNull();
     putFails = null;
     await tick();
+    expect((await stored()).length).toBe(1);
+    expect(pending()).toBe(0);
+  });
+
+  it("R2's internal error (10001) once: the minute's file is put again a second later, under the same name, and nothing waits a minute", async () => {
+    await send([batch()]);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
+    vi.setSystemTime(START);
+    const { tries } = refuseFirstPuts(env.ARCHIVE as { put: (key: string, data: Uint8Array) => Promise<unknown> });
+    await throughRetries(tick());
+    expect(tries).toHaveLength(2);
+    expect(tries[0]).toBe(tries[1]);
+    expect([...objects.keys()]).toEqual([tries[0]]);
     expect((await stored()).length).toBe(1);
     expect(pending()).toBe(0);
   });

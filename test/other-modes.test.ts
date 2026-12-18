@@ -279,6 +279,9 @@ describe("the bridge object with other modes on", () => {
   let refuse: string[] = [];
   /** Every attempt to put an other-mode object, taken or refused. */
   let attempts = 0;
+  /** The same for capture rows. */
+  let refuseCapture: string[] = [];
+  let captureAttempts = 0;
   const START = Date.UTC(2027, 0, 15, 8);
   type Inside = { storing: Promise<void>; archiveOthers(spots: Spot[]): void; store: { stats(): { ringSpots: number } } };
   let feed: InstanceType<typeof FeedBridge>;
@@ -303,6 +306,7 @@ describe("the bridge object with other modes on", () => {
     const ARCHIVE = {
       put: async (key: string, data: Uint8Array) => {
         if (key.startsWith("other-modes/")) attempts++;
+        if (key.startsWith("capture/") && (captureAttempts++, refuseCapture.length)) throw new Error(refuseCapture.shift());
         if (failOthers && key.startsWith("other-modes/")) throw new Error("bucket down");
         const no = key.startsWith("other-modes/") && refuse.shift();
         if (no) throw new Error(no);
@@ -328,6 +332,8 @@ describe("the bridge object with other modes on", () => {
     failOthers = false;
     refuse = [];
     attempts = 0;
+    refuseCapture = [];
+    captureAttempts = 0;
     sockets = [];
   });
   afterEach(() => vi.useRealTimers());
@@ -461,6 +467,24 @@ describe("the bridge object with other modes on", () => {
     expect(puts).toEqual([]);
     expect(feed.status().live!.archive).toMatchObject({ behind: 0, failed: 2 });
     expect(db.prepare("SELECT detail FROM events WHERE kind = 'archive-failed'").all()).toEqual([{ detail: `other modes: ${INTERNAL}` }]);
+  });
+
+  it("a capture row refused with R2's internal error (10001) once is put again a second later; the spots are held meanwhile", async () => {
+    await start();
+    vi.useFakeTimers({ now: START, toFake: ["Date", "setTimeout"] });
+    refuseCapture = [INTERNAL];
+    const store = (inside().store as unknown as { add(spots: Spot[]): Promise<void>; stats(): { ringSpots: number } });
+    await store.add([{ ...SPOT, mode: "FT8", freqHz: 14_074_000, band: "20m" }]);
+    expect(store.stats().ringSpots).toBe(1);
+    await until(() => expect(captureAttempts).toBe(1));
+    await vi.advanceTimersByTimeAsync(999);
+    expect(captureAttempts).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await until(() => expect(puts.filter((p) => p.key.startsWith("capture/"))).toHaveLength(1));
+    expect(captureAttempts).toBe(2);
+    expect(puts[0]!.key).toBe(`capture/2027-01-15/${START}.gz`);
+    expect((await gunzipSpots(puts[0]!.data)).map((s) => s.mode)).toEqual(["FT8"]);
+    expect(db.prepare("SELECT detail FROM events WHERE kind = 'archive-failed'").all()).toEqual([]);
   });
 
   it("any other bucket error is not retried", async () => {

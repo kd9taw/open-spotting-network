@@ -17,7 +17,8 @@ vi.mock("../src/bands-now", () => ({ bandsNow: async () => new Response(null, { 
 
 const { Outcomes } = await import("../src/outcomes");
 const { default: worker } = await import("../src/index");
-const { WITHHELD_KEY } = await import("../src/cards");
+const { WITHHELD_KEY, keepCardsWithheld } = await import("../src/cards");
+const { refuseFirstPuts, throughRetries } = await import("./r2-flaky");
 
 const subtle = crypto.subtle as SubtleCrypto & { timingSafeEqual?: (a: ArrayBuffer, b: ArrayBuffer) => boolean };
 subtle.timingSafeEqual ??= (a, b) => {
@@ -165,5 +166,17 @@ describe("train 3, promise 4 (the Worker's part): the withheld list reaches the 
       const r = await worker.fetch(new Request(`https://api.example${path}`), env);
       expect(await r.text(), path).not.toContain("Q1AA");
     }
+  });
+});
+
+describe("R2's internal error (10001)", () => {
+  it("once: the list is put again a second later and kept", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
+    const lists = new Map<string, string>();
+    const bucket = { put: async (key: string, value: string) => void lists.set(key, value) };
+    const { tries } = refuseFirstPuts(bucket);
+    await throughRetries(keepCardsWithheld(bucket, ["Q1AA"], T0));
+    expect(tries).toEqual([WITHHELD_KEY, WITHHELD_KEY]);
+    expect(JSON.parse(lists.get(WITHHELD_KEY)!)).toEqual({ v: 1, at: T0 / 1000, calls: ["Q1AA"] });
   });
 });
