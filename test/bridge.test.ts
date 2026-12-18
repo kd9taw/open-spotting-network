@@ -78,6 +78,19 @@ async function untilDials(b: Bridge, n: number) {
   }
 }
 
+/** Spots one a second for `ms`, ticking every 30 s, as a working feed does (it brings thousands a minute). */
+let flowSq = 0;
+async function flowing(b: Bridge, ms: number) {
+  for (const end = now + ms; now + 30_000 <= end; ) {
+    for (let i = 0; i < 30; i++) {
+      broker.h!.onData(publish(spot(++flowSq, now / 1000)));
+      now += 1_000;
+    }
+    broker.h!.onData(publish(spot(++flowSq, now / 1000)));
+    await b.tick();
+  }
+}
+
 async function connected() {
   const b = make();
   await b.tick();
@@ -197,21 +210,16 @@ describe("backoff", () => {
     expect(b.nextTickAt() - now).toBe(3_750);
   });
 
-  it("starts again from 5 s once a connection has delivered a spot and lasted 60 s", async () => {
+  it("starts again from 5 s once a connection's spots have kept coming for 60 s", async () => {
     broker.failDial = true;
     const b = make();
     await untilDials(b, 4);
     broker.failDial = false;
     await untilDials(b, 5);
     broker.accept();
-    broker.h!.onData(publish(spot(1, now / 1000)));
-    now += 30_000;
-    broker.h!.onData(PINGRESP);
-    await b.tick();
+    await flowing(b, 30_000);
     expect(saved.at(-1)!.failures).toBe(5);
-    now += 31_000;
-    broker.h!.onData(PINGRESP);
-    await b.tick();
+    await flowing(b, 30_000);
     expect(saved.at(-1)!.failures).toBe(0);
     broker.h!.onClose("reset");
     expect(b.nextTickAt() - now).toBe(5_000);
@@ -482,8 +490,7 @@ describe("a connection that delivers no spots", () => {
     await quietDrops(b, 11);
     await untilDials(b, broker.dials.length + 1);
     broker.accept();
-    broker.h!.onData(publish(spot(1, now / 1000)));
-    await pings(b, 60_000);
+    await flowing(b, 60_000);
     expect(saved.at(-1)!.failures).toBe(0);
     broker.h!.onClose("reset");
     broker.failDial = true;
@@ -537,9 +544,42 @@ describe("a connection that delivers no spots", () => {
     broker.accept();
     await pings(b, 90_000);
     expect(saved.at(-1)!.failures).toBe(4);
-    broker.h!.onData(publish(spot(1, now / 1000)));
-    await pings(b, 30_000);
+    await flowing(b, 60_000);
     expect(saved.at(-1)!.failures).toBe(0);
+  });
+
+  it("does not count a connection as stable on one early spot followed by silence, so the waits keep growing", async () => {
+    const b = make();
+    const gaps: number[] = [];
+    for (let i = 0; i < 12; i++) {
+      const droppedAt = now;
+      await untilDials(b, broker.dials.length + 1);
+      if (i > 0) gaps.push((broker.dials.at(-1)! - droppedAt) / 1000);
+      broker.accept();
+      // A retained message, or the last of a trickle, then nothing.
+      broker.h!.onData(publish(spot(i + 1, now / 1000)));
+      for (let t = 0; t < 40 && b.status().state === "connected"; t++) await pings(b, 30_000);
+      expect(details.at(-1)).toMatch(/^no spots for 10 min/);
+      expect(saved.at(-1)!.failures).toBe(i + 1);
+      expect(b.status().quiet).toBe(true);
+    }
+    expect(gaps).toEqual([5, 10, 20, 40, 80, 160, 320, 640, 1280, 1800, 1800]);
+  });
+
+  it("does not count a few spots in the first seconds as spots that kept coming", async () => {
+    broker.failDial = true;
+    const b = make();
+    await untilDials(b, 3);
+    broker.failDial = false;
+    await untilDials(b, 4);
+    broker.accept();
+    for (let i = 1; i <= 5; i++) {
+      broker.h!.onData(publish(spot(i, now / 1000)));
+      now += 1_000;
+    }
+    await pings(b, 300_000);
+    expect(saved.at(-1)!.failures).toBe(4);
+    expect(b.status().attemptsSinceStable).toBe(4);
   });
 
   it("does not carry a spot from an earlier connection over to a quiet one", async () => {
