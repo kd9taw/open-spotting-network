@@ -10,6 +10,7 @@ vi.mock("cloudflare:workers", () => ({
 vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sockets in tests"); } }));
 
 const { putOnceMore, R2_RETRY_MS } = await import("../src/r2-retry");
+const worker = (await import("../src/index")).default;
 const INTERNAL = "put: We encountered an internal error. Please try again. (10001)";
 
 afterEach(() => void vi.useRealTimers());
@@ -69,11 +70,13 @@ describe("the */15 band job", () => {
     };
     const capture = { captureList: async () => [], captureGet: async () => null };
     const env = { ARCHIVE: bucket, CARDS: bucket, BRIDGE: { getByName: () => capture } } as unknown as Env;
-    const worker = (await import("../src/index")).default;
     vi.useFakeTimers({ toFake: ["setTimeout"] });
-    const run = worker.scheduled({ scheduledTime: Date.UTC(2026, 11, 10, 12, 0, 1), cron: "*/15 * * * *" } as ScheduledController, env);
-    const ended = run.then(() => "ok", (e: unknown) => e);
-    while (!(await Promise.race([ended.then(() => true), Promise.resolve(false)]))) await vi.advanceTimersByTimeAsync(R2_RETRY_MS);
+    let done = false;
+    const ended = worker
+      .scheduled({ scheduledTime: Date.UTC(2026, 11, 10, 12, 0, 1), cron: "*/15 * * * *" } as ScheduledController, env)
+      .then(() => "ok", (e: unknown) => e)
+      .finally(() => void (done = true));
+    while (!done) await vi.advanceTimersByTimeAsync(R2_RETRY_MS);
     expect(await ended).toBe("ok");
     expect(held.has("bands/now.json")).toBe(true);
     // Every key the run wrote was refused once and taken on the second try.
