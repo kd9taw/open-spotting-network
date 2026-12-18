@@ -99,7 +99,7 @@ function stored(chars: number) {
   const pad = "x".repeat(chars - JSON.stringify(head).length);
   const note = JSON.stringify({ ...head, pad });
   expect(note.length).toBe(chars);
-  db.prepare("INSERT INTO score_rows (at, note) VALUES (?, ?)").run(Date.now(), note);
+  db.prepare("INSERT INTO score_rows (at, note) VALUES (?, ?)").all(Date.now(), note);
 }
 const page = async (after: number, limit?: number) =>
   (await json(await call("GET", `/v0/scores?after=${after}${limit ? `&limit=${limit}` : ""}`))) as { id: number; note: { pad?: string } }[];
@@ -208,12 +208,13 @@ describe("GET /v0/counts, the owner's", () => {
   });
 
   it("counts the live decode uploads by day: batches taken, and files and bytes written", async () => {
-    for (let i = 0; i < 3; i++) expect((await call("POST", "/v0/heard", { batches: [batch(), batch()] })).status).toBe(200);
+    const b = batch();
+    for (let i = 0; i < 3; i++) expect((await call("POST", "/v0/heard", { batches: [b, b] })).status).toBe(200);
     await tick();
     const written = [...objects.entries()].filter(([k]) => k.startsWith("heard/v1/live/"));
     expect(written).toHaveLength(1);
-    // The same batches again: taken (and counted), but nothing new to write.
-    expect((await call("POST", "/v0/heard", { batches: [batch()] })).status).toBe(200);
+    // The same batch again: taken (and counted), but nothing new to write.
+    expect((await call("POST", "/v0/heard", { batches: [b] })).status).toBe(200);
     await tick();
     expect((await counts()).live).toEqual([{ day: "2026-12-13", batches: 7, objects: 1, bytes: written[0]![1].length }]);
   });

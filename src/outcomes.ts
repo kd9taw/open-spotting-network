@@ -39,6 +39,12 @@ const CALLS_PER_PAGE = 2000;
 /** Score copies looked at at once by notesFor: a page of calls can span days of copies. */
 const COPIES_PER_PAGE = 5000;
 const FINGERPRINTS_PER_REPLY = 500;
+/**
+ * A page of GET /v0/scores stops before the copy that would take its stored notes past this
+ * many characters, whatever its limit, so a page stays well inside the object's memory and the
+ * call's size limit however large the copies grow; a copy larger than this comes alone.
+ */
+export const SCORES_PAGE_CHARS = 8_000_000;
 /** At most this many stored band-change rows are deleted by one alarm. */
 const BAND_CHANGES_PER_ALARM = 1000;
 /** An operator's number is drawn from the unused ones up to twice the count so far, and at least this. */
@@ -217,10 +223,16 @@ export class Outcomes extends DurableObject<Env> {
           .toArray()
           .map((r) => ({ at: r.at, record: JSON.parse(r.record) as Station })),
       insertScore: (at, note) => void sql.exec("INSERT INTO score_rows (at, note) VALUES (?, ?)", at, JSON.stringify(note)),
-      scoresAfter: (id, limit) =>
-        sql.exec<{ id: number; at: number; note: string }>(`SELECT id, at, note FROM score_rows WHERE id > ? AND NOT ${SET_ASIDE.score_rows} ORDER BY id LIMIT ?`, id, limit)
-          .toArray()
-          .map((r) => ({ id: r.id, at: r.at, note: JSON.parse(r.note) as ScoreNote })),
+      scoresAfter: (id, limit) => {
+        const page: { id: number; at: number; note: ScoreNote }[] = [];
+        let chars = 0;
+        for (const r of sql.exec<{ id: number; at: number; note: string }>(`SELECT id, at, note FROM score_rows WHERE id > ? AND NOT ${SET_ASIDE.score_rows} ORDER BY id LIMIT ?`, id, limit)) {
+          if (page.length && chars + r.note.length > SCORES_PAGE_CHARS) break;
+          chars += r.note.length;
+          page.push({ id: r.id, at: r.at, note: JSON.parse(r.note) as ScoreNote });
+        }
+        return page;
+      },
       dropScoresBefore: (before, windowMs) =>
         void sql.exec(
           `DELETE FROM score_rows WHERE at < ? AND NOT EXISTS (SELECT 1 FROM outcome_rows o WHERE ${followed("score_rows", windowMs)})`,
@@ -1106,6 +1118,20 @@ export class Outcomes extends DurableObject<Env> {
 
   listScores(after: number, limit: number) {
     return this.intake.listScores(after, limit);
+  }
+
+  /**
+   * Score requests by UTC day, program and version, as counted for GET /v0/programs (the last
+   * 31 days), Q0TEST's apart: the owner's part of GET /v0/counts.
+   */
+  scoreCounts() {
+    return this.ctx.storage.sql
+      .exec<{ day: string; program: string; version: string; test: number; accepted: number; refused: number }>(
+        `SELECT day, program, version, test, SUM(CASE WHEN result = 'accepted' THEN n ELSE 0 END) AS accepted, SUM(CASE WHEN result = 'accepted' THEN 0 ELSE n END) AS refused
+         FROM program_days WHERE kind = 'score' GROUP BY day, program, version, test ORDER BY day, program, version, test`,
+      )
+      .toArray()
+      .map((r) => ({ day: r.day, program: r.program, version: r.version, test: r.test === 1, accepted: r.accepted, refused: r.refused }));
   }
 }
 

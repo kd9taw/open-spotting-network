@@ -163,7 +163,7 @@ station is on the list. Otherwise make no request.
 - `grid`: the first four characters of the locator. `band`: as in section 4. `mode`: `FT8` or `FT4`.
   Ask only for the band and mode the radio is on. Scores for other bands are not asked for yet.
 - `targets`: the stations decoded on this band and mode in the last five minutes, and the station
-  the operator has selected to call if it is not among them. At most 100. Each item is a plain
+  the operator has selected to call if it is not among them. At most 250. Each item is a plain
   callsign, or `{"call":"Q1DX","snr":-12}`. `snr` is the signal report, in whole dB, of your latest
   decode of that station on this band and mode: the number in WSJT-X's UDP Decode message, or the
   one your own decoder gives. Send it for every station you decoded in those five minutes; send a
@@ -175,9 +175,9 @@ station is on the list. Otherwise make no request.
   what the operator is told (Task F, points 2 and 4) and say in its release notes that signal
   reports are now sent.
 - `keep`: required. `true` while the operator sends records, `false` otherwise. With `true` the
-  server keeps its own copy of the reply, with the signal reports sent, for eight days, to check
-  records against. After that it keeps only the entry for a station the operator called, with
-  its signal report, for as long as that call's record.
+  server keeps its own copy of the reply, with the signal reports and the `app` sent, for eight
+  days, to check records against. After that it keeps only the entry for a station the operator
+  called, with its signal report and the `app`, for as long as that call's record.
 
 **When the operator starts calling.** A call with no successful score reply in the 180 seconds
 before it makes no record (Task C, rule 11), and a station decoded since the last request has no
