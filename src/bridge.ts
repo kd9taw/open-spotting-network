@@ -16,8 +16,9 @@ export type Dial = (handlers: Handlers) => Promise<Conn>;
 
 export interface BackoffState {
   /**
-   * Connection attempts since a connection last delivered a spot and stayed up for
-   * STABLE_MS. A connection that delivers no spot never resets it.
+   * Connection attempts since a connection's spots last kept coming for STABLE_MS: its latest
+   * spot at least STABLE_MS after its first. A connection that delivers no spot, or one or a
+   * few early spots and then nothing, never resets it.
    */
   failures: number;
   /** The last attempt, or the last drop for no spots: the wait is counted from it. */
@@ -106,8 +107,8 @@ export class Bridge {
   private lastRxAt = 0;
   /** The last PUBLISH, or the SUBACK if none since. */
   private lastSpotAt = 0;
-  /** Whether this connection has delivered a PUBLISH since its SUBACK. */
-  private gotSpot = false;
+  /** This connection's first PUBLISH since its SUBACK, 0 if none yet. */
+  private firstSpotAt = 0;
   private batch: Spot[] = [];
   private seen = new Map<number, number>();
   private accountedTo: number;
@@ -144,7 +145,7 @@ export class Bridge {
       if (now - this.lastRxAt > SILENCE_MS) {
         this.drop("silent for 90 s");
       } else if (now - this.lastSpotAt > NO_SPOTS_MS) {
-        // The count stands (zero if this connection delivered spots and stayed up, else this
+        // The count stands (zero if this connection's spots kept coming for STABLE_MS, else this
         // attempt's), and the wait may double past BACKOFF_MAX_MS to QUIET_MAX_MS.
         // Saved with the drop as the reference, so a restart waits the same.
         this.backoff.lastAttemptAt = now;
@@ -152,7 +153,9 @@ export class Bridge {
         this.o.onBackoff(this.backoff);
         this.drop("no spots for 10 min");
       } else {
-        if (this.backoff.failures > 0 && this.gotSpot && now - this.connectedAt >= STABLE_MS) {
+        // Recovered only once spots have kept coming for STABLE_MS: the latest at least that
+        // long after the first. One early spot (a retained message, a last trickle) is not.
+        if (this.backoff.failures > 0 && this.firstSpotAt > 0 && this.lastSpotAt - this.firstSpotAt >= STABLE_MS) {
           this.backoff.failures = 0;
           this.o.onBackoff(this.backoff);
         }
@@ -195,6 +198,7 @@ export class Bridge {
       connectedForMs: this.state === "connected" ? now - this.connectedAt : 0,
       lastRxAgoMs: this.state === "idle" ? null : now - this.lastRxAt,
       attemptsSinceStable: this.backoff.failures,
+      quiet: this.backoff.quiet === true,
       nextAttemptInMs: this.state === "idle" ? Math.max(0, this.nextAttemptAt - now) : null,
       totals: { ...this.totals },
       dedupSize: this.seen.size,
@@ -247,7 +251,7 @@ export class Bridge {
     for (const p of packets) {
       if (p.type === "publish") {
         this.lastSpotAt = now;
-        this.gotSpot = true;
+        if (this.firstSpotAt === 0) this.firstSpotAt = now;
         if (this.subscribed === this.o.topics || this.o.topics.some((f) => topicMatches(f, p.topic))) this.spot(p.payload, now);
         else this.archiveOnly(p.payload);
       } else if (p.type === "connack") {
@@ -258,7 +262,7 @@ export class Bridge {
         this.state = "connected";
         this.connectedAt = now;
         this.lastSpotAt = now;
-        this.gotSpot = false;
+        this.firstSpotAt = 0;
         this.o.onEvent("connected", this.subscribed.join(" "));
       }
     }
