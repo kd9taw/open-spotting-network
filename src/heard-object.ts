@@ -502,9 +502,8 @@ export class Heard extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
     const c = base(call);
-    this.#liveFrom(`${LIVE_PREFIX}${new Date(now).toISOString().slice(0, 10)}/${now}`);
     sql.exec("INSERT INTO live_removed (call, at) VALUES (?, ?) ON CONFLICT (call) DO UPDATE SET at = excluded.at", c, now);
-    await this.#alarmBy(now);
+    await this.#startLive(now);
     return sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM live_tx WHERE call = ?", c).one().n;
   }
 
@@ -528,9 +527,10 @@ export class Heard extends DurableObject<Env> {
    * with the files still to strip, done when none are left and nothing is unread, and how many
    * lines' parts are still to come back after an undo.
    */
-  liveStatus() {
+  async liveStatus() {
     const sql = this.ctx.storage.sql;
-    const caughtUp = this.#caught(TX_INDEX);
+    await this.#startCatchUp();
+    const caughtUp = this.#liveState(TX_INDEX.caught) !== undefined;
     const unreadable = sql.exec<{ key: string; tries: number; retry: number }>("SELECT key, tries, retry FROM live_bad ORDER BY key").toArray().map((r) => ({ key: r.key, tries: r.tries, retry: r.retry }));
     const removals = sql
       .exec<{ call: string; at: number; files: number }>("SELECT r.call, r.at, (SELECT COUNT(*) FROM live_tx x WHERE x.call = r.call AND x.at <= r.at) AS files FROM live_removed r ORDER BY r.call")
@@ -541,7 +541,8 @@ export class Heard extends DurableObject<Env> {
   }
 
   /** How many live files hold `call`'s lines (by its base callsign), and whether every older file is indexed yet. */
-  liveDecodesOf(call: string): { files: number; caughtUp: boolean } {
+  async liveDecodesOf(call: string): Promise<{ files: number; caughtUp: boolean }> {
+    await this.#startCatchUp();
     const files = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM live_calls WHERE call = ?", base(call)).one().n;
     return { files, caughtUp: this.#liveState(CALLS_INDEX.caught) !== undefined };
   }
@@ -582,7 +583,7 @@ export class Heard extends DurableObject<Env> {
     return this.ctx.storage.sql.exec<{ key: string; fmt: number; raw: number; gz: number }>("SELECT key, fmt, raw, gz FROM history WHERE call = ? AND aside IS NULL ORDER BY key", base(call)).toArray();
   }
 
-  /** Whether `key` is a history part held and not set aside (GET /v0/export/history gives only those). */
+  /** Whether `key` is a history part held and not set aside (GET /v0/export/history and src/copy.ts give only those). */
   historyPartHeld(key: string): boolean {
     return this.ctx.storage.sql.exec("SELECT 1 FROM history WHERE key = ? AND aside IS NULL", key).toArray().length > 0;
   }
@@ -766,11 +767,6 @@ export class Heard extends DurableObject<Env> {
     return this.ctx.storage.sql
       .exec<{ key: string; size: number; version: string }>("SELECT key, gz AS size, hash AS version FROM history WHERE aside IS NULL AND key > ? ORDER BY key LIMIT ?", after, limit)
       .toArray();
-  }
-
-  /** Whether the part at `key` is held and not set aside (src/copy.ts). */
-  holdsPart(key: string): boolean {
-    return this.ctx.storage.sql.exec("SELECT 1 FROM history WHERE key = ? AND aside IS NULL", key).toArray().length > 0;
   }
 
   /** The owner's private count (decision 203): this instance's rows, by day. */
@@ -1035,6 +1031,27 @@ export class Heard extends DurableObject<Env> {
   /** Marks `key` as where the live indexes start, if nothing is marked yet: files up to it are caught up. */
   #liveFrom(key: string) {
     for (const n of [TX_INDEX, CALLS_INDEX]) this.ctx.storage.sql.exec("INSERT INTO live_state (k, v) VALUES (?, ?) ON CONFLICT (k) DO NOTHING", n.until, key);
+  }
+
+  /**
+   * Starts the one-time catch-ups from `now` and wakes the alarm to do them. The mark sorts after
+   * every live file already written (a file is named by its first row's arrival, so before now)
+   * and before any file written from rows taken from now on; a file written later from rows taken
+   * before now sorts before it, and is indexed as it is written as well as by the catch-up, which
+   * changes nothing the second time.
+   */
+  async #startLive(now: number) {
+    this.#liveFrom(`${LIVE_PREFIX}${new Date(now).toISOString().slice(0, 10)}/${now}`);
+    await this.#alarmBy(now);
+  }
+
+  /**
+   * The readers that say whether the catch-ups are through start them if nothing has yet (no
+   * file written and no removal since the indexes were added), so they never wait for an upload.
+   * Switched on or off: indexing the files already stored, as the alarm's live work does.
+   */
+  async #startCatchUp() {
+    if (this.#liveState(TX_INDEX.until) === undefined || this.#liveState(CALLS_INDEX.until) === undefined) await this.#startLive(Date.now());
   }
 
   /** Whether the catch-up named by `n` is through (or has nothing to do). */
