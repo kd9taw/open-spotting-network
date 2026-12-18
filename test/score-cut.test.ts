@@ -48,7 +48,7 @@ beforeEach(() => {
   outcomes = new Outcomes(ctx as never, { ARCHIVE: { put: async () => {} } /* a removal also writes the report cards' withheld list (test/cards-withheld.test.ts) */ } as never);
   env = {
     OUTCOMES: { getByName: () => outcomes },
-    HEARD: { getByName: () => ({ setHistoryAside: async () => 0, undoHistoryAside: async () => 0, setLiveAside: async () => 0, undoLiveAside: async () => 0, pastCallsOf: async () => [], liveDecodesOf: async () => ({ files: 0, caughtUp: true }), historyPartsOf: async () => [] }) },
+    HEARD: { getByName: () => ({ setHistoryAside: async () => 0, undoHistoryAside: async () => 0, setLiveAside: async () => 0, undoLiveAside: async () => 0, pastCallsOf: async () => ({ calls: 0 }), liveDecodesOf: async () => ({ files: 0, caughtUp: true }), historyPartsOf: async () => [] }) },
     BRIDGE: { getByName: () => ({ hearsYou: async () => [] }) },
     QUERY_TOKEN: TOKEN,
   } as unknown as Env;
@@ -244,12 +244,12 @@ describe("the dB sent with a score request", () => {
   it("is set aside with its copy on a removal, and deleted with it 30 days later", async () => {
     await json(await call("POST", "/v0/score", ask(MIXED)));
     await called("W9XYZ", "K1ABC");
-    expect((await json(await call("GET", "/v0/export?call=W9XYZ"))).scores[0].note.scores[1].snr).toBe(3);
+    expect((await json(await call("GET", "/v0/export/scores?call=W9XYZ"))).scores[0].note.scores[1].snr).toBe(3);
     await json(await call("POST", "/v0/removal", { call: "W9XYZ" }));
     expect(await scores()).toEqual([]);
     later(30 * DAY + HOUR);
     await outcomes.alarm();
-    expect(await json(await call("GET", "/v0/export?call=W9XYZ"))).toEqual({ call: "W9XYZ", outcomes: [], stations: [], scores: [], pastCalls: [], decodes: { files: 0, caughtUp: true, read: "/v0/export/decodes?call=W9XYZ" }, history: [] });
+    expect(await json(await call("GET", "/v0/export?call=W9XYZ"))).toEqual({ call: "W9XYZ", outcomes: { rows: 0, read: "/v0/export/outcomes?call=W9XYZ" }, stations: [], scores: { rows: 0, read: "/v0/export/scores?call=W9XYZ" }, pastCalls: { calls: 0, read: "/v0/export/past-calls?call=W9XYZ" }, decodes: { files: 0, caughtUp: true, read: "/v0/export/decodes?call=W9XYZ" }, history: [] });
     expect(await json(await call("DELETE", "/v0/removal", { call: "W9XYZ" }))).toEqual({ outcomes: 0, stations: 0, scores: 0, history: 0, live: 0 });
   });
 

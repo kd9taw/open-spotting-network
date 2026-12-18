@@ -53,7 +53,7 @@ beforeEach(() => {
     HEARD: {
       getByName: () => ({
         setHistoryAside: async () => 0, undoHistoryAside: async () => 0, setLiveAside: async () => 0, undoLiveAside: async () => 0,
-        pastCallsOf: async () => [], liveDecodesOf: async () => ({ files: 0, caughtUp: true }), historyPartsOf: async () => [],
+        pastCallsOf: async () => ({ calls: 0 }), liveDecodesOf: async () => ({ files: 0, caughtUp: true }), historyPartsOf: async () => [],
       }),
     },
     QUERY_TOKEN: TOKEN,
@@ -174,7 +174,11 @@ describe("promise 3: a copy given in either form holds the rows of both forms", 
     storeOld("Q0TESTX/P");
     for (const given of ["Q0TEST", "Q0TEST/P"]) {
       const copy = await json(await call("GET", `/v0/export?call=${encodeURIComponent(given)}`));
-      expect({ outcomes: calls(copy.outcomes), stations: calls(copy.stations), scores: calls(copy.scores, "note") }).toEqual(BOTH);
+      // The contact records and score copies come from the pages the copy names (one page each here).
+      const outs = await json(await call("GET", copy.outcomes.read));
+      const notes = await json(await call("GET", copy.scores.read));
+      expect([outs.next, notes.next]).toEqual([null, null]);
+      expect({ outcomes: calls(outs.outcomes), stations: calls(copy.stations), scores: calls(notes.scores, "note") }).toEqual(BOTH);
     }
   });
 });

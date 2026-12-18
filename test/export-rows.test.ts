@@ -16,7 +16,8 @@ vi.mock("cloudflare:workers", () => ({
 vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sockets in tests"); } }));
 
 const { Heard } = await import("../src/heard-object");
-const { Outcomes, EXPORT_ROWS_CHARS } = await import("../src/outcomes");
+const { Outcomes } = await import("../src/outcomes");
+const { EXPORT_ROWS_CHARS } = await import("../src/export-page");
 const { default: worker } = await import("../src/index");
 
 // Node has no crypto.subtle.timingSafeEqual; the Workers runtime does.
@@ -138,6 +139,8 @@ describe("promise 1: rows totalling more than a page come across pages, each exa
     const o = outcome("Q0TEST");
     const s = score("Q0TEST");
     const lines = pastDay("Q0TEST", 2);
+    // A day not worked out is held with no calls: it adds nothing to a page.
+    hdb.prepare("INSERT INTO past_calls (sent, day, call, rules, at, n, ok, why, lines) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").all("owner1", "2026-10-01", "Q0TEST", "r", Date.now(), 0, 0, "too large", "");
     const out = await json(await get("/v0/export/outcomes?call=Q0TEST"));
     expect(out).toEqual({ outcomes: [{ id: o, at: START, from: "m1", record: expect.objectContaining({ call: "Q0TEST", kind: "call" }) }], next: null });
     const sc = await json(await get("/v0/export/scores?call=Q0TEST"));
@@ -181,7 +184,8 @@ describe("promise 3: GET /v0/export keeps the small parts in the reply and names
         stations: [{ at: START, record: { v: 1, call: "Q0TEST", powerW: 100, antenna: null, grid: "EN52" } }],
         scores: { rows: 1, read: `/v0/export/scores?call=${q}` },
         pastCalls: { calls: 3, read: `/v0/export/past-calls?call=${q}` },
-        decodes: { files: 0, caughtUp: true, read: `/v0/export/decodes?call=${q}` },
+        // The live files are indexed by the alarm, not run here (test/export-decodes.test.ts).
+        decodes: { files: 0, caughtUp: expect.any(Boolean), read: `/v0/export/decodes?call=${q}` },
         history: [],
       });
     }

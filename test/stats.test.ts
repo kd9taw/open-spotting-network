@@ -525,7 +525,7 @@ describe("GET /v0/stats: today so far", () => {
     const who = ["Q9ZZK", "Q9ZZW", "Q9ZZN", "QA9ZZA", "QB9ZZK/P"];
     for (const [i, c] of who.entries()) await send("POST", "/v0/outcome", { records: [record(c, { dx: "QA9QQJ", me: "FN31" })] }, { "cf-connecting-ip": `192.0.2.${i + 1}` });
     // Held under the base callsign.
-    const markers = who.map((c) => outcomes.exportCall(c.replace("/P", "")).outcomes[0]!.from);
+    const markers = who.map((c) => JSON.parse(outcomes.exportRows("outcomes", c.replace("/P", ""), 0).texts[0]!).from);
     expect(new Set(markers).size).toBe(5);
     later(HOUR);
     const body = await (await send("GET", "/v0/stats")).text();
