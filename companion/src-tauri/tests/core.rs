@@ -1128,7 +1128,7 @@ fn a_station_already_asked_for_early_is_not_asked_for_early_again() {
     let f = fixture(|s| s.show_scores = true);
     let fake = (0..4).fold(Fake::default(), |fake, _| fake.body(200, &score_reply(&[])));
     let at = asked_at(&f, &fake, 150, |f, t| match t - T0 {
-        0 => hear_many(f, t, 100),
+        0 => hear_many(f, t, 250),
         20 => {
             decoded(f, t, "W1ZZZ", -5);
             select(f, t, "W1ZZZ");
@@ -1139,20 +1139,20 @@ fn a_station_already_asked_for_early_is_not_asked_for_early_again() {
     });
     assert_eq!(at, [0, 20, 80, 140]);
     let at_80 = targets(&fake.requests()[2].1);
-    assert_eq!(at_80.as_array().unwrap().len(), 100);
-    assert!(!at_80.to_string().contains("W1ZZZ"), "sorted last, past the 100");
+    assert_eq!(at_80.as_array().unwrap().len(), 250);
+    assert!(!at_80.to_string().contains("W1ZZZ"), "sorted last, past the 250");
 }
 
-// Review of 0.2.4, finding 4: the station being called is never cut by the 100-target limit.
+// Review of 0.2.4, finding 4: the station being called is never cut by the target limit (250 since decision 219).
 #[test]
 fn the_station_being_called_goes_first_with_its_db_and_is_never_cut_by_the_limit() {
     let f = fixture(|s| s.show_scores = true);
-    hear_many(&f, T0, 150);
+    hear_many(&f, T0, 300);
     decoded(&f, T0, "W1ZZZ", -5);
     select(&f, T0, "W1ZZZ");
     let (_, body) = f.core.lock().unwrap().score_request(T0).unwrap();
     let sent = targets(&body);
-    assert_eq!(sent.as_array().unwrap().len(), 100);
+    assert_eq!(sent.as_array().unwrap().len(), 250);
     assert_eq!(sent[0], serde_json::json!({"call": "W1ZZZ", "snr": -5}));
     assert_eq!(sent[1], serde_json::json!({"call": "K1A000", "snr": -12}));
 }
@@ -1162,12 +1162,12 @@ fn a_station_cut_by_the_limit_still_gets_its_early_request() {
     let f = fixture(|s| s.show_scores = true);
     let fake = (0..2).fold(Fake::default(), |fake, _| fake.body(200, &score_reply(&[])));
     let at = asked_at(&f, &fake, 30, |f, t| match t - T0 {
-        0 => hear_many(f, t, 150),
-        20 => select(f, t, "K1A120"), // decoded at 0, but past the 100 the request at 0 named
+        0 => hear_many(f, t, 300),
+        20 => select(f, t, "K1A270"), // decoded at 0, but past the 250 the request at 0 named
         _ => {}
     });
     assert_eq!(at, [0, 20]);
-    assert_eq!(targets(&fake.requests()[1].1)[0], serde_json::json!({"call": "K1A120", "snr": -12}));
+    assert_eq!(targets(&fake.requests()[1].1)[0], serde_json::json!({"call": "K1A270", "snr": -12}));
 }
 
 // Review of 0.2.4, finding 5 (owner, 2026-12-06: "send it only when decoded"): the station

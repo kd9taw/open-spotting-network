@@ -76,12 +76,16 @@ fn no_request_is_built_before_wsjtx_has_said_who_and_where_i_am_or_with_nothing_
     assert_eq!(request_body(&on(), station(), bare(&[])), None);
 }
 
+// Decision 219: the server takes up to 250 targets in one request.
 #[test]
-fn at_most_a_hundred_targets_are_sent() {
-    let targets = (0..250).map(|i| (format!("K1A{i:03}"), Some(-10))).collect();
-    let body = request_body(&on(), station(), targets).unwrap();
-    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(v["targets"].as_array().unwrap().len(), MAX_TARGETS);
+fn two_hundred_fifty_targets_are_sent_whole_and_a_251st_is_cut() {
+    assert_eq!(MAX_TARGETS, 250);
+    for (heard, sent) in [(250, 250), (251, 250)] {
+        let targets = (0..heard).map(|i| (format!("K1A{i:03}"), Some(-10))).collect();
+        let body = request_body(&on(), station(), targets).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["targets"].as_array().unwrap().len(), sent, "{heard} heard");
+    }
 }
 
 #[test]
