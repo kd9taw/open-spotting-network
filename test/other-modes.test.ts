@@ -469,19 +469,21 @@ describe("the bridge object with other modes on", () => {
     expect(db.prepare("SELECT detail FROM events WHERE kind = 'archive-failed'").all()).toEqual([{ detail: `other modes: ${INTERNAL}` }]);
   });
 
-  it("a capture row refused with R2's internal error (10001) once is put again a second later; the spots are held meanwhile", async () => {
+  it("a capture row refused with R2's internal error (10001) once is put again a second later, and the spots are held", async () => {
     await start();
     vi.useFakeTimers({ now: START, toFake: ["Date", "setTimeout"] });
     refuseCapture = [INTERNAL];
     const store = (inside().store as unknown as { add(spots: Spot[]): Promise<void>; stats(): { ringSpots: number } });
-    await store.add([{ ...SPOT, mode: "FT8", freqHz: 14_074_000, band: "20m" }]);
-    expect(store.stats().ringSpots).toBe(1);
+    // Not awaited yet: the place snapshot the add saves waits on a timer too.
+    const adding = store.add([{ ...SPOT, mode: "FT8", freqHz: 14_074_000, band: "20m" }]);
     await until(() => expect(captureAttempts).toBe(1));
     await vi.advanceTimersByTimeAsync(999);
     expect(captureAttempts).toBe(1);
     await vi.advanceTimersByTimeAsync(1);
     await until(() => expect(puts.filter((p) => p.key.startsWith("capture/"))).toHaveLength(1));
     expect(captureAttempts).toBe(2);
+    await adding;
+    expect(store.stats().ringSpots).toBe(1);
     expect(puts[0]!.key).toBe(`capture/2027-01-15/${START}.gz`);
     expect((await gunzipSpots(puts[0]!.data)).map((s) => s.mode)).toEqual(["FT8"]);
     expect(db.prepare("SELECT detail FROM events WHERE kind = 'archive-failed'").all()).toEqual([]);
