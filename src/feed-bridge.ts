@@ -7,6 +7,7 @@ import { fieldIndex } from "./bands";
 import type { HeardTally } from "./dxcc";
 import { HEARD_HELD_S, heardSnapshot, type FieldHeard } from "./dxcc-heard";
 import { keepIssued } from "./issued";
+import { putOnceMore } from "./r2-retry";
 import { removals } from "./dxcc-next";
 import type { Curves } from "./live-score";
 import { CURVES, SCORED_BANDS, SCORED_MODES } from "./score-curves";
@@ -214,7 +215,8 @@ export class FeedBridge extends DurableObject<Env> {
     // The count, not the spots: the array is let go once encoded.
     const at = Date.now(), n = spots.length;
     gzip(new TextEncoder().encode(spots.map((s) => JSON.stringify(s)).join("\n")))
-      .then((data) => this.env.ARCHIVE.put(`other-modes/${new Date(at).toISOString().slice(0, 10)}/${at}.gz`, data))
+      // A retried batch keeps its slot through the wait (src/r2-retry.ts).
+      .then((data) => putOnceMore(() => this.env.ARCHIVE.put(`other-modes/${new Date(at).toISOString().slice(0, 10)}/${at}.gz`, data)))
       .then(
         () => void (this.saidBehind = this.saidFailing = false),
         (e) => {
