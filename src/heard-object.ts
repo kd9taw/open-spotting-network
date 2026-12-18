@@ -20,6 +20,7 @@ import { base } from "./gate0";
 import { HEARD_BANDS_AT_ONCE, HEARD_CALL_PER_HOUR, HEARD_IP_PER_HOUR, HEARD_MAX_BATCHES, HEARD_OFF_WHY, SENT, addTally, checkHeard, type HeardBatch, type HeardSlot, type HeardTally } from "./heard";
 import { HISTORY_BYTES_A_DAY_AN_ADDRESS, HISTORY_MAX_BYTES_A_CALL, HISTORY_NOT_OWNER_WHY, HISTORY_PARTS_A_DAY, HISTORY_PARTS_A_DAY_AN_ADDRESS, checkHistoryPart, splitOf, splitToRead, toNextDay, type HistoryAnswer, type HistoryPart } from "./heard-history";
 import { MAX_BODY_BYTES, markerFor, readCapped } from "./intake";
+import { exportPage } from "./export-page";
 import { programOf } from "./outcomes";
 import { PAST_CALLS_MAX_INPUT, PAST_CALLS_QUIET_MS, PAST_CALLS_TRIES, RULES, dayInput, edgeLines, runRules, withoutShortEdges, type NotWorkedOut } from "./past-calls";
 
@@ -146,12 +147,13 @@ export async function setLiveAsideOf(env: Env, call: string, set: boolean): Prom
 
 /**
  * The past calls worked out from `call`'s decode history (src/past-calls.ts), for the owner's
- * copy of its records (GET /v0/export); if the history object cannot be reached, a sentence
- * saying so, so the copy is asked for again.
+ * copy of its records (GET /v0/export): how many, and the request that gives them a page at a
+ * time (pastCallsPageOf); if the history object cannot be reached, a sentence saying so, so the
+ * copy is asked for again.
  */
-export async function pastCallsOf(env: Env, call: string): Promise<Record<string, unknown>[] | string> {
+export async function pastCallsOf(env: Env, call: string): Promise<Record<string, unknown> | string> {
   try {
-    return await env.HEARD.getByName("history").pastCallsOf(call);
+    return { ...(await env.HEARD.getByName("history").pastCallsOf(call)), read: `/v0/export/past-calls?call=${encodeURIComponent(call)}` };
   } catch {
     console.error("export: the past calls of 1 callsign could not be read");
     return "not read: the decode history could not be reached; ask for the copy again";
@@ -193,6 +195,9 @@ export async function decodesPageOf(env: Env, call: string, after: number): Prom
   const next = page.after === null ? null : `/v0/export/decodes?call=${encodeURIComponent(call)}&after=${encodeURIComponent(page.after)}`;
   return `{"decodes":[${page.lines.join(",")}],"next":${JSON.stringify(next)}}`;
 }
+
+/** GET /v0/export/past-calls, the owner's only: a page of `call`'s past calls (Heard.exportPastCalls). */
+export const pastCallsPageOf = (env: Env, call: string, after: number) => env.HEARD.getByName("history").exportPastCalls(call, after);
 
 /** GET /v0/export/history, the owner's only: the stored body of history part `key` when it is held and not set aside; else null. */
 export async function historyPartOf(env: Env, key: string): Promise<ReadableStream | null> {
@@ -582,12 +587,20 @@ export class Heard extends DurableObject<Env> {
     return this.ctx.storage.sql.exec("SELECT 1 FROM history WHERE key = ? AND aside IS NULL", key).toArray().length > 0;
   }
 
-  /** `call`'s past calls (by its base callsign), for the operator's copy (GET /v0/export). */
-  pastCallsOf(call: string): Record<string, unknown>[] {
-    return this.ctx.storage.sql
-      .exec<{ lines: string }>("SELECT lines FROM past_calls WHERE call = ? AND lines != '' ORDER BY day, sent", base(call))
-      .toArray()
-      .flatMap((r) => r.lines.split("\n").map((l) => JSON.parse(l) as Record<string, unknown>));
+  /** How many past calls `call` has (by its base callsign), for the operator's copy (GET /v0/export). */
+  pastCallsOf(call: string): { calls: number } {
+    return { calls: this.ctx.storage.sql.exec<{ n: number }>("SELECT COALESCE(SUM(n), 0) AS n FROM past_calls WHERE call = ? AND lines != ''", base(call)).one().n };
+  }
+
+  /**
+   * A page of `call`'s past calls (by its base callsign), for the operator's copy
+   * (GET /v0/export/past-calls): the worked-out days numbered after `after` (0 for the first
+   * page), in the order they were first worked out, each day's calls as stored (exportPage).
+   */
+  exportPastCalls(call: string, after: number): { texts: string[]; after: number | null } {
+    const rows = this.ctx.storage.sql.exec<{ id: number; lines: string }>(
+      "SELECT rowid AS id, lines FROM past_calls WHERE call = ? AND lines != '' AND rowid > ? ORDER BY rowid", base(call), after);
+    return exportPage(rows, (r) => r.lines.split("\n").join(","));
   }
 
   /**

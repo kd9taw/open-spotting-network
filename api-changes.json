@@ -429,6 +429,13 @@
       "what": "targets may now hold up to 250 items, not 100. A request with more is refused as before, 400 with the why \"targets: must be a list of at most 250 items, each a callsign in capitals or {call, snr} with snr a whole number from -40 to 60\". The longest such request still fits in the 64 KiB body. The request's optional app, checked as before (1 to 40 printable ASCII characters, or null), is now kept with the server's copy of the reply when keep is true, and stays with the entry kept after eight days; before, it was counted and dropped. A request without app is answered and kept exactly as before. The reply does not change. schema/v0/score-request.schema.json, examples/v0/README.md, INTEGRATING.md and llms.txt say the same. The server does this from its next deploy.",
       "do": "Nothing. A program that cuts its targets to 100 may send up to 250 once the server does this; until then a request over 100 is refused.",
       "effective": null, "sunset": null, "surface": "sha256:1863a5a6b3f56e549b23aeb98a7abd2fddb8d25274d4c49e9db0879d406a164d"
+    },
+    {
+      "rev": 62, "date": "2026-12-18", "kind": "changed", "applies": [],
+      "title": "DRAFT: The copy of a callsign's records gives its contact records, score copies and past calls in pages",
+      "what": "Owner-only routes. GET /v0/export no longer carries the callsign's contact records, score copies and past calls in its reply: for the busiest operators they came to more than one reply can carry. In their place outcomes and scores are each rows, how many are held, and read, the request that gives them; pastCalls is calls, how many, and read (still a sentence in place of it when the decode history cannot be reached). call, stations, decodes and history are as before. GET /v0/export/outcomes?call=, GET /v0/export/scores?call= and GET /v0/export/past-calls?call= give them a page at a time, each row as the one reply gave it: a page holds rows until the next would take it past about four million characters, and always at least one, so a row larger than that comes on a page of its own; next is the request for the next page, or null after the last, and a page may be empty. A script asks for each next in turn until it is null. Contact records and score copies come in the order they were stored, past calls by the day they were first worked out. The server does this from its next deploy.",
+      "do": "Nothing.",
+      "effective": null, "sunset": null, "surface": "sha256:1863a5a6b3f56e549b23aeb98a7abd2fddb8d25274d4c49e9db0879d406a164d"
     }
   ]
 }

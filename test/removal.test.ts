@@ -44,7 +44,7 @@ beforeEach(() => {
   env = {
     OUTCOMES: { getByName: () => outcomes },
     BRIDGE: { getByName: () => ({ hearsYou: async () => [] }) },
-    HEARD: { getByName: () => ({ setHistoryAside: async () => 0, undoHistoryAside: async () => 0, setLiveAside: async () => 0, undoLiveAside: async () => 0, pastCallsOf: async () => [], liveDecodesOf: async () => ({ files: 0, caughtUp: true }), historyPartsOf: async () => [] }) },
+    HEARD: { getByName: () => ({ setHistoryAside: async () => 0, undoHistoryAside: async () => 0, setLiveAside: async () => 0, undoLiveAside: async () => 0, pastCallsOf: async () => ({ calls: 0 }), liveDecodesOf: async () => ({ files: 0, caughtUp: true }), historyPartsOf: async () => [] }) },
     QUERY_TOKEN: TOKEN,
   } as unknown as Env;
 });
@@ -101,9 +101,9 @@ describe("setting aside", () => {
     await send("W9XYZ");
     expect(await json(await call("POST", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 1, stations: 1, scores: 1, history: 0, live: 0 });
     expect(await seen()).toEqual({ outcomes: ["W9XYZ"], stations: ["W9XYZ"], scores: ["W9XYZ"] });
-    expect(await json(await call("GET", "/v0/export?call=Q0TEST"))).toEqual({ call: "Q0TEST", outcomes: [], stations: [], scores: [], pastCalls: [], decodes: { files: 0, caughtUp: true, read: "/v0/export/decodes?call=Q0TEST" }, history: [] });
+    expect(await json(await call("GET", "/v0/export?call=Q0TEST"))).toEqual({ call: "Q0TEST", outcomes: { rows: 0, read: "/v0/export/outcomes?call=Q0TEST" }, stations: [], scores: { rows: 0, read: "/v0/export/scores?call=Q0TEST" }, pastCalls: { calls: 0, read: "/v0/export/past-calls?call=Q0TEST" }, decodes: { files: 0, caughtUp: true, read: "/v0/export/decodes?call=Q0TEST" }, history: [] });
     const other = await json(await call("GET", "/v0/export?call=W9XYZ"));
-    expect([other.outcomes.length, other.stations.length, other.scores.length]).toEqual([1, 1, 1]);
+    expect([other.outcomes.rows, other.stations.length, other.scores.rows]).toEqual([1, 1, 1]);
   });
 
   it("takes the callsign in any case and with spaces around it", async () => {
@@ -119,7 +119,7 @@ describe("setting aside", () => {
     // The station description sent again is the same in every field as the one set aside.
     await send("Q0TEST");
     expect(await seen()).toEqual({ outcomes: ["Q0TEST"], stations: ["Q0TEST"], scores: ["Q0TEST"] });
-    expect((await json(await call("GET", "/v0/export?call=Q0TEST"))).outcomes).toHaveLength(1);
+    expect((await json(await call("GET", "/v0/export?call=Q0TEST"))).outcomes.rows).toBe(1);
   });
 
   it("brings back a set-aside record when it is sent in again", async () => {
@@ -209,7 +209,7 @@ describe("the hourly sweep", () => {
     expect(await json(await call("DELETE", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 0, stations: 0, scores: 0, history: 0, live: 0 });
     // What came after stays (its score copy has gone by the existing eight-day rule).
     const copy = await json(await call("GET", "/v0/export?call=Q0TEST"));
-    expect([copy.outcomes.length, copy.stations.length]).toEqual([1, 1]);
+    expect([copy.outcomes.rows, copy.stations.length]).toEqual([1, 1]);
     expect((await seen()).outcomes).toEqual(["W9XYZ", "Q0TEST"]);
   });
 });

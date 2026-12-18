@@ -7,6 +7,7 @@ import { Intake, SCORES_KEPT_MS, SCORE_USED_MS, canonical, markerFor, parseConta
 import { FLOOR as STATS_FLOOR, atLeastFloor, monday, recordStats, todayStats, weekOperators } from "./stats";
 import { timingRecord } from "./timing";
 import { keepCardsWithheld } from "./cards";
+import { exportPage } from "./export-page";
 import type { Curves } from "./live-score";
 import { READ_BY_MS, READ_FROM_MS, attempts, badAnnouncement, checkParams, inForce, paramsHash, refuseAnnouncement, strictIso, type Version } from "./versions";
 
@@ -765,23 +766,43 @@ export class Outcomes extends DurableObject<Env> {
     return write;
   }
 
-  /** A copy of everything held under `call`, in every form, and not set aside, for sending to the operator. */
+  /**
+   * A copy of everything held under `call`, in every form, and not set aside, for sending to the
+   * operator. The station descriptions are in it: one row for each different description sent,
+   * so few. The contact records and the score copies have no bound on their number, so for each
+   * it gives how many rows there are; exportRows gives them a page at a time.
+   */
   exportCall(call: string) {
     const sql = this.ctx.storage.sql;
     const forms = this.formsOf(call);
-    const mine = (t: Table) => `${CALL[t]} IN (${marks(forms)}) AND NOT ${SET_ASIDE[t]} ORDER BY id`;
+    const mine = (t: Table) => `${CALL[t]} IN (${marks(forms)}) AND NOT ${SET_ASIDE[t]}`;
+    const count = (t: Table) => sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${t} WHERE ${mine(t)}`, ...forms).one().n;
     return {
       call,
-      outcomes: sql.exec<{ id: number; at: number; sender: string; record: string }>(`SELECT id, at, sender, record FROM outcome_rows WHERE ${mine("outcome_rows")}`, ...forms)
-        .toArray()
-        .map((r) => ({ id: r.id, at: r.at, from: r.sender, record: JSON.parse(r.record) as Outcome })),
-      stations: sql.exec<{ at: number; record: string }>(`SELECT at, record FROM station_rows WHERE ${mine("station_rows")}`, ...forms)
+      outcomes: count("outcome_rows"),
+      stations: sql.exec<{ at: number; record: string }>(`SELECT at, record FROM station_rows WHERE ${mine("station_rows")} ORDER BY id`, ...forms)
         .toArray()
         .map((r) => ({ at: r.at, record: JSON.parse(r.record) as Station })),
-      scores: sql.exec<{ id: number; at: number; note: string }>(`SELECT id, at, note FROM score_rows WHERE ${mine("score_rows")}`, ...forms)
-        .toArray()
-        .map((r) => ({ id: r.id, at: r.at, note: JSON.parse(r.note) as ScoreNote })),
+      scores: count("score_rows"),
     };
+  }
+
+  /**
+   * A page of the copy's contact records or score copies held under `call`, in every form, and not
+   * set aside: the rows numbered after `after` (0 for the first page), in order, each as the JSON
+   * text of what the one-reply copy gave, the stored record or note put in as stored (exportPage).
+   */
+  exportRows(kind: "outcomes" | "scores", call: string, after: number): { texts: string[]; after: number | null } {
+    const sql = this.ctx.storage.sql;
+    const forms = this.formsOf(call);
+    const t: Table = kind === "outcomes" ? "outcome_rows" : "score_rows";
+    const where = `id > ? AND ${CALL[t]} IN (${marks(forms)}) AND NOT ${SET_ASIDE[t]} ORDER BY id`;
+    if (t === "outcome_rows") {
+      const rows = sql.exec<{ id: number; at: number; sender: string; record: string }>(`SELECT id, at, sender, record FROM outcome_rows WHERE ${where}`, after, ...forms);
+      return exportPage(rows, (r) => `{"id":${r.id},"at":${JSON.stringify(r.at)},"from":${JSON.stringify(r.sender)},"record":${r.record}}`);
+    }
+    const rows = sql.exec<{ id: number; at: number; note: string }>(`SELECT id, at, note FROM score_rows WHERE ${where}`, after, ...forms);
+    return exportPage(rows, (r) => `{"id":${r.id},"at":${JSON.stringify(r.at)},"note":${r.note}}`);
   }
 
   async addOutcomes(records: unknown, ip: string, userAgent: string | null = null) {

@@ -7,7 +7,7 @@ import { reachModels, reachRoute, type ReachModel, type ReachModels } from "./re
 import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, type Refusal } from "./intake";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
-import { decodesOf, decodesPageOf, heardCountsRoute, heardHistoryRoute, heardRoute, historyPartOf, liveStatusOf, pastCallsCount, pastCallsOf, setHistoryAsideOf, setLiveAsideOf, uploadCountsOf } from "./heard-object";
+import { decodesOf, decodesPageOf, heardCountsRoute, heardHistoryRoute, heardRoute, historyPartOf, liveStatusOf, pastCallsCount, pastCallsOf, pastCallsPageOf, setHistoryAsideOf, setLiveAsideOf, uploadCountsOf } from "./heard-object";
 import { cardRoute, isCardPath, isStationCardPath } from "./cards";
 import { runProvisional } from "./provisional";
 import { timingId, timingRecord } from "./timing";
@@ -137,7 +137,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 
 /** What clients send in and ask for. Of it the bridge is given only what a score request or GET /v0/dxcc/heard needs. */
 async function v0(request: Request, env: Env, url: URL): Promise<Response> {
-  if (["/v0/removal", "/v0/removals", "/v0/removals/live", "/v0/removals/suffixed", "/v0/export", "/v0/export/decodes", "/v0/export/history"].includes(url.pathname)) return removal(request, env, url);
+  if (["/v0/removal", "/v0/removals", "/v0/removals/live", "/v0/removals/suffixed", "/v0/export", "/v0/export/decodes", "/v0/export/history", "/v0/export/outcomes", "/v0/export/scores", "/v0/export/past-calls"].includes(url.pathname)) return removal(request, env, url);
   if (url.pathname === "/v0/past-calls") return pastCalls(request, env);
   if (url.pathname === "/v0/counts") return counts(request, env);
   if (url.pathname === "/v0/versions" || url.pathname.startsWith("/v0/versions/")) return versions(request, env, url);
@@ -294,8 +294,15 @@ async function removal(request: Request, env: Env, url: URL): Promise<Response> 
   // Stored callsigns are in capitals, as the intake requires.
   const call = typeof given === "string" ? given.trim().toUpperCase() : "";
   if (!isCall(call)) return refuse({ status: 400, why: "call: must be a callsign, at most 11 characters" });
-  if (url.pathname === "/v0/export") return Response.json({ ...(await outcomes.exportCall(call)), pastCalls: await pastCallsOf(env, call), ...(await decodesOf(env, call)) });
+  if (url.pathname === "/v0/export") {
+    // The contact records and score copies as counts, with the request that gives them in pages.
+    const copy = await outcomes.exportCall(call);
+    const read = (what: string) => `/v0/export/${what}?call=${encodeURIComponent(call)}`;
+    const paged = { outcomes: { rows: copy.outcomes, read: read("outcomes") }, scores: { rows: copy.scores, read: read("scores") } };
+    return Response.json({ ...copy, ...paged, pastCalls: await pastCallsOf(env, call), ...(await decodesOf(env, call)) });
+  }
   if (url.pathname === "/v0/export/decodes") return decodesPage(env, url, call);
+  if (["/v0/export/outcomes", "/v0/export/scores", "/v0/export/past-calls"].includes(url.pathname)) return rowsPage(env, url, call);
   const set = request.method === "POST";
   const done = await (set ? outcomes.setAside(call) : outcomes.undoSetAside(call));
   await outcomes.writeCardsWithheld(Date.now());
@@ -309,6 +316,21 @@ async function decodesPage(env: Env, url: URL, call: string): Promise<Response> 
   const after = url.searchParams.get("after") ?? "0";
   if (!/^[0-9]{1,15}$/.test(after)) return refuse({ status: 400, why: "after: the number the page before gave in next" });
   return new Response(await decodesPageOf(env, call, Number(after)), { headers: { "content-type": "application/json" } });
+}
+
+/**
+ * GET /v0/export/outcomes, /scores and /past-calls, the owner's only: a page of the callsign's
+ * contact records, score copies or past calls, each as the one-reply copy gave it, never parsed
+ * again; `next` is the request for the next page, or null after the last.
+ */
+async function rowsPage(env: Env, url: URL, call: string): Promise<Response> {
+  const after = url.searchParams.get("after") ?? "0";
+  if (!/^[0-9]{1,15}$/.test(after)) return refuse({ status: 400, why: "after: the number the page before gave in next" });
+  const kind = url.pathname.slice("/v0/export/".length) as "outcomes" | "scores" | "past-calls";
+  const page = kind === "past-calls" ? await pastCallsPageOf(env, call, Number(after)) : await env.OUTCOMES.getByName("log").exportRows(kind, call, Number(after));
+  const next = page.after === null ? null : `${url.pathname}?call=${encodeURIComponent(call)}&after=${page.after}`;
+  const key = kind === "past-calls" ? "pastCalls" : kind;
+  return new Response(`{"${key}":[${page.texts.join(",")}],"next":${JSON.stringify(next)}}`, { headers: { "content-type": "application/json" } });
 }
 
 /** GET /v0/export/history?key=, the owner's only: one history part held and not set aside, as stored (gzipped JSON lines), streamed. */

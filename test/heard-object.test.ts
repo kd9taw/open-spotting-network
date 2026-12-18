@@ -359,8 +359,8 @@ describe("promise 5: unconfirmed, and in no live product", () => {
     // setHistoryAside and undoHistoryAside, on a removal and its undo, answer only how many
     // parts they set aside or brought back; historyToRead names the stored parts a reader takes
     // as a callsign's day, never what they hold, and no route or live product calls it;
-    // pastCallsOf and pastCallsCount give the past calls worked out from the history to the
-    // owner's routes only (test/past-calls.test.ts); setLiveAside and undoLiveAside, on a removal
+    // pastCallsOf, exportPastCalls and pastCallsCount give the past calls worked out from the
+    // history to the owner's routes only (test/past-calls.test.ts, test/export-rows.test.ts); setLiveAside and undoLiveAside, on a removal
     // and its undo, answer only how many live files or lines they will change, and liveStatus
     // gives the owner's route how far that has got (decision 215). liveDecodesOf, exportDecodes,
     // historyPartsOf and historyPartHeld give the owner's copy of one callsign's records its
@@ -369,7 +369,7 @@ describe("promise 5: unconfirmed, and in no live product", () => {
     // no callsign, and the history parts held, for the owner's second copy (src/copy.ts).
     // uploadCounts gives the owner's GET /v0/counts the day's counts of uploads, no callsign
     // (test/owner-reads.test.ts).
-    expect(methods).toEqual(["add", "addHistory", "alarm", "decodeCounts", "exportDecodes", "historyHeld", "historyPartHeld", "historyPartsOf", "historyToRead", "holdsPart", "liveDecodesOf", "liveStatus", "pastCallsCount", "pastCallsOf", "setHistoryAside", "setLiveAside", "undoHistoryAside", "undoLiveAside", "uploadCounts"]);
+    expect(methods).toEqual(["add", "addHistory", "alarm", "decodeCounts", "exportDecodes", "exportPastCalls", "historyHeld", "historyPartHeld", "historyPartsOf", "historyToRead", "holdsPart", "liveDecodesOf", "liveStatus", "pastCallsCount", "pastCallsOf", "setHistoryAside", "setLiveAside", "undoHistoryAside", "undoLiveAside", "uploadCounts"]);
   });
 
   it("no live product reads it: only the router and its own module name the Heard object or binding", () => {
@@ -384,7 +384,7 @@ describe("promise 5: unconfirmed, and in no live product", () => {
     expect(index.match(/\bheardRoute\b|\bHEARD\b/g)).toEqual(["heardRoute", "heardRoute"]);
     expect(index.match(/\bsetHistoryAsideOf\b/g)).toEqual(["setHistoryAsideOf", "setHistoryAsideOf"]);
     // And the past calls to the owner's copy and count, each behind the owner's token.
-    expect(index.match(/\bpastCalls(Of|Count)\b/g)).toEqual(["pastCallsCount", "pastCallsOf", "pastCallsOf", "pastCallsCount"]);
+    expect(index.match(/\bpastCalls(Of|PageOf|Count)\b/g)).toEqual(["pastCallsCount", "pastCallsOf", "pastCallsPageOf", "pastCallsOf", "pastCallsPageOf", "pastCallsCount"]);
     // And the decodes to the owner's copy (legal audit P2-4.2), behind the same token.
     expect(index.match(/\b(decodesOf|decodesPageOf|historyPartOf)\b/g)).toEqual(["decodesOf", "decodesPageOf", "historyPartOf", "decodesOf", "decodesPageOf", "historyPartOf"]);
     expect(index).not.toMatch(/historyToRead/);

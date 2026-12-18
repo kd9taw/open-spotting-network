@@ -48,7 +48,7 @@ beforeEach(() => {
   asked = 0;
   env = {
     OUTCOMES: { getByName: () => outcomes },
-    HEARD: { getByName: () => ({ setHistoryAside: async () => 0, undoHistoryAside: async () => 0, setLiveAside: async () => 0, undoLiveAside: async () => 0, pastCallsOf: async () => [] }) },
+    HEARD: { getByName: () => ({ setHistoryAside: async () => 0, undoHistoryAside: async () => 0, setLiveAside: async () => 0, undoLiveAside: async () => 0, pastCallsOf: async () => ({ calls: 0 }) }) },
     BRIDGE: { getByName: () => ({ hearsYou: async () => { asked++; return []; } }) },
     QUERY_TOKEN: TOKEN,
   } as unknown as Env;
@@ -143,7 +143,7 @@ describe("the operator's own callsign (decision 121)", () => {
     db.prepare("UPDATE score_rows SET note = json_set(note, '$.call', ?)").all(BAD[0]);
 
     const copy = await owner("GET", `/v0/export?call=${BAD[0]}`);
-    expect([copy.outcomes.length, copy.stations.length, copy.scores.length]).toEqual([1, 1, 1]);
+    expect([copy.outcomes.rows, copy.stations.length, copy.scores.rows]).toEqual([1, 1, 1]);
     expect(await owner("POST", "/v0/removal", { call: BAD[0] })).toEqual({ outcomes: 1, stations: 1, scores: 1, history: 0, live: 0 });
     expect(await owner("DELETE", "/v0/removal", { call: BAD[0] })).toEqual({ outcomes: 1, stations: 1, scores: 1, history: 0, live: 0 });
   });

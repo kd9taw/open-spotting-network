@@ -109,7 +109,7 @@ beforeEach(() => {
     QUERY_TOKEN: TOKEN,
     OUTCOMES: {
       getByName: () => ({
-        exportCall: (call: string) => ({ call, outcomes: [], stations: [], scores: [] }),
+        exportCall: (call: string) => ({ call, outcomes: 0, stations: [], scores: 0 }),
         setAside: async () => ({ outcomes: 0 }),
         undoSetAside: async () => ({ outcomes: 0 }),
         writeCardsWithheld: async () => {},
@@ -148,10 +148,19 @@ async function workOut() {
 
 const owner = (method: string, path: string, body?: unknown) =>
   worker.fetch(new Request(`https://api.example${path}`, { method, headers: { authorization: `Bearer ${TOKEN}` }, body: body === undefined ? undefined : JSON.stringify(body) }), env as never);
+/** The past calls in the operator's copy, from every page the copy names, checked against its count. */
 const exported = async (call = CALL) => {
   const r = await owner("GET", `/v0/export?call=${call}`);
   expect(r.status).toBe(200);
-  return ((await r.json()) as { pastCalls: unknown }).pastCalls;
+  const named = ((await r.json()) as { pastCalls: { calls: number; read: string } }).pastCalls;
+  const all: unknown[] = [];
+  for (let path: string | null = named.read; path; ) {
+    const page = (await (await owner("GET", path)).json()) as { pastCalls: unknown[]; next: string | null };
+    all.push(...page.pastCalls);
+    path = page.next;
+  }
+  expect(all).toHaveLength(named.calls);
+  return all;
 };
 /** "Send contact outcomes" off: transmissions without their text. */
 const noText = (b: Batch): Batch => ({ ...b, slots: b.slots.map(({ msg: _m, df: _d, ...s }) => s) });
@@ -557,8 +566,7 @@ describe("promise 6: the operator's copy includes them; the owner's count", () =
   it("GET /v0/export carries pastCalls, by base callsign", async () => {
     await send();
     await workOut();
-    const r = await owner("GET", "/v0/export?call=Q0AAA/P");
-    expect(((await r.json()) as { pastCalls: unknown }).pastCalls).toEqual(ALL);
+    expect(await exported("Q0AAA/P")).toEqual(ALL);
   });
 
   it("GET /v0/past-calls gives the owner the counts, and no one else", async () => {
