@@ -275,6 +275,10 @@ describe("the bridge object with other modes on", () => {
   let hold: Promise<void> | undefined;
   /** Whether the bucket refuses other-mode objects. */
   let failOthers = false;
+  /** Errors the bucket gives other-mode puts, one per attempt, before it takes them. */
+  let refuse: string[] = [];
+  /** Every attempt to put an other-mode object, taken or refused. */
+  let attempts = 0;
   const START = Date.UTC(2027, 0, 15, 8);
   type Inside = { storing: Promise<void>; archiveOthers(spots: Spot[]): void; store: { stats(): { ringSpots: number } } };
   let feed: InstanceType<typeof FeedBridge>;
@@ -298,7 +302,10 @@ describe("the bridge object with other modes on", () => {
   async function start(over: Record<string, string> = {}) {
     const ARCHIVE = {
       put: async (key: string, data: Uint8Array) => {
+        if (key.startsWith("other-modes/")) attempts++;
         if (failOthers && key.startsWith("other-modes/")) throw new Error("bucket down");
+        const no = key.startsWith("other-modes/") && refuse.shift();
+        if (no) throw new Error(no);
         puts.push({ key, data });
         await hold;
       },
@@ -308,6 +315,10 @@ describe("the bridge object with other modes on", () => {
     await inside().storing;
   }
   const settle = () => new Promise((r) => setTimeout(r, 5));
+  /** Waits for what the bucket's work leads to, however long a loaded machine takes (no fixed sleep). */
+  const until = (check: () => void) => vi.waitFor(check, { timeout: 10_000, interval: 0 });
+  const archiving = () => (inside() as unknown as { archiving: number }).archiving;
+  const INTERNAL = "put: We encountered an internal error. Please try again. (10001)";
 
   beforeEach(async () => {
     vi.useFakeTimers({ now: START, toFake: ["Date"] });
@@ -315,6 +326,8 @@ describe("the bridge object with other modes on", () => {
     puts = [];
     hold = undefined;
     failOthers = false;
+    refuse = [];
+    attempts = 0;
     sockets = [];
   });
   afterEach(() => vi.useRealTimers());
@@ -370,18 +383,17 @@ describe("the bridge object with other modes on", () => {
     for (let i = 0; i < MAX_ARCHIVE_PUTS + 3; i++) {
       vi.setSystemTime(START + i * 30_000);
       inside().archiveOthers([spot]);
-      await settle();
+      if (i < MAX_ARCHIVE_PUTS) await until(() => expect(puts).toHaveLength(i + 1));
     }
     expect(puts).toHaveLength(MAX_ARCHIVE_PUTS);
     expect(feed.status().live!.archive).toMatchObject({ behind: 3, failed: 0 });
     const said = db.prepare("SELECT detail FROM events WHERE kind = 'archive-behind'").all();
     expect(said).toHaveLength(1);
     release();
-    await settle();
+    await until(() => expect(archiving()).toBe(0));
     vi.setSystemTime(START + 10 * 30_000);
     inside().archiveOthers([spot]);
-    await settle();
-    expect(puts).toHaveLength(MAX_ARCHIVE_PUTS + 1);
+    await until(() => expect(puts).toHaveLength(MAX_ARCHIVE_PUTS + 1));
   });
 
   it("a failing bucket costs other-mode spots only: FT8 and FT4 go on into memory and the capture, the loss is counted and said once", async () => {
@@ -398,7 +410,7 @@ describe("the bridge object with other modes on", () => {
       vi.setSystemTime(Date.now() + 30_000);
       await feed.alarm();
       await inside().storing;
-      await settle();
+      await until(() => expect(archiving()).toBe(0));
     };
     for (let i = 0; i < 5; i++) {
       const t = Math.floor(Date.now() / 1000);
@@ -415,5 +427,48 @@ describe("the bridge object with other modes on", () => {
     expect(puts.filter((p) => p.key.startsWith("other-modes/"))).toHaveLength(1);
     expect(feed.status().live!.archive).toMatchObject({ spots: 11, failed: 10 });
     expect(sockets).toHaveLength(1);
+    expect(attempts).toBe(6);
+  });
+
+  const SPOT = { sq: 1, freqHz: 7_030_000, band: "40m", mode: "CW", snrDb: 12, rxTime: START / 1000, senderCall: "Q0AA", senderGrid: "FN31", senderDxcc: 291, receiverCall: "Q0RB", receiverGrid: "JO22", receiverDxcc: 230 };
+
+  it("R2's internal error (10001) once: the batch is put again a second later, holding its slot meanwhile, and nothing is lost", async () => {
+    await start();
+    vi.useFakeTimers({ now: START, toFake: ["Date", "setTimeout"] });
+    refuse = [INTERNAL];
+    inside().archiveOthers([SPOT]);
+    await until(() => expect(attempts).toBe(1));
+    expect(archiving()).toBe(1);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(attempts).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await until(() => expect(archiving()).toBe(0));
+    expect(attempts).toBe(2);
+    expect(puts.map((p) => p.key)).toEqual([`other-modes/2027-01-15/${START}.gz`]);
+    expect(feed.status().live!.archive).toMatchObject({ behind: 0, failed: 0 });
+    expect(db.prepare("SELECT detail FROM events WHERE kind = 'archive-failed'").all()).toEqual([]);
+  });
+
+  it("R2's internal error (10001) twice: one retry only, then counted as failed and said, as before", async () => {
+    await start();
+    vi.useFakeTimers({ now: START, toFake: ["Date", "setTimeout"] });
+    refuse = [INTERNAL, INTERNAL];
+    inside().archiveOthers([SPOT, SPOT]);
+    await until(() => expect(attempts).toBe(1));
+    await vi.advanceTimersByTimeAsync(1_000);
+    await until(() => expect(archiving()).toBe(0));
+    expect(attempts).toBe(2);
+    expect(puts).toEqual([]);
+    expect(feed.status().live!.archive).toMatchObject({ behind: 0, failed: 2 });
+    expect(db.prepare("SELECT detail FROM events WHERE kind = 'archive-failed'").all()).toEqual([{ detail: `other modes: ${INTERNAL}` }]);
+  });
+
+  it("any other bucket error is not retried", async () => {
+    await start();
+    refuse = ["put: Your proposed upload exceeds the maximum allowed object size. (100100)"];
+    inside().archiveOthers([SPOT]);
+    await until(() => expect(archiving()).toBe(0));
+    expect(attempts).toBe(1);
+    expect(feed.status().live!.archive).toMatchObject({ failed: 1 });
   });
 });
