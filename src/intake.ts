@@ -16,7 +16,7 @@ export const PUBLIC: Record<string, string> = {
 };
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_RECORDS = 50;
-export const MAX_TARGETS = 100;
+export const MAX_TARGETS = 250;
 export const CALL_PER_HOUR = 200;
 export const IP_PER_HOUR = 600;
 /** A description changes rarely. This only stops one address filling the table with made-up installs. */
@@ -84,6 +84,8 @@ export interface ScoreRequest {
    * null where none was sent. Absent when the request sent none at all.
    */
   snr?: (number | null)[];
+  /** The program that sent it, as name/version, checked as an outcome record's `app`. Absent when it named none. */
+  app?: string;
 }
 
 /** The server's own copy of a reply (decision 31). */
@@ -91,6 +93,8 @@ export interface ScoreNote {
   call: string;
   band: string;
   mode: string;
+  /** The program that asked, as the request named it; absent when it named none, and on copies made before it was kept. */
+  app?: string;
   /**
    * `p` is what the reply carried. `h` is the chance, as the server saw it, that the
    * station would decode the operator, and `basis` what it rested on: "own" when the
@@ -219,7 +223,8 @@ export function checkOutcome(json: unknown, nowS: number): Checked<Outcome> {
 }
 
 // A station or score request may name the program that sent it, as an outcome record
-// does. It is checked the same way, counted, and then dropped: never stored.
+// does. It is checked the same way and counted. A station's is then dropped; a score
+// request's is kept with the server's copy of the reply.
 const APP = { app: orNull(text(40)) };
 
 export function checkStation(json: unknown): Checked<Station> {
@@ -233,7 +238,7 @@ export function checkStation(json: unknown): Checked<Station> {
 export function checkScore(json: unknown): Checked<ScoreRequest, "request"> {
   const got = check(json, { ...SCORE, ...APP });
   if (!got.ok) return got;
-  delete got.record.app;
+  if (got.record.app === null) delete got.record.app;
   // The callsigns go on as before; the dB, where any was sent, is held beside them.
   const items = got.record.targets as (string | { call: string; snr?: number | null })[];
   got.record.targets = items.map((t) => (typeof t === "string" ? t : t.call));
@@ -530,7 +535,7 @@ export class Intake {
     const { reply, kept } = scoreReply(request, Math.floor(now / 1000), estimates, version.contact, version.id);
     // Kept under the base callsign, as outcome records carry it, so that a request made as
     // K1ABC/P is found by the records of its calls and by a removal of K1ABC.
-    if (request.keep) this.o.rows.insertScore(now, { call: base(request.call), band: request.band, mode: request.mode, scores: kept });
+    if (request.keep) this.o.rows.insertScore(now, { call: base(request.call), band: request.band, mode: request.mode, ...(request.app !== undefined && { app: request.app }), scores: kept });
     return reply;
   }
 

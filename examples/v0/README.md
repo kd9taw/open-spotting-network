@@ -71,8 +71,8 @@ curl -X POST https://api.openspotting.org/v0/station -H 'content-type: applicati
 ## score-request.json
 
 Asks how likely a contact is with `Q1DX` and `Q2DX` on 20m FT8 from EN52. `targets` holds at
-most 100 items, each a callsign or `{call, snr}` (see `score-request-snr.json`). `keep: true` says the operator also sends outcome records and agrees
-that the server keeps a copy of the reply to check the score against what happened; send
+most 250 items, each a callsign or `{call, snr}` (see `score-request-snr.json`). `keep: true` says the operator also sends outcome records and agrees
+that the server keeps a copy of the reply, with the `app` sent, to check the score against what happened; send
 `false` otherwise. Ask about once a minute at most.
 
 ```

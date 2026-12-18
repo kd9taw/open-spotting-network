@@ -116,12 +116,12 @@ describe("counting by program", () => {
     ]);
   });
 
-  it("does not store the app field of a station or score request", async () => {
+  // A score request's app is kept with the server's copy (test/owner-reads.test.ts); a station's is not.
+  it("does not store the app field of a station request", async () => {
     await post("/v0/station", station({ app: "fldigi/3.1" }));
-    await post("/v0/score", ask({ app: "fldigi/3.1" }));
     const stations = await (await owner("GET", "/v0/stations")).json() as any[];
-    const scores = await (await owner("GET", "/v0/scores")).json() as any[];
-    expect(JSON.stringify([stations, scores])).not.toContain("fldigi");
+    expect(stations).toHaveLength(1);
+    expect(JSON.stringify(stations)).not.toContain("fldigi");
   });
 
   it("refuses an app field that is not 1 to 40 printable characters, as for outcomes", async () => {

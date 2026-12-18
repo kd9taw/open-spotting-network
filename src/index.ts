@@ -7,7 +7,7 @@ import { reachModels, reachRoute, type ReachModel, type ReachModels } from "./re
 import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, type Refusal } from "./intake";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { FLOOR } from "./stats";
-import { decodesOf, decodesPageOf, heardCountsRoute, heardHistoryRoute, heardRoute, historyPartOf, liveStatusOf, pastCallsCount, pastCallsOf, setHistoryAsideOf, setLiveAsideOf } from "./heard-object";
+import { decodesOf, decodesPageOf, heardCountsRoute, heardHistoryRoute, heardRoute, historyPartOf, liveStatusOf, pastCallsCount, pastCallsOf, setHistoryAsideOf, setLiveAsideOf, uploadCountsOf } from "./heard-object";
 import { cardRoute, isCardPath, isStationCardPath } from "./cards";
 import { runProvisional } from "./provisional";
 import { timingId, timingRecord } from "./timing";
@@ -139,6 +139,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   if (["/v0/removal", "/v0/removals", "/v0/removals/live", "/v0/removals/suffixed", "/v0/export", "/v0/export/decodes", "/v0/export/history"].includes(url.pathname)) return removal(request, env, url);
   if (url.pathname === "/v0/past-calls") return pastCalls(request, env);
+  if (url.pathname === "/v0/counts") return counts(request, env);
   if (url.pathname === "/v0/versions" || url.pathname.startsWith("/v0/versions/")) return versions(request, env, url);
   if (url.pathname === "/v0/bands/now") {
     if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
@@ -324,6 +325,20 @@ async function pastCalls(request: Request, env: Env): Promise<Response> {
   if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
   if (!(await authorised(request, env))) return new Response("Unauthorized", { status: 401 });
   return Response.json(await pastCallsCount(env));
+}
+
+/**
+ * GET /v0/counts, the owner's only, by UTC day: `live`, decode batches taken by POST /v0/heard
+ * and the files and bytes (gzipped) written for them; `history`, the parts and bytes stored by
+ * POST /v0/heard/history; `scores`, score requests by program and version, accepted and
+ * refused, Q0TEST's apart (`test`), for the last 31 days. Counted when they happen, so the
+ * uploads start on the day this was deployed.
+ */
+async function counts(request: Request, env: Env): Promise<Response> {
+  if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
+  if (!(await authorised(request, env))) return new Response("Unauthorized", { status: 401 });
+  const [uploads, scores] = await Promise.all([uploadCountsOf(env), env.OUTCOMES.getByName("log").scoreCounts()]);
+  return Response.json({ ...uploads, scores });
 }
 
 /**

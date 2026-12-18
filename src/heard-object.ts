@@ -206,6 +206,12 @@ export const liveStatusOf = (env: Env) => env.HEARD.getByName("heard").liveStatu
 /** The owner's count of past calls (GET /v0/past-calls). */
 export const pastCallsCount = (env: Env) => env.HEARD.getByName("history").pastCallsCount();
 
+/** The owner's counts of uploads by day (GET /v0/counts): live from the "heard" object, history from "history". */
+export const uploadCountsOf = async (env: Env) => {
+  const [live, history] = await Promise.all([env.HEARD.getByName("heard").uploadCounts("live"), env.HEARD.getByName("history").uploadCounts("history")]);
+  return { live, history };
+};
+
 export class Heard extends DurableObject<Env> {
   /** Requests this hour, by `c:<callsign> <marker>` and `i:<marker>`. In memory: a restart forgives. */
   private counts = { hour: 0, n: new Map<string, number>() };
@@ -293,6 +299,10 @@ export class Heard extends DurableObject<Env> {
     // A replaced part counts again in full: these count arrivals, not what is held.
     sql.exec("CREATE TABLE IF NOT EXISTS heard_count (day TEXT NOT NULL, kind TEXT NOT NULL, src TEXT NOT NULL, app TEXT NOT NULL, band TEXT NOT NULL, batches INTEGER NOT NULL, slots INTEGER NOT NULL, decodes INTEGER NOT NULL, PRIMARY KEY (day, kind, src, app, band))");
     sql.exec("CREATE TABLE IF NOT EXISTS heard_parts (day TEXT NOT NULL, result TEXT NOT NULL, parts INTEGER NOT NULL, gz INTEGER NOT NULL, PRIMARY KEY (day, result))");
+    // The owner's counts (GET /v0/counts), by UTC day: live batches taken, and the files and
+    // bytes written to the bucket, live ("live") or history parts ("history"). No callsign or
+    // marker. Two rows a day, kept.
+    sql.exec("CREATE TABLE IF NOT EXISTS upload_days (day TEXT NOT NULL, kind TEXT NOT NULL, batches INTEGER NOT NULL DEFAULT 0, objects INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind))");
     // The held size is summed in SQLite, and only keys still inside the repeat window come
     // back into memory: after a long bucket outage the store may hold far more than the
     // object's memory, and a constructor that failed would keep the alarm from draining it.
@@ -380,6 +390,7 @@ export class Heard extends DurableObject<Env> {
       if (fresh.some(hasParts)) sentBy.add(call);
       addTally(tally, batch, fresh);
     });
+    if (out.accepted) this.#countUpload("live", now, { batches: out.accepted });
 
     if (lines.length) {
       const text = lines.join("\n");
@@ -864,6 +875,7 @@ export class Heard extends DurableObject<Env> {
       sql.exec("UPDATE history_addr SET gz = gz - ? WHERE marker = ? AND day = ?", part.gz.length, from, today);
       return { status: 503, why: "heard: the store could not be written; send again later" };
     }
+    this.#countUpload("history", now, { objects: 1, bytes: part.gz.length });
     // A removal while the write was under way leaves this part with no owner, or another's: it
     // is set aside with the rest, from now, and changes nothing else.
     const aside = this.#ownerOf(call) === part.owner ? null : now;
@@ -928,6 +940,23 @@ export class Heard extends DurableObject<Env> {
     }
   }
 
+  /** Adds to the day's counts of `kind` (upload_days). */
+  #countUpload(kind: "live" | "history", now: number, add: { batches?: number; objects?: number; bytes?: number }) {
+    this.ctx.storage.sql.exec(
+      `INSERT INTO upload_days (day, kind, batches, objects, bytes) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (day, kind) DO UPDATE SET batches = batches + excluded.batches, objects = objects + excluded.objects, bytes = bytes + excluded.bytes`,
+      new Date(now).toISOString().slice(0, 10), kind, add.batches ?? 0, add.objects ?? 0, add.bytes ?? 0,
+    );
+  }
+
+  /** The owner's counts of `kind` by UTC day, oldest first (GET /v0/counts). */
+  async uploadCounts(kind: "live" | "history"): Promise<{ day: string; batches?: number; objects: number; bytes: number }[]> {
+    return this.ctx.storage.sql
+      .exec<{ day: string; batches: number; objects: number; bytes: number }>("SELECT day, batches, objects, bytes FROM upload_days WHERE kind = ? ORDER BY day", kind)
+      .toArray()
+      .map((r) => (kind === "live" ? { day: r.day, batches: r.batches, objects: r.objects, bytes: r.bytes } : { day: r.day, objects: r.objects, bytes: r.bytes }));
+  }
+
   /**
    * Once a minute: everything held goes to the bucket as one gzipped object, then is deleted
    * here. First, switched on or off, the history set aside more than 30 days ago is deleted;
@@ -968,13 +997,17 @@ export class Heard extends DurableObject<Env> {
     // are deleted, the next write of them replaces this one rather than adding a copy.
     const key = `${LIVE_PREFIX}${new Date(first.at).toISOString().slice(0, 10)}/${first.at}-${first.id}.gz`;
     this.#liveFrom(key);
+    let bytes = 0;
     try {
-      await this.env.ARCHIVE.put(key, await gzip(`${rows.map((r) => r.lines).join("\n")}\n`));
+      const body = await gzip(`${rows.map((r) => r.lines).join("\n")}\n`);
+      await this.env.ARCHIVE.put(key, body);
+      bytes = body.length;
     } catch (e) {
       console.error("heard: writing to the bucket failed:", e instanceof Error ? e.message : String(e));
       await this.ctx.storage.setAlarm(nextMinute(now));
       return;
     }
+    this.#countUpload("live", now, { objects: 1, bytes });
     sql.exec("DELETE FROM pending WHERE id <= ?", last.id);
     this.held -= size;
     // Which callsigns' lines the file holds, and whose transmission parts (decision 215).

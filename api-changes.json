@@ -422,6 +422,13 @@
       "what": "Owner-only routes. GET /v0/export now also carries decodes, how many live decode files hold the callsign's lines (by base callsign), whether every file from before that index is indexed (caughtUp), and read, the request that gives them; and history, the callsign's Send history parts not set aside, each with its key, format, sizes and read. GET /v0/export/decodes?call= gives the live decode lines as stored, a page at a time: at most 200 files a page, and no file more once about four million characters are read, with next, the request for the next page, or null after the last. A whole copy takes many pages: a script asks for each next in turn until it is null. GET /v0/export/history?key= gives one history part as stored, gzipped JSON lines. A removal, its undo and the copy now cover every form of the callsign, given with or without a prefix or suffix: what is stored under the base callsign and what was stored before 2026-12-05 under a form with a prefix or suffix. GET /v0/removals/suffixed counts the rows still held under such a form, by kind, with no callsign. The server does this from its next deploy.",
       "do": "Nothing.",
       "effective": null, "sunset": null, "surface": "sha256:5593cbfe71816ad0e2fdc053092bf02772f83d2e01ae4808be3bb2e4136a26a2"
+    },
+    {
+      "rev": 61, "date": "2026-12-17", "kind": "changed", "applies": ["POST /v0/score"],
+      "title": "DRAFT: A score request may name up to 250 stations, and the app it names is kept with the server's copy",
+      "what": "targets may now hold up to 250 items, not 100. A request with more is refused as before, 400 with the why \"targets: must be a list of at most 250 items, each a callsign in capitals or {call, snr} with snr a whole number from -40 to 60\". The longest such request still fits in the 64 KiB body. The request's optional app, checked as before (1 to 40 printable ASCII characters, or null), is now kept with the server's copy of the reply when keep is true, and stays with the entry kept after eight days; before, it was counted and dropped. A request without app is answered and kept exactly as before. The reply does not change. schema/v0/score-request.schema.json, examples/v0/README.md, INTEGRATING.md and llms.txt say the same. The server does this from its next deploy.",
+      "do": "Nothing. A program that cuts its targets to 100 may send up to 250 once the server does this; until then a request over 100 is refused.",
+      "effective": null, "sunset": null, "surface": "sha256:1863a5a6b3f56e549b23aeb98a7abd2fddb8d25274d4c49e9db0879d406a164d"
     }
   ]
 }
