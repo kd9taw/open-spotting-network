@@ -4,7 +4,9 @@
   "main": "src/index.ts",
   // The DXCC trees (1.27 MB) are read by the DXCC cron step only: shipped as a Text module of their
   // own, imported on use and parsed there, so they are not script source held in every isolate.
-  "rules": [{ "type": "Text", "globs": ["**/dxcc-model.json"], "fallthrough": true }],
+  // The reduced forecasts' trees, for when yesterday's windows are missing, are Data modules, gzipped and
+  // unpacked on use: workerd keeps a Text module's whole text in every isolate's heap (7.3 MB, these).
+  "rules": [{ "type": "Text", "globs": ["**/dxcc-model.json"], "fallthrough": true }, { "type": "Data", "globs": ["**/bands-reduced-model.json.gz", "**/dxcc-reduced-model.json.gz", "**/reach-reduced-model.json.gz", "**/reach-offset-reduced-model.json.gz"], "fallthrough": true }],
   // The call rules as WebAssembly (decision 212, src/past-calls.ts), built from crates/osn-replay
   // before every deploy, dry run and `wrangler dev`, so what ships is always the source's. Needs
   // Rust with `rustup target add wasm32-unknown-unknown`.

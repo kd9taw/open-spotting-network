@@ -41,7 +41,7 @@
 
 import { DAY_MS, HOUR_MS, MAX_GAP_MS, NOW_BANDS, QUARTER_MS, chance, fieldCode, fieldIndex, stationId } from "./bands";
 import type { Bucket as ReadBucket, Capture } from "./bands-now";
-import { quarterRows } from "./bands-now";
+import { quarterRows, reducedModel } from "./bands-now";
 import { WITHHELD_KEY } from "./card-shape";
 import {
   INPUTS, MIN_24, NEXT_FLOOR, addDxRow, addGrade, baselineChance, buildTable, dxQuarterToJson, edgeOf, fieldDocs, hourFromJson, hourMaker, hourToJson,
@@ -158,6 +158,8 @@ interface Deps {
   bucket: Bucket;
   capture: Capture;
   model: DxModel;
+  /** Loads the trees fitted without yesterday's hours, read only when one of those is missing. */
+  reduced?: () => Promise<DxModel>;
 }
 
 async function readJson<T>(bucket: ReadBucket, key: string): Promise<T | null> {
@@ -302,7 +304,7 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
  * that the capture can make a measure, those a chance needs first, one at a time. None is counted until
  * a quarter's run takes it in. It reads no stored quarter: one may have been tallied before a removal.
  */
-export async function rebuildDxcc(at: number, d: Omit<Deps, "model">): Promise<{ made: number[] }> {
+export async function rebuildDxcc(at: number, d: Omit<Deps, "model" | "reduced">): Promise<{ made: number[] }> {
   const end = Math.floor(at / HOUR_MS) * HOUR_MS;
   const withheld = await removals(d.bucket);
   const state = await readJson<State>(d.bucket, STATE_KEY);
@@ -377,11 +379,13 @@ async function hourly(d: Deps, end: number, held: Set<number>, known: Map<number
   const fields = d.model.fields ? new Set(d.model.fields.map(fieldIndex)) : null;
   const t = await buildTable(keys, read, end, { fields });
   const NF = INPUTS.length;
+  // Null: one of yesterday's hours is missing and the reduced trees cannot be had, so no chance is given.
+  const model = t.reduced && t.rows.length ? await reducedModel("dxcc", d.reduced, INPUTS) : d.model;
   const p = new Float64Array(t.rows.length), b = new Float64Array(t.rows.length);
-  for (let w = 0; w < t.rows.length; w++) {
+  for (let w = 0; model && w < t.rows.length; w++) {
     const x = t.X.subarray(w * NF, (w + 1) * NF);
-    p[w] = chance(d.model, x);
-    b[w] = baselineChance(d.model, x);
+    p[w] = chance(model, x);
+    b[w] = baselineChance(model, x);
   }
 
   // The live grade: the chances given for the hour that has just ended, against its tally.
@@ -403,11 +407,13 @@ async function hourly(d: Deps, end: number, held: Set<number>, known: Map<number
   const nextWhy = live.edge !== null && live.edge <= 0 ? TEXT.nextWithheld : null;
 
   const r4 = (x: number) => Math.round(x * 10_000) / 10_000;
+  // The grade is the full forecast's alone: a reduced hour stores no chance for it.
+  const graded = <T>(list: T[]) => (t.reduced ? [] : list);
   await putOnceMore(() => d.bucket.put(LAST_KEY, JSON.stringify({
-    v: 1, asOf: end / 1000, cut: d.model.cut, keys: [...t.rows].map((i) => t.keys[i]!), p: [...p].map(r4), b: [...b].map(r4),
+    v: 1, asOf: end / 1000, cut: d.model.cut, keys: graded([...t.rows].map((i) => t.keys[i]!)), p: graded([...p].map(r4)), b: graded([...b].map(r4)),
   } satisfies Last)));
 
-  const docs = fieldDocs(t, nextWhy ? null : p, { cut: d.model.cut, modes: d.model.modes, nextWhy });
+  const docs = fieldDocs(t, nextWhy || !model ? null : p, { cut: d.model.cut, modes: d.model.modes, nextWhy });
   const texts = new Map<string, string>();
   for (const [f, doc] of docs) {
     const text = JSON.stringify(doc);
@@ -420,7 +426,7 @@ async function hourly(d: Deps, end: number, held: Set<number>, known: Map<number
   // The hour's figures as issued (src/issued.ts): the index, then each field's document in its
   // order, each line the text stored. Never throws.
   await keepIssued(d.bucket, "dxcc-next", String(index.asOf), [indexText, ...index.fields.map((f) => texts.get(f)!)].map((l) => `${l}\n`).join(""));
-  return { asOf: end / 1000, chances: nextWhy ? 0 : t.rows.length };
+  return { asOf: end / 1000, chances: nextWhy || !model ? 0 : t.rows.length };
 }
 const hourFromJsonOrUndefined = (j: HourJson | null) => (j ? hourFromJson(j) : undefined);
 
@@ -444,6 +450,8 @@ export interface DxccReply {
   cut: string;
   nextWhy: string | null;
   entities: { id: number; name: string | null; bands: DxBand[] }[];
+  /** As FieldDoc's: absent otherwise. */
+  reduced?: true;
   attribution: string;
 }
 
@@ -471,6 +479,7 @@ export function dxccReply(doc: FieldDoc, field: string, band: string | null): Dx
     cut: doc.cut,
     nextWhy: doc.nextWhy,
     entities: entities.map((e) => ({ id: e.id, name: NAMES.get(e.id) ?? null, bands: e.bands.map(([, x]) => x) })),
+    ...(doc.reduced && { reduced: true }),
     attribution: ATTRIBUTION,
   };
 }

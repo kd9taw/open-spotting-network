@@ -35,6 +35,19 @@ const reachTrees = () =>
       throw e;
     }));
 
+// The reduced forecasts' trees, read only when yesterday's windows are missing (after an outage or
+// a cold start): gzipped Data modules (wrangler.jsonc's rules), unpacked on use. /v0/reach's are then kept.
+const unpacked = async <M>(file: Promise<{ default: ArrayBuffer }>) =>
+  new Response(new Blob([(await file).default]).stream().pipeThrough(new DecompressionStream("gzip"))).json<M>();
+let reachReduced: Promise<ReachModels> | undefined;
+const reachReducedTrees = () =>
+  (reachReduced ??= Promise.all([unpacked<ReachModel>(import("./reach-reduced-model.json.gz")), unpacked<ReachModel>(import("./reach-offset-reduced-model.json.gz"))])
+    .then(([field, offset]) => ({ ...reachModels(field, offset), reduced: true as const }))
+    .catch((e: unknown) => {
+      reachReduced = undefined;
+      throw e;
+    }));
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -79,7 +92,7 @@ export default {
     if (controller.cron === DXCC_CRON) {
       const { default: text } = (await import("./dxcc-model.json")) as unknown as { default: string };
       const model = JSON.parse(text) as DxModel;
-      return void (await refreshDxcc(at, { bucket: env.ARCHIVE, capture, model }));
+      return void (await refreshDxcc(at, { bucket: env.ARCHIVE, capture, model, reduced: () => unpacked<DxModel>(import("./dxcc-reduced-model.json.gz")) }));
     }
     // Once an hour, alone too: the earlier hours those figures read and the bucket lacks.
     if (controller.cron === REBUILD_CRON) return void (await rebuildDxcc(at, { bucket: env.ARCHIVE, capture }));
@@ -93,7 +106,7 @@ export default {
     };
     const cards: CardsBucket = { get: (key) => env.CARDS.get(key), put: (key, value) => putOnceMore(() => env.CARDS.put(key, value)) };
     const first = await Promise.allSettled([
-      refreshBands(at, { bucket: archive, capture, model: bandsModel as Model }),
+      refreshBands(at, { bucket: archive, capture, model: bandsModel as Model, reduced: () => unpacked<Model>(import("./bands-reduced-model.json.gz")) }),
       at % 86_400_000 < 15 * 60_000 && env.OUTCOMES.getByName("log").writeCardsWithheld(at),
     ]);
     const provisional = await runProvisional(cards, capture, at).then(
@@ -163,7 +176,7 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
     return dxccHeard(url, { bridge: env.BRIDGE.getByName("feed"), cache: caches.default, now: Date.now() });
   }
   // Who may hear a square, by field: areas and counts only (src/reach.ts).
-  if (url.pathname === "/v0/reach") return reachRoute(request, { bucket: env.ARCHIVE, cache: caches.default, now: Date.now(), models: reachTrees });
+  if (url.pathname === "/v0/reach") return reachRoute(request, { bucket: env.ARCHIVE, cache: caches.default, now: Date.now(), models: reachTrees, reduced: reachReducedTrees });
   // The station report card: read from the daily run's shards (src/cards.ts).
   // The cards' own bucket (osn-cards), apart from the capture.
   if (isCardPath(url.pathname)) return cardRoute(request, url, { bucket: env.CARDS, cache: caches.default, now: Date.now(), rbnCheck: env.RBN_CHECK });

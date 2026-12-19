@@ -70,3 +70,23 @@ heap grows depends on the cap):
 | the made-up 1.5 times hour | 109 to 133 MB | 105 to 122 MB | 86 to 93 MB |
 
 Other runs of the code before, on the 1.5 times hour under 112 MB, peaked at 128 to 135 MB.
+
+## The reduced forecasts
+
+After an outage the bucket lacks some of yesterday's windows (ending 22, 23 and 24 hours before the
+run), and the models of bands/now, reach and dxcc/next read them. `src/*-reduced-model.json.gz` are the
+same three fits (here, `tools/dxcc/`, `tools/reach/`), on the same days to the same cuts with the same
+settings, with every input made from yesterday's windows set to 0 and those windows left out of the
+day shares. The server uses them, and marks the reply `"reduced": true`, only when one of those windows
+is missing. `test/reduced-models.test.ts` checks that no tree reads yesterday.
+
+On later days kept out of the fit, to 19 December 2026, by Brier skill over the best simple forecast
+that could also be made without yesterday (the last hour, the same hour two days before and the share of
+earlier days, as a logistic), with 95% intervals:
+
+| | skill | the full model on the same hours |
+|---|---|---|
+| bands | +25.8% (24.3 to 27.2) | +29.2% |
+| reach, no offset | +3.2% (2.8 to 3.7) | +3.7% |
+| reach, with an offset | +12.9% (12.0 to 13.7) | +13.3% |
+| DXCC | +7.6% (6.8 to 8.3) | +10.5% |

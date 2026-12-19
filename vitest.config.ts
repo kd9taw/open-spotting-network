@@ -11,6 +11,8 @@ const TEXT = /\/src\/dxcc-model\.json$/;
 // In the Worker a .wasm import gives a compiled WebAssembly.Module (wrangler's CompiledWasm
 // rule); the tests get the same.
 const WASM = /\.wasm$/;
+// And a .json.gz import its bytes, as an ArrayBuffer (the rules' Data modules).
+const DATA = /\.json\.gz$/;
 
 export default defineConfig({
   plugins: [
@@ -23,6 +25,7 @@ export default defineConfig({
       },
       load(id) {
         if (WASM.test(id)) return `import { readFileSync } from "node:fs";\nexport default new WebAssembly.Module(readFileSync(${JSON.stringify(id)}));\n`;
+        if (DATA.test(id)) return `import { readFileSync } from "node:fs";\nexport default new Uint8Array(readFileSync(${JSON.stringify(id)})).buffer;\n`;
       },
     },
   ],

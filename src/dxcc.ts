@@ -272,13 +272,15 @@ export interface Table {
   measured: boolean;
   /** Every hour the inputs read is held and a measure: a chance can be given. */
   held: boolean;
+  /** As held, but for one or more of yesterday's three: the inputs read none of them, for the reduced trees. */
+  reduced: boolean;
   keys: number[];
   /** Per cell: heard in the hour ending at `end` (meaningful only when measured). */
   heard: Uint8Array;
   /** Per cell: on how many of `days` earlier days it was heard in the hour ending at this time. */
   usual: Uint8Array;
   days: number;
-  /** The cells (indexes into keys) with inputs: those in the fields asked for, when measured and held. */
+  /** The cells (indexes into keys) with inputs: those in the fields asked for, when measured and held or reduced. */
   rows: Int32Array;
   /** rows.length x INPUTS.length. */
   X: Float64Array;
@@ -288,7 +290,8 @@ export interface Table {
  * The inputs for each known cell, for the hour after `end`. Every input reads hours ending
  * at or before `end` only. Each hour is read once, through `read`, and let go before the next.
  * An hour not held or not a measure is left out of the shares; `held` says whether every
- * hour the trees always had in their fit is there.
+ * hour the trees always had in their fit is there. With one of yesterday's three missing, all
+ * three are left out of the inputs (0, and not in the shares), as in the reduced trees' fit.
  */
 export async function buildTable(
   keys: number[], read: (end: number) => Promise<Hour | undefined>, end: number, o: { fields: ReadonlySet<number> | null },
@@ -307,8 +310,8 @@ export async function buildTable(
 
   const H = HOUR_MS;
   const slots = new Map<number, Float64Array>();
-  const req = requiredHours(end);
-  let heldAll = true, measured = false;
+  const req = requiredHours(end), yesterday = req.slice(3);
+  let heldAll = true, yesterdayAll = true, measured = false;
   const g = new Map<number, Float64Array>(), ga = new Map<number, Float64Array>();
   const r1 = new Float64Array(n), fa1 = new Float64Array(n);
   const hours24 = new Set(Array.from({ length: 24 }, (_, k) => end - k * H));
@@ -322,11 +325,14 @@ export async function buildTable(
   let days = 0;
   const heard = new Uint8Array(n);
 
-  const ends = [...new Set([...req, ...hours24, ...shareEnds, ...usualEnds])].sort((a, b) => b - a);
+  // The hour ending 23 before, the only one of yesterday's in the shares, is read last: whether the other two are there is known then.
+  const last = (e: number) => (e === end - 23 * H ? 1 : 0);
+  const ends = [...new Set([...req, ...hours24, ...shareEnds, ...usualEnds])].sort((a, b) => last(a) - last(b) || b - a);
   for (const e of ends) {
     const h = await read(e);
     const ok = h?.measured === true;
-    if (req.includes(e) && !ok) heldAll = false;
+    if (yesterday.includes(e) && !ok) yesterdayAll = false;
+    else if (req.includes(e) && !ok) heldAll = false;
     if (!ok) continue;
     const nOf = (i: number) => h.n.get(keys[i]!) ?? 0;
     if (e === end) {
@@ -356,7 +362,7 @@ export async function buildTable(
       for (const [k, c] of h.ga) if (c > 0 && k < 1024) cntA[k]!++;
       for (const [k, c] of h.g) if (c > 0 && k < 16 * 1024) cntB[k]!++;
     }
-    if (shareEnds.has(e)) {
+    if (shareEnds.has(e) && (yesterdayAll || e !== end - 23 * H)) {
       nd++;
       const hv = new Uint8Array(n);
       for (let i = 0; i < n; i++) hv[i] = nOf(i) > 0 ? 1 : 0;
@@ -376,15 +382,17 @@ export async function buildTable(
       for (let i = 0; i < n; i++) if (nOf(i) > 0) usual[i]!++;
     }
   }
-  const held = heldAll && m24 >= MIN_24;
+  const held = heldAll && yesterdayAll && m24 >= MIN_24, reduced = heldAll && !yesterdayAll && m24 >= MIN_24;
 
   const want: number[] = [];
-  if (measured && held) for (let i = 0; i < n; i++) if (!o.fields || o.fields.has(fld[i]!)) want.push(i);
+  if (measured && (held || reduced)) for (let i = 0; i < n; i++) if (!o.fields || o.fields.has(fld[i]!)) want.push(i);
   const NF = INPUTS.length;
   const X = new Float64Array(want.length * NF);
   if (want.length) {
-    const N = (back: number) => slots.get(end - back * H)!;
+    const none = new Float64Array(n);
+    const N = (back: number) => (reduced && back > 2 ? none : slots.get(end - back * H)!);
     const n1 = N(0), n2 = N(1), n3 = N(2), ydn = N(22), yd = N(23), ydp = N(24);
+    const gyd = reduced ? none : g.get(end - 23 * H)!, gayd = reduced ? none : ga.get(end - 23 * H)!;
     const nbSum = (a: Float64Array, i: number) => {
       let s = 0;
       for (let j = 0; j < 8; j++) {
@@ -397,7 +405,7 @@ export async function buildTable(
     want.forEach((i, w) => {
       const x = [
         n1[i]!, n2[i]!, n3[i]!, yd[i]!, ydp[i]!, ydn[i]!,
-        g.get(end)![i]!, g.get(end - 23 * H)![i]!, ga.get(end)![i]!, ga.get(end - 23 * H)![i]!,
+        g.get(end)![i]!, gyd[i]!, ga.get(end)![i]!, gayd[i]!,
         r1[i]!, bnd[i]!, hod, nd ? share[i]! / nd : 0, nd, n1[i]! - n2[i]!, g.get(end)![i]! - g.get(end - H)![i]!,
         nbSum(n1, i), nbSum(yd, i), nd ? nbShare[i]! / nd : 0, fa1[i]!, nd ? faShare[i]! / nd : 0,
         cntA[ent[i]!]! / m24, cntB[bnd[i]! * 1024 + ent[i]!]! / m24,
@@ -405,7 +413,7 @@ export async function buildTable(
       X.set(x, w * NF);
     });
   }
-  return { end, measured, held, keys, heard, usual, days, rows: Int32Array.from(want), X };
+  return { end, measured, held, reduced, keys, heard, usual, days, rows: Int32Array.from(want), X };
 }
 
 /** Gradient-boosted trees as tools/dxcc/convert.py writes them, read by src/bands.ts's chance(). */
@@ -441,6 +449,8 @@ export interface FieldDoc {
   /** Null; or why every next is null although the hour was measured (the live grade). */
   nextWhy: string | null;
   rows: [band: string, entity: number, heard: boolean | null, next: number | null, usual: number, days: number][];
+  /** Only when the chances listed were worked out without yesterday's hours, one of them being missing. */
+  reduced?: true;
 }
 
 /**
@@ -458,7 +468,9 @@ export function fieldDocs(t: Table, p: ArrayLike<number> | null, o: { cut: strin
     if (!doc) docs.set(field, (doc = { v: 1, asOf: t.end / 1000, measured: t.measured, cut: o.cut, modes: o.modes, nextWhy: o.nextWhy, rows: [] }));
     const heard = t.measured ? t.heard[i] === 1 : null;
     const nx = Number.isNaN(next[i]!) ? null : next[i]!;
-    if (heard === true || (nx !== null && nx >= NEXT_FLOOR)) doc.rows.push([NOW_BANDS[band]!, entity, heard, nx, t.usual[i]!, t.days]);
+    if (heard !== true && !(nx !== null && nx >= NEXT_FLOOR)) return;
+    doc.rows.push([NOW_BANDS[band]!, entity, heard, nx, t.usual[i]!, t.days]);
+    if (t.reduced && nx !== null) doc.reduced = true;
   });
   return docs;
 }

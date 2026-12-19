@@ -8,7 +8,8 @@
 //   issued/v1/bands/<day>/<asOf>.json.gz        bands/now.json each time a run makes it the served
 //                                               one; every reply is fieldReply(doc, field)
 //   issued/v1/reach/<day>/<asOf>.jsonl.gz       line 1 {"cuts": {field, offset}}, the fit cuts of
-//                                               the deployed models; line 2 reach/now.json as
+//                                               the deployed models, and "reduced": true when the
+//                                               reduced ones gave the replies; line 2 reach/now.json as
 //                                               stored; every reply is reachReply(doc, models, ...)
 //   issued/v1/dxcc-next/<day>/<asOf>.jsonl.gz   each hour: line 1 dxcc/next.json, then each field's
 //                                               dxcc/next/<FIELD>.json in the index's order, each

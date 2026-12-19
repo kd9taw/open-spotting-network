@@ -130,24 +130,25 @@ const env = { ARCHIVE: bucket, CARDS: bucket, BRIDGE: { getByName: () => capture
 export default {
   async fetch(req: Request) {
     const t = Number(new URL(req.url).searchParams.get("t"));
-${process.env.HOLD_MODELS === "1" ? `    if (!held.length) held.push(...(await Promise.all([${["dxcc-model.json", "reach-model.json", "reach-offset-model.json"].map((f) => `import(${JSON.stringify(join(src, f))})`).join(", ")}])).map((m: any) => (typeof m.default === "string" ? JSON.parse(m.default) : m)));` : ""}
+${process.env.HOLD_MODELS === "1" ? `    if (!held.length) held.push(...(await Promise.all((await Promise.all([${["dxcc-model.json", "reach-model.json", "reach-offset-model.json", "bands-reduced-model.json.gz", "dxcc-reduced-model.json.gz", "reach-reduced-model.json.gz", "reach-offset-reduced-model.json.gz"].map((f) => `import(${JSON.stringify(join(src, f))})`).join(", ")}])).map((m: any) => (m.default instanceof ArrayBuffer ? new Response(new Blob([m.default]).stream().pipeThrough(new DecompressionStream("gzip"))).json() : typeof m.default === "string" ? JSON.parse(m.default) : m)))));` : ""}
     await worker.scheduled({ scheduledTime: t, cron: "*/15 * * * *" } as any, env as any, {} as any);
     return new Response("ok");
   },
 };
 `);
-// As wrangler ships them: each file wrangler.jsonc's rules make a Text module (the DXCC trees) is a
-// module of its own here too, imported as its text, not part of the script.
+// As wrangler ships them: each file wrangler.jsonc's rules make a Text module (the DXCC trees) or a
+// Data module (the reduced forecasts') is a module of its own here too, not part of the script.
 const config = JSON.parse(readFileSync(resolve(repo, "wrangler.jsonc"), "utf8").replace(/^\s*\/\/.*$/gm, ""));
-const texts = (config.rules ?? []).filter((r) => r.type === "Text").flatMap((r) => r.globs.map((g) => g.replace(/^\*\*\//, "")));
-const asText = { name: "text-modules", setup(b) { b.onResolve({ filter: /\.json$/ }, (a) => (texts.includes(a.path.split("/").pop()) ? { path: `./${a.path.split("/").pop()}`, external: true } : undefined)); } };
-for (const f of texts) copyFileSync(join(src, f), join(tmp, f));
+const named = (type) => (config.rules ?? []).filter((r) => r.type === type).flatMap((r) => r.globs.map((g) => g.replace(/^\*\*\//, "")));
+const texts = named("Text"), datas = named("Data");
+const asModule = { name: "own-modules", setup(b) { b.onResolve({ filter: /\.json(\.gz)?$/ }, (a) => ([...texts, ...datas].includes(a.path.split("/").pop()) ? { path: `./${a.path.split("/").pop()}`, external: true } : undefined)); } };
+for (const f of [...texts, ...datas]) copyFileSync(join(src, f), join(tmp, f));
 // The call rules' .wasm (src/past-calls.ts) is imported only when past calls are worked out,
 // which this check never does: left out of the bundle.
-await build({ entryPoints: [join(tmp, "entry.ts")], bundle: true, format: "esm", external: ["cloudflare:*", "*.wasm"], plugins: [asText], outfile: join(tmp, "worker.mjs"), logLevel: "error" });
+await build({ entryPoints: [join(tmp, "entry.ts")], bundle: true, format: "esm", external: ["cloudflare:*", "*.wasm"], plugins: [asModule], outfile: join(tmp, "worker.mjs"), logLevel: "error" });
 writeFileSync(join(tmp, "config.capnp"), `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
-  services = [ (name = "main", worker = (modules = [(name = "worker.mjs", esModule = embed "worker.mjs")${texts.map((f) => `, (name = "${f}", text = embed "${f}")`).join("")}], compatibilityDate = "2025-01-01", globalOutbound = "net")),
+  services = [ (name = "main", worker = (modules = [(name = "worker.mjs", esModule = embed "worker.mjs")${texts.map((f) => `, (name = "${f}", text = embed "${f}")`).join("")}${datas.map((f) => `, (name = "${f}", data = embed "${f}")`).join("")}], compatibilityDate = "2025-01-01", globalOutbound = "net")),
                (name = "net", network = (allow = ["private", "local"])) ],
   v8Flags = ["--max-old-space-size=${bound}", "--trace-gc"],
   sockets = [ (name = "http", address = "127.0.0.1:0", http = (), service = "main") ]

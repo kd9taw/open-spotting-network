@@ -59,6 +59,8 @@ export interface BandsDoc {
   /** The model's fit cut. */
   cut: string;
   cells: [cell: number, open: boolean | null, next: number | null, usual: number, days: number][];
+  /** Only when every `next` was worked out without yesterday's windows, one of them being missing. */
+  reduced?: true;
 }
 
 export interface BandEntry {
@@ -76,6 +78,8 @@ export interface BandsReply {
   field: string;
   window: 60;
   regions: { field: string; out: BandEntry[]; in: BandEntry[]; best: string | null; highest: string | null }[];
+  /** As BandsDoc's: absent otherwise. */
+  reduced?: true;
   floor: { senders: number; receivers: number; share: number };
   attribution: string;
 }
@@ -90,6 +94,21 @@ export function windowEnds(now: number): number[] {
 
 /** The earlier windows snapshot() must hold for a chance, newest first: the last two hours', then yesterday's three. */
 export const heldEnds = (now: number) => [now - HOUR_MS, now - 2 * HOUR_MS, now - 22 * HOUR_MS, now - 23 * HOUR_MS, now - 24 * HOUR_MS];
+
+/** Of those, yesterday's three: without them the reduced trees give the chance. */
+const yesterdayEnds = (now: number) => heldEnds(now).slice(2);
+
+/** The reduced trees, or null when they cannot be had: logged, and there is then no chance, as without them. */
+export async function reducedModel<M extends { features: string[] }>(of: string, load: (() => Promise<M>) | undefined, features: readonly string[]): Promise<M | null> {
+  try {
+    const m = await load?.();
+    if (m && m.features.join() !== features.join()) throw new Error("the model's features are not this code's");
+    return m ?? null;
+  } catch (e) {
+    console.error(`${of}: the reduced model cannot be used:`, e instanceof Error ? e.message : String(e));
+    return null;
+  }
+}
 
 /** Each capture row stored in [end - 15 min, end), its spots, in order (also the provisional figures', src/provisional.ts). */
 export async function quarterRows(capture: Capture, end: number, each: (at: number, spots: SpotLike[]) => void): Promise<void> {
@@ -136,8 +155,11 @@ async function ownQuarters(d: { bucket: Bucket; capture: Capture }, now: number)
   return { quarters, read };
 }
 
-/** The run for the quarter ending at or before `at`: stores and returns the document. */
-export async function refreshBands(at: number, d: { bucket: Bucket; capture: Capture; model: Model }): Promise<BandsDoc> {
+/**
+ * The run for the quarter ending at or before `at`: stores and returns the document. `reduced`
+ * loads the trees fitted without yesterday's windows, read only when one of those is missing.
+ */
+export async function refreshBands(at: number, d: { bucket: Bucket; capture: Capture; model: Model; reduced?: () => Promise<Model> }): Promise<BandsDoc> {
   if (d.model.features.join() !== FEATURES.join()) throw new Error("bands: the model's features are not this code's");
   const now = Math.floor(at / QUARTER_MS) * QUARTER_MS;
   const { quarters, read } = await ownQuarters(d, now);
@@ -166,7 +188,9 @@ export async function refreshBands(at: number, d: { bucket: Bucket; capture: Cap
   }
   await buildMissing(d, now, windows, { left: QUARTERS_PER_RUN - read });
   const history: History = { window: (e) => windows.get(e), sides: (e) => sides.get(e) };
-  const doc = buildDoc(d.model, history, now);
+  const missing = heldEnds(now).filter((e) => !windows.has(e));
+  const reduced = window.measured && missing.length > 0 && missing.every((e) => yesterdayEnds(now).includes(e));
+  const doc = buildDoc(d.model, history, now, reduced ? await reducedModel("bands", d.reduced, FEATURES) : null);
   // Runs can overlap: one that finishes after a later run's must not put older figures back.
   const stored = await d.bucket.get(NOW_KEY);
   const storedAsOf = stored ? (await stored.json<BandsDoc>()).asOf : -Infinity;
@@ -241,21 +265,29 @@ async function builtWindow(d: { bucket: Bucket; capture: Capture }, end: number,
   return windowOf(end, four);
 }
 
-/** The cells the model knows, and any open now; each with its figures. */
-export function buildDoc(model: Model, history: History, now: number): BandsDoc {
+/**
+ * The cells the model knows, and any open now; each with its figures. `reduced` is given only
+ * when one of yesterday's windows is missing: it reads none of the three, held or not, as in its fit.
+ */
+export function buildDoc(model: Model, history: History, now: number, reduced: Model | null = null): BandsDoc {
   const x = snapshot(history, now);
+  const without = reduced && snapshot({ ...history, window: (e) => (yesterdayEnds(now).includes(e) ? undefined : history.window(e)) }, now);
+  const next = (c: number) => (reduced ? chance(reduced, features(without!, c)) : x.held ? chance(model, features(x, c)) : null);
   const w = x.w0;
   const measured = w?.measured ?? false;
   const listed = new Set(model.cells);
   for (const [c, f] of w?.cells ?? []) if (f.open) listed.add(c);
-  const cells = [...listed].sort((a, b) => a - b).map((c): BandsDoc["cells"][number] => [
-    c,
-    measured ? (w!.cells.get(c)?.open ?? false) : null,
-    measured && x.held ? Math.round(chance(model, features(x, c)) * 100) / 100 : null,
-    x.same.filter((e) => e.cells.get(c)?.open).length,
-    x.same.length,
-  ]);
-  return { v: 1, asOf: now / 1000, measured, cut: model.cut, cells };
+  const cells = [...listed].sort((a, b) => a - b).map((c): BandsDoc["cells"][number] => {
+    const p = measured ? next(c) : null;
+    return [
+      c,
+      measured ? (w!.cells.get(c)?.open ?? false) : null,
+      p === null ? null : Math.round(p * 100) / 100,
+      x.same.filter((e) => e.cells.get(c)?.open).length,
+      x.same.length,
+    ];
+  });
+  return { v: 1, asOf: now / 1000, measured, cut: model.cut, cells, ...(reduced && { reduced: true }) };
 }
 
 /** The reply for one field: each far field with the bands from it (out) and to it (in). */
@@ -291,6 +323,7 @@ export function fieldReply(doc: BandsDoc, field: string): BandsReply {
         highest: highest === null ? null : NOW_BANDS[highest]!,
       };
     }),
+    ...(doc.reduced && { reduced: true }),
     floor: { senders: FLOOR, receivers: FLOOR, share: DOMINANCE },
     attribution: ATTRIBUTION,
   };

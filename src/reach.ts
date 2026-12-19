@@ -58,6 +58,8 @@ export interface ReachModel {
   trees: Tree[];
 }
 export interface ReachModels {
+  /** The trees fitted without yesterday's hour, for when it is not held; absent on the full ones. */
+  reduced?: true;
   field: ReachModel;
   offset: ReachModel;
 }
@@ -134,6 +136,9 @@ export interface ReachDoc {
   }>;
 }
 
+/** Whether a chance can be given from this hour only without yesterday's: by the reduced trees. */
+const needsReduced = (doc: ReachDoc) => doc.measured && !doc.held;
+
 export function reachDoc(now: number, window: Window, yesterday: Window | undefined, sides: Map<number, [number, number]> | undefined, counts: FieldCounts): ReachDoc {
   const bands: ReachDoc["bands"] = {};
   const active = new Set<number>();
@@ -177,7 +182,7 @@ export async function storeReach(bucket: Bucket, now: number, window: Window, ye
     await bucket.put(NOW_KEY, text);
     // The inputs every reply is made from, kept as issued (src/issued.ts) after the models' cuts,
     // one line each; never throws.
-    await keepIssued(bucket, "reach", String(doc.asOf), `${JSON.stringify({ cuts: REACH_CUTS })}\n${text}\n`);
+    await keepIssued(bucket, "reach", String(doc.asOf), `${JSON.stringify({ cuts: REACH_CUTS, ...(needsReduced(doc) && { reduced: true }) })}\n${text}\n`);
   }
   await bucket.delete(inputsKey((now - INPUTS_KEPT_MS - QUARTER_MS) / 1000));
 }
@@ -258,12 +263,15 @@ export interface ReachReply {
   offset: Offset;
   floor: number;
   fields: { field: string; chance: number | null; receivers: number | null }[];
+  /** Only when every chance was worked out without yesterday's hour, the server not holding it. */
+  reduced?: true;
   attribution: string;
 }
 
 export function reachReply(doc: ReachDoc, models: ReachModels, square: string, band: string, offset: Offset): ReachReply {
   const model = offset === null ? models.field : models.offset;
-  const figures = doc.measured && doc.held;
+  const reduced = needsReduced(doc) && models.reduced === true;
+  const figures = (doc.measured && doc.held) || reduced;
   return {
     v: 1,
     asOf: doc.asOf,
@@ -279,6 +287,7 @@ export function reachReply(doc: ReachDoc, models: ReachModels, square: string, b
       chance: figures ? Math.round(chance(model, r.x) * 100) / 100 : null,
       receivers: doc.measured && r.receivers >= FLOOR ? r.receivers : null,
     })),
+    ...(reduced && { reduced }),
     attribution: ATTRIBUTION,
   };
 }
@@ -308,7 +317,7 @@ function parse(url: URL): { square: string; band: string; offset: Offset } | { w
 }
 
 /** GET /v0/reach?square=EN52&band=20m[&offset=3|none]. Kept at the edge until the next inputs are due. */
-export async function reachRoute(request: Request, d: { bucket: Bucket; cache: Pick<Cache, "match" | "put">; now: number; models: () => Promise<ReachModels> }): Promise<Response> {
+export async function reachRoute(request: Request, d: { bucket: Bucket; cache: Pick<Cache, "match" | "put">; now: number; models: () => Promise<ReachModels>; reduced?: () => Promise<ReachModels> }): Promise<Response> {
   if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
   const url = new URL(request.url);
   const asked = parse(url);
@@ -325,7 +334,7 @@ export async function reachRoute(request: Request, d: { bucket: Bucket; cache: P
   const age = Math.min(900, Math.max(60, Math.round((doc.asOf * 1000 + QUARTER_MS + 60_000 - d.now) / 1000)));
   let models: ReachModels;
   try {
-    models = await d.models();
+    models = await (needsReduced(doc) && d.reduced ? d.reduced() : d.models());
   } catch (e) {
     console.error("reach: the models cannot be used", e);
     return unavailable(WHY.models);
