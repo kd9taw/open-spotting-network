@@ -15,6 +15,7 @@
 import { canonicalJson, sha256 } from "./fingerprints";
 import { parseContact, type ContactCurve } from "./intake";
 import type { Curves } from "./live-score";
+import { formWrong, type Form } from "./score-form";
 
 const DAY_MS = 86_400_000;
 export const NOTICE_MS = 7 * DAY_MS;
@@ -24,7 +25,9 @@ export const READ_BY_MS = 56 * DAY_MS;
 export const READ_FROM_MS = 14 * DAY_MS;
 
 export interface VersionParams {
-  contact: ContactCurve;
+  /** Today's form, the contact step; or, from version 1 (decision 153), `form` in its place. */
+  contact?: ContactCurve;
+  form?: Form;
   hearsYou: Curves;
   baseline?: unknown;
   /** The fit cut, under the hash (D5, the owner's call of 2026-12-07): an ISO time, 2027-01-08T00:00:00Z, required and no later than the announcement (decision 120 (7)). */
@@ -73,15 +76,22 @@ export function strictIso(text: unknown): number {
 export function checkParams(json: unknown): { ok: true; params: VersionParams } | { ok: false; why: string } {
   if (typeof json !== "object" || json === null || Array.isArray(json)) return { ok: false, why: "params: not an object" };
   const p = json as Record<string, unknown>;
-  const extra = Object.keys(p).find((k) => !["contact", "hearsYou", "baseline", "cut"].includes(k));
+  const extra = Object.keys(p).find((k) => !["contact", "form", "hearsYou", "baseline", "cut"].includes(k));
   if (extra) return { ok: false, why: `params.${extra}: not a known field` };
   // Decision 120 (7): the fit cut is required.
   if (!Number.isFinite(strictIso(p.cut))) {
     return { ok: false, why: "params.cut: must be the fit cut as an ISO time, written as 2027-01-08T00:00:00Z" };
   }
-  const contact = parseContact(JSON.stringify(p.contact ?? null));
-  if (!contact || Object.keys(p.contact as object).some((k) => !["own", "area", "snr"].includes(k))) {
-    return { ok: false, why: "params.contact: must be {own: [a, b], area: [a, b]} with an optional snr: {own: [a, b, c], area: [a, b, c]}" };
+  // One step: the contact step, or a form (decision 153) in its place.
+  if ("form" in p) {
+    if ("contact" in p) return { ok: false, why: "params.contact: not with a form, which takes its place" };
+    const wrong = formWrong(p.form);
+    if (wrong) return { ok: false, why: wrong };
+  } else {
+    const contact = parseContact(JSON.stringify(p.contact ?? null));
+    if (!contact || Object.keys(p.contact as object).some((k) => !["own", "area", "snr"].includes(k))) {
+      return { ok: false, why: "params.contact: must be {own: [a, b], area: [a, b]} with an optional snr: {own: [a, b, c], area: [a, b, c]}, or a form in its place" };
+    }
   }
   const h = p.hearsYou as Record<string, unknown> | null;
   if (typeof h !== "object" || h === null || Object.keys(h).sort().join() !== "area,own" || !curve(h.own, 3) || !curve(h.area, 2)) {
