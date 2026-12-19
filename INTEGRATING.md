@@ -181,7 +181,11 @@ station is on the list. Otherwise make no request.
 - `keep`: required. `true` while the operator sends records, `false` otherwise. With `true` the
   server keeps its own copy of the reply, with the signal reports and the `app` sent, for eight
   days, to check records against. After that it keeps only the entry for a station the operator
-  called, with its signal report and the `app`, for as long as that call's record.
+  called, with its signal report and the `app`, for as long as that call's record. Each copy
+  also holds what version 1 of the score is being tested on: for each station, figures worked out
+  from recent PSK Reporter spots, and how many calls other operators made to it and how many ended
+  in a contact, with nobody named. After eight days it keeps these only for a station the operator
+  called.
 
 **When the operator starts calling.** A call with no successful score reply in the 180 seconds
 before it makes no record (Task C, rule 11), and a station decoded since the last request has no
@@ -684,7 +688,9 @@ in the next hour?": for one Maidenhead field, each entity and band.
     on the band in the 60 minutes before `asOf`.
   - `next`: the chance, from 0 to 1 in hundredths, that this happens in the 60 minutes from `asOf`.
     Null when `nextWhy` says why, while the server does not hold every earlier hour the forecast
-    reads, and always outside the 60 busiest fields, for which there is no forecast.
+    needs (the two before, and 18 of the last 24; without the same hours yesterday it is given and
+    the reply is marked `reduced`), and always outside the 60 busiest fields, for which there is no
+    forecast.
   - `usual` and `days`: on how many earlier days it was heard in the same 60 minutes of the day as
     `heard`, out of how many days measured, at most the last 28. Show both: "6 of 7 days".
 - `attribution`: the credit to show.
