@@ -139,6 +139,20 @@ describe("the running counts give what the per-request read gave", () => {
           }
         }
       }
+      // The counts are the sum over attempt keys of what each gives, never below 0, none kept at 0.
+      const keys = new Map<string, { dx: string; caller: string; counts: number; ok: number }[]>();
+      for (const k of s.db.prepare("SELECT dx, caller, key, counts, ok FROM called_by").all() as { dx: string; caller: string; key: string; counts: number; ok: number }[]) {
+        keys.set(`${k.dx} ${k.key}`, [...(keys.get(`${k.dx} ${k.key}`) ?? []), k]);
+      }
+      const want = new Map<string, { n: number; ok: number }>();
+      for (const g of keys.values()) {
+        if (g.length !== 1 || !g[0]!.counts) continue;
+        const w = want.get(`${g[0]!.dx} ${g[0]!.caller}`) ?? { n: 0, ok: 0 };
+        want.set(`${g[0]!.dx} ${g[0]!.caller}`, { n: w.n + 1, ok: w.ok + g[0]!.ok });
+      }
+      const held = s.db.prepare("SELECT dx, caller, n, ok FROM called_counts").all() as { dx: string; caller: string; n: number; ok: number }[];
+      expect(new Map(held.map((r) => [`${r.dx} ${r.caller}`, { n: r.n, ok: r.ok }]))).toEqual(want);
+      expect(s.db.prepare("SELECT * FROM called_counts WHERE n <= 0 OR ok < 0 OR ok > n UNION ALL SELECT dx, '', n, ok FROM called_totals WHERE n <= 0 OR ok < 0 OR ok > n").all()).toEqual([]);
       // The case is not empty: counts and calls in the last 10 minutes were compared.
       expect(compared).toBeGreaterThan(80);
       expect(nonzero).toBeGreaterThan(40);
