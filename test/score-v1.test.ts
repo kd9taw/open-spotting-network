@@ -1,7 +1,7 @@
 // Score version 1 on the server, with a made-up version announced: from its start each request's
 // p comes from the same 14 inputs its kept copy holds (decision 153's form 1), with no p where the
-// window or the called stations' history is not ready (decision 154; the history's rule is a
-// proposal), and a fifth of stations hidden (decision 159). Through the real routes and objects,
+// window or the called stations' history is not ready (decision 154; the history's rule is
+// decision 226 (c), under the version's hash), and a fifth of stations hidden (decision 159). Through the real routes and objects,
 // against a real SQLite; the bridge's answers are put in by hand. Made-up Q0 callsigns only.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import golden from "./score-form-golden.json";
@@ -33,9 +33,12 @@ subtle.timingSafeEqual ??= (a, b) => {
 
 const T0 = 1_800_000_000; // 2027-01-15T08:00:00Z, in seconds
 const S1 = Date.UTC(2027, 0, 23); // a 00:00 UTC more than seven days on
-const FORM = golden.form as unknown as Form;
+/** The golden fit's numbers, with decision 226 (c)'s rule: no p while the history cannot be read. */
+const FORM = { ...golden.form, needsHistory: true } as unknown as Form;
 const PARAMS = { cut: "2027-01-14T00:00:00Z", form: FORM, hearsYou: CURVES, baseline: { rate: 0.5061, snr: { a: 0.4344, b: 0.5533, none: 0.2 } } };
 const at = (ms: number) => vi.setSystemTime(ms);
+/** The running counts of calls to each station (decision 226), and what they are kept from. */
+const COUNTS = /\bcalled_(by|counts|totals|counted|gone)\b/;
 const realTimeout = setTimeout;
 let s: InstanceType<typeof Server>;
 
@@ -170,21 +173,35 @@ describe("no score where the inputs are not there", () => {
     expect(await asked).toEqual([[null, "window: failed"], [null, "window: failed"]]);
   });
 
-  it("gives none while the called stations' history is filling, over its limit or failed (the proposed rule)", async () => {
+  it("gives none while the called stations' history is filling or failed, as the version's numbers say (decision 226 (c))", async () => {
     s.windowInputs = ready([ROWS[1]!, null]);
     expect(await why()).toEqual([["p", null], [null, "no h"]]);
-    s.hooks!.fault = (q) => { if (q.includes("called_rows")) throw new Error("disk"); };
+    s.hooks!.fault = (q) => { if (COUNTS.test(q) && /^\s*(INSERT|UPDATE|DELETE)/.test(q)) throw new Error("disk"); };
     await s.outcome({ v: 1, kind: "call", call: "Q0OZ", app: "osn-companion/0.3.1", t: Math.floor(Date.now() / 1000) - 30, band: "20m", mode: "FT8", me: "FN31", dx: "Q0DA", snr: -5, snrAge: 10, ntx: 2, init: "me", p: null, shown: false, ok: true, logged: false });
     expect(await why()).toEqual([[null, "history: filling"], [null, "history: filling"]]);
     s.hooks!.fault = undefined;
     await s.alarm();
     at(Date.now() + 1);
     expect(await why()).toEqual([["p", null], [null, "no h"]]);
-    (s.outcomes as unknown as { calledMax: number }).calledMax = 0;
-    expect(await why()).toEqual([[null, "history: over"], [null, "history: over"]]);
-    (s.outcomes as unknown as { calledMax: number }).calledMax = 10;
-    s.hooks!.fault = (q) => { if (q.includes("called_rows")) throw new Error("disk"); };
+    s.hooks!.fault = (q) => { if (COUNTS.test(q)) throw new Error("disk"); };
     expect(await why()).toEqual([[null, "history: failed"], [null, "history: failed"]]);
+  });
+
+  it("gives one from the fit's medians and flags while the history is filling or failed, under a version whose numbers say so", async () => {
+    s = new Server(C);
+    at(T0 * 1000);
+    await announce({ ...PARAMS, form: { ...FORM, needsHistory: false } });
+    at(S1 + 60_000);
+    s.estimates = [{ h: 0.3, basis: "own" }, null];
+    s.windowInputs = ready([ROWS[1]!, null]);
+    s.hooks!.fault = (q) => { if (COUNTS.test(q)) throw new Error("disk"); };
+    const r = reply(await s.score(two));
+    const { note } = await s.lastCopy();
+    expect(note.inputs!.history).toBe("failed");
+    expect(note.inputs!.of.Q0DA!.slice(7)).toEqual([null, null, null]);
+    expect(note.scores.map((x) => (x as { why?: string }).why ?? null)).toEqual([null, "no h"]);
+    expect(r.scores[0]!.p).toBe(formP({ ...FORM, needsHistory: false }, inputsOf(note.scores[0]!, note.inputs!)));
+    expect(typeof r.scores[0]!.p).toBe("number");
   });
 
   it("gives one from the fit's median and flag where a value is missing while the window is ready", async () => {

@@ -9,7 +9,8 @@ import { INPUTS, inputsOf, type KeptInputs } from "../src/score-inputs";
 import { checkParams, paramsHash } from "../src/versions";
 import { formP, type Form } from "../src/score-form";
 
-const FORM = golden.form as unknown as Form;
+/** The golden fit's numbers, with decision 226 (c)'s rule: no p while the history cannot be read. */
+const FORM = { ...golden.form, needsHistory: true } as unknown as Form;
 const BASELINE = { rate: 0.5061, snr: { a: 0.4344, b: 0.5533, none: 0.2 } };
 const PARAMS = { cut: "2027-01-14T00:00:00Z", form: FORM, hearsYou: CURVES, baseline: BASELINE };
 const CONTACT = { own: [0.2, 0.9], area: [-0.1, 0.8], snr: { own: [0.3, 0.9, 0.5], area: [0, 0.8, 0.4] } };
@@ -105,6 +106,10 @@ describe("the version's numbers", () => {
       ["digits 6.5", (p) => (p.form.digits = 6.5)],
       ["digits 0", (p) => (p.form.digits = 0)],
       ["digits 16", (p) => (p.form.digits = 16)],
+      ["needsHistory missing", (p) => delete p.form.needsHistory],
+      ["needsHistory text", (p) => (p.form.needsHistory = "true")],
+      ["needsHistory 1", (p) => (p.form.needsHistory = 1)],
+      ["needsHistory null", (p) => (p.form.needsHistory = null)],
       ["13 inputs", (p) => p.form.inputs.pop()],
       ["inputs swapped", (p) => ([p.form.inputs[0], p.form.inputs[1]] = [p.form.inputs[1], p.form.inputs[0]])],
       ["form 2's inputs, not yet given", (p) => p.form.inputs.push({ ...p.form.inputs[1], name: "op_low" }, { ...p.form.inputs[1], name: "op_high" })],

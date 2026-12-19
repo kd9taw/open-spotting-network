@@ -271,10 +271,14 @@ describe("the window's state", () => {
   });
 });
 
+/** The running counts of calls to each station (decision 226), and what they are kept from. */
+const COUNTS = /\bcalled_(by|counts|totals|counted|gone)\b/;
+const WRITE = /^\s*(INSERT|UPDATE|DELETE)/;
+
 describe("the called station's history", () => {
-  it("answers and keeps the copy when the history cannot be read, and stores a record when the index cannot be written", async () => {
+  it("answers and keeps the copy when the history cannot be read, and stores a record when the counts cannot be written", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    s.hooks!.fault = (q) => { if (q.includes("called_rows")) throw new Error("disk"); };
+    s.hooks!.fault = (q) => { if (COUNTS.test(q) && WRITE.test(q)) throw new Error("disk"); };
     await s.outcome(record());
     expect(tables("SELECT id FROM outcome_rows")).toHaveLength(1);
     expect(await history()).toEqual({ state: "filling", got: [null, null, null] });
@@ -282,7 +286,7 @@ describe("the called station's history", () => {
     await s.outcome(record({ t: T0 - 61 }));
     at(Date.now() + 1);
     expect(await history()).toEqual(ready(2, 2));
-    s.hooks!.fault = (q) => { if (q.includes("called_rows")) throw new Error("disk"); };
+    s.hooks!.fault = (q) => { if (COUNTS.test(q)) throw new Error("disk"); };
     expect(await history()).toEqual({ state: "failed", got: [null, null, null] });
   });
 
@@ -336,36 +340,41 @@ describe("the called station's history", () => {
     expect(await history()).toEqual(ready(2, 1, 0));
   });
 
-  it("gives none, and says so, past the most records it reads for one request", async () => {
-    for (let i = 0; i < 4; i++) await s.outcome(record({ t: T0 - 60 - i }));
+  it("has no limit on the records of calls to a request's stations", async () => {
+    for (let i = 0; i < 30; i++) await s.outcome(record({ t: T0 - 60 - i, call: `Q0O${String.fromCharCode(65 + Math.floor(i / 26), 65 + (i % 26))}` }));
     at(Date.now() + 1);
-    const inner = s.outcomes as unknown as { calledMax: number };
-    inner.calledMax = 3;
-    expect(await history()).toEqual({ state: "over", got: [null, null, null] });
-    inner.calledMax = 4;
-    expect(await history()).toEqual(ready(4, 4));
+    expect(s.outcomes).not.toHaveProperty("calledMax");
+    expect(await history()).toEqual(ready(30, 30));
   });
 
-  it("is read through its index: no scan of the records", async () => {
-    const queries: string[] = [];
+  it("is read through the counts' indexes: no scan of a table", async () => {
+    const queries: [string, unknown[]][] = [];
     await s.outcome(record());
-    s.hooks!.fault = (q) => void queries.push(q);
+    await s.call("POST", "/v0/removal", { call: "Q0OT" });
+    s.hooks!.read = (q, _rows, bindings) => void queries.push([q, bindings]);
     await s.score({});
-    const read = queries.filter((q) => q.includes("called_rows"));
-    expect(read).toHaveLength(1);
-    const plan = (s.db.prepare(`EXPLAIN QUERY PLAN ${read[0]}`).all('["Q0DA"]', 1, 1) as { detail: string }[]).map((r) => r.detail);
-    expect(plan.filter((d) => /^SCAN/.test(d) && !d.includes("VIRTUAL TABLE"))).toEqual([]);
+    const read = queries.filter(([q]) => COUNTS.test(q) || /FROM set_aside|FROM outcome_rows/.test(q));
+    expect(read.length).toBeGreaterThan(3);
+    for (const [q, bindings] of read) {
+      const plan = (s.db.prepare(`EXPLAIN QUERY PLAN ${q}`).all(...(bindings as never[])) as { detail: string }[]).map((r) => r.detail);
+      expect(plan.filter((d) => /^SCAN/.test(d) && !/VIRTUAL TABLE|SCAN (set_aside|called_gone|called_counted)\b|SCAN s\b/.test(d)), q).toEqual([]);
+    }
   });
 });
 
-describe("filling the index from records already stored", () => {
+describe("filling the counts from records already stored", () => {
   const STORED = 23;
   function store() {
     const insert = s.db.prepare("INSERT INTO outcome_rows (at, sender, record) VALUES (?, 'm', ?)");
     for (let i = 0; i < STORED; i++) insert.all(T0 * 1000 - 1000, JSON.stringify(record({ t: T0 - 60 - i, ok: i % 2 === 0, dx: i % 5 ? "Q0DA" : "Q0DB" })));
   }
   const small = (n: number) => void ((s.outcomes as unknown as { calledStep: number }).calledStep = n);
-  const step = () => (s.outcomes as unknown as { indexCalled(): boolean }).indexCalled();
+  /** One step of each: the index the code before the counts reads, and the counts. */
+  const step = () => {
+    const inner = s.outcomes as unknown as { indexCalled(): boolean; countCalled(): boolean };
+    inner.indexCalled();
+    inner.countCalled();
+  };
 
   it("may stop after any step and go on in another object, each step bounded, and gives none until it is whole", async () => {
     store();
@@ -380,16 +389,21 @@ describe("filling the index from records already stored", () => {
     expect(await history()).toEqual(ready(18, 9));
     expect(most.rows).toBe(5);
     expect(tables("SELECT COUNT(*) AS n FROM called_rows")).toEqual([{ n: STORED }]);
+    expect(tables("SELECT COUNT(*) AS n FROM called_by")).toEqual([{ n: STORED }]);
   });
 
-  it("repeats a step cut off between its two writes without counting a record twice", async () => {
+  it("repeats a step cut off between or among its writes without counting a record twice", async () => {
     store();
     vi.spyOn(console, "error").mockImplementation(() => {});
     small(5);
     let faults = 0;
-    s.hooks!.fault = (q) => { if (/INTO called_to/.test(q) && faults++ % 2 === 0) throw new Error("cut off"); };
-    for (let i = 0; i < 20; i++) { try { step(); } catch { /* the next step does it again */ } }
-    expect(faults).toBeGreaterThan(4);
+    // Cut off at the index's one write, and at the counts' writes for a record or at their last.
+    s.hooks!.fault = (q) => { if (/INTO called_(to|totals|counted)\b/.test(q) && faults++ % 7 === 3) throw new Error("cut off"); };
+    const inner = s.outcomes as unknown as { indexCalled(): boolean; countCalled(): boolean };
+    for (let i = 0; i < 40; i++) {
+      for (const f of [() => inner.indexCalled(), () => inner.countCalled()]) try { f(); } catch { /* the next step does it again */ }
+    }
+    expect(faults).toBeGreaterThan(30);
     s.hooks!.fault = undefined;
     expect(await history()).toEqual(ready(18, 9));
   });
@@ -400,8 +414,10 @@ describe("filling the index from records already stored", () => {
     (s.outcomes as unknown as { calledSteps: number }).calledSteps = 3;
     await s.alarm();
     expect(tables("SELECT COUNT(*) AS n FROM called_rows")).toEqual([{ n: 3 }]);
+    expect(tables("SELECT COUNT(*) AS n FROM called_by")).toEqual([{ n: 3 }]);
     await s.outcome(record({ dx: "Q0DC" }));
     expect(tables("SELECT COUNT(*) AS n FROM called_rows")).toEqual([{ n: 4 }]);
+    expect(tables("SELECT COUNT(*) AS n FROM called_by")).toEqual([{ n: 4 }]);
     for (let i = 0; i < 8; i++) await s.alarm();
     expect((await history()).state).toBe("ready");
   });

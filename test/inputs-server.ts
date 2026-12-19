@@ -13,20 +13,37 @@ export const TOKEN = "owner-token";
 type Classes = { Outcomes: typeof Outcomes; FeedBridge: typeof FeedBridge; worker: { fetch(r: Request, env: Env): Promise<Response> } };
 
 /** ctx over one database, so a second object over it is a restart. `fault` is called before each query and may throw. */
-export function ctxOver(db: DatabaseSync, hooks: { fault?: (query: string) => void; read?: (query: string, rows: number) => void } = {}) {
+export function ctxOver(db: DatabaseSync, hooks: { fault?: (query: string) => void; read?: (query: string, rows: number, bindings: unknown[]) => void } = {}) {
   const sql = {
     databaseSize: 0,
     exec(query: string, ...bindings: unknown[]) {
       hooks.fault?.(query);
       const args = bindings.map((b) => (b instanceof ArrayBuffer ? new Uint8Array(b) : b)) as never[];
       const rows = db.prepare(query).all(...args) as Record<string, unknown>[];
-      hooks.read?.(query, rows.length);
+      hooks.read?.(query, rows.length, args);
       return { toArray: () => rows, one: () => rows[0]!, [Symbol.iterator]: () => rows[Symbol.iterator]() };
     },
   };
   const kv = new Map<string, unknown>();
+  // As the platform's: all of `f`'s writes, or none of them when it throws.
+  let depth = 0;
+  const transactionSync = <T>(f: () => T): T => {
+    const name = `t${depth++}`;
+    db.prepare(`SAVEPOINT ${name}`).all();
+    try {
+      const got = f();
+      db.prepare(`RELEASE ${name}`).all();
+      return got;
+    } catch (e) {
+      db.prepare(`ROLLBACK TO ${name}`).all();
+      db.prepare(`RELEASE ${name}`).all();
+      throw e;
+    } finally {
+      depth--;
+    }
+  };
   return {
-    storage: { sql, transactionSync: <T>(f: () => T) => f(), kv: { get: (k: string) => kv.get(k), put: (k: string, v: unknown) => void kv.set(k, v) }, sync: async () => {}, getAlarm: async () => null, setAlarm: async () => {} },
+    storage: { sql, transactionSync,  kv: { get: (k: string) => kv.get(k), put: (k: string, v: unknown) => void kv.set(k, v) }, sync: async () => {}, getAlarm: async () => null, setAlarm: async () => {} },
     blockConcurrencyWhile: <T>(f: () => Promise<T>) => f(),
   };
 }

@@ -35,7 +35,8 @@ const run = (d: unknown, ...args: string[]) => {
 describe("form-version", () => {
   it("prints the numbers the server takes, under the hash it checks, once every row comes out the same", async () => {
     const r = await formVersion(dump(), { cut: CUT });
-    const want = { cut: CUT, form: golden.form, hearsYou: CURVES, baseline: BASELINE };
+    // Decision 226 (c): no p while the called stations' history cannot be read, under the hash.
+    const want = { cut: CUT, form: { ...golden.form, needsHistory: true }, hearsYou: CURVES, baseline: BASELINE };
     expect(r.params).toEqual(want);
     expect(checkParams(JSON.parse(r.canonical))).toEqual({ ok: true, params: JSON.parse(r.canonical) });
     expect(r.hash).toBe(await paramsHash(want as never));
