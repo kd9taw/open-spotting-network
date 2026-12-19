@@ -276,7 +276,11 @@ describe("promise 3: the switch at the start instant", () => {
     expect(notes()[1].scores[0].version).toBe(0);
   });
 
-  it("keeps a read version scoring past the start of a later one withdrawn before it", async () => {
+  // The clock is frozen, so all 3,000 records of busyDay are stored at the very millisecond of the
+  // requests after them, and each request reads them by the rare path for records stored at or
+  // after its own time (a self-join and a union), not from the running counts. That makes this
+  // test slow, not the server: it gets the reads' timeout below, for the same day of calls.
+  it("keeps a read version scoring past the start of a later one withdrawn before it", { timeout: 240_000 }, async () => {
     await announce(1, S1);
     at(S1 + 5 * HOUR);
     await busyDay(150, 20);
