@@ -22,20 +22,30 @@ function copyOf(row: (typeof golden.rows)[number]) {
 }
 
 describe("p from a copy's inputs", () => {
-  it("works out inputs 1 to 14 from what a copy keeps, to the bit, as the frozen test's pandas does", () => {
+  it("works out inputs 1 to 14 from what a copy keeps as the frozen test's pandas does, but for numpy's last bit in a log", () => {
     expect(golden.form.inputs.map((c) => c.name)).toEqual(INPUTS);
+    let ulps = 0;
     for (const [i, row] of golden.rows.entries()) {
       const { score, kept } = copyOf(row);
-      expect(inputsOf(score as never, kept), `row ${i}`).toEqual(row.inputs);
+      inputsOf(score as never, kept).forEach((v, j) => {
+        const want = row.inputs[j]!;
+        if (v === null || want === null) return expect(v, `row ${i}, ${INPUTS[j]}`).toBe(want);
+        expect(Math.abs(v - want), `row ${i}, ${INPUTS[j]}`).toBeLessThanOrEqual(2 * Number.EPSILON * Math.abs(want));
+        if (v !== want) ulps++;
+      });
     }
+    // numpy's log and log1p are its own, not the C library's or JavaScript's: why p is rounded.
+    expect(ulps).toBeGreaterThan(0);
   });
 
-  it("gives the Python's p to the last bit on every row: missing inputs, their flags, both clips", () => {
+  it("gives the Python's p to the last digit served on every row: missing inputs, their flags, both clips", () => {
     let flagged = 0, clipped = 0, ends = 0;
     for (const [i, row] of golden.rows.entries()) {
       const { score, kept } = copyOf(row);
       const values = inputsOf(score as never, kept);
       expect(formP(FORM, values), `row ${i}`).toBe(row.p);
+      // scikit-learn's own sum, in the BLAS library's order, gives the same digits.
+      expect(row.pModel, `row ${i}`).toBe(row.p);
       if (values.some((v, j) => v === null && FORM.inputs[j]!.missing !== undefined)) flagged++;
       if (values.some((v, j) => v !== null && Math.abs((v - FORM.inputs[j]!.mean) / FORM.inputs[j]!.sd) > FORM.clip)) clipped++;
       if (row.p === 0.01 || row.p === 0.99) ends++;
@@ -48,15 +58,6 @@ describe("p from a copy's inputs", () => {
     // dx_heard_me30 is missing on too few fit rows for a flag: imputed alone.
     expect(FORM.inputs[7]!.missing).toBeUndefined();
     expect(golden.rows.some((r) => r.inputs[7] === null)).toBe(true);
-  });
-
-  it("differs from the model's own BLAS sum by at most two units in the last place, and only there", () => {
-    let differ = 0;
-    for (const row of golden.rows) {
-      if (row.p !== row.pModel) differ++;
-      expect(Math.abs(row.p - row.pModel)).toBeLessThanOrEqual(2 * Number.EPSILON * Math.max(row.p, row.pModel));
-    }
-    expect(differ).toBeGreaterThan(0); // why the server's rule names its order: the library's is not fixed
   });
 
   it("gives no number for a version without a form: the copy's p is what the contact step gave", () => {
@@ -100,6 +101,10 @@ describe("the version's numbers", () => {
       ["p range upside down", (p) => (p.form.p = [0.99, 0.01])],
       ["p range at 1", (p) => (p.form.p = [0.01, 1])],
       ["p range of 3", (p) => (p.form.p = [0.01, 0.5, 0.99])],
+      ["digits missing", (p) => delete p.form.digits],
+      ["digits 6.5", (p) => (p.form.digits = 6.5)],
+      ["digits 0", (p) => (p.form.digits = 0)],
+      ["digits 16", (p) => (p.form.digits = 16)],
       ["13 inputs", (p) => p.form.inputs.pop()],
       ["inputs swapped", (p) => ([p.form.inputs[0], p.form.inputs[1]] = [p.form.inputs[1], p.form.inputs[0]])],
       ["form 2's inputs, not yet given", (p) => p.form.inputs.push({ ...p.form.inputs[1], name: "op_low" }, { ...p.form.inputs[1], name: "op_high" })],

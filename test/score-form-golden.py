@@ -8,11 +8,13 @@
 #
 # The rows are written as a kept copy holds them (h, basis, the request's dB and the ten kept
 # values of src/score-inputs.ts keepInputs), so the test works them through inputsOf as the
-# server does. Each row carries three numbers:
-#   p        the form's p with the sum taken input by input, in the listed order (the server's rule);
-#   pModel   scikit-learn's own predict_proba, clipped: its sum is the BLAS library's, in an order
-#            that is the library's and the machine's, so it can differ from p in the last bits;
-#   inputs   inputs 1 to 14 as the frozen test's pandas works them out (null where missing).
+# server does. Each row carries:
+#   inputs   inputs 1 to 14 as the frozen test's pandas works them out (null where missing);
+#   p        the form's p with the sum taken input by input, in the listed order, then rounded to
+#            the form's `digits` decimal places (the server's rule);
+#   pModel   scikit-learn's own predict_proba, clipped, rounded the same way.
+# Unrounded, the two differ in the last bit or two: scikit-learn leaves the order of its sum to
+# the BLAS library, and numpy's log and exp are not JavaScript's. Rounded, they are the same.
 import json, math, sys, warnings
 import numpy as np, pandas as pd
 from sklearn.linear_model import LogisticRegression
@@ -110,7 +112,12 @@ for c in FORM1:
     one.update(mean=float(a.mean()), sd=float(sd), weight=float(coef[k])); k += 1
     inputs.append(one)
 assert k == len(coef) == Xb.shape[1]
-form = {"inputs": inputs, "intercept": float(m.intercept_[0]), "clip": 5, "p": [0.01, 0.99]}
+DIGITS = 6
+form = {"inputs": inputs, "intercept": float(m.intercept_[0]), "clip": 5, "p": [0.01, 0.99], "digits": DIGITS}
+def rounded(p):
+    """To DIGITS decimal places, halves up, as JavaScript's Math.round(p * 10 ** DIGITS) / 10 ** DIGITS."""
+    x = p * 10.0 ** DIGITS; r = math.floor(x)
+    return (r + 1 if x - r >= 0.5 else r) / 10.0 ** DIGITS
 
 # The server's rule: the sum input by input in the listed order (a missing input's flag, then the
 # input), then the intercept; the same matrix Xb, so only the order of the sum differs from the model's.
@@ -118,16 +125,18 @@ def ordered(row):
     s = 0.0
     for j in range(len(row)): s += row[j] * coef[j]
     return s + m.intercept_[0]
-p = np.clip(expit(np.array([ordered(r) for r in Xb])), 0.01, 0.99)
+raw = np.clip(expit(np.array([ordered(r) for r in Xb])), 0.01, 0.99)
+p, p_rounded_model = [rounded(float(v)) for v in raw], [rounded(float(v)) for v in p_model]
 
 nul = lambda v: None if (v is None or (isinstance(v, float) and math.isnan(v))) else float(v)
 out = {
     "about": "Made-up numbers only. Written by test/score-form-golden.py; do not edit.",
     "form": form,
-    "rows": [dict(h=r["h"], basis=r["basis"], snr=r["snr"], of=r["of"], inputs=[nul(te[c].iloc[i]) for c in FORM1], p=float(p[i]), pModel=float(p_model[i]))
+    "rows": [dict(h=r["h"], basis=r["basis"], snr=r["snr"], of=r["of"], inputs=[nul(te[c].iloc[i]) for c in FORM1], p=p[i], pModel=p_rounded_model[i])
              for i, r in enumerate(graded_rows)],
 }
-diff = np.abs(p - p_model)
-print(f"rows {len(p)}; p and pModel differ on {int((diff > 0).sum())}, by at most {diff.max():.3g}; clipped at 5 sd: {int((np.abs(Xb) >= 5).any(axis=1).sum())} rows; at the p clip: {int(((p == 0.01) | (p == 0.99)).sum())}", file=sys.stderr)
+diff = np.abs(raw - p_model)
+print(f"rows {len(p)}; unrounded, the ordered sum and the model differ on {int((diff > 0).sum())}, by at most {diff.max():.3g}; rounded, on {sum(a != b for a, b in zip(p, p_rounded_model))}; "
+      f"clipped at 5 sd: {int((np.abs(Xb) >= 5).any(axis=1).sum())} rows; at the p clip: {int(((raw == 0.01) | (raw == 0.99)).sum())}", file=sys.stderr)
 json.dump(out, sys.stdout, indent=None, separators=(",", ":"))
 print()
