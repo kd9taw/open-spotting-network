@@ -540,7 +540,9 @@ program drops the ones it holds at the same age.
 figures are; the mode or modes they cover; and the time they were made (`asOf`). The figures are live
 replies, covered by the API's terms of use (<https://openspotting.org/terms>), not by CC BY 4.0. A
 null, a missing entry or an empty list is "no figures": never show it as 0, as "closed" or as
-"nobody".
+"nobody". When the reply has `"reduced": true`, the server lacked part of yesterday's figures, as
+a day after an outage, and made the forecast without them. It is a little less accurate. Show it as
+usual, with the words "reduced forecast" beside it. The field is absent otherwise.
 
 **What a program must not do with them.**
 
@@ -591,8 +593,7 @@ where a receiver is likely to report it in the next hour.
   - `field`: the two letters of the receiving field.
   - `chance`: from 0 to 1, in hundredths: the chance that at least one receiver in that field
     reports the station, if it transmits and somebody somewhere reports it. Null for every field
-    when the server's own record of the reports has a gap in the last 60 minutes, or while it lacks
-    the same hour of the day before.
+    when the server's own record of the reports has a gap in the last 60 minutes.
   - `receivers`: how many different stations in the field reported any FT8 on the band in those 60
     minutes. Null when fewer than 5 stations did, or when the record has a gap. A null here does not
     take away the `chance` beside it.

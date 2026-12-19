@@ -86,7 +86,7 @@
             "pattern": "^[A-R]{2}$"
           },
           "chance": {
-            "description": "The chance, 0 to 1 in hundredths, that at least one receiver in this field reports the station in the 60 minutes from asOf, given that it transmits and is reported by someone; null when the server's capture of the feed had a hole in the last 60 minutes, or while the server lacks the same hour yesterday. An hour with no record is never read as a dead band.",
+            "description": "The chance, 0 to 1 in hundredths, that at least one receiver in this field reports the station in the 60 minutes from asOf, given that it transmits and is reported by someone; null when the server's capture of the feed had a hole in the last 60 minutes. An hour with no record is never read as a dead band.",
             "type": [
               "number",
               "null"
@@ -104,6 +104,10 @@
           }
         }
       }
+    },
+    "reduced": {
+      "description": "true when the server lacked part of yesterday's figures, as a day after an outage, and made every forecast in this reply without them: a little less accurate, and still better on past days than a simple forecast. Absent otherwise.",
+      "const": true
     },
     "attribution": {
       "description": "The credit OSN's terms of use and PSK Reporter ask for. Show it wherever the figures are shown, exactly as sent.",

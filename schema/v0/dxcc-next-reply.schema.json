@@ -124,6 +124,10 @@
         }
       }
     },
+    "reduced": {
+      "description": "true when the server lacked part of yesterday's figures, as a day after an outage, and made every forecast in this reply without them: a little less accurate, and still better on past days than a simple forecast. Absent otherwise.",
+      "const": true
+    },
     "attribution": {
       "description": "The credit OSN's terms of use and PSK Reporter ask for. Show it wherever the figures are shown, exactly as sent.",
       "type": "string",
@@ -172,7 +176,7 @@
           ]
         },
         "next": {
-          "description": "The chance, 0 to 1 in hundredths, that at least one is heard there in the 60 minutes from asOf; null when measured is false, while the server does not hold every earlier hour the forecast reads (the last 24 and the one before), in a field the forecast's test did not cover, and when nextWhy says why.",
+          "description": "The chance, 0 to 1 in hundredths, that at least one is heard there in the 60 minutes from asOf; null when measured is false, while the server does not hold every earlier hour the forecast needs (the two before, and 18 of the last 24; without the same hours yesterday it is given and marked reduced), in a field the forecast's test did not cover, and when nextWhy says why.",
           "type": [
             "number",
             "null"
