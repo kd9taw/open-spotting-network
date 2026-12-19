@@ -5,7 +5,8 @@
 
 import { AMATEUR, base } from "./gate0";
 import { checkHeard } from "./heard";
-import type { KeptInputs } from "./score-inputs";
+import { inputsOf, type KeptInputs } from "./score-inputs";
+import { formP, noScore, type Form } from "./score-form";
 
 /** The calls anyone may make, from a web page too, and the method each takes. */
 export const PUBLIC: Record<string, string> = {
@@ -26,6 +27,8 @@ export const STATIONS_PER_HOUR = 20;
 export const SCORES_PER_HOUR = 240;
 // Decision 21: the share of stations each operator is kept from seeing. Half during the trial.
 const HIDDEN_SHARE = 0.5;
+/** From version 1's start, a fifth (decision 159). */
+export const HIDDEN_SHARE_V1 = 0.2;
 const HOUR_MS = 3600_000;
 const DAY_MS = 86_400_000;
 /** The capture the records are scored against keeps seven days. */
@@ -255,7 +258,7 @@ export function checkScore(json: unknown): Checked<ScoreRequest, "request"> {
  * never changes and needs no secret: what matters is that the server gives it, not that
  * it cannot be guessed.
  */
-export function shows(call: string, station: string): boolean {
+export function shows(call: string, station: string, share = HIDDEN_SHARE): boolean {
   // FNV-1a, then a final mix so that near-identical callsigns land far apart.
   // The longest part between slashes is the station itself, as the clients take it.
   const base = station.split("/").reduce((a, b) => (b.length > a.length ? b : a));
@@ -266,7 +269,7 @@ export function shows(call: string, station: string): boolean {
   h ^= h >>> 13;
   h = Math.imul(h, 0xc2b2ae35);
   h ^= h >>> 16;
-  return (h >>> 0) / 2 ** 32 >= HIDDEN_SHARE;
+  return (h >>> 0) / 2 ** 32 >= share;
 }
 
 /** How likely a station is to decode the operator, and what that rests on. Null when unknown. */
@@ -307,7 +310,11 @@ export function parseContact(text: string | undefined): ContactCurve | undefined
  * thought. With one, each station gets the chance of a contact, shown or hidden by the
  * fixed rule.
  */
-export function scoreReply(request: ScoreRequest, nowS: number, estimates: Estimate[] = [], contact?: ContactCurve, version = 0) {
+export function scoreReply(request: ScoreRequest, nowS: number, estimates: Estimate[] = [], contact?: ContactCurve, version = 0, form?: { form: Form; inputs?: KeptInputs }) {
+  // Decision 153: from version 1 a form may take the contact step's place, its p from the inputs
+  // the copy keeps, or none and why.
+  const none = form ? noScore(form.inputs) : null;
+  const share = version >= 1 ? HIDDEN_SHARE_V1 : HIDDEN_SHARE;
   const kept = request.targets.map((call, i) => {
     const est = estimates[i] ?? null;
     const db = request.snr?.[i] ?? null;
@@ -318,7 +325,10 @@ export function scoreReply(request: ScoreRequest, nowS: number, estimates: Estim
       const h = Math.min(1 - 1e-6, Math.max(1e-6, est.h));
       p = 1 / (1 + Math.exp(-(a + b * Math.log(h / (1 - h)) + (withDb ? c! * db / 10 : 0))));
     }
-    return { call, p, show: contact ? shows(request.call, call) : false, h: est?.h ?? null, basis: est?.basis ?? null, ...(est?.x && { x: est.x }), ...(db !== null && { snr: db }), version };
+    const entry = { call, p, show: contact || form ? shows(request.call, call, share) : false, h: est?.h ?? null, basis: est?.basis ?? null, ...(est?.x && { x: est.x }), ...(db !== null && { snr: db }), version };
+    if (!form) return entry;
+    const why = none ?? (est ? null : "no h");
+    return why ? { ...entry, why } : { ...entry, p: formP(form.form, inputsOf(entry, form.inputs!)) };
   });
   return {
     reply: { v: 1, asOf: nowS, ttl: 120, me: null, scores: kept.map(({ call, p, show }) => ({ call, p, show })), attribution: ATTRIBUTION },
@@ -531,15 +541,17 @@ export class Intake {
 
   /**
    * The reply to an admitted request, keeping a copy of it if the request says to. Scored
-   * by `version`'s contact step; by default version 0, whose step is `contact`. `inputs`
-   * gives what is kept beside the scores, as of the copy's time.
+   * by `version`'s contact step, or its form; by default version 0, whose step is `contact`.
+   * `inputs` gives what is kept beside the scores, as of the copy's time: a form's p is worked
+   * out from the same, whether or not a copy is kept.
    */
-  answerScore(request: ScoreRequest, estimates: Estimate[] = [], version: { id: number; contact?: ContactCurve } = { id: 0, contact: this.o.contact }, inputs?: (now: number) => KeptInputs) {
+  answerScore(request: ScoreRequest, estimates: Estimate[] = [], version: { id: number; contact?: ContactCurve; form?: Form } = { id: 0, contact: this.o.contact }, inputs?: (now: number) => KeptInputs) {
     const now = this.o.now();
-    const { reply, kept } = scoreReply(request, Math.floor(now / 1000), estimates, version.contact, version.id);
+    const held = inputs && (request.keep || version.form) ? inputs(now) : undefined;
+    const { reply, kept } = scoreReply(request, Math.floor(now / 1000), estimates, version.contact, version.id, version.form && { form: version.form, inputs: held });
     // Kept under the base callsign, as outcome records carry it, so that a request made as
     // K1ABC/P is found by the records of its calls and by a removal of K1ABC.
-    if (request.keep) this.o.rows.insertScore(now, { call: base(request.call), band: request.band, mode: request.mode, ...(request.app !== undefined && { app: request.app }), scores: kept, ...(inputs && { inputs: inputs(now) }) });
+    if (request.keep) this.o.rows.insertScore(now, { call: base(request.call), band: request.band, mode: request.mode, ...(request.app !== undefined && { app: request.app }), scores: kept, ...(held && { inputs: held }) });
     return reply;
   }
 

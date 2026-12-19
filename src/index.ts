@@ -247,7 +247,7 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   if (!admitted.request) return refuse(admitted.error!);
   // The bridge is given what it needs and no more: never the operator's dB (decision 117).
   // The version admitted scores the whole request, its curves included (decision 118).
-  const { request: asked, version, curves } = admitted;
+  const { request: asked, version, curves, needsInputs } = admitted;
   const { call, grid, band, mode, targets } = asked;
   const timing = { id, sentAt: Date.now() };
   let ok = true;
@@ -257,9 +257,10 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
     console.error("score: hearsYou failed:", e instanceof Error ? e.message : String(e));
     return [];
   });
-  // Score version 1's inputs, for the kept copy only (decision 154): they reach no reply, and
-  // without them the copy says so.
-  const inputs = asked.keep ? Promise.resolve().then(() => bridge.windowInputs({ call, band, mode, targets })).catch((e: unknown) => {
+  // Score version 1's inputs: for the kept copy (decision 154), and for p itself under a version
+  // with a form (decision 153), which gives no p without them. Waited for at most INPUTS_WAIT_MS
+  // past hearsYou's answer; a late answer is not kept, and the copy says "failed".
+  const inputs = asked.keep || needsInputs ? Promise.resolve().then(() => bridge.windowInputs({ call, band, mode, targets })).catch((e: unknown) => {
     console.error("score: windowInputs failed:", e instanceof Error ? e.message : String(e));
     return undefined;
   }) : undefined;

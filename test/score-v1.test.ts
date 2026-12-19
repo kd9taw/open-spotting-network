@@ -103,7 +103,8 @@ describe("from version 1's start, p is the form's", () => {
     const asked = vi.fn(ready([ROWS[1]!]));
     s.windowInputs = asked;
     s.estimates = [{ h: ROWS[1]!.h, basis: ROWS[1]!.basis as "own" }];
-    await history("Q0DA", ROWS[1]!, Date.now());
+    await history("Q0DA", ROWS[1]!, Date.now() + 1);
+    at(Date.now() + 1);
     const kept = reply(await s.score({ targets: [ROWS[1]!.snr === null ? "Q0DA" : { call: "Q0DA", snr: ROWS[1]!.snr }] }));
     const unkept = reply(await s.score({ keep: false, targets: [ROWS[1]!.snr === null ? "Q0DA" : { call: "Q0DA", snr: ROWS[1]!.snr }] }));
     expect(asked).toHaveBeenCalledTimes(2);

@@ -1213,14 +1213,14 @@ export class Outcomes extends DurableObject<Env> {
    * 118), with that version's "hears you" curves for the bridge (none for version 0).
    * `timing`, from the Worker, asks for a timing line (decision 149).
    */
-  async admitScore(json: unknown, ip: string, userAgent: string | null = null, timing?: Timing): Promise<{ request?: ScoreRequest; error?: Refusal; version?: number; curves?: Curves }> {
+  async admitScore(json: unknown, ip: string, userAgent: string | null = null, timing?: Timing): Promise<{ request?: ScoreRequest; error?: Refusal; version?: number; curves?: Curves; needsInputs?: boolean }> {
     const at = Date.now();
     const got = this.intake.admitScore(json, await markerFor(this.todaysSalt(), ip));
     this.count("score", programOf(fieldOf(json, "app"), userAgent), got.error ? resultOf(got.error) : "accepted", isTest(fieldOf(json, "call")));
     if (timing) this.logTiming("admitScore-timing", timing, got.request, at, { admitted: !!got.request });
     if (!got.request) return got;
     const version = inForce(this.versions(), Date.now());
-    return { ...got, version: version.id, curves: version.params?.hearsYou };
+    return { ...got, version: version.id, curves: version.params?.hearsYou, ...(version.params?.form && { needsInputs: true }) };
   }
 
   /**
@@ -1231,7 +1231,7 @@ export class Outcomes extends DurableObject<Env> {
     const at = Date.now();
     const id = version ?? inForce(this.versions(), Date.now()).id;
     const params = this.versions().find((v) => v.id === id)?.params;
-    const reply = this.intake.answerScore(request, estimates, params ? { id, contact: params.contact } : undefined,
+    const reply = this.intake.answerScore(request, estimates, params ? { id, contact: params.contact, form: params.form } : undefined,
       (now) => keepInputs(request.targets, spots?.inputs && spots, this.calledBefore(request.targets, request.call, now)));
     if (timing) this.logTiming("answerScore-timing", timing, request, at, {});
     return reply;

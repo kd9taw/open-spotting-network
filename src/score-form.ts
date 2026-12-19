@@ -13,7 +13,7 @@
 // and the machine, and numpy's log, log1p and exp are not JavaScript's (test/score-form-golden.py).
 // Those differences are a few parts in 10^16; rounded to six places, the Python's p and the
 // server's are the same digits, and anyone can work a copy's p out again in any language.
-import { INPUTS } from "./score-inputs";
+import { INPUTS, type KeptInputs } from "./score-inputs";
 
 /** One input's numbers, as the fit's preparation used them. `missing` is the was-missing column's weight, only where the fit had one. */
 export interface FormInput {
@@ -83,4 +83,25 @@ export function formP(form: Form, values: (number | null)[]): number {
   const p = 1 / (1 + Math.exp(-(z + form.intercept)));
   const scale = 10 ** form.digits;
   return Math.round(Math.min(form.p[1], Math.max(form.p[0], p)) * scale) / scale;
+}
+
+/**
+ * No score without the called stations' history: a proposal (2026-12-19), not yet the owner's
+ * decision. The frozen test never has inputs 12 to 14 missing (SPEC.md), so without this rule
+ * they would take the fit's medians, which the test never did. Its cost is coverage: every
+ * station of a request whose history is filling (records stored but not yet indexed), over
+ * (more than CALLED_MAX records of calls to its stations, src/outcomes.ts) or failed.
+ */
+export const SCORE_NEEDS_HISTORY = true;
+
+/**
+ * Why a request gets no p from a form, or null when it may: the spot window not ready (decision
+ * 154: cold, short, stale, busy, or the bridge did not answer in time), or under
+ * SCORE_NEEDS_HISTORY the history not ready. A station without h gets none either ("no h").
+ */
+export function noScore(kept: KeptInputs | undefined): string | null {
+  if (!kept) return "window: failed";
+  if (kept.window !== "ready") return `window: ${kept.window}`;
+  if (SCORE_NEEDS_HISTORY && kept.history !== "ready") return `history: ${kept.history}`;
+  return null;
 }
