@@ -48,6 +48,14 @@ describe("form-version", () => {
     expect(cli.stdout).toContain(`params: ${r.canonical}\nsha256 ${r.hash}`);
   });
 
+  it("rounds the past-only baseline to 4 places, as tools/fit-version.mjs does (decision 227 (c))", async () => {
+    const d = dump();
+    d.baseline = { rate: 0.50614999, snr: { a: 0.43436, b: 0.553349, none: 0.2 } };
+    const r = await formVersion(d, { cut: CUT });
+    expect(r.params.baseline).toEqual({ rate: 0.5061, snr: { a: 0.4344, b: 0.5533, none: 0.2 } });
+    expect(r.canonical).toContain('"baseline":{"rate":0.5061,"snr":{"a":0.4344,"b":0.5533,"none":0.2}}');
+  });
+
   it("refuses numbers that do not give the dump's p, and prints none", async () => {
     const d = dump();
     d.coef[4]! += 0.01;

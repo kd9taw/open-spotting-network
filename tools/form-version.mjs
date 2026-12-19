@@ -15,7 +15,8 @@
 //    "coef":     the model's coef_[0], its columns in the order the preparation made them (for each
 //                 input, its was-missing column if flagged, then the input);
 //    "intercept": the model's intercept_[0];
-//    "baseline": the past-only baseline, as tools/fit-version.mjs snrBaseline gives it;
+//    "baseline": the past-only baseline, as tools/fit-version.mjs snrBaseline gives it (rounded here
+//                 to 4 places, as fit-version rounds it, decision 227 (c));
 //    "rows":     [{"inputs": [14 numbers or null], "p": the model's p for the row, clipped}]}
 // test/score-form-golden.py reads its numbers off a fit the same way. The rows should be the
 // graded calls, or any calls the model scored. Every number is printed as JavaScript reads it
@@ -37,6 +38,10 @@ const { CURVES, canonicalJson, checkParams, formP, sha256, strictIso } = await i
 
 export const CLIP = 5, RANGE = [0.01, 0.99], DIGITS = 6, NEEDS_HISTORY = true;
 
+/** The past-only baseline's numbers, to 4 places, as tools/fit-version.mjs rounds them (decision 227 (c)). */
+const round4 = (x) => (typeof x === "number" ? Math.round(x * 1e4) / 1e4 : x);
+const baseline4 = (b) => (b && typeof b === "object" ? { ...b, rate: round4(b.rate), ...(b.snr && typeof b.snr === "object" && { snr: { ...b.snr, a: round4(b.snr.a), b: round4(b.snr.b), none: round4(b.snr.none) } }) } : b);
+
 /** A p rounded as formP rounds it. */
 const served = (p) => Math.round(Math.min(RANGE[1], Math.max(RANGE[0], p)) * 10 ** DIGITS) / 10 ** DIGITS;
 
@@ -53,7 +58,7 @@ export async function formVersion(dump, { cut, curves = CURVES }) {
     return { name: c.name, median: c.median, ...(missing !== undefined && { missing }), mean: c.mean, sd: c.sd, weight: coef.shift() };
   });
   if (coef.length !== 0 || inputs.some((c) => c.weight === undefined)) throw new Error(`dump.coef: ${dump.coef.length} numbers, where the inputs and their flags make ${dump.coef.length - coef.length + inputs.filter((c) => c.weight === undefined).length}`);
-  const params = { cut, form: { inputs, intercept: dump.intercept, clip: CLIP, p: RANGE, digits: DIGITS, needsHistory: NEEDS_HISTORY }, hearsYou: curves, baseline: dump.baseline };
+  const params = { cut, form: { inputs, intercept: dump.intercept, clip: CLIP, p: RANGE, digits: DIGITS, needsHistory: NEEDS_HISTORY }, hearsYou: curves, baseline: baseline4(dump.baseline) };
   const checked = checkParams(JSON.parse(JSON.stringify(params)));
   if (!checked.ok) throw new Error(`the server would refuse these numbers: ${checked.why}`);
   if (!Number.isFinite(strictIso(cut))) throw new Error(`cut: ${JSON.stringify(cut)} is not a time written as 2027-01-08T00:00:00Z`);

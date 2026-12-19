@@ -341,7 +341,8 @@ describe("grade-version: what is graded", { timeout: 120_000 }, () => {
  * fit by the frozen test's own Python; each row's `pModel` is scikit-learn's p, rounded to 6 places.
  */
 describe("grade-version: a version with a form (decision 153)", { timeout: 120_000 }, () => {
-  const FORM = formGolden.form as unknown as Form;
+  // Version 1's form keeps no p while the called stations' history cannot be read (decision 226 (c)).
+  const FORM = { ...formGolden.form, needsHistory: true } as unknown as Form;
   const FORM_DOC = { form: FORM, hearsYou: {}, baseline: { rate: 0.45, snr: { a: -0.3, b: 0.4, none: 0.4 } } };
   type Row = (typeof formGolden.rows)[number];
   /** `ops` operators, 40 calls each over 10 days, call k on golden row k; contact drawn at the row's Python p. */
@@ -358,7 +359,7 @@ describe("grade-version: a version with a form (decision 153)", { timeout: 120_0
   }
   const gradeForm = (w: ReturnType<typeof world>, o: Record<string, unknown> = {}) => grade(w, { doc: FORM_DOC, versions: versionsOf(w, FORM_DOC), ...o });
   /** The note of call `i` (each call has its own copy), and the read rebuilt from the copies, as the server's chain would have it. */
-  const noteOf = (w: ReturnType<typeof world>, i: number) => w.notes[i]!.note as { scores: { p: number | null }[]; inputs: { window: string; history: string; of: Record<string, (number | null)[]> } };
+  const noteOf = (w: ReturnType<typeof world>, i: number) => w.notes[i]!.note as { scores: { p: number | null; h: number | null }[]; inputs: { window: string; history: string; of: Record<string, (number | null)[]> } };
   const reread = (w: ReturnType<typeof world>) => ({ ...w, read: readOf(w.outcomes, w.notes, 1, Date.parse(w.read.to)) });
 
   it("grades by the copy's p, which is the frozen Python's on the same made-up rows, and judges it as today's versions", async () => {
@@ -430,6 +431,45 @@ describe("grade-version: a version with a form (decision 153)", { timeout: 120_0
     const r = await gradeForm(reread(w));
     expect(r.unscored).toBe(10);
     expect(r.calls).toBeLessThan(all.calls);
+  });
+
+  it("counts a copy whose history was filling, and so has no p, as unscored (decision 227 (a))", async () => {
+    const { calls } = formCalls();
+    const w = world(calls, { form: FORM });
+    for (const i of [0, 1, 2]) {
+      const n = noteOf(w, i);
+      n.inputs.history = "filling";
+      Object.assign(n.scores[0]!, { p: null, why: "history: filling" });
+      (w.outcomes[i]!.record as { p: number | null }).p = null;
+    }
+    const r = await gradeForm(reread(w));
+    expect(r.unscored).toBe(3);
+  });
+
+  it("refuses a copy with a p though its history was filling", async () => {
+    const { calls } = formCalls();
+    const w = world(calls, { form: FORM });
+    noteOf(w, 4).inputs.history = "filling";
+    await expect(gradeForm(w)).rejects.toThrow(/^1 graded calls' p does not come out the same/);
+  });
+
+  it("refuses a copy with no h that carries a p, though the rule would give that p from the medians", async () => {
+    const { calls } = formCalls();
+    const w = world(calls, { form: FORM });
+    const n = noteOf(w, 6), s = n.scores[0]!, rule = await loadFormRule();
+    s.h = null;
+    s.p = rule.formP(FORM, rule.inputsOf(s, n.inputs));
+    expect(typeof s.p).toBe("number");
+    (w.outcomes[6]!.record as { p: number | null }).p = s.p;
+    await expect(gradeForm(reread(w))).rejects.toThrow(/^1 graded calls' p does not come out the same/);
+  });
+
+  it("refuses a copy with no p where the version's form gives one", async () => {
+    const { calls } = formCalls();
+    const w = world(calls, { form: FORM });
+    Object.assign(noteOf(w, 3).scores[0]!, { p: null, why: "window: stale" });
+    (w.outcomes[3]!.record as { p: number | null }).p = null;
+    await expect(gradeForm(reread(w))).rejects.toThrow(/^1 copies of version 1 have no p where the version's form gives one/);
   });
 
   it("refuses params with both a contact step and a form, or neither", async () => {

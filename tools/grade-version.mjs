@@ -42,7 +42,10 @@
 // place of the contact step (decision 153), from the inputs kept beside the copy under the
 // form, by the server's own rule (src/score-form.ts noScore and formP on src/score-inputs.ts
 // inputsOf), which gives p to the form's `digits` places (6, decision 226 (a)): the copy's p
-// must be those digits, and a copy with a p where the rule gives none stops it too. The
+// must be those digits, and a copy with a p where the rule gives none stops it too, as does a
+// copy of the version with no p where the rule gives one. The rule's no-p reasons include the
+// history's when the form's `needsHistory` says so (decision 226 (c)); such a copy counts as
+// unscored (decision 227 (a)). The
 // baselines, the bar and the readings with one operator out are the same for either: they
 // look at the graded calls' p and records, not at how p was worked out.
 //
@@ -261,8 +264,12 @@ export function gradedCalls(read, { doc, outcomes, notes, rule }) {
     const inputsOf = new Map(notes.flatMap((n) => n.note.scores.map((s) => [s, n.note.inputs])));
     again = (s) => {
       const kept = inputsOf.get(s);
-      return !kept || rule.noScore(kept) !== null || typeof s.h !== "number" ? null : rule.formP(doc.form, rule.inputsOf(s, kept));
+      return !kept || rule.noScore(kept, doc.form.needsHistory) !== null || typeof s.h !== "number" ? null : rule.formP(doc.form, rule.inputsOf(s, kept));
     };
+    // And the other side: a copy of the version left with no p where the form gives one would
+    // let the server choose which calls are graded.
+    const withheld = c.matched.filter(({ score: s }) => (s.version ?? 0) === version && s.p === null && again(s) !== null).length;
+    if (withheld) throw new Error(`${withheld} copies of version ${version} have no p where the version's form gives one, from the copy's kept inputs: the verdict stops`);
   } else {
     again = (s) => predictP(doc.contact, s.h, s.basis, typeof s.snr === "number" ? s.snr : null);
   }
