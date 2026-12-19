@@ -236,7 +236,8 @@ export class Outcomes extends DurableObject<Env> {
     // it, so that code without the counts (a rollback) cannot leave them wrong; the history is
     // "filling" until it is taken out. called_rows and called_to are kept as before, for that code.
     sql.exec("CREATE TABLE IF NOT EXISTS called_by (id INTEGER PRIMARY KEY, dx TEXT, caller TEXT, call TEXT, key TEXT, ms INTEGER, counts INTEGER, ok INTEGER)");
-    sql.exec("CREATE INDEX IF NOT EXISTS called_by_ms ON called_by (dx, ms)");
+    // By attempt key within a time: in a pileup many calls to one station share an FT8 cycle's second.
+    sql.exec("CREATE INDEX IF NOT EXISTS called_by_key ON called_by (dx, ms, key)");
     sql.exec("CREATE INDEX IF NOT EXISTS called_by_call ON called_by (dx, call)");
     sql.exec("CREATE TABLE IF NOT EXISTS called_counts (dx TEXT, caller TEXT, n INTEGER, ok INTEGER, PRIMARY KEY (dx, caller))");
     sql.exec("CREATE TABLE IF NOT EXISTS called_totals (dx TEXT PRIMARY KEY, n INTEGER, ok INTEGER)");
