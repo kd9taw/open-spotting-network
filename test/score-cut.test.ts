@@ -98,7 +98,7 @@ describe("the hourly sweep cuts a kept copy", () => {
     later(8 * DAY + HOUR);
     await outcomes.alarm();
     const [after] = await scores();
-    expect(after).toEqual({ ...before, note: { ...before.note, cut: true, scores: [before.note.scores[1]] } });
+    expect(after).toEqual({ ...before, note: { ...before.note, cut: true, scores: [before.note.scores[1]], inputs: { ...before.note.inputs, of: { K1ABC: before.note.inputs.of.K1ABC } } } });
     // The kept entry keeps its own fields, inputs and shown/hidden included.
     expect(after.note.scores[0]).toEqual({ call: "K1ABC", p: null, show: false, h: 0.2, basis: "area", x: [1, -1], version: 0 });
   });
@@ -262,18 +262,20 @@ describe("the dB sent with a score request", () => {
     const r2 = await call("POST", "/v0/score", ask([{ call: "QA1XYZ", snr: -12 }, { call: "K1ABC", snr: 3 }]));
     expect(await r2.text()).toBe(await (await call("POST", "/v0/score", ask(["QA1XYZ", "K1ABC"]))).text());
     expect(JSON.stringify((await scores())[0].note)).toBe(
-      '{"call":"W9XYZ","band":"20m","mode":"FT8","scores":[{"call":"QA1XYZ","p":null,"show":false,"h":null,"basis":null,"version":0},{"call":"K1ABC","p":null,"show":false,"h":null,"basis":null,"version":0}]}',
+      '{"call":"W9XYZ","band":"20m","mode":"FT8","scores":[{"call":"QA1XYZ","p":null,"show":false,"h":null,"basis":null,"version":0},{"call":"K1ABC","p":null,"show":false,"h":null,"basis":null,"version":0}],' +
+      // Decision 154: the inputs beside the scores; this bridge gives none.
+      '"inputs":{"at":null,"row":null,"window":"failed","history":"ready","of":{"QA1XYZ":[null,null,null,null,null,null,null,0,0,0],"K1ABC":[null,null,null,null,null,null,null,0,0,0]}}}',
     );
   });
 
   it("never reaches the bridge", async () => {
     const asked: unknown[] = [];
-    env = { ...env, BRIDGE: { getByName: () => ({ hearsYou: async (q: unknown) => (asked.push(q), []) }) } } as unknown as Env;
+    env = { ...env, BRIDGE: { getByName: () => ({ hearsYou: async (q: unknown) => (asked.push(q), []), windowInputs: async (q: unknown) => void asked.push(q) }) } } as unknown as Env;
     await json(await call("POST", "/v0/score", ask(MIXED)));
     // `timing` is the request's log id and send time (src/timing.ts): nothing of the operator's.
     expect(asked).toEqual([{
       call: "W9XYZ", grid: "EN52", band: "20m", mode: "FT8", targets: ["QA1XYZ", "K1ABC", "QL1AA", "QK2BB"],
       timing: { id: expect.stringMatching(/^[0-9a-f]{8}$/), sentAt: expect.any(Number) },
-    }]);
+    }, { call: "W9XYZ", band: "20m", mode: "FT8", targets: ["QA1XYZ", "K1ABC", "QL1AA", "QK2BB"] }]);
   });
 });

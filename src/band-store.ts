@@ -12,7 +12,7 @@ import { HEARD_WINDOW_S, type EntityHeard, type HeardTally } from "./dxcc";
 import { base } from "./gate0";
 import { cell, hearsYou, summarise, type Curves, type Heard, type Summary } from "./live-score";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
-import { DX_SNR_S, INPUT_BANDS, INPUT_MODES, MISSING, PLACE_S, WINDOW_S, place, spotInputs, squareId, type OperatorSpots, type Seen, type SpotInputs } from "./score-inputs";
+import { DX_SNR_S, INPUT_BANDS, INPUT_MODES, MISSING, PLACE_S, WINDOW_S, median, place, spotInputs, squareId, type DxSpots, type OperatorSpots, type Seen, type SpotInputs } from "./score-inputs";
 import type { Spot } from "./spot";
 
 export interface CaptureRows {
@@ -58,7 +58,7 @@ export interface BandStoreOptions {
   maxBytes: number;
   /**
    * The most spots held in memory. Past it the oldest go early, and the window reports itself
-   * short. Default 1,400,000, about 55 MB of the 128 MB one object may use: the busiest 30
+   * short. Default 1,400,000, about 60 MB of the 128 MB one object may use: the busiest 30
    * minutes in the capture to 2026-12-12 held 1,277,000. It was 1,500,000 for three hours on
    * 2026-12-05: the object then restarted twice while score requests were being answered.
    */
@@ -122,6 +122,9 @@ const stationOf = (name: string) => (name.includes("/") ? base(name) : name);
  * newest row is more than 90 seconds old).
  */
 export type WindowState = "ready" | "cold" | "short" | "stale";
+type Sent = Pick<DxSpots, "sentSnr15" | "receivers30">;
+type InputsAsk = { at: number; call: string; band: string; targets: string[] };
+export type WindowInputs = { state: WindowState; row: number | null; inputs: (SpotInputs | null)[] };
 
 /**
  * Text that repeats across spots, held once and referred to by number. `drop` forgets
@@ -165,7 +168,7 @@ class Names {
 }
 
 export class BandStore {
-  // The hot store is a fixed block of columns, reused in a circle: 39 bytes a spot, where a
+  // The hot store is a fixed block of columns, reused in a circle: 43 bytes a spot, where a
   // spot held as an object costs about 220. `first` is the oldest spot held and `count` how
   // many follow it, in arrival order. `held` counts every spot ever held, so a spot's number
   // is `held - count` for the oldest; `hotFrom` is the number of the first spot the pictures
@@ -188,6 +191,14 @@ export class BandStore {
   private snrDb: Int8Array;
   private band: Uint8Array;
   private mode: Uint8Array;
+  /** How many spots back the same station's spot before it is, as sender; 0 for its first. With `lastSent`, eachSent's way through the ring. */
+  private sentBack: Uint32Array;
+  /** The number of the latest spot each station (a base callsign) sent. */
+  private lastSent = new Map<string, number>();
+  /** What each station sent in the window, as far as it was asked for (sentIn). */
+  private sentOf: { window: string; of: Map<string, Sent> } = { window: "", of: new Map() };
+  /** How many spots eachSent has read in all, for the tests: the requests' work. */
+  sentSpotsRead = 0;
   /** Callsigns and locators. */
   private names = new Names();
   /** Bands and modes: a handful, never dropped. */
@@ -244,6 +255,7 @@ export class BandStore {
     this.snrDb = new Int8Array(n);
     this.band = new Uint8Array(n);
     this.mode = new Uint8Array(n);
+    this.sentBack = new Uint32Array(n);
   }
 
   /**
@@ -414,18 +426,8 @@ export class BandStore {
 
   /** Whether any 5 minutes of the window before `Ti`, taken a minute apart, held under quietSpots, all bands and modes. */
   private quiet(Ti: number): boolean {
-    /** How many spots held came by second `s`: the ring is in order of arrival. */
-    const by = (s: number) => {
-      let lo = 0, hi = this.count;
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1;
-        if (this.arrivedS[(this.first + mid) % this.size]! <= s) lo = mid + 1;
-        else hi = mid;
-      }
-      return lo;
-    };
-    for (let t = Ti - WINDOW_S + QUIET_S; t <= Ti; t += 60) if (by(t) - by(t - QUIET_S) < this.quietSpots) return true;
-    return false;
+    const ends = Array.from({ length: WINDOW_S / 60 + 1 }, (_, m) => this.numberAfter(Ti - WINDOW_S + m * 60)), stretch = QUIET_S / 60;
+    return ends.some((n, m) => m >= stretch && n - ends[m - stretch]! < this.quietSpots);
   }
 
   /**
@@ -435,8 +437,22 @@ export class BandStore {
    * with Ti is all a replay needs to give the same answer. Inputs only when the window is
    * ready; a reload under way is waited for up to 10 seconds, as for "hears you".
    */
-  async windowInputs(ask: { at: number; call: string; band: string; targets: string[] }): Promise<{ state: WindowState; row: number | null; inputs: (SpotInputs | null)[] }> {
-    const settled = await settlesWithin(this.ready, RELOAD_WAIT_MS);
+  async windowInputs(ask: InputsAsk): Promise<WindowInputs> {
+    return this.inputsNow(ask, await this.settled());
+  }
+
+  /** Waits for a reload under way, at most `ms`: whether it is done. */
+  settled(ms = RELOAD_WAIT_MS): Promise<boolean> {
+    return settlesWithin(this.ready, ms);
+  }
+
+  /**
+   * `windowInputs` for a caller that has waited for `settled` itself: all at once, so nothing
+   * moves the ring meanwhile. While it runs the feed and every other request wait, so it never
+   * reads the whole ring: until the window moves, a burst reads each asked station's spots once
+   * between all its requests, and each request its operator's own.
+   */
+  inputsNow(ask: InputsAsk, settled: boolean): WindowInputs {
     const Ti = ask.at, row = this.newestRow;
     const state: WindowState = !settled || this.knownFrom > (Ti - PLACE_S + 1) * 1000 ? "cold"
       : this.shortUntil > Ti - WINDOW_S ? "short"
@@ -446,57 +462,74 @@ export class BandStore {
     if (state !== "ready") return { state, row, inputs: ask.targets.map(() => null) };
     if (!INPUT_BANDS.has(ask.band)) return { state, row, inputs: ask.targets.map(() => ({ ...MISSING })) };
 
-    const me = base(ask.call.toUpperCase());
-    const keys = ask.targets.map((t) => base(t.toUpperCase()));
-    const dxIndex = new Map<string, number>();
-    for (const k of keys) if (!dxIndex.has(k)) dxIndex.set(k, dxIndex.size);
-    // Each callsign's part in this request, worked out once: bit 0 the operator, the rest
-    // one more than the dx's number.
-    const roles = new Map<number, number>();
-    const roleOf = (nameId: number) => {
-      let r = roles.get(nameId);
-      if (r === undefined) {
-        const k = stationOf(this.names.name(nameId));
-        roles.set(nameId, (r = (k === me ? 1 : 0) | (((dxIndex.get(k) ?? -1) + 1) << 1)));
-      }
-      return r;
-    };
-    const squares = new Map<number, number | null>();
-    const squareOf = (gridId: number) => {
-      let q = squares.get(gridId);
-      if (q === undefined) squares.set(gridId, (q = squareId(this.names.name(gridId))));
-      return q;
-    };
-    const op: OperatorSpots = { snr: [], receiver: [], square: [] };
-    const dx = [...dxIndex.keys()].map(() => ({ heardMe: [] as number[], sentSnr15: [] as number[], receivers: new Set<number>() }));
-    const bandId = this.kinds.find(ask.band);
-    const modeIds = [...INPUT_MODES].map((m) => this.kinds.find(m));
-    // A plain pass over the columns, as in `heard`.
-    for (let k = 0; bandId !== undefined && k < this.count; k++) {
-      const i = (this.first + k) % this.size;
-      if (this.band[i] !== bandId || !modeIds.includes(this.mode[i]!)) continue;
-      const s = this.arrivedS[i]!;
-      if (s <= Ti - WINDOW_S || s > Ti) continue;
-      const sender = roleOf(this.sender[i]!), receiver = roleOf(this.receiver[i]!);
-      if (sender & 1) {
-        op.snr.push(this.snrDb[i]!);
-        op.receiver.push(this.receiver[i]!);
-        op.square.push(squareOf(this.receiverGrid[i]!));
-        if (receiver > 1) dx[(receiver >> 1) - 1]!.heardMe.push(this.snrDb[i]!);
-      }
-      if (sender > 1) {
-        const d = dx[(sender >> 1) - 1]!;
-        d.receivers.add(this.receiver[i]!);
-        if (s > Ti - DX_SNR_S) d.sentSnr15.push(this.snrDb[i]!);
-      }
-    }
+    // The window as numbers of spots: (Ti - 1800, Ti], and from where its last 900 seconds run.
+    const from = this.numberAfter(Ti - WINDOW_S), from15 = this.numberAfter(Ti - DX_SNR_S), to = this.numberAfter(Ti);
+    const window = `${from} ${from15} ${to}`;
+    if (this.sentOf.window !== window) this.sentOf = { window, of: new Map() };
+    // Only the spots the operator and the stations asked about sent are read, not the ring: what
+    // a station reported of the operator is among the operator's.
+    const snr: number[] = [], squares: OperatorSpots["squares"] = new Map(), heardMe = new Map<string, number[]>();
+    this.eachSent(base(ask.call.toUpperCase()), ask.band, from, to, (i) => {
+      const dB = this.snrDb[i]!, receiver = this.receiver[i]!, by = stationOf(this.names.name(receiver));
+      snr.push(dB);
+      const heard = heardMe.get(by);
+      if (heard) heard.push(dB);
+      else heardMe.set(by, [dB]);
+      const square = squareId(this.names.name(this.receiverGrid[i]!));
+      if (square === null) return;
+      const at = squares.get(square);
+      if (at) {
+        at.best = Math.max(at.best, dB);
+        at.receivers.add(receiver);
+      } else squares.set(square, { best: dB, receivers: new Set([receiver]) });
+    });
+    const op: OperatorSpots = { snr: snr.length ? median(snr) : null, squares };
     return {
       state, row,
-      inputs: keys.map((k) => {
-        const d = dx[dxIndex.get(k)!]!, seen = this.places.get(k);
-        return spotInputs(op, { place: place(seen?.[0], seen?.[1], Ti), heardMe: d.heardMe, sentSnr15: d.sentSnr15, receivers30: d.receivers.size });
+      inputs: ask.targets.map((t) => {
+        const k = base(t.toUpperCase()), seen = this.places.get(k);
+        return spotInputs(op, { place: place(seen?.[0], seen?.[1], Ti), heardMe: heardMe.get(k) ?? [], ...this.sentIn(k, ask.band, from, from15, to) });
       }),
     };
+  }
+
+  /** What `station` sent on `band` in the window: the same whoever asks, so worked out once for every request until the window moves. */
+  private sentIn(station: string, band: string, from: number, from15: number, to: number): Sent {
+    const key = `${station} ${band}`;
+    let sent = this.sentOf.of.get(key);
+    if (!sent) {
+      const receivers = new Set<number>(), snr: number[] = [];
+      this.eachSent(station, band, from, to, (i, n) => {
+        receivers.add(this.receiver[i]!);
+        if (n >= from15) snr.push(this.snrDb[i]!);
+      });
+      this.sentOf.of.set(key, (sent = { sentSnr15: snr.length ? median(snr) : null, receivers30: receivers.size }));
+    }
+    return sent;
+  }
+
+  /** The number of the first spot held that arrived after `second`. */
+  private numberAfter(second: number): number {
+    let lo = 0, hi = this.count;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.arrivedS[(this.first + mid) % this.size]! <= second) lo = mid + 1;
+      else hi = mid;
+    }
+    return this.held - this.count + lo;
+  }
+
+  /** Each FT8 and FT4 spot `station` (a base callsign) sent on `band`, numbered from `from` up to `to`, newest first: its place in the ring and its number. */
+  private eachSent(station: string, band: string, from: number, to: number, f: (i: number, n: number) => void): void {
+    const bandId = this.kinds.find(band), modeIds = [...INPUT_MODES].map((m) => this.kinds.find(m)), oldest = this.held - this.count;
+    for (let n = this.lastSent.get(station) ?? -1; n >= from; ) {
+      const i = (this.first + n - oldest) % this.size;
+      this.sentSpotsRead++;
+      if (n < to && this.band[i] === bandId && modeIds.includes(this.mode[i]!)) f(i, n);
+      const back = this.sentBack[i]!;
+      if (back === 0) return;
+      n -= back;
+    }
   }
 
   /**
@@ -801,9 +834,11 @@ export class BandStore {
       this.first = (this.first + 1) % this.size;
       this.count--;
     }
-    this.held++;
-    const i = (this.first + this.count++) % this.size;
-    this.sender[i] = this.names.id(String(spot.senderCall).toUpperCase());
+    const i = (this.first + this.count++) % this.size, n = this.held++;
+    const sender = String(spot.senderCall).toUpperCase(), station = stationOf(sender);
+    this.sentBack[i] = n - (this.lastSent.get(station) ?? n);
+    this.lastSent.set(station, n);
+    this.sender[i] = this.names.id(sender);
     this.receiver[i] = this.names.id(String(spot.receiverCall).toUpperCase());
     this.senderGrid[i] = this.names.id(String(spot.senderGrid ?? ""));
     this.receiverGrid[i] = this.names.id(String(spot.receiverGrid ?? ""));
@@ -827,6 +862,7 @@ export class BandStore {
     if (this.names.size > this.nameLimit) this.dropUnusedNames();
     if (s - this.prunedAt >= 60) {
       this.prunedAt = s;
+      for (const [station, n] of this.lastSent) if (n < this.held - this.count) this.lastSent.delete(station);
       for (const [key, [a, b]] of this.places) if (Math.max(a?.s ?? 0, b?.s ?? 0) <= s - PLACE_S - SLACK_S) this.places.delete(key);
     }
   }

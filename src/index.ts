@@ -6,6 +6,7 @@ import { dxccHeard } from "./dxcc-heard";
 import { reachModels, reachRoute, type ReachModel, type ReachModels } from "./reach";
 import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, type Refusal } from "./intake";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
+import { INPUTS_WAIT_MS } from "./score-inputs";
 import { FLOOR } from "./stats";
 import { decodesOf, decodesPageOf, heardCountsRoute, heardHistoryRoute, heardRoute, historyPartOf, liveStatusOf, pastCallsCount, pastCallsOf, pastCallsPageOf, setHistoryAsideOf, setLiveAsideOf, uploadCountsOf } from "./heard-object";
 import { cardRoute, isCardPath, isStationCardPath } from "./cards";
@@ -250,16 +251,27 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   const { call, grid, band, mode, targets } = asked;
   const timing = { id, sentAt: Date.now() };
   let ok = true;
-  const estimates = await env.BRIDGE.getByName("feed").hearsYou({ call, grid, band, mode, targets, ...(curves && { curves }), timing }).catch((e: unknown) => {
+  const bridge = env.BRIDGE.getByName("feed");
+  const hears = bridge.hearsYou({ call, grid, band, mode, targets, ...(curves && { curves }), timing }).catch((e: unknown) => {
     ok = false;
     console.error("score: hearsYou failed:", e instanceof Error ? e.message : String(e));
     return [];
   });
+  // Score version 1's inputs, for the kept copy only (decision 154): they reach no reply, and
+  // without them the copy says so.
+  const inputs = asked.keep ? Promise.resolve().then(() => bridge.windowInputs({ call, band, mode, targets })).catch((e: unknown) => {
+    console.error("score: windowInputs failed:", e instanceof Error ? e.message : String(e));
+    return undefined;
+  }) : undefined;
+  const estimates = await hears;
   const totalMs = Date.now() - timing.sentAt;
+  const spots = inputs && (await within(inputs, INPUTS_WAIT_MS));
+  const inputsMs = Date.now() - timing.sentAt - totalMs;
   const answerAt = Date.now();
-  const reply = await outcomes.answerScore(asked, estimates, version, { id, sentAt: answerAt });
-  // totalMs is the bridge's trip alone, as before; admitMs and answerMs are the Outcomes object's.
-  console.log(timingRecord({ msg: "hearsYou-timing", side: "worker", id, ask: asked }, { totalMs, ok, admitMs, answerMs: Date.now() - answerAt }));
+  const reply = await outcomes.answerScore(asked, estimates, version, { id, sentAt: answerAt }, spots);
+  // totalMs is the bridge's trip alone, as before; inputsMs what was waited past it for the inputs;
+  // admitMs and answerMs are the Outcomes object's.
+  console.log(timingRecord({ msg: "hearsYou-timing", side: "worker", id, ask: asked }, { totalMs, ok, inputsMs, admitMs, answerMs: Date.now() - answerAt }));
   return Response.json(reply);
 }
 
@@ -419,6 +431,13 @@ async function stats(env: Env, url: URL): Promise<Response> {
   // A reply missing a section is not kept, so the next request tries again.
   if (feed && held) await caches.default.put(key, reply.clone());
   return reply;
+}
+
+/** What `p` gives, or undefined once `ms` have passed. */
+async function within<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const late = new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), ms)));
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
 }
 
 const refuse = (r: Refusal) => Response.json({ why: r.why }, { status: r.status });
