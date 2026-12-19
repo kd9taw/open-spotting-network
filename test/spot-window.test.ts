@@ -50,7 +50,7 @@ const spot = (senderCall: string, receiverCall: string, extra: Partial<Spot> = {
   senderCall, senderGrid: "FN31", senderDxcc: 291, receiverCall, receiverGrid: "JO31", receiverDxcc: 230, ...extra,
 });
 
-const make = (extra: { maxHotSpots?: number; maxRowSpots?: number; rows?: CaptureRows; snapshot?: PlaceSnapshot } = {}) =>
+const make = (extra: { maxHotSpots?: number; maxNames?: number; maxRowSpots?: number; rows?: CaptureRows; snapshot?: PlaceSnapshot } = {}) =>
   new BandStore({ now: () => now, rows, maxBytes: 1e9, onEvent: (kind) => void events.push(kind), ...extra });
 
 /** A store on a capture of its own that has known every row for over two hours: loaded empty, long ago. */
@@ -623,5 +623,53 @@ describe("hears you reads 25 minutes only (promise 2)", () => {
     expect(await fresh.hearsYou(curves, me, "20m", "FT8", targets)).toEqual(want([...b, ...c]));
     expect(fresh.stats().hotSpots).toBe(4);
     expect(fresh.stats().ringSpots).toBe(7);
+  });
+});
+
+describe("a request's work in a burst", () => {
+  it("reads what the operator and the asked stations sent, each station once until the window moves, never the ring", async () => {
+    const s = await warm();
+    const asked = Array.from({ length: 100 }, (_, i) => `Q0A${i}`), sent = (n: number) => asked.flatMap((c) => Array.from({ length: n }, (_, i) => spot(c, `Q0R${i}`)));
+    await at(s, T0 - 60, [...Array.from({ length: 20_000 }, (_, i) => spot(`Q0Z${i % 900}`, `Q0A${i % 100}`)), ...sent(5), ...Array.from({ length: 7 }, (_, i) => spot("Q0OP", `Q0R${i}`))]);
+    const burst = async () => {
+      const before = s.sentSpotsRead;
+      const got = await Promise.all(Array.from({ length: 60 }, () => s.windowInputs({ at: Math.floor(now / 1000), call: "Q0OP", band: "20m", targets: asked })));
+      for (const g of got) expect(g).toEqual(got[0]);
+      return { read: s.sentSpotsRead - before, n30: Math.round(Math.expm1(got[0]!.inputs[0]!.dxs_n30!)) };
+    };
+    expect(await burst()).toEqual({ read: 100 * 5 + 60 * 7, n30: 5 });
+    now += 20_000;
+    expect(await burst()).toEqual({ read: 60 * 7, n30: 5 });
+    await at(s, T0 - 30, sent(6));
+    expect(await burst()).toEqual({ read: 100 * 11 + 60 * 7, n30: 6 });
+  });
+
+  it("gives what a pass over every spot gives, while the ring goes round and names are dropped", async () => {
+    const s = await warm({ maxHotSpots: 300, maxNames: 20 });
+    const all: { s: number; x: Spot }[] = [];
+    let seed = 1;
+    const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const calls = ["Q0A", "Q0B", "Q0B/P", "Q0C", "Q0D", "Q0E/QRP"], mid = (xs: number[]) => {
+      const v = [...xs].sort((a, b) => a - b), m = v.length >> 1;
+      return v.length ? (v.length % 2 ? v[m]! : (v[m - 1]! + v[m]!) / 2) : null;
+    };
+    for (let k = 0; k < 60; k++) {
+      const sec = T0 + k * 290, batch = Array.from({ length: 25 + rnd(15) }, () => spot(calls[rnd(6)]!, rnd(4) ? `Q0R${k % 7}${rnd(30)}` : calls[rnd(6)]!, { band: rnd(3) ? "20m" : "40m", mode: ["FT8", "FT4", "WSPR"][rnd(3)]!, snrDb: rnd(40) - 25 }));
+      await at(s, sec, batch);
+      all.push(...batch.map((x) => ({ s: sec, x })));
+      for (const Ti of [sec, sec + 45, sec + 80]) {
+        const got = await s.windowInputs({ at: Ti, call: "Q0B", band: "20m", targets: ["Q0A", "Q0B", "Q0E", "Q0R11"] });
+        expect(got.state).toBe("ready");
+        const on = all.filter(({ s: t, x }) => t > Ti - 1800 && x.band === "20m" && x.mode !== "WSPR"), mine = on.filter(({ x }) => base(x.senderCall) === "Q0B");
+        ["Q0A", "Q0B", "Q0E", "Q0R11"].forEach((dx, i) => {
+          const heard = mine.filter(({ x }) => base(x.receiverCall) === dx).map(({ x }) => x.snrDb), sent = on.filter(({ x }) => base(x.senderCall) === dx);
+          expect(got.inputs[i]).toMatchObject({
+            ops_snr_med: mid(mine.map(({ x }) => x.snrDb)), dx_heard_me30: heard.length ? 1 : 0, dx_heard_me_snr: heard.length ? Math.max(...heard) : null,
+            dxs_snr_med: mid(sent.filter(({ s: t }) => t > Ti - 900).map(({ x }) => x.snrDb)), dxs_n30: Math.log1p(new Set(sent.map(({ x }) => x.receiverCall)).size),
+          });
+        });
+      }
+    }
+    expect(all.length).toBeGreaterThan(1_500);
   });
 });

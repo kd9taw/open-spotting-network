@@ -27,6 +27,7 @@ subtle.timingSafeEqual ??= (a, b) => {
 };
 
 const T0 = 1_800_000_000; // seconds, on the hour
+const realTimeout = setTimeout;
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 const at = (ms: number) => vi.setSystemTime(ms);
 let s: InstanceType<typeof Server>;
@@ -173,34 +174,80 @@ describe("the window's state", () => {
     expect((await s.lastCopy()).note.inputs).toEqual({ at: row / 1000 + 91, row, window: "stale", history: "ready", of: { Q0DA: [null, null, null, null, null, null, null, 1, 1, 0] } });
   });
 
-  it("asks again as of now when the answer waited for a reload", async () => {
-    await s.startFeed();
-    const asked: number[] = [];
-    (s.feed as unknown as { store: unknown }).store = { windowInputs: async (q: { at: number }) => {
-      asked.push(q.at);
-      if (asked.length === 1) at(Date.now() + 8_000);
-      return { state: "ready", row: 1, inputs: [] };
-    } };
-    expect(await s.feed.windowInputs({ call: "Q0OP", band: "20m", targets: [] })).toMatchObject({ at: T0 + 8, state: "ready" });
-    expect(asked).toEqual([T0, T0 + 8]);
-  });
+  describe("in a burst, and while the bridge reloads", () => {
+    const ask = (x: object = {}) => s.feed.windowInputs({ call: "Q0OP", band: "20m", mode: "FT8", targets: ["Q0DA"], ...x });
+    /** The bridge's store, its reload under way until `done`; `passes` the seconds it was asked for inputs at. */
+    async function reloading() {
+      await s.startFeed();
+      const store = (s.feed as unknown as { store: { ready: Promise<void>; inputsNow(q: { at: number }, settled: boolean): object; sentSpotsRead: number } }).store;
+      let done!: () => void;
+      store.ready = new Promise((r) => (done = r));
+      const passes: number[] = [], inputsNow = store.inputsNow.bind(store);
+      store.inputsNow = (q, settled) => (passes.push(q.at), inputsNow(q, settled));
+      return { store, done, passes };
+    }
+    /** Lets what does not wait for a timer finish. */
+    const others = async () => { for (let i = 0; i < 50; i++) await new Promise((r) => realTimeout(r, 1)); };
+    beforeEach(() => void vi.useFakeTimers({ now: T0 * 1000, toFake: ["Date", "setTimeout", "clearTimeout"] }));
 
-  it("holds a score request up by at most a second when the inputs never come, and says nothing of the request", async () => {
-    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    s.windowInputs = () => new Promise(() => {});
-    const from = performance.now();
-    await s.score({});
-    const took = performance.now() - from;
-    expect(took).toBeGreaterThan(900);
-    expect(took).toBeLessThan(4_000);
-    expect((await s.lastCopy()).note.inputs).toMatchObject({ at: null, row: null, window: "failed", history: "ready" });
-    s.windowInputs = async () => { throw new Error("reset"); };
-    await s.score({});
-    expect((await s.lastCopy()).note.inputs!.window).toBe("failed");
-    const text = JSON.stringify(logged.mock.calls);
-    expect(text).toContain("reset");
-    for (const detail of ["Q0OP", "Q0DA", "FN31"]) expect(text).not.toContain(detail);
-  }, 20_000);
+    it("works each request out once after a reload, as of then", async () => {
+      const { done, passes } = await reloading();
+      const asked = [ask(), ask(), ask()];
+      at((T0 + 8) * 1000);
+      done();
+      for (const a of await Promise.all(asked)) expect(a.at).toBe(T0 + 8);
+      expect(passes).toEqual([T0 + 8, T0 + 8, T0 + 8]);
+    });
+
+    it("waits no longer than the Worker: as long as hearsYou waits, or a second where it answers at once", async () => {
+      await reloading();
+      const answered: string[] = [];
+      for (const [name, x] of [["scored", {}], ["band", { band: "6m" }], ["mode", { mode: "FT4" }]] as const) void ask(x).then((a) => answered.push(`${name} ${a.state}`));
+      await vi.advanceTimersByTimeAsync(999);
+      expect(answered).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(answered).toEqual(["band cold", "mode cold"]);
+      await vi.advanceTimersByTimeAsync(8_999);
+      expect(answered).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(answered[2]).toBe("scored cold");
+    });
+
+    it("lets 100 wait and turns the rest away as busy, which their copies say", async () => {
+      const { done, passes } = await reloading();
+      const waiting = Array.from({ length: 100 }, () => ask());
+      expect(await ask()).toEqual({ at: T0, state: "busy", row: null, inputs: [] });
+      s.windowInputs = (q) => s.feed.windowInputs(q);
+      await s.score({});
+      expect((await s.lastCopy()).note.inputs).toMatchObject({ at: T0, row: null, window: "busy", of: { Q0DA: [null, null, null, null, null, null, null, 0, 0, 0] } });
+      expect(passes).toEqual([]);
+      done();
+      await Promise.all(waiting);
+      expect(passes).toHaveLength(100);
+      expect((await ask()).state).not.toBe("busy");
+    });
+
+    it("answers 60 requests without their inputs a second after the bridge said who hears them, not before, and says nothing of them", async () => {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      s.windowInputs = () => new Promise(() => {});
+      let answered = 0;
+      const all = Array.from({ length: 60 }, () => s.score({}).then(() => answered++));
+      while (vi.getTimerCount() < 60) await others();
+      await vi.advanceTimersByTimeAsync(999);
+      await others();
+      expect(answered).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      await Promise.all(all);
+      expect(vi.getTimerCount()).toBe(0);
+      expect((await s.lastCopy()).note.inputs).toMatchObject({ at: null, row: null, window: "failed", history: "ready" });
+      s.windowInputs = async () => { throw new Error("reset"); };
+      await s.score({});
+      expect((await s.lastCopy()).note.inputs!.window).toBe("failed");
+      const text = JSON.stringify(logged.mock.calls);
+      expect(text).toContain("reset");
+      for (const detail of ["Q0OP", "Q0DA", "FN31"]) expect(text).not.toContain(detail);
+    });
+  });
 });
 
 describe("the called station's history", () => {

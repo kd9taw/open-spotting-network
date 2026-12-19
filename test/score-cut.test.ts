@@ -276,6 +276,6 @@ describe("the dB sent with a score request", () => {
     expect(asked).toEqual([{
       call: "W9XYZ", grid: "EN52", band: "20m", mode: "FT8", targets: ["QA1XYZ", "K1ABC", "QL1AA", "QK2BB"],
       timing: { id: expect.stringMatching(/^[0-9a-f]{8}$/), sentAt: expect.any(Number) },
-    }, { call: "W9XYZ", band: "20m", targets: ["QA1XYZ", "K1ABC", "QL1AA", "QK2BB"] }]);
+    }, { call: "W9XYZ", band: "20m", mode: "FT8", targets: ["QA1XYZ", "K1ABC", "QL1AA", "QK2BB"] }]);
   });
 });
