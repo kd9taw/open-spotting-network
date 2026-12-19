@@ -63,6 +63,13 @@ export interface BandStoreOptions {
    * 2026-12-05: the object then restarted twice while score requests were being answered.
    */
   maxHotSpots?: number;
+  /**
+   * The fewest spots any 5 minutes of the score window may hold before it reports itself short:
+   * the feed was silent or nearly so. Default 5,000. In the capture of 4 to 19 December 2026
+   * the quietest 5 minutes held 21,177 and the middle one 120,752, all bands and hours; in the
+   * outage of 17 December, 1,054 at most.
+   */
+  quietSpots?: number;
   /** The most spots in one capture row. Default 20,000, to stay well under the row size limit. */
   maxRowSpots?: number;
   /** How many callsigns and locators may be remembered before unused ones are dropped. */
@@ -97,6 +104,8 @@ const KEEP_MS = 7 * 24 * 3600_000;
  * row's: the rows of a split batch take successive milliseconds, so they can straddle one.
  */
 const SLACK_S = 5;
+/** The stretch of the window that is too quiet under quietSpots. */
+const QUIET_S = 300;
 /** How often the place table is saved, in row time. */
 const SNAPSHOT_MS = 5 * 60_000;
 
@@ -108,8 +117,9 @@ const stationOf = (name: string) => (name.includes("/") ? base(name) : name);
 
 /**
  * Whether the window may be scored from: ready; cold (a reload not settled, or not every row
- * of the last two hours known); short (the ring dropped a spot still inside the window); or
- * stale (the newest row is more than 90 seconds old).
+ * of the last two hours known); short (the ring dropped a spot still inside the window, or the
+ * feed was silent or nearly so for 5 minutes of it: BandStoreOptions.quietSpots); or stale (the
+ * newest row is more than 90 seconds old).
  */
 export type WindowState = "ready" | "cold" | "short" | "stale";
 
@@ -189,6 +199,7 @@ export class BandStore {
   private archiveFailing = false;
   private saidTrimmed = false;
   private maxRowSpots: number;
+  private quietSpots: number;
   /**
    * One picture per scored band and mode, built after each batch and never on a request
    * (decision 145), with the time of the batch it was built after. Each is replaced whole.
@@ -218,6 +229,7 @@ export class BandStore {
   constructor(private o: BandStoreOptions) {
     this.captureBytes = o.rows.totalBytes();
     this.maxRowSpots = o.maxRowSpots ?? 20_000;
+    this.quietSpots = o.quietSpots ?? 5_000;
     this.nameLimit = o.maxNames ?? 600_000;
     const n = (this.size = o.maxHotSpots ?? 1_400_000);
     this.sender = new Uint32Array(n);
@@ -400,6 +412,22 @@ export class BandStore {
     await this.build(handedAt);
   }
 
+  /** Whether any 5 minutes of the window before `Ti`, taken a minute apart, held under quietSpots, all bands and modes. */
+  private quiet(Ti: number): boolean {
+    /** How many spots held came by second `s`: the ring is in order of arrival. */
+    const by = (s: number) => {
+      let lo = 0, hi = this.count;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (this.arrivedS[(this.first + mid) % this.size]! <= s) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
+    for (let t = Ti - WINDOW_S + QUIET_S; t <= Ti; t += 60) if (by(t) - by(t - QUIET_S) < this.quietSpots) return true;
+    return false;
+  }
+
   /**
    * Score version 1's spot inputs (src/score-inputs.ts) for operator `call` and each of
    * `targets` on `band`, at second `at` (Ti): from the spots whose rows' seconds are in the
@@ -413,6 +441,7 @@ export class BandStore {
     const state: WindowState = !settled || this.knownFrom > (Ti - PLACE_S + 1) * 1000 ? "cold"
       : this.shortUntil > Ti - WINDOW_S ? "short"
       : row === null || Ti * 1000 - row > STALE_MS ? "stale"
+      : this.quiet(Ti) ? "short"
       : "ready";
     if (state !== "ready") return { state, row, inputs: ask.targets.map(() => null) };
     if (!INPUT_BANDS.has(ask.band)) return { state, row, inputs: ask.targets.map(() => ({ ...MISSING })) };
