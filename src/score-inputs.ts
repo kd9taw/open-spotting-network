@@ -155,6 +155,38 @@ export function calledBefore(records: { at: number; record: CallOutcome }[], cal
   return out;
 }
 
+/**
+ * One call record as the running counts of the history hold it (decision 226 (b)): the station
+ * called and the caller by base callsign, the callsign as stored (a removal request names it), its
+ * attempt key, its time in ms as calledBefore compares it (null where that is not a number), and
+ * whether it counts and made a contact. None for the test callsign's, which calledBefore never
+ * holds, nor for a record without a station called, which the index of called stations never had.
+ */
+export interface CountedCall {
+  dx: string;
+  caller: string;
+  call: string;
+  key: string;
+  ms: number | null;
+  counts: 0 | 1;
+  ok: 0 | 1;
+}
+
+export function countedCall(r: CallOutcome): CountedCall | null {
+  if (r.dx == null || base(r.call) === "Q0TEST") return null;
+  const ms = r.t * 1000;
+  return { dx: base(r.dx), caller: base(r.call), call: r.call, key: attemptKey(r), ms: Number.isNaN(ms) ? null : ms, counts: r.init === "cq" || r.ntx < 2 ? 0 : 1, ok: r.ok ? 1 : 0 };
+}
+
+/**
+ * What the records of one attempt key add to calledBefore's n and ok when all of them are held and
+ * made more than 600 s before the request: one call when it is alone and counts, else none
+ * (decision 43). The running counts are this summed over every attempt key.
+ */
+export function keyCounts(records: { counts: number; ok: number }[]): { n: number; ok: number } {
+  return records.length === 1 && records[0]!.counts ? { n: 1, ok: records[0]!.ok } : { n: 0, ok: 0 };
+}
+
 /** Inputs 1 to 14 of the frozen test's SPEC.md, in its order. */
 export const INPUTS = [
   "x", "area", "db", "x_db", "ops_snr_med", "ops_near1500_snr", "ops_near1500_n", "dx_heard_me30", "dx_heard_me_snr", "dxs_snr_med", "dxs_n30",
@@ -162,10 +194,11 @@ export const INPUTS = [
 ] as const;
 
 /**
- * Whether the history could be given: not while records already stored are still being indexed
- * ("filling"), not past the most records read for one request ("over"), nor after a fault.
+ * Whether the history could be given: not while records already stored are still being counted
+ * ("filling"), nor after a fault. ("over", the most records read for one request, was given
+ * before the running counts of decision 226 and is no longer.)
  */
-export type HistoryState = "ready" | "filling" | "over" | "failed";
+export type HistoryState = "ready" | "filling" | "failed";
 
 /**
  * The inputs kept with a copy, beside its scores and not in them: a score's entry is hashed
