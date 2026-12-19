@@ -227,24 +227,31 @@ export class Outcomes extends DurableObject<Env> {
     sql.exec("CREATE INDEX IF NOT EXISTS called_rows_dx ON called_rows (dx)");
     sql.exec("CREATE TABLE IF NOT EXISTS called_to (one INTEGER PRIMARY KEY, id INTEGER)");
     // Decision 226 (b): the history as running counts, so that a request reads a few numbers
-    // however many records there are. `called_by` holds each call record as the counts do
-    // (CountedCall); `called_counts` and `called_totals` the counts by station called, by caller and
-    // in all; `called_counted` the id up to which records are counted. A removal and an undo change
-    // nothing here: a request reads one by one the records of callsigns with a removal request, as
-    // it does those of the last 10 minutes and those stored at or after it (calledBefore below).
-    // A deleted record's id goes into `called_gone` by the database itself, whichever code deletes
-    // it, so that code without the counts (a rollback) cannot leave them wrong; the history is
-    // "filling" until it is taken out. called_rows and called_to are kept as before, for that code.
+    // however many records there are. `called_by` holds each call record held and not set aside, as
+    // the counts do (CountedCall); `called_counts` and `called_totals` the counts by station called,
+    // by caller and in all, a row going when it comes to nothing; `called_counted` the id up to
+    // which records are looked at. Nothing else is kept, so a removal (decisions 75 and 219) takes
+    // every row naming the operator out at once, and an undo puts them back. A record whose holding
+    // changes goes into `called_redo` by the database itself, whichever code changes it: deleted,
+    // set aside or back (a removal request made or undone for its callsign), or sent again (its
+    // `at`). So code without the counts (a rollback) cannot leave them wrong; the history is
+    // "filling" until each is done. called_rows and called_to are kept as before, for that code.
     sql.exec("CREATE TABLE IF NOT EXISTS called_by (id INTEGER PRIMARY KEY, dx TEXT, caller TEXT, call TEXT, key TEXT, ms INTEGER, counts INTEGER, ok INTEGER)");
     // By attempt key within a time: in a pileup many calls to one station share an FT8 cycle's second.
     sql.exec("CREATE INDEX IF NOT EXISTS called_by_key ON called_by (dx, ms, key)");
-    sql.exec("CREATE INDEX IF NOT EXISTS called_by_call ON called_by (dx, call)");
     sql.exec("CREATE TABLE IF NOT EXISTS called_counts (dx TEXT, caller TEXT, n INTEGER, ok INTEGER, PRIMARY KEY (dx, caller))");
     sql.exec("CREATE TABLE IF NOT EXISTS called_totals (dx TEXT PRIMARY KEY, n INTEGER, ok INTEGER)");
     sql.exec("CREATE TABLE IF NOT EXISTS called_counted (one INTEGER PRIMARY KEY, id INTEGER)");
-    sql.exec("CREATE TABLE IF NOT EXISTS called_gone (id INTEGER PRIMARY KEY)");
-    sql.exec(`CREATE TRIGGER IF NOT EXISTS called_gone_on_delete AFTER DELETE ON outcome_rows WHEN OLD.record ->> 'kind' = 'call'
-      BEGIN INSERT OR IGNORE INTO called_gone (id) VALUES (OLD.id); END`);
+    sql.exec("CREATE TABLE IF NOT EXISTS called_redo (id INTEGER PRIMARY KEY)");
+    sql.exec(`CREATE TRIGGER IF NOT EXISTS called_redo_on_delete AFTER DELETE ON outcome_rows WHEN OLD.record ->> 'kind' = 'call'
+      BEGIN INSERT OR IGNORE INTO called_redo (id) VALUES (OLD.id); END`);
+    sql.exec(`CREATE TRIGGER IF NOT EXISTS called_redo_on_sent AFTER UPDATE OF at ON outcome_rows WHEN NEW.record ->> 'kind' = 'call'
+      BEGIN INSERT OR IGNORE INTO called_redo (id) VALUES (NEW.id); END`);
+    for (const [name, change] of [["aside", "INSERT"], ["back", "DELETE"]]) {
+      const row = change === "INSERT" ? "NEW" : "OLD";
+      sql.exec(`CREATE TRIGGER IF NOT EXISTS called_redo_on_${name} AFTER ${change} ON set_aside BEGIN INSERT OR IGNORE INTO called_redo (id)
+        SELECT id FROM outcome_rows WHERE record ->> 'call' = ${row}.call AND record ->> 'kind' = 'call'; END`);
+    }
     // The records stored at or after a request, which it does not yet hold: as a rule none.
     sql.exec("CREATE INDEX IF NOT EXISTS outcome_rows_at ON outcome_rows (at)");
 
@@ -346,9 +353,11 @@ export class Outcomes extends DurableObject<Env> {
   private countCalled(): boolean {
     const sql = this.ctx.storage.sql;
     return this.ctx.storage.transactionSync(() => {
-      const rows = sql.exec<{ id: number; record: string }>("SELECT id, record FROM outcome_rows WHERE id > ? ORDER BY id LIMIT ?", this.countedTo(), this.calledStep).toArray();
+      const rows = sql.exec<{ id: number; record: string; aside: number }>(
+        `SELECT id, record, ${SET_ASIDE.outcome_rows} AS aside FROM outcome_rows WHERE id > ? ORDER BY id LIMIT ?`, this.countedTo(), this.calledStep).toArray();
       if (rows.length === 0) return false;
       for (const r of rows) {
+        if (r.aside) continue;
         const record = JSON.parse(r.record) as Outcome;
         const c = record.kind === "call" ? countedCall(record) : null;
         if (c) {
@@ -361,17 +370,29 @@ export class Outcomes extends DurableObject<Env> {
     });
   }
 
-  /** One step of taking deleted records out of the counts, in one transaction. True while there may be more. */
-  private countGone(): boolean {
+  /**
+   * One step of the records whose holding changed (called_redo), in one transaction: each now held
+   * and not set aside is in the counts, and each other is not. One not yet looked at is left to
+   * countCalled. True while there may be more.
+   */
+  private countRedo(): boolean {
     const sql = this.ctx.storage.sql;
     return this.ctx.storage.transactionSync(() => {
-      const gone = sql.exec<{ id: number; dx: string | null; ms: number | null; key: string }>(
-        "SELECT g.id, b.dx, b.ms, b.key FROM called_gone g LEFT JOIN called_by b ON b.id = g.id LIMIT ?", this.calledStep).toArray();
-      for (const g of gone) {
-        if (g.dx !== null) this.recount({ dx: g.dx, ms: g.ms, key: g.key }, () => sql.exec("DELETE FROM called_by WHERE id = ?", g.id));
-        sql.exec("DELETE FROM called_gone WHERE id = ?", g.id);
+      const to = this.countedTo();
+      const redo = sql.exec<{ id: number; record: string | null; aside: number; dx: string | null; ms: number | null; key: string }>(
+        `SELECT r.id, outcome_rows.record, ${SET_ASIDE.outcome_rows} AS aside, b.dx, b.ms, b.key FROM called_redo r
+         LEFT JOIN outcome_rows ON outcome_rows.id = r.id LEFT JOIN called_by b ON b.id = r.id LIMIT ?`, this.calledStep).toArray();
+      for (const r of redo) {
+        const held = r.record !== null && !r.aside;
+        if (r.id <= to && !held && r.dx !== null) this.recount({ dx: r.dx, ms: r.ms, key: r.key }, () => sql.exec("DELETE FROM called_by WHERE id = ?", r.id));
+        const c = r.id <= to && held && r.dx === null ? countedCall(JSON.parse(r.record!) as CallOutcome) : null;
+        if (c) {
+          this.recount(c, () => sql.exec("INSERT OR IGNORE INTO called_by (id, dx, caller, call, key, ms, counts, ok) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            r.id, c.dx, c.caller, c.call, c.key, c.ms, c.counts, c.ok));
+        }
+        sql.exec("DELETE FROM called_redo WHERE id = ?", r.id);
       }
-      return gone.length === this.calledStep;
+      return redo.length === this.calledStep;
     });
   }
 
@@ -389,6 +410,22 @@ export class Outcomes extends DurableObject<Env> {
     const add = "DO UPDATE SET n = n + excluded.n, ok = ok + excluded.ok";
     sql.exec(`INSERT INTO called_counts (dx, caller, n, ok) VALUES (?, ?, ?, ?) ON CONFLICT (dx, caller) ${add}`, at.dx, caller, is.n - was.n, is.ok - was.ok);
     sql.exec(`INSERT INTO called_totals (dx, n, ok) VALUES (?, ?, ?) ON CONFLICT (dx) ${add}`, at.dx, is.n - was.n, is.ok - was.ok);
+    // A count come to nothing is not kept: it would name the caller after their records are gone.
+    sql.exec("DELETE FROM called_counts WHERE dx = ? AND caller = ? AND n = 0 AND ok = 0", at.dx, caller);
+    sql.exec("DELETE FROM called_totals WHERE dx = ? AND n = 0 AND ok = 0", at.dx);
+  }
+
+  /**
+   * Every record whose holding changed, done now: after a removal, an undo or the 30-day deletion,
+   * so that no request finds the history "filling" and no row of the counts names a removed
+   * operator. A fault leaves the rest to the next step.
+   */
+  private tryRedo() {
+    try {
+      while (this.countRedo());
+    } catch (e) {
+      console.error("called stations: not counted, the next step tries again:", e instanceof Error ? e.message : String(e));
+    }
   }
 
   private countedTo(): number {
@@ -396,7 +433,7 @@ export class Outcomes extends DurableObject<Env> {
   }
 
   /**
-   * At most `steps` steps of the index and of the counts, deleted records first. A fault costs
+   * At most `steps` steps of the index and of the counts, records whose holding changed first. A fault costs
    * only the inputs kept until a later step mends it.
    */
   private tryIndexCalled(steps: number) {
@@ -406,7 +443,7 @@ export class Outcomes extends DurableObject<Env> {
       console.error("called stations: not indexed, the next step tries again:", e instanceof Error ? e.message : String(e));
     }
     try {
-      for (let i = 0; i < steps && (this.countGone() || this.countCalled()); i++);
+      for (let i = 0; i < steps && (this.countRedo() || this.countCalled()); i++);
     } catch (e) {
       console.error("called stations: not counted, the next step tries again:", e instanceof Error ? e.message : String(e));
     }
@@ -415,17 +452,17 @@ export class Outcomes extends DurableObject<Env> {
   /**
    * Inputs 12 to 14's counts at `now` (ms) for each station of `targets`, for a request by `call`:
    * calledBefore over every record held of calls to each, from the running counts. The counts hold
-   * each attempt key as if all its records were held and made more than 600 s before (keyCounts);
-   * the keys for which that may not be so at `now` are read one by one, taken out of the counts and
-   * worked out by calledBefore: calls made in the last 600 s or later, by a callsign with a removal
-   * request, or with a record stored at or after `now`. A request reads a few rows a station and
-   * those records, however many records there are.
+   * each attempt key's records not set aside as if all were stored and made more than 600 s before
+   * (keyCounts); the keys for which that may not be so at `now` are read one by one, taken out of
+   * the counts and worked out by calledBefore: calls made in the last 600 s or later, or with a
+   * record stored at or after `now`. A request reads a few rows a station and those records, however
+   * many records there are.
    */
   private calledBefore(targets: string[], call: string, now: number): { state: HistoryState; of?: Map<string, CalledBefore> } {
     const sql = this.ctx.storage.sql;
     try {
       if (sql.exec("SELECT 1 FROM outcome_rows WHERE id > ? LIMIT 1", this.countedTo()).toArray().length > 0) return { state: "filling" };
-      if (sql.exec("SELECT 1 FROM called_gone LIMIT 1").toArray().length > 0) return { state: "filling" };
+      if (sql.exec("SELECT 1 FROM called_redo LIMIT 1").toArray().length > 0) return { state: "filling" };
       const op = base(call), dxs = JSON.stringify([...new Set(targets.map(base))]);
       const of = new Map(sql.exec<{ dx: string; n: number; ok: number }>(
         `SELECT d.value AS dx, IFNULL(t.n, 0) - IFNULL(c.n, 0) AS n, IFNULL(t.ok, 0) - IFNULL(c.ok, 0) AS ok
@@ -435,10 +472,9 @@ export class Outcomes extends DurableObject<Env> {
       // record of calls to it.
       const read = sql.exec<{ id: number; dx: string; caller: string; key: string; counts: number; ok: number }>(
         `SELECT b.id, b.dx, b.caller, b.key, b.counts, b.ok FROM json_each(?) d CROSS JOIN called_by b ON b.dx = d.value AND b.ms > ?
-         UNION SELECT b.id, b.dx, b.caller, b.key, b.counts, b.ok FROM json_each(?) d CROSS JOIN called_by b ON b.dx = d.value AND b.call IN (SELECT call FROM set_aside)
          UNION SELECT m.id, m.dx, m.caller, m.key, m.counts, m.ok FROM outcome_rows o CROSS JOIN called_by b ON b.id = o.id
            CROSS JOIN called_by m ON m.dx = b.dx AND m.ms IS b.ms AND m.key = b.key WHERE o.at >= ? AND b.dx IN (SELECT value FROM json_each(?))`,
-        dxs, now - CALLED_RECENT_MS, dxs, now, dxs).toArray();
+        dxs, now - CALLED_RECENT_MS, now, dxs).toArray();
       const keys = new Map<string, typeof read>();
       for (const r of read) keys.set(r.key, [...(keys.get(r.key) ?? []), r]);
       for (const records of keys.values()) {
@@ -855,14 +891,14 @@ export class Outcomes extends DurableObject<Env> {
       sql.exec(`DELETE FROM ${table} WHERE EXISTS (SELECT 1 FROM set_aside s WHERE s.call = ${CALL[table]} AND ${table}.at <= s.at AND s.at < ?)`, cut);
     }
     if (due) sql.exec("DELETE FROM called_rows WHERE id NOT IN (SELECT id FROM outcome_rows)");
-    // The records deleted, out of the counts at once, so that no request finds them "filling".
-    if (due) this.tryIndexCalled(this.calledSteps);
     // Decision 118: a row deleted, or sent again into a later hour, keeps only its leaf.
     sql.exec(
       `UPDATE chain_rows SET row = NULL WHERE gone = 1 AND row IS NOT NULL AND NOT EXISTS (
          SELECT 1 FROM outcome_rows o WHERE o.id = chain_rows.id AND o.at >= chain_rows.hour AND o.at < chain_rows.hour + ?)`,
       HOUR_MS);
     if (sql.exec("DELETE FROM set_aside WHERE at < ? RETURNING call", cut).toArray().length > 0) this.forgetOperators();
+    // The records deleted, out of the counts at once, so that no request finds them "filling".
+    if (due) this.tryRedo();
   }
 
   /** Decision 119: an operator's number is forgotten with the last of their records. */
@@ -901,26 +937,37 @@ export class Outcomes extends DurableObject<Env> {
   setAside(call: string) {
     const now = Date.now();
     const forms = this.formsOf(call);
+    const counted = this.countedOf(forms);
     for (const f of forms) {
       this.ctx.storage.sql.exec("INSERT OR IGNORE INTO set_aside (call, at) VALUES (?, ?)", f, now);
       this.markChainRows(f, false);
     }
     this.ctx.storage.sql.exec("INSERT OR IGNORE INTO cards_withheld (call, at) VALUES (?, ?)", call, now);
+    this.tryRedo();
     this.tryStoreStats("removal", () => this.storeStats());
-    return this.setAsideCounts(forms);
+    // `counted`: the call records taken out of the running counts (decision 226), which keep none set aside.
+    return { ...this.setAsideCounts(forms), counted: counted - this.countedOf(forms) };
   }
 
   /** Undoes a set-aside not yet deleted, for a request made by mistake, in every form. Returns what came back. */
   undoSetAside(call: string) {
     const forms = this.formsOf(call);
     const back = this.setAsideCounts(forms);
+    const counted = this.countedOf(forms);
     for (const f of forms) {
       this.markChainRows(f, true);
       this.ctx.storage.sql.exec("DELETE FROM set_aside WHERE call = ?", f);
       this.ctx.storage.sql.exec("DELETE FROM cards_withheld WHERE call = ?", f);
     }
+    this.tryRedo();
     this.tryStoreStats("undo", () => this.storeStats());
-    return back;
+    // `counted`: the call records put back in the running counts.
+    return { ...back, counted: this.countedOf(forms) - counted };
+  }
+
+  /** How many call records held under any of `forms` the running counts hold. */
+  private countedOf(forms: string[]): number {
+    return this.ctx.storage.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM called_by WHERE call IN (${marks(forms)})`, ...forms).one().n;
   }
 
   /**
@@ -930,7 +977,9 @@ export class Outcomes extends DurableObject<Env> {
   suffixedCounts() {
     const sql = this.ctx.storage.sql;
     const [outcomes, stations, scores] = TABLES.map((t) => sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${t} WHERE ${SUFFIXED(t)}`).one().n);
-    return { outcomes: outcomes!, stations: stations!, scores: scores! };
+    // And the running counts' rows of call records held so (decision 226).
+    const counted = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM called_by WHERE instr(call, '/') > 0").one().n;
+    return { outcomes: outcomes!, stations: stations!, scores: scores!, counted };
   }
 
   /** The callsigns set aside and not yet deleted, with the times of the requests. */
