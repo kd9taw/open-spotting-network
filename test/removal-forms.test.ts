@@ -117,13 +117,13 @@ describe("promise 1: a removal given with a suffix sets aside what is stored und
     await send("Q0TEST/P");
     await send("W9XYZ");
     expect(await seen()).toEqual({ outcomes: ["Q0TEST", "W9XYZ"], stations: ["Q0TEST", "W9XYZ"], scores: ["Q0TEST", "W9XYZ"] });
-    expect(await json(await call("POST", "/v0/removal", { call: "Q0TEST/P" }))).toEqual({ outcomes: 1, stations: 1, scores: 1, history: 0, live: 0 });
+    expect(await json(await call("POST", "/v0/removal", { call: "Q0TEST/P" }))).toEqual({ outcomes: 1, stations: 1, scores: 1, counted: 0, history: 0, live: 0 });
     expect(await seen()).toEqual({ outcomes: ["W9XYZ"], stations: ["W9XYZ"], scores: ["W9XYZ"] });
   });
 
   it("a prefix form (VE3/Q0TEST) reaches them too", async () => {
     await send("Q0TEST");
-    expect(await json(await call("POST", "/v0/removal", { call: "VE3/Q0TEST" }))).toEqual({ outcomes: 1, stations: 1, scores: 1, history: 0, live: 0 });
+    expect(await json(await call("POST", "/v0/removal", { call: "VE3/Q0TEST" }))).toEqual({ outcomes: 1, stations: 1, scores: 1, counted: 0, history: 0, live: 0 });
     expect(await seen()).toEqual(NONE);
   });
 });
@@ -134,14 +134,14 @@ describe("promise 2: a removal given as the base callsign sets aside old rows st
     await send("Q0TEST");
     storeOld("Q0TESTX/P"); // another station whose call merely contains the letters
     expect(await seen()).toEqual({ outcomes: [...BOTH.outcomes, "Q0TESTX/P"], stations: [...BOTH.stations, "Q0TESTX/P"], scores: [...BOTH.scores, "Q0TESTX/P"] });
-    expect(await json(await call("POST", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 2, stations: 2, scores: 2, history: 0, live: 0 });
+    expect(await json(await call("POST", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 2, stations: 2, scores: 2, counted: 0, history: 0, live: 0 });
     expect(await seen()).toEqual({ outcomes: ["Q0TESTX/P"], stations: ["Q0TESTX/P"], scores: ["Q0TESTX/P"] });
     // The owner's list counts every form.
     const listed = await json(await call("GET", "/v0/removals"));
     const sum = (k: string) => listed.reduce((a: number, r: any) => a + r[k], 0);
     expect([sum("outcomes"), sum("stations"), sum("scores")]).toEqual([2, 2, 2]);
     later(DAY);
-    expect(await json(await call("DELETE", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 2, stations: 2, scores: 2, history: 0, live: 0 });
+    expect(await json(await call("DELETE", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 2, stations: 2, scores: 2, counted: 0, history: 0, live: 0 });
     expect(await seen()).toEqual({ outcomes: [...BOTH.outcomes, "Q0TESTX/P"], stations: [...BOTH.stations, "Q0TESTX/P"], scores: [...BOTH.scores, "Q0TESTX/P"] });
     expect(await json(await call("GET", "/v0/removals"))).toEqual([]);
   });
@@ -151,7 +151,7 @@ describe("promise 2: a removal given as the base callsign sets aside old rows st
     await send("Q0TEST");
     await json(await call("POST", "/v0/removal", { call: "Q0TEST/P" }));
     expect(await seen()).toEqual(NONE);
-    expect(await json(await call("DELETE", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 2, stations: 2, scores: 2, history: 0, live: 0 });
+    expect(await json(await call("DELETE", "/v0/removal", { call: "Q0TEST" }))).toEqual({ outcomes: 2, stations: 2, scores: 2, counted: 0, history: 0, live: 0 });
     expect(await seen()).toEqual(BOTH);
     expect(outcomes.cardsWithheld()).toEqual([]);
     expect(await json(await call("GET", "/v0/removals"))).toEqual([]);
@@ -186,11 +186,11 @@ describe("promise 3: a copy given in either form holds the rows of both forms", 
 describe("the owner's count of rows stored under a suffixed form", () => {
   it("GET /v0/removals/suffixed counts them by kind, with no callsign, and reads only those rows (a partial index)", async () => {
     await send("W9XYZ");
-    expect(await json(await call("GET", "/v0/removals/suffixed"))).toEqual({ outcomes: 0, stations: 0, scores: 0 });
+    expect(await json(await call("GET", "/v0/removals/suffixed"))).toEqual({ outcomes: 0, stations: 0, scores: 0, counted: 0 });
     storeOld("Q0TEST/P");
     storeOld("VE3/W9XYZ");
     const got = await json(await call("GET", "/v0/removals/suffixed"));
-    expect(got).toEqual({ outcomes: 2, stations: 2, scores: 2 });
+    expect(got).toEqual({ outcomes: 2, stations: 2, scores: 2, counted: 0 });
     expect(JSON.stringify(got)).not.toContain("Q0TEST");
     expect((await call("GET", "/v0/removals/suffixed", undefined, null)).status).toBe(401);
     expect((await call("POST", "/v0/removals/suffixed")).status).toBe(405);

@@ -272,7 +272,7 @@ describe("the window's state", () => {
 });
 
 /** The running counts of calls to each station (decision 226), and what they are kept from. */
-const COUNTS = /\bcalled_(by|counts|totals|counted|gone)\b/;
+const COUNTS = /\bcalled_(by|counts|totals|counted|redo)\b/;
 const WRITE = /^\s*(INSERT|UPDATE|DELETE)/;
 
 describe("the called station's history", () => {
@@ -357,7 +357,7 @@ describe("the called station's history", () => {
     expect(read.length).toBeGreaterThan(3);
     for (const [q, bindings] of read) {
       const plan = (s.db.prepare(`EXPLAIN QUERY PLAN ${q}`).all(...(bindings as never[])) as { detail: string }[]).map((r) => r.detail);
-      expect(plan.filter((d) => /^SCAN/.test(d) && !/VIRTUAL TABLE|SCAN (set_aside|called_gone|called_counted)\b|SCAN s\b/.test(d)), q).toEqual([]);
+      expect(plan.filter((d) => /^SCAN/.test(d) && !/VIRTUAL TABLE|SCAN (set_aside|called_redo|called_counted)\b|SCAN s\b/.test(d)), q).toEqual([]);
       // Nor every record of calls to a station: the counts are read by station, the records by more.
       expect(plan.filter((d) => /INDEX called_by_\w+ \(dx=\?\)/.test(d)), q).toEqual([]);
       // Nor every call to it in one second, which in a pileup is many: one attempt key's records.

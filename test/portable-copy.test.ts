@@ -107,7 +107,7 @@ describe("a score request under a portable callsign", () => {
 
   it("has its copy covered by removal of the base callsign", async () => {
     await portableCall();
-    expect(await json(await call("POST", "/v0/removal", { call: "K1ABC" }))).toEqual({ outcomes: 1, stations: 0, scores: 1, history: 0, live: 0 });
+    expect(await json(await call("POST", "/v0/removal", { call: "K1ABC" }))).toEqual({ outcomes: 1, stations: 0, scores: 1, counted: 1, history: 0, live: 0 });
     expect(await scores()).toEqual([]);
   });
 });
@@ -144,7 +144,7 @@ describe("a client that sends a portable callsign everywhere", () => {
 
   it("has records, station and copy all covered by removal of the base callsign", async () => {
     await sendAll();
-    expect(await json(await call("POST", "/v0/removal", { call: "K1ABC" }))).toEqual({ outcomes: 1, stations: 1, scores: 1, history: 0, live: 0 });
+    expect(await json(await call("POST", "/v0/removal", { call: "K1ABC" }))).toEqual({ outcomes: 1, stations: 1, scores: 1, counted: 1, history: 0, live: 0 });
   });
 
   it("is limited under the base callsign", async () => {
@@ -159,6 +159,6 @@ describe("a client that sends a portable callsign everywhere", () => {
     db.prepare("INSERT INTO outcome_rows (at, sender, record) VALUES (?, ?, ?)").all(Date.now(), "m", JSON.stringify(rec()));
     expect((await json(await call("GET", "/v0/outcomes")))[0].record.call).toBe("K1ABC/P");
     // Not moved, but covered: a removal reaches every form (legal audit P2-4.1, test/removal-forms.test.ts).
-    expect(await json(await call("POST", "/v0/removal", { call: "K1ABC" }))).toEqual({ outcomes: 1, stations: 0, scores: 0, history: 0, live: 0 });
+    expect(await json(await call("POST", "/v0/removal", { call: "K1ABC" }))).toEqual({ outcomes: 1, stations: 0, scores: 0, counted: 0, history: 0, live: 0 });
   });
 });

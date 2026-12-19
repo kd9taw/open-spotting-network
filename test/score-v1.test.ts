@@ -38,7 +38,7 @@ const FORM = { ...golden.form, needsHistory: true } as unknown as Form;
 const PARAMS = { cut: "2027-01-14T00:00:00Z", form: FORM, hearsYou: CURVES, baseline: { rate: 0.5061, snr: { a: 0.4344, b: 0.5533, none: 0.2 } } };
 const at = (ms: number) => vi.setSystemTime(ms);
 /** The running counts of calls to each station (decision 226), and what they are kept from. */
-const COUNTS = /\bcalled_(by|counts|totals|counted|gone)\b/;
+const COUNTS = /\bcalled_(by|counts|totals|counted|redo)\b/;
 const realTimeout = setTimeout;
 let s: InstanceType<typeof Server>;
 

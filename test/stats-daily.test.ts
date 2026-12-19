@@ -200,7 +200,7 @@ describe("GET /v0/stats: a build that fails", () => {
     expect(storedRows()).toBe(1);
     builds.mockClear();
     fail();
-    expect(outcomes.setAside("Q0AB")).toEqual({ outcomes: 3, stations: 1, scores: 3 });
+    expect(outcomes.setAside("Q0AB")).toEqual({ outcomes: 3, stations: 1, scores: 3, counted: 3 });
     expect(builds).toHaveBeenCalledTimes(1);
     expect(console.error).toHaveBeenCalled();
     expect(db.prepare("SELECT call FROM set_aside").all()).toEqual([{ call: "Q0AB" }]);
@@ -212,7 +212,7 @@ describe("GET /v0/stats: a build that fails", () => {
     expect(removed.records.calls).toBeNull();
     expect(storedRows()).toBe(1);
     fail();
-    expect(outcomes.undoSetAside("Q0AB")).toEqual({ outcomes: 3, stations: 1, scores: 3 });
+    expect(outcomes.undoSetAside("Q0AB")).toEqual({ outcomes: 3, stations: 1, scores: 3, counted: 3 });
     expect(db.prepare("SELECT call FROM set_aside").all()).toEqual([]);
     expect(storedRows()).toBe(0);
     at(Date.now() + HELD);

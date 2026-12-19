@@ -274,6 +274,75 @@ describe("the running counts give what the per-request read gave", () => {
   });
 });
 
+describe("a removal and the counts (decisions 75, 219 and 226)", () => {
+  /** The called_* tables holding any row that names `call` in any form. */
+  const naming = (call: string) =>
+    (s.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'called\\_%' ESCAPE '\\'").all() as { name: string }[])
+      .map((t) => t.name).filter((t) => JSON.stringify(s.db.prepare(`SELECT * FROM ${t}`).all()).includes(call));
+  const counts = () => ["called_by", "called_counts", "called_totals"].map((t) => s.db.prepare(`SELECT * FROM ${t} ORDER BY 1, 2`).all());
+  const same = async (call = "Q0OP") => {
+    await s.score({ call, targets: ["Q0DA", "Q0DB"] });
+    const { at: T, note } = lastCopy();
+    const want = perRequestRead(s.db, ["Q0DA", "Q0DB"], call, T);
+    expect(note.inputs!.history).toBe("ready");
+    for (const dx of ["Q0DA", "Q0DB"]) expect(note.inputs!.of[dx]!.slice(7)).toEqual([want.of![dx]!.n, want.of![dx]!.ok, want.of![dx]!.n10m]);
+    return want.of;
+  };
+
+  it("takes out every row naming the operator, in every form, puts the counts back at an undo, and keeps none after the 30-day deletion", async () => {
+    await s.outcome(record({ t: T0 - 4000 }));
+    await s.outcome(record({ t: T0 - 4000, dx: "Q0DB", ok: false }));
+    await s.outcome(record({ t: T0 - 3000, dx: "Q0DB", init: "cq" }));
+    await s.outcome(record({ call: "Q0OB", t: T0 - 4000 }));
+    // Stored under a suffixed form by code from before, and two that disagree about one call.
+    s.db.prepare("INSERT INTO outcome_rows (at, sender, record) VALUES (?, 'm', ?)").all(Date.now(), JSON.stringify(record({ call: "Q0OA/P", t: T0 - 5000 })));
+    s.db.prepare("INSERT INTO outcome_rows (at, sender, record) VALUES (?, 'm', ?)").all(Date.now(), JSON.stringify(record({ call: "Q0OC", t: T0 - 5000 })));
+    s.db.prepare("INSERT INTO outcome_rows (at, sender, record) VALUES (?, 'm', ?)").all(Date.now(), JSON.stringify(record({ call: "Q0OC", t: T0 - 5000, ok: false })));
+    await s.alarm();
+    vi.setSystemTime(Date.now() + 1000);
+    const before = await same();
+    const kept = counts();
+    expect(naming("Q0OA")).toEqual(["called_by", "called_counts"]);
+    // Nothing kept for a count come to nothing: the two that disagree give none.
+    expect(naming("Q0OC")).toEqual(["called_by"]);
+    expect(s.db.prepare("SELECT * FROM called_counts WHERE n = 0 AND ok = 0").all()).toEqual([]);
+
+    const removed = JSON.parse((await s.call("POST", "/v0/removal", { call: "Q0OA/M" })).text);
+    expect(removed).toMatchObject({ outcomes: 4, counted: 4 });
+    expect(naming("Q0OA")).toEqual([]);
+    expect(await same()).toEqual({ Q0DA: { n: 1, ok: 1, n10m: 0 }, Q0DB: { n: 0, ok: 0, n10m: 0 } });
+
+    const back = JSON.parse((await s.call("DELETE", "/v0/removal", { call: "Q0OA" })).text);
+    expect(back).toMatchObject({ outcomes: 4, counted: 4 });
+    expect(counts()).toEqual(kept);
+    expect(await same()).toEqual(before);
+
+    await s.call("POST", "/v0/removal", { call: "Q0OA" });
+    expect(naming("Q0OA")).toEqual([]);
+    vi.setSystemTime(Date.now() + 31 * DAY);
+    await s.alarm();
+    expect(s.db.prepare("SELECT COUNT(*) AS n FROM outcome_rows WHERE record ->> 'call' LIKE 'Q0OA%'").all()).toEqual([{ n: 0 }]);
+    expect(naming("Q0OA")).toEqual([]);
+    await same();
+    // The owner's count of rows held under a suffixed form names the counts' too.
+    expect(JSON.parse((await s.call("GET", "/v0/removals/suffixed")).text)).toEqual({ outcomes: 0, stations: 0, scores: 0, counted: 0 });
+  });
+
+  it("takes a removal made by code without the counts out of them before the history is given again", async () => {
+    await s.outcome(record({ t: T0 - 4000 }));
+    await s.outcome(record({ call: "Q0OB", t: T0 - 4000 }));
+    vi.setSystemTime(Date.now() + 1000);
+    // What that code does at a removal, by hand: it knows nothing of the counts.
+    s.db.prepare("INSERT INTO set_aside (call, at) VALUES ('Q0OA', ?)").all(Date.now());
+    s.restart();
+    await s.score({ targets: ["Q0DA"] });
+    expect(lastCopy().note.inputs!.history).toBe("filling");
+    await s.alarm();
+    expect(naming("Q0OA")).toEqual([]);
+    expect(await same()).toEqual({ Q0DA: { n: 1, ok: 1, n10m: 0 }, Q0DB: { n: 0, ok: 0, n10m: 0 } });
+  });
+});
+
 describe("a request's read of the history", () => {
   it("is bounded whatever the number of records: 200,000 records, 250 stations, a burst of 60", async () => {
     const stations = Array.from({ length: 250 }, (_, i) => `Q0D${String(i).padStart(3, "0")}`);

@@ -144,7 +144,7 @@ describe("the operator's own callsign (decision 121)", () => {
 
     const copy = await owner("GET", `/v0/export?call=${BAD[0]}`);
     expect([copy.outcomes.rows, copy.stations.length, copy.scores.rows]).toEqual([1, 1, 1]);
-    expect(await owner("POST", "/v0/removal", { call: BAD[0] })).toEqual({ outcomes: 1, stations: 1, scores: 1, history: 0, live: 0 });
-    expect(await owner("DELETE", "/v0/removal", { call: BAD[0] })).toEqual({ outcomes: 1, stations: 1, scores: 1, history: 0, live: 0 });
+    expect(await owner("POST", "/v0/removal", { call: BAD[0] })).toEqual({ outcomes: 1, stations: 1, scores: 1, counted: 0, history: 0, live: 0 });
+    expect(await owner("DELETE", "/v0/removal", { call: BAD[0] })).toEqual({ outcomes: 1, stations: 1, scores: 1, counted: 1, history: 0, live: 0 });
   });
 });
