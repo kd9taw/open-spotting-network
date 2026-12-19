@@ -48,6 +48,14 @@
 // the dB form alone: the version uses the form without the dB (decision 118), `contact`
 // {own, area} with no `snr` key, and the reasons are printed. `--force-test` prints a
 // version anyway, marked "test": true (which the server refuses), for trying the pipeline only.
+//
+// A FORM (decision 153, from version 1) is not fitted here: `--form` is refused. Its model is
+// the frozen test's scikit-learn fit, which no fit in JavaScript gives to the last bit;
+// tools/form-version.mjs prints its numbers from the fit's dump and checks them row by row.
+// The calls it is fitted on are this tool's `eligible`, capped, and its past-only baseline
+// is snrBaseline's on them, rounded to 4 places. Decision 118's guards for a form (the slope
+// at the median dB, one operator or marker left out at a low, the median and a high dB,
+// decision 224 (b)) are not built.
 import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { canonicalJson, sha256 } from "../src/fingerprints.ts";
@@ -356,6 +364,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const cutText = opt("--cut"), versions = (opt("--versions") ?? "0").split(",").map(Number), curvesFile = opt("--curves"), out = opt("--out");
   const forceTest = flag("--force-test");
+  if (flag("--form")) {
+    console.error("--form: this tool fits today's contact step only, not a form (decision 153).\nA form's numbers come from the frozen test's Python fit: tools/form-version.mjs prints them from its dump and checks them.");
+    process.exit(2);
+  }
   const cut = cutOf(cutText);
   if (cutText !== undefined && !Number.isFinite(cut)) {
     console.error(`--cut ${JSON.stringify(cutText)}: not a real time written as 2027-01-08T00:00:00Z (the server refuses any other, and would take a moved-on one)`);

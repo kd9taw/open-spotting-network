@@ -15,6 +15,9 @@
 // and `until` is the newest hour hashed at `at`, the read's time: two hours before the
 // hour `at` falls in. Anyone checks `from` and `to` against the announced versions, and
 // `at` against when the read was published; this script prints all four.
+// It does not work any p out again: a row carries its p, not the h, basis, dB or kept inputs
+// it came from. tools/grade-version.mjs does that from the owner's export, for a contact step
+// or a form (decision 153) alike; here a form's read is checked as any other.
 //
 // The owner's read, as POST /v0/versions/read gives it, also holds `owner_only`: the blind
 // salts of the graded hours, for the owner's grader (tools/grade-version.mjs; D3). They are

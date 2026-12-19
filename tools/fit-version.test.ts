@@ -317,3 +317,12 @@ describe("the fit cut as typed (--cut)", () => {
     }
   });
 });
+
+describe("a form (decision 153)", () => {
+  it("is refused: this tool fits the contact step only, and says where a form's numbers come from", () => {
+    const r = spawnSync(process.execPath, ["tools/fit-version.mjs", "no-such-export.jsonl", "--cut", "2027-01-08T00:00:00Z", "--form"], { encoding: "utf8" });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toMatch(/contact step only.*\n.*tools\/form-version\.mjs/s);
+  });
+});

@@ -38,7 +38,13 @@
 // coverage over every call before that cap); then at most 100 a UTC day from one marker
 // (decision 118; countCalls' `graded`, the rule the server's analysis and fit-version apply).
 // Each graded copy's p must come out again, bit for bit, from its h, basis and dB under
-// the params (predictP): any that does not stops the verdict.
+// the params (predictP): any that does not stops the verdict. Under a version with a form in
+// place of the contact step (decision 153), from the inputs kept beside the copy under the
+// form, by the server's own rule (src/score-form.ts noScore and formP on src/score-inputs.ts
+// inputsOf), which gives p to the form's `digits` places (6, decision 226 (a)): the copy's p
+// must be those digits, and a copy with a p where the rule gives none stops it too. The
+// baselines, the bar and the readings with one operator out are the same for either: they
+// look at the graded calls' p and records, not at how p was worked out.
 //
 // THE READ is then checked against the export, row for row: every row of the version that
 // a record of the export makes (src/outcomes.ts chainHours, in the hour the record was
@@ -59,7 +65,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { canonicalJson, hourName, publicPart } from "../src/fingerprints.ts";
 import { attemptKey, base, countCalls, noteIndex, scoreFor } from "../src/gate0.ts";
@@ -169,6 +175,25 @@ function todayFits(rows) {
   return (x, y) => fit(ix.get(x), y === undefined ? -1 : ix.get(y));
 }
 
+/**
+ * The server's rule for a form's p (src/score-form.ts formP and noScore, src/score-inputs.ts
+ * inputsOf), built as tools/form-version.mjs builds it: plain Node does not run those files as
+ * they are. Loaded only for a form, when asked, never as this module loads (the grading worker
+ * loads it: see the command line's comment).
+ */
+let formRule;
+export async function loadFormRule() {
+  if (!formRule) {
+    const { build } = await import("esbuild");
+    const built = await build({
+      stdin: { contents: `export { formP, noScore } from "./score-form";\nexport { inputsOf } from "./score-inputs";`, resolveDir: fileURLToPath(new URL("../src", import.meta.url)) },
+      bundle: true, write: false, format: "esm", target: "es2022", logLevel: "silent",
+    });
+    formRule = await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].contents).toString("base64")}`);
+  }
+  return formRule;
+}
+
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 const push = (m, k, v) => (m.get(k) ?? m.set(k, []).get(k)).push(v);
 /** What the export and the read must agree on for a row: the hour it was stored in, its blind and its public part, the operator's number aside. */
@@ -209,9 +234,9 @@ export function checkRead(read, versions, doc, { outcomes, notes }, size = SIZE)
 /**
  * The calls graded at `read`, from the export through src/gate0.ts's counting, each tied to
  * its row of the read; throws when the read and the export disagree, or a p does not come
- * out again.
+ * out again. Under a form, `rule` is loadFormRule's.
  */
-export function gradedCalls(read, { doc, outcomes, notes }) {
+export function gradedCalls(read, { doc, outcomes, notes, rule }) {
   const version = read.version;
   if (!Number.isInteger(version) || version < 1) throw new Error(`the read's version ${JSON.stringify(version)} is not a whole number from 1`);
   const from = Date.parse(read.from), to = Date.parse(read.to);
@@ -229,11 +254,26 @@ export function gradedCalls(read, { doc, outcomes, notes }) {
   // Decision 118: at most 100 calls a UTC day from one marker, in time order (src/gate0.ts markerCap).
   const graded = c.graded;
 
+  let again;
+  if (doc.form) {
+    if (!rule) throw new Error("a form's p is worked out again by the server's rule: give loadFormRule's");
+    // The kept inputs are the copy's, beside its scores.
+    const inputsOf = new Map(notes.flatMap((n) => n.note.scores.map((s) => [s, n.note.inputs])));
+    again = (s) => {
+      const kept = inputsOf.get(s);
+      return !kept || rule.noScore(kept) !== null || typeof s.h !== "number" ? null : rule.formP(doc.form, rule.inputsOf(s, kept));
+    };
+  } else {
+    again = (s) => predictP(doc.contact, s.h, s.basis, typeof s.snr === "number" ? s.snr : null);
+  }
   const differ = graded.filter((a) => {
     const s = scoreOf.get(a.key);
-    return predictP(doc.contact, s.h, s.basis, typeof s.snr === "number" ? s.snr : null) !== s.p;
+    return again(s) !== s.p;
   }).length;
-  if (differ) throw new Error(`${differ} graded calls' p does not come out the same when worked out again from the copy's h, basis and dB under the version's numbers: the verdict stops`);
+  if (differ) {
+    const from = doc.form ? `, to the form's ${doc.form.digits} places, when worked out again from the copy's kept inputs under the version's form` : " when worked out again from the copy's h, basis and dB under the version's numbers";
+    throw new Error(`${differ} graded calls' p does not come out the same${from}: the verdict stops`);
+  }
 
   // The rows of the version the export makes, as src/outcomes.ts chainHours makes them. A
   // call no copy grades takes the version in force when it was made: the read's from its
@@ -448,8 +488,8 @@ async function leaveOutOn(n, worker, data, ops) {
 }
 
 /**
- * The verdict at a read. `doc` is the version's params (its contact step and past-only
- * baseline); `versions` GET /v0/versions; `outcomes` and `notes` the owner's export. A read
+ * The verdict at a read. `doc` is the version's params (its contact step or form, and its
+ * past-only baseline); `versions` GET /v0/versions; `outcomes` and `notes` the owner's export. A read
  * exists only once the size is met; checkRead holds the export to the same count, so a read
  * is never called undecided here (which by 118 would use no attempt). The size is the count
  * before the marker cap, and the calls left after it are graded however many (D2).
@@ -459,9 +499,10 @@ async function leaveOutOn(n, worker, data, ops) {
  * not blocked waiting for them, so that a thread that dies is heard of.
  */
 export async function gradeVersion(read, { doc, versions, outcomes, notes, seed = SEED, resamples = 2000, size = SIZE, workers, worker = WORKER }) {
-  if (!doc?.baseline || !doc?.contact) throw new Error("the version's params, with its contact step and past-only baseline, are needed");
+  if (!doc?.baseline || !(doc?.contact || doc?.form)) throw new Error("the version's params, with its contact step or form and past-only baseline, are needed");
+  if (doc.contact && doc.form) throw new Error("the version's params have a contact step and a form: a contact step or a form, not both");
   checkRead(read, versions, doc, { outcomes, notes }, size);
-  const g = gradedCalls(read, { doc, outcomes, notes });
+  const g = gradedCalls(read, { doc, outcomes, notes, rule: doc.form ? await loadFormRule() : undefined });
   const rows = g.calls;
   const ops = new Set(rows.map((r) => r.op));
   const markers = new Map(), disagree = {};

@@ -12,9 +12,11 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { blind, canonicalJson, gradingRow, hourName, publicPart } from "../src/fingerprints";
-import { countCalls, noteIndex, scoreFor } from "../src/gate0";
+import { base, countCalls, noteIndex, scoreFor } from "../src/gate0";
 import { scoreReply, type ContactCurve, type ScoreRequest } from "../src/intake";
-import { gradeVersion, checkRead, BAR, SIZE } from "./grade-version.mjs";
+import type { Form } from "../src/score-form";
+import { gradeVersion, gradedCalls, loadFormRule, checkRead, BAR, SIZE } from "./grade-version.mjs";
+import formGolden from "../test/score-form-golden.json";
 import { MIN_ATTEMPTS, MIN_USERS } from "../src/gate0";
 import { READ_BY_MS, READ_FROM_MS } from "../src/versions";
 
@@ -38,13 +40,15 @@ type Size = typeof SMALL;
 interface Call {
   user: string; t: number; h?: number | null; ok: boolean; db?: number | null;
   marker?: string; delay?: number; version?: number; ntx?: number; init?: string; app?: string; dx?: string;
+  /** Under a form: the estimate's basis, and the ten values the copy keeps for the station (src/score-inputs.ts keepInputs). */
+  basis?: "own" | "area"; of?: (number | null)[];
 }
 
 /**
  * The owner's export (what GET /v0/outcomes and GET /v0/scores give) and the read the
  * server would publish for `version`, its graded hours from START to `to`.
  */
-function world(calls: Call[], o: { version?: number; contact?: ContactCurve; to?: number; size?: Size } = {}) {
+function world(calls: Call[], o: { version?: number; contact?: ContactCurve; form?: Form; to?: number; size?: Size } = {}) {
   const version = o.version ?? 1;
   const contact = o.contact ?? CONTACT;
   const outcomes = [], notes = [];
@@ -53,8 +57,11 @@ function world(calls: Call[], o: { version?: number; contact?: ContactCurve; to?
     let entry = null;
     if (c.h !== undefined) {
       const request: ScoreRequest = { v: 1, call: c.user, grid: "EN52", band: "20m", mode: "FT8", keep: true, targets: [dx], ...(c.db != null && { snr: [c.db] }) };
-      entry = scoreReply(request, c.t - 20, c.h === null ? [] : [{ h: c.h, basis: "own" }], contact, c.version ?? version).kept[0]!;
-      notes.push({ id: i + 1, at: (c.t - 20) * 1000, note: { call: c.user, band: "20m", mode: "FT8", scores: [entry] } });
+      const estimates = c.h === null ? [] : [{ h: c.h, basis: c.basis ?? "own" }];
+      // Under a form the copy keeps the inputs beside its scores, and p comes from them (src/intake.ts answerScore).
+      const inputs = o.form && { at: c.t - 20, row: i + 1, window: "ready" as const, history: "ready" as const, of: { [base(dx)]: c.of ?? Array(10).fill(null) } };
+      entry = (o.form ? scoreReply(request, c.t - 20, estimates, undefined, c.version ?? version, { form: o.form, inputs }) : scoreReply(request, c.t - 20, estimates, contact, c.version ?? version)).kept[0]!;
+      notes.push({ id: i + 1, at: (c.t - 20) * 1000, note: { call: c.user, band: "20m", mode: "FT8", scores: [entry], ...(inputs && { inputs }) } });
     }
     const record = {
       v: 1, kind: "call", call: c.user, app: c.app ?? "osn-companion/0.2.3", t: c.t, band: "20m", mode: "FT8", me: "EN52", dx,
@@ -325,6 +332,130 @@ describe("grade-version: what is graded", { timeout: 120_000 }, () => {
   it("refuses a read whose version is not a whole number", async () => {
     const w = world(exact(0.1));
     await expect(grade({ ...w, read: { ...w.read, version: "1" as never } })).rejects.toThrow(/whole number/);
+  });
+});
+
+/**
+ * Score version 1 (decision 153): a form takes the contact step's place, and each copy's p comes
+ * from the inputs kept beside it. The made-up form and rows are test/score-form-golden.json's, a
+ * fit by the frozen test's own Python; each row's `pModel` is scikit-learn's p, rounded to 6 places.
+ */
+describe("grade-version: a version with a form (decision 153)", { timeout: 120_000 }, () => {
+  const FORM = formGolden.form as unknown as Form;
+  const FORM_DOC = { form: FORM, hearsYou: {}, baseline: { rate: 0.45, snr: { a: -0.3, b: 0.4, none: 0.4 } } };
+  type Row = (typeof formGolden.rows)[number];
+  /** `ops` operators, 40 calls each over 10 days, call k on golden row k; contact drawn at the row's Python p. */
+  function formCalls(ops = 30, seed = 7): { calls: Call[]; rowOf: Row[] } {
+    const rnd = rng(seed);
+    const calls: Call[] = [], rowOf: Row[] = [];
+    for (let op = 1; op <= ops; op++)
+      for (let i = 0; i < 40; i++) {
+        const row = formGolden.rows[calls.length % formGolden.rows.length]!;
+        calls.push({ user: `K${op}OP`, t: S0 + (i % 10) * 86400 + ((op * 3600) % 86400) + i, h: row.h, basis: row.basis as "own" | "area", db: row.snr, of: row.of, ok: rnd() < row.pModel });
+        rowOf.push(row);
+      }
+    return { calls, rowOf };
+  }
+  const gradeForm = (w: ReturnType<typeof world>, o: Record<string, unknown> = {}) => grade(w, { doc: FORM_DOC, versions: versionsOf(w, FORM_DOC), ...o });
+  /** The note of call `i` (each call has its own copy), and the read rebuilt from the copies, as the server's chain would have it. */
+  const noteOf = (w: ReturnType<typeof world>, i: number) => w.notes[i]!.note as { scores: { p: number | null }[]; inputs: { window: string; history: string; of: Record<string, (number | null)[]> } };
+  const reread = (w: ReturnType<typeof world>) => ({ ...w, read: readOf(w.outcomes, w.notes, 1, Date.parse(w.read.to)) });
+
+  it("grades by the copy's p, which is the frozen Python's on the same made-up rows, and judges it as today's versions", async () => {
+    const { calls, rowOf } = formCalls();
+    const w = world(calls, { form: FORM });
+    const r = await gradeForm(w);
+    expect(r.unscored).toBe(0);
+    // Every graded call's p is the Python's, to the last digit served.
+    const g = gradedCalls(w.read, { doc: FORM_DOC, outcomes: w.outcomes, notes: w.notes, rule: await loadFormRule() });
+    expect(g.calls.length).toBe(r.calls);
+    const graded = new Set(w.outcomes.filter((o) => o.record.t * 1000 < Date.parse(w.read.to)).map((o) => o.id - 1));
+    expect(graded.size).toBe(r.calls);
+    const sorted = (xs: number[]) => [...xs].sort((a, b) => a - b);
+    expect(sorted(g.calls.map((c: { p: number }) => c.p))).toEqual(sorted([...graded].map((i) => rowOf[i]!.pModel)));
+    // The score's Brier is the Python's p graded: per operator, then the mean over operators.
+    const byOp = new Map<string, number[]>();
+    for (const i of graded) (byOp.get(calls[i]!.user) ?? byOp.set(calls[i]!.user, []).get(calls[i]!.user)!).push((rowOf[i]!.pModel - +calls[i]!.ok) ** 2);
+    const brier = [...byOp.values()].reduce((s, xs) => s + xs.reduce((a, b) => a + b, 0) / xs.length, 0) / byOp.size;
+    for (const b of [r.baselines.today, r.baselines.pastOnly]) {
+      expect(b.scoreBrier).toBeCloseTo(brier, 12);
+      expect(b.skill).toBeCloseTo(1 - brier / b.baselineBrier, 12);
+    }
+    // The baselines do not look at the score: the same calls under a contact step, with the same past-only numbers, have the same ones.
+    const doc = { ...DOC, baseline: FORM_DOC.baseline };
+    const today = world(calls.map(({ basis: _b, of: _o, ...c }) => c));
+    const r0 = await grade(today, { doc, versions: versionsOf(today, doc) });
+    expect(r0.calls).toBe(r.calls);
+    for (const way of ["today", "pastOnly"] as const) {
+      expect(r.baselines[way].rule).toBe(r0.baselines[way].rule);
+      expect(r.baselines[way].baselineBrier).toBe(r0.baselines[way].baselineBrier);
+    }
+  });
+
+  it("refuses a copy whose p does not come out again, at 6 places, from its kept inputs under the version's form", async () => {
+    const { calls } = formCalls();
+    const fresh = () => world(calls, { form: FORM });
+    expect((await gradeForm(fresh())).verdict).toMatch(/pass|fail/);
+    // The p moved in its 6th place.
+    const moved = fresh();
+    noteOf(moved, 5).scores[0]!.p! += 1e-6;
+    await expect(gradeForm(reread(moved))).rejects.toThrow(/^1 graded calls' p does not come out the same, to the form's 6 places, when worked out again from the copy's kept inputs/);
+    // An input changed, the p left: the called station had not reported the operator after all.
+    const input = fresh();
+    const of = Object.values(noteOf(input, 7).inputs.of)[0]!;
+    expect(of[3]).toBe(1);
+    of[3] = 0;
+    await expect(gradeForm(input)).rejects.toThrow(/worked out again/);
+    // No inputs kept at all (call 8, on a day before the read; call 9 is on the read's day).
+    const none = fresh();
+    delete (noteOf(none, 8) as { inputs?: unknown }).inputs;
+    await expect(gradeForm(none)).rejects.toThrow(/worked out again/);
+    // A p where the rule gives none (decision 226 (c)): the window was not ready.
+    const cold = fresh();
+    noteOf(cold, 11).inputs.window = "cold";
+    await expect(gradeForm(cold)).rejects.toThrow(/worked out again/);
+  });
+
+  it("counts a copy with no p under a form, and why, against coverage, as today", async () => {
+    const { calls } = formCalls();
+    const all = await gradeForm(world(calls, { form: FORM }));
+    // Ten calls of one operator, on days before the read, whose copies the server gave no p (an unready window): not graded, unscored.
+    const w = world(calls, { form: FORM });
+    for (const i of [0, 1, 2, 3, 4, 5, 6, 7, 8, 10]) {
+      const n = noteOf(w, i);
+      n.inputs.window = "stale";
+      Object.assign(n.scores[0]!, { p: null, why: "window: stale" });
+      (w.outcomes[i]!.record as { p: number | null }).p = null;
+    }
+    const r = await gradeForm(reread(w));
+    expect(r.unscored).toBe(10);
+    expect(r.calls).toBeLessThan(all.calls);
+  });
+
+  it("refuses params with both a contact step and a form, or neither", async () => {
+    const w = world(formCalls().calls, { form: FORM });
+    const both = { ...FORM_DOC, contact: CONTACT };
+    await expect(gradeForm(w, { doc: both, versions: versionsOf(w, both) })).rejects.toThrow(/contact step or a form, not both/);
+    const neither = { hearsYou: {}, baseline: FORM_DOC.baseline };
+    await expect(gradeForm(w, { doc: neither, versions: versionsOf(w, neither) })).rejects.toThrow(/contact step or form/);
+  });
+
+  it("grades a form version from the command line, under plain Node", () => {
+    const { calls } = formCalls(150, 9);
+    const w = world(calls, { form: FORM, size: SIZE });
+    const dir = mkdtempSync(join(tmpdir(), "grade-form-cli-"));
+    for (const [name, v] of Object.entries({ read: w.read, doc: FORM_DOC, outcomes: w.outcomes, scores: w.notes, versions: versionsOf(w, FORM_DOC) })) writeFileSync(join(dir, `${name}.json`), JSON.stringify(v));
+    const file = (name: string) => join(dir, `${name}.json`);
+    const out = spawnSync(process.execPath, ["tools/grade-version.mjs", file("read"), file("doc"), "--outcomes", file("outcomes"), "--scores", file("scores"), "--versions", file("versions"), "--resamples", "200"], { encoding: "utf8", timeout: 60_000 });
+    expect([out.status, out.stderr]).toEqual([0, ""]);
+    expect(out.stdout).toMatch(/version 1: 6000 counted calls/);
+    expect(out.stdout).toMatch(/practice only: not a verdict \(no --chain\): (pass|fail)/);
+    // A copy that does not come out again stops it.
+    noteOf(w, 3).scores[0]!.p! += 1e-6;
+    writeFileSync(file("scores"), JSON.stringify(w.notes));
+    writeFileSync(file("read"), JSON.stringify(readOf(w.outcomes, w.notes, 1, Date.parse(w.read.to))));
+    const bad = spawnSync(process.execPath, ["tools/grade-version.mjs", file("read"), file("doc"), "--outcomes", file("outcomes"), "--scores", file("scores"), "--versions", file("versions"), "--resamples", "200"], { encoding: "utf8", timeout: 60_000 });
+    expect([bad.status, bad.stderr]).toEqual([1, expect.stringMatching(/p does not come out the same/)]);
   });
 });
 
