@@ -297,12 +297,26 @@ describe("the reply: areas and counts only", () => {
       expect(load).not.toHaveBeenCalled();
     });
 
-    it("trees that cannot be loaded are a 503, as the others are", async () => {
+    it("trees that cannot be loaded leave the reply as without them, byte for byte: the counts, no chance, no mark", async () => {
       const logged = vi.spyOn(console, "error").mockImplementation(() => {});
       storeWindows(bucket, END, [], [END + H - DAY]);
       await run(END + 1_000, bucket);
-      expect((await asked("?square=EN52&band=20m", async () => { throw new Error("no trees"); })).status).toBe(503);
+      const r = await asked("?square=EN52&band=20m", async () => { throw new Error("no trees"); });
+      expect(r.status).toBe(200);
+      const text = await r.text(), body = JSON.parse(text) as ReachReply;
+      cache = fakeCache();
+      expect(text).toBe(await (await ask("?square=EN52&band=20m")).text());
+      expect(body.fields.map((f) => f.chance)).toEqual([null, null]);
+      expect(body.fields.find((f) => f.field === "JO")!.receivers).toBe(6);
+      expect("reduced" in body).toBe(false);
+      expect(logged).toHaveBeenCalledTimes(1);
       logged.mockRestore();
+      // The full trees failing too is the 503 it always was.
+      cache = fakeCache();
+      live.mockRejectedValueOnce(new Error("no trees"));
+      const both = vi.spyOn(console, "error").mockImplementation(() => {});
+      expect((await asked("?square=EN52&band=20m", async () => { throw new Error("no trees"); })).status).toBe(503);
+      both.mockRestore();
     });
   });
 

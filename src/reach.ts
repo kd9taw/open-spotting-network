@@ -334,7 +334,9 @@ export async function reachRoute(request: Request, d: { bucket: Bucket; cache: P
   const age = Math.min(900, Math.max(60, Math.round((doc.asOf * 1000 + QUARTER_MS + 60_000 - d.now) / 1000)));
   let models: ReachModels;
   try {
-    models = await (needsReduced(doc) && d.reduced ? d.reduced() : d.models());
+    // Without the reduced trees the hour has the counts and no chance, which is what the full ones give for it.
+    const reduced = needsReduced(doc) && d.reduced ? await d.reduced().catch((e: unknown) => console.error("reach: the reduced models cannot be used", e)) : undefined;
+    models = reduced ?? (await d.models());
   } catch (e) {
     console.error("reach: the models cannot be used", e);
     return unavailable(WHY.models);

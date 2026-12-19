@@ -539,6 +539,15 @@ describe("measured and null: a hole is never \"not heard\"", () => {
       expect(row(fieldDoc("EN", b), "20m", 291)?.[3]).toBe(0.6);
     });
 
+    it("with only the hour 24 back missing, the hour 23 back is out of the shares too, though it is the newer", async () => {
+      for (const input of ["nd", "share", "nbshare", "fashare"] as const) {
+        const b = start([END - 24 * H], heldHours(END).slice(1).map((e) => hourWith(e, [[c, 1], [K(FN, "20m", 291), 1]])));
+        await refresh(b, async () => on(input));
+        expect(row(fieldDoc("EN", b), "20m", 291)?.[3], input).toBe(0.4);
+        expect(replied(b).reduced).toBe(true);
+      }
+    });
+
     it("with yesterday's three held, or a last hour missing, or too few of the last day's, or a hole in the hour itself, all is as without it, byte for byte, and its trees are never loaded", async () => {
       const load = vi.fn(async () => on("n1"));
       const holed = fakeBridge(captureOf(hourSpots()).filter((r) => r.at < END - 40 * 60_000 || r.at > END - 30 * 60_000));

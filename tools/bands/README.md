@@ -80,13 +80,27 @@ settings, with every input made from yesterday's windows set to 0 and those wind
 day shares. The server uses them, and marks the reply `"reduced": true`, only when one of those windows
 is missing. `test/reduced-models.test.ts` checks that no tree reads yesterday.
 
-On later days kept out of the fit, to 19 December 2026, by Brier skill over the best simple forecast
-that could also be made without yesterday (the last hour, the same hour two days before and the share of
-earlier days, as a logistic), with 95% intervals:
+Checked on days kept out of the fit, up to 19 December 2026, by Brier skill: how much smaller the
+mean squared error is than a simple forecast's. Two simple forecasts, both logistic curves that use
+nothing from yesterday; the first is the harder to beat, so it is the one to quote:
 
-| | skill | the full model on the same hours |
+| | skill over the stronger simple forecast | skill over the plainer one | full model over the plainer one |
+|---|---|---|---|
+| bands | **+14.4%** (12.5 to 16.3) | +25.8% (24.3 to 27.2) | +29.2% |
+| reach, no offset | **+2.3%** (1.9 to 2.8) | +3.2% (2.8 to 3.7) | +3.7% |
+| reach, with an offset | **+12.2%** (11.7 to 12.7) | +12.9% (12.0 to 13.7) | +13.3% |
+| DXCC | **+5.8%** (5.0 to 6.5) | +7.6% (6.8 to 8.3) | +10.5% |
+
+What each simple forecast uses:
+
+| | the plainer one | the stronger one uses these too |
 |---|---|---|
-| bands | +25.8% (24.3 to 27.2) | +29.2% |
-| reach, no offset | +3.2% (2.8 to 3.7) | +3.7% |
-| reach, with an offset | +12.9% (12.0 to 13.7) | +13.3% |
-| DXCC | +7.6% (6.8 to 8.3) | +10.5% |
+| bands | open in the last hour; open at the same hour two days before; the share of earlier days it was open | senders, receivers and the smaller of the two in the last hour; open in each of the two hours before; the log-odds of the share |
+| reach | the share of the area's senders reported there in the last 60 minutes, in the last 15, and two days before | the log-odds of those shares; senders in the area; receivers in the far field; the distance |
+| DXCC | heard in the last hour; heard at the same hour two days before; the share of earlier days it was heard | stations heard and receivers in the last hour; heard in each of the two hours before; the log-odds of the share; in how many of the last 24 hours the entity was heard anywhere on the band |
+
+The plainer one is fitted on the days before those it is judged on. The stronger one is fitted on every
+other judged day, later ones included, which favours it. Brackets are 95% intervals. For the stronger one
+they redraw whole days (bands, DXCC) or stations (reach), on a sample: a third of the bands rows, a fifth
+of the DXCC rows, and a third of the reach stations on 12 to 14 December only. The plainer one's use every
+row, redrawing blocks of 3 hours and paths, stations or areas.

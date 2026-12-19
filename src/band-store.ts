@@ -66,8 +66,8 @@ export interface BandStoreOptions {
   /**
    * The fewest spots any 5 minutes of the score window may hold before it reports itself short:
    * the feed was silent or nearly so. Default 5,000. In the capture of 4 to 19 December 2026
-   * the quietest 5 minutes held 21,177 and the middle one 120,752, all bands and hours; in the
-   * outage of 17 December, 1,054 at most.
+   * the quietest 5 minutes of any such window held 18,581, on the 4th, and 43,925 from the 5th on;
+   * the middle one held about 120,000, all bands and hours; in the outage of 17 December, 1,054 at most.
    */
   quietSpots?: number;
   /** The most spots in one capture row. Default 20,000, to stay well under the row size limit. */
