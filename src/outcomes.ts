@@ -418,7 +418,9 @@ export class Outcomes extends DurableObject<Env> {
   /**
    * Every record whose holding changed, done now: after a removal, an undo or the 30-day deletion,
    * so that no request finds the history "filling" and no row of the counts names a removed
-   * operator. A fault leaves the rest to the next step.
+   * operator. A fault leaves the rest to the next step: the next upload takes 1,000 records and the
+   * hourly alarm 20,000, redone records first, so the rows naming a removed operator go within the
+   * hour unless the fault comes again (each time logged) or more than 20,000 records are to redo.
    */
   private tryRedo() {
     try {
