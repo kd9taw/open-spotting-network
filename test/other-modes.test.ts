@@ -482,6 +482,11 @@ describe("the bridge object with other modes on", () => {
     await vi.advanceTimersByTimeAsync(1);
     await until(() => expect(puts.filter((p) => p.key.startsWith("capture/"))).toHaveLength(1));
     expect(captureAttempts).toBe(2);
+    // The snapshot's timer may be set after the second above has passed: the clock runs on until the add ends.
+    let ended = false;
+    const end = () => void (ended = true);
+    void adding.then(end, end);
+    while (!ended) await vi.advanceTimersByTimeAsync(1);
     await adding;
     expect(store.stats().ringSpots).toBe(1);
     expect(puts[0]!.key).toBe(`capture/2027-01-15/${START}.gz`);
