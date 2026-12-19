@@ -252,6 +252,26 @@ describe("the running counts give what the per-request read gave", () => {
     vi.setSystemTime(Date.now() + 1000);
     expect(await history()).toEqual(["ready", 2, 2]);
   });
+
+  it("gives none while records deleted by code without the counts are still in them, then the right values", async () => {
+    await s.outcome(record({ t: T0 - 4000 }));
+    await s.outcome(record({ call: "Q0OB", t: T0 - 4000 }));
+    vi.setSystemTime(Date.now() + 1000);
+    s.db.prepare("INSERT INTO set_aside (call, at) VALUES ('Q0OA', ?)").all(Date.now());
+    vi.setSystemTime(Date.now() + 31 * DAY);
+    // The 30-day deletion as the code before the counts does it, nothing else stored meanwhile.
+    s.db.prepare("DELETE FROM outcome_rows WHERE record ->> 'call' = 'Q0OA'").all();
+    s.db.prepare("DELETE FROM set_aside").all();
+    s.db.prepare("DELETE FROM called_rows WHERE id NOT IN (SELECT id FROM outcome_rows)").all();
+    await s.score({ targets: ["Q0DA"] });
+    expect(lastCopy().note.inputs!.history).toBe("filling");
+    await s.alarm();
+    await s.score({ targets: ["Q0DA"] });
+    const { at: T, note } = lastCopy();
+    expect(note.inputs!.history).toBe("ready");
+    expect(note.inputs!.of.Q0DA!.slice(7)).toEqual([1, 1, 0]);
+    expect(perRequestRead(s.db, ["Q0DA"], "Q0OP", T).of!.Q0DA).toEqual({ n: 1, ok: 1, n10m: 0 });
+  });
 });
 
 describe("a request's read of the history", () => {
