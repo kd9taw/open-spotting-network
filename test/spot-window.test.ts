@@ -50,8 +50,9 @@ const spot = (senderCall: string, receiverCall: string, extra: Partial<Spot> = {
   senderCall, senderGrid: "FN31", senderDxcc: 291, receiverCall, receiverGrid: "JO31", receiverDxcc: 230, ...extra,
 });
 
-const make = (extra: { maxHotSpots?: number; maxRowSpots?: number; rows?: CaptureRows; snapshot?: PlaceSnapshot } = {}) =>
-  new BandStore({ now: () => now, rows, maxBytes: 1e9, onEvent: (kind) => void events.push(kind), ...extra });
+/** A window is ready here however few spots these small fixtures hold; "a quiet feed" below tests the server's own floor. */
+const make = (extra: { quietSpots?: number; maxHotSpots?: number; maxRowSpots?: number; rows?: CaptureRows; snapshot?: PlaceSnapshot } = {}) =>
+  new BandStore({ now: () => now, rows, maxBytes: 1e9, onEvent: (kind) => void events.push(kind), quietSpots: 0, ...extra });
 
 /** A store on a capture of its own that has known every row for over two hours: loaded empty, long ago. */
 async function warm(extra: Parameters<typeof make>[0] = {}) {
@@ -262,6 +263,61 @@ describe("the 30-minute ring", () => {
     const ask = (Ti: number) => s.windowInputs({ at: Ti, call: "Q0OP", band: "20m", targets: ["Q0DX"] });
     expect((await ask(T0 + 90)).state).toBe("ready");
     expect(await ask(T0 + 91)).toEqual({ state: "stale", row: T0 * 1000 + 500, inputs: [null] });
+  });
+
+  describe("a quiet feed: short while any 5 minutes of the window held under 5,000 spots", () => {
+    const ask = (s: BandStore, Ti: number) => s.windowInputs({ at: Ti, call: "Q0OP", band: "20m", targets: ["Q0DX"] });
+    /** Rows every 30 s over (from, to], `n` spots a row: `n` times ten in 5 minutes. */
+    const feed = async (s: BandStore, from: number, to: number, n: number) => {
+      const row = Array.from({ length: n }, () => spot("Q0AA", "Q0RA"));
+      for (let t = from + 30; t <= to; t += 30) await at(s, t, row);
+    };
+    const own = () => warm({ quietSpots: undefined });
+
+    it("is ready at the floor in every 5 minutes, and short below it", async () => {
+      const enough = await own();
+      await feed(enough, T0 - 1800, T0, 500);
+      expect((await ask(enough, T0)).state).toBe("ready");
+      const under = await own();
+      await feed(under, T0 - 1800, T0, 499);
+      expect(await ask(under, T0)).toEqual({ state: "short", row: T0 * 1000, inputs: [null] });
+    });
+
+    it("stays short once spots are back after an outage, until the outage has left the window", async () => {
+      const s = await own();
+      await feed(s, T0 - 3600, T0, 600);
+      await feed(s, T0, T0 + 1800, 1); // nearly silent, and never stale
+      expect((await ask(s, T0 + 1800)).state).toBe("short");
+      const back = T0 + 1800, seen: [number, string][] = [];
+      for (let t = back; t < back + 2100; t += 60) {
+        await feed(s, t, t + 60, 600);
+        seen.push([t + 60 - back, (await ask(s, t + 60)).state]);
+      }
+      // 30 minutes less what a 5-minute stretch may lose and still hold 5,000 of its 6,000.
+      const ready = seen.find(([, state]) => state === "ready")![0];
+      expect(ready).toBeGreaterThanOrEqual(1740);
+      expect(ready).toBeLessThanOrEqual(1860);
+      expect(seen.every(([after, state]) => state === (after < ready ? "short" : "ready"))).toBe(true);
+    });
+
+    it("sees 6 silent minutes anywhere in the window, and not a gap of three", async () => {
+      for (const from of [T0 - 1800, T0 - 1500, T0 - 1110, T0 - 600, T0 - 410]) {
+        const s = await own();
+        await feed(s, T0 - 1800, from, 600);
+        await feed(s, from + 360, T0, 600);
+        expect((await ask(s, T0)).state, String(from - T0)).toBe("short");
+      }
+      const s = await own();
+      await feed(s, T0 - 1800, T0 - 900, 1500);
+      await feed(s, T0 - 720, T0, 1500);
+      expect((await ask(s, T0)).state).toBe("ready");
+    });
+
+    it("says stale, not short, when the feed has stopped", async () => {
+      const s = await own();
+      await feed(s, T0 - 1800, T0, 600);
+      expect((await ask(s, T0 + 400)).state).toBe("stale");
+    });
   });
 });
 
