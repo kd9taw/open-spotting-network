@@ -431,13 +431,47 @@ describe("a copy is cut and read as before", () => {
     expect(inputsOf(note.scores[0]!, note.inputs!).slice(0, 2)).toEqual([0, 0]);
   });
 
-  it("gives the operator's copy what is stored, and holds no inputs while it matches calls to copies", async () => {
+  // The owner's call of 2026-12-19: the operator gets everything about their own calls and
+  // scores, without figures built from other people's.
+  it("gives the operator's copy what is stored but the history of other operators' calls, cut or not, and leaves the stored copy as it was", async () => {
+    const spots = { ops_snr_med: -3.5, ops_near1500_snr: -4, ops_near1500_n: Math.log1p(7), dx_heard_me30: 1, dx_heard_me_snr: -9, dxs_snr_med: null, dxs_n30: Math.log1p(12) };
+    s.windowInputs = async (q: { targets: string[] }) => ({ state: "ready", row: T0 * 1000, at: T0, inputs: q.targets.map(() => spots) });
+    s.estimates = [{ h: 0.1234567890123456, basis: "own" }, null];
+    await s.outcome(record());
+    at(Date.now() + 1);
+    await s.score({ targets: [{ call: "Q0DA/P", snr: -7 }, "Q0DB"], app: 'nexus "inputs":{' });
+    // A copy from before the inputs were kept, spaced as nothing here writes it: given byte for byte.
+    const before = '{"call": "Q0OP", "band":"20m","mode":"FT8","app":"\\"inputs\\":","scores":[ {"call":"Q0DA","p":null,"h":0.10} ]}';
+    s.db.prepare("INSERT INTO score_rows (at, note) VALUES (?, ?)").all(Date.now(), before);
+    const stored = () => tables("SELECT id, at, note FROM score_rows ORDER BY id") as { id: number; at: number; note: string }[];
+    const exported = async () => (await s.call("GET", "/v0/export/scores?call=Q0OP")).text;
+    const head = (cut: string, scores: string) => `{"call":"Q0OP","band":"20m","mode":"FT8","app":"nexus \\"inputs\\":{","scores":[${scores}],"inputs":{"at":${T0},"row":${T0 * 1000},"window":"ready","of":{${cut}}}`;
+    const own = "[-3.5,-4,7,1,-9,null,12]";
+    const da = '{"call":"Q0DA/P","p":null,"show":false,"h":0.1234567890123456,"basis":"own","snr":-7,"version":0}';
+    const db = '{"call":"Q0DB","p":null,"show":false,"h":null,"basis":null,"version":0}';
+    const held = stored();
+    expect(JSON.parse(held[0]!.note).inputs).toMatchObject({ history: "ready", of: { Q0DA: [-3.5, -4, 7, 1, -9, null, 12, 1, 1, 1], Q0DB: [-3.5, -4, 7, 1, -9, null, 12, 0, 0, 0] } });
+    expect(await exported()).toBe(
+      `{"scores":[{"id":1,"at":${held[0]!.at},"note":${head(`"Q0DA":${own},"Q0DB":${own}`, `${da},${db}`)}}},{"id":2,"at":${held[1]!.at},"note":${before}}],"next":null}`);
+    expect(stored()).toEqual(held);
+    // Past eight days, cut to the station called.
+    at(Date.now() + 60_000);
+    await s.outcome(record({ call: "Q0OP", t: T0 + 30 }));
+    at(Date.now() + 9 * DAY);
+    await s.alarm();
+    const cut = stored();
+    expect(JSON.parse(cut[0]!.note).inputs.of).toEqual({ Q0DA: [-3.5, -4, 7, 1, -9, null, 12, 1, 1, 1] });
+    expect(await exported()).toContain(`"note":${head(`"Q0DA":${own}`, da)},"cut":true}}`);
+    expect(stored()).toEqual(cut);
+    // GET /v0/scores, the owner's for grading, gives the copy whole.
+    expect((await s.copies())[0]!.note).toEqual(JSON.parse(cut[0]!.note));
+  });
+
+  it("holds no inputs while it matches calls to copies", async () => {
     await s.score({});
     at(Date.now() + 60_000);
     const r = record({ call: "Q0OP", t: T0 + 30 });
     await s.outcome(r);
-    const page = JSON.parse((await s.call("GET", "/v0/export/scores?call=Q0OP")).text) as { scores: { note: unknown }[] };
-    expect(page.scores[0]!.note).toEqual((await s.lastCopy()).note);
     const notes = (s.outcomes as unknown as { notesFor(c: unknown[]): { note: object }[] }).notesFor([{ record: r }]);
     expect(notes).toHaveLength(1);
     expect(notes[0]!.note).not.toHaveProperty("inputs");
