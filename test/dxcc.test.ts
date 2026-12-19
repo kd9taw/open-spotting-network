@@ -498,6 +498,96 @@ describe("measured and null: a hole is never \"not heard\"", () => {
     }
   });
 
+  describe("with one of yesterday's three missing: the reduced forecast, marked", () => {
+    const c = K(EN, "20m", 291), yesterday = [END - 22 * H, END - 23 * H, END - 24 * H];
+    /** A model of one tree on one input: above a half gives 0.6 next hour, else 0.4. */
+    const on = (input: (typeof D.INPUTS)[number], o: Partial<DxModel> = {}) => tiny({ trees: [{ f: [D.INPUTS.indexOf(input)], t: [0.5], l: [~0], r: [~1], v: [Math.log(0.4 / 0.6), Math.log(0.6 / 0.4)] }], ...o });
+    const all = () => heldHours(END).slice(1).map((e) => hourWith(e, [[c, 1]]));
+    const start = (missing: number[], hs = all()) => {
+      const b = fakeBucket();
+      storeHours(b, hs.filter((h) => !missing.includes(h.end)));
+      return b;
+    };
+    const refresh = (b: ReturnType<typeof fakeBucket>, reduced?: () => Promise<DxModel>, capture = bridge) =>
+      X.refreshDxcc(END + 7 * 60_000, { bucket: b, capture, model: tiny(), ...(reduced && { reduced }) });
+    const replied = (b: ReturnType<typeof fakeBucket>, f = "EN") => X.dxccReply(fieldDoc(f, b)!, f, null);
+
+    it("gives the reduced model's chance and says so, in the field's document and the reply", async () => {
+      for (const missing of [...yesterday.map((e) => [e]), yesterday]) {
+        const b = start(missing);
+        const done = await refresh(b, async () => on("n1"));
+        expect(row(fieldDoc("EN", b), "20m", 291)?.slice(2, 4), missing.join()).toEqual([true, 0.6]);
+        expect(done.chances).toBeGreaterThan(0);
+        expect(replied(b).reduced).toBe(true);
+      }
+      // An hour held but not a measure is as one missing.
+      const b = start([END - 23 * H]);
+      storeHours(b, [hourWith(END - 23 * H, [], false)]);
+      await refresh(b, async () => on("n1"));
+      expect(replied(b).reduced).toBe(true);
+    });
+
+    it("reads none of yesterday's three, one still held included, as in its fit; usual and days still count it", async () => {
+      for (const input of ["yd", "ydn", "ydp", "gyd", "gayd", "nd", "share"] as const) {
+        const b = start([END - 22 * H]);
+        await refresh(b, async () => on(input));
+        expect(row(fieldDoc("EN", b), "20m", 291)?.slice(2), input).toEqual([true, 0.4, 1, 1]);
+      }
+      // The day before yesterday still counts in the share.
+      const b = start([END - 22 * H], [...all(), hourWith(END + H - 2 * DAY, [[c, 1]])]);
+      await refresh(b, async () => on("share"));
+      expect(row(fieldDoc("EN", b), "20m", 291)?.[3]).toBe(0.6);
+    });
+
+    it("with yesterday's three held, or a last hour missing, or too few of the last day's, or a hole in the hour itself, all is as without it, byte for byte, and its trees are never loaded", async () => {
+      const load = vi.fn(async () => on("n1"));
+      const holed = fakeBridge(captureOf(hourSpots()).filter((r) => r.at < END - 40 * 60_000 || r.at > END - 30 * 60_000));
+      const few = [...yesterday, ...Array.from({ length: 5 }, (_, i) => END - (10 + i) * H)]; // 17 of the last 24 left
+      for (const [missing, capture] of [[[], bridge], [[END - H, END - 23 * H], bridge], [[END - 2 * H, END - 23 * H], bridge], [few, bridge], [yesterday, holed]] as [number[], typeof bridge][]) {
+        const [a, b] = [start(missing), start(missing)];
+        await refresh(a, load, capture);
+        await refresh(b, undefined, capture);
+        const texts = (x: typeof a) => [...x.held].filter(([k]) => !k.startsWith("issued/"));
+        expect(texts(a)).toEqual(texts(b));
+        expect("reduced" in replied(a)).toBe(false);
+      }
+      expect(load).not.toHaveBeenCalled();
+    });
+
+    it("is not in the live grade, which is the full forecast's, and is withheld when that one is", async () => {
+      const b = start(yesterday), without = start(yesterday);
+      await refresh(b, async () => on("n1"));
+      await refresh(without);
+      expect(b.held.get("dxcc/last.json")).toBe(without.held.get("dxcc/last.json"));
+      const worse = start(yesterday);
+      worse.held.set("dxcc/grade/2026-12-10.json", JSON.stringify({ v: 1, cuts: { [tiny().cut]: { hours: [END / 1000 - 7200], cells: 100, heard: 50, model: 30, base: 20, bins: [] } } }));
+      await refresh(worse, async () => on("n1"));
+      expect(replied(worse).nextWhy).toBe(X.TEXT.nextWithheld);
+      expect(row(fieldDoc("EN", worse), "20m", 291)?.[3]).toBeNull();
+      expect("reduced" in replied(worse)).toBe(false);
+    });
+
+    it("a field the model was not tested in has no chance and no mark", async () => {
+      const b = start(yesterday);
+      await X.refreshDxcc(END + 7 * 60_000, { bucket: b, capture: bridge, model: tiny({ fields: ["JO"] }), reduced: async () => on("n1") });
+      expect(row(fieldDoc("EN", b), "20m", 291)?.[3]).toBeNull();
+      expect("reduced" in replied(b)).toBe(false);
+      expect(replied(b, "JO").reduced).toBe(true);
+    });
+
+    it("trees that cannot be loaded, or that read other inputs, cost the run nothing: no chance and no mark, as before", async () => {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      for (const load of [async () => { throw new Error("no trees"); }, async () => on("n1", { features: ["n1"] })]) {
+        const b = start(yesterday);
+        expect((await refresh(b, load)).chances).toBe(0);
+        expect(row(fieldDoc("EN", b), "20m", 291)?.slice(2, 4)).toEqual([true, null]);
+        expect("reduced" in replied(b)).toBe(false);
+      }
+      expect(logged).toHaveBeenCalledTimes(2);
+      logged.mockRestore();
+    });
+  });
+
   it("with one earlier day held, share is that day's and nd is 1; a day held and not heard counts as not heard; a day with a hole is out of usual and days", async () => {
     const c = K(EN, "20m", 291);
     const read = (hs: Hour[]) => async (e: number) => hs.find((h) => h.end === e);

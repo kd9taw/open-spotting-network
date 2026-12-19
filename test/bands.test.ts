@@ -262,6 +262,74 @@ describe("earlier windows the server has no record of", () => {
     }
   });
 
+  describe("with one of yesterday's three missing: the reduced forecast, marked", () => {
+    /** A model of one tree on one input: above a half gives 0.6 next hour, else 0.4. */
+    const on = (input: (typeof B.FEATURES)[number], cells = [C20]) => ({ ...tiny(cells), trees: [{ f: [B.FEATURES.indexOf(input)], t: [0.5], l: [~0], r: [~1], v: [Math.log(0.4 / 0.6), Math.log(0.6 / 0.4)] }] });
+    const refresh = (reduced: () => Promise<Model>, b = bucket) => N.refreshBands(END + 1_000, { bucket: b, capture: bridge, model: onYesterday([C20]), reduced });
+    const lastTwo = [END - H, END - 2 * H], yesterday = heldEnds(END).filter((e) => !lastTwo.includes(e));
+
+    it("gives the reduced model's chance and says so, in the document, the copy kept and the reply", async () => {
+      vi.useFakeTimers({ now: END + 1_000, toFake: ["Date"] });
+      try {
+        for (const missing of [...yesterday.map((e) => [e]), yesterday]) {
+          bucket.held.clear();
+          storeWindows(bucket, heldEnds(END).filter((e) => !missing.includes(e)), [C20]);
+          const doc = await refresh(async () => on("o0"));
+          expect(row(doc, C20)?.slice(1, 3), missing.join()).toEqual([true, 0.6]);
+          expect(doc.reduced).toBe(true);
+          const stored = bucket.held.get("bands/now.json")!;
+          expect(stored).toBe(JSON.stringify(doc));
+          expect(gunzipSync(bucket.held.get(`issued/v1/bands/2026-12-10/${END / 1000}.json.gz`) as unknown as Uint8Array).toString("utf8")).toBe(stored);
+          const reply = N.fieldReply(doc, "EN");
+          expect(reply.reduced).toBe(true);
+          expect(reply.regions[0]!.out.find((e) => e.band === "20m")?.next).toBe(0.6);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("reads none of yesterday's three, one still held included, as in its fit; usual and days still count it", async () => {
+      const held = END + H - DAY; // open in it, and held
+      for (const input of ["o_y", "o_yn", "o_yp", "ndays", "clim"] as const) {
+        bucket.held.clear();
+        storeWindows(bucket, [...lastTwo, held, END - DAY], [C20]);
+        expect(row(await refresh(async () => on(input)), C20)?.slice(1), input).toEqual([true, 0.4, 1, 1]);
+      }
+      // The day before yesterday still counts in the share.
+      storeWindows(bucket, [END + H - 2 * DAY], [C20]);
+      expect(row(await refresh(async () => on("clim")), C20)?.[2]).toBe(0.6);
+    });
+
+    it("with yesterday's three held, or a last hour missing, or a hole in the hour itself, all is as without it, byte for byte, and its trees are never loaded", async () => {
+      const load = vi.fn(async () => on("o0") as Model);
+      const holed = fakeBridge(captureOf(hourSpots()).filter((r) => r.at < END - 40 * 60_000 || r.at > END - 30 * 60_000));
+      for (const [ends, capture] of [[heldEnds(END), bridge], ...lastTwo.map((m) => [heldEnds(END).filter((e) => e !== m), bridge]), [[END - H, ...yesterday.slice(1)], bridge], [lastTwo, holed]] as [number[], typeof bridge][]) {
+        const [a, b] = [fakeBucket(), fakeBucket()];
+        for (const x of [a, b]) storeWindows(x, ends, [C20]);
+        const doc = await N.refreshBands(END + 1_000, { bucket: a, capture, model: onYesterday([C20]), reduced: load });
+        await N.refreshBands(END + 1_000, { bucket: b, capture, model: onYesterday([C20]) });
+        expect([...a.held].filter(([k]) => !k.startsWith("issued/"))).toEqual([...b.held].filter(([k]) => !k.startsWith("issued/")));
+        expect("reduced" in doc || "reduced" in N.fieldReply(doc, "EN")).toBe(false);
+      }
+      expect(load).not.toHaveBeenCalled();
+    });
+
+    it("trees that cannot be loaded, or that read other inputs, cost the run nothing: no chance and no mark, as before", async () => {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      for (const load of [async () => { throw new Error("no trees"); }, async () => ({ ...on("o0"), features: ["o0"] })]) {
+        bucket.held.clear();
+        storeWindows(bucket, lastTwo, [C20]);
+        const doc = await refresh(load);
+        expect(row(doc, C20)?.slice(1, 3)).toEqual([true, null]);
+        expect("reduced" in doc).toBe(false);
+        expect(bucket.held.has("bands/now.json") && bucket.held.has("reach/now.json")).toBe(true);
+      }
+      expect(logged).toHaveBeenCalledTimes(2);
+      logged.mockRestore();
+    });
+  });
+
   it("with one earlier day held, gives what that day says, not diluted by the days before it", async () => {
     storeWindows(bucket, heldEnds(END), [C20]);
     const doc = await N.refreshBands(END + 1_000, { bucket, capture: bridge, model: onYesterday([C20]) });

@@ -20,17 +20,19 @@ const { env } = (globalThis as unknown as { process: { env: Record<string, strin
 const out = mkdtempSync(`${tmpdir()}/model-modules-`);
 afterAll(() => rmSync(out, { recursive: true, force: true }));
 
-it("ships the DXCC trees as a module of their own, imported on use, not as script source", () => {
+it("ships the DXCC trees and the reduced forecasts' as modules of their own, imported on use, not as script source", () => {
   // A dry run builds what a deploy would upload and sends nothing.
   execFileSync("node", ["node_modules/wrangler/bin/wrangler.js", "deploy", "--dry-run", "--outdir", out], {
     env: { ...env, WRANGLER_SEND_METRICS: "false" },
     stdio: "pipe",
   });
   const files = readdirSync(out);
-  const module = files.find((f) => f.endsWith("-dxcc-model.json"));
-  expect(module, files.join(", ")).toBeDefined();
-  expect(readFileSync(`${out}/${module}`, "utf8")).toBe(readFileSync("src/dxcc-model.json", "utf8"));
   const script = readFileSync(`${out}/index.js`, "utf8");
-  expect(script).toContain(`import("./${module}")`);
-  expect(script).not.toContain("src/dxcc-model.json");
+  for (const name of ["dxcc-model.json", "bands-reduced-model.json.gz", "dxcc-reduced-model.json.gz", "reach-reduced-model.json.gz", "reach-offset-reduced-model.json.gz"]) {
+    const module = files.find((f) => f.endsWith(`-${name}`));
+    expect(module, files.join(", ")).toBeDefined();
+    expect(readFileSync(`${out}/${module}`)).toEqual(readFileSync(`src/${name}`));
+    expect(script).toContain(`import("./${module}")`);
+    expect(script).not.toContain(`src/${name}`);
+  }
 }, 120_000);

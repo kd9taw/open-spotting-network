@@ -259,6 +259,53 @@ describe("the reply: areas and counts only", () => {
     expect(body.fields.find((f) => f.field === "JO")!.receivers).toBe(6);
   });
 
+  describe("with yesterday's hour not held: the reduced forecast, marked", () => {
+    const flat = (features: readonly string[], p: number): ReachModel => ({ features: [...features], cut: "2026-12-12T00:00:00Z", trees: [{ f: [], t: [], l: [], r: [], v: [logit(p)] }] });
+    const load = vi.fn(async () => ({ ...R.reachModels(flat(R.FIELD_FEATURES, 0.15), flat(R.OFFSET_FEATURES, 0.45)), reduced: true as const }));
+    const live = vi.fn(async () => models);
+    const asked = async (query: string, reduced: () => ReturnType<typeof load> = load) =>
+      R.reachRoute(new Request(`https://api.openspotting.org/v0/reach${query}`), { bucket, cache, now: END + 60_000, models: live, reduced });
+    const line1 = () => JSON.parse(gunzipSync(bucket.held.get([...bucket.held.keys()].find((k) => k.startsWith("issued/v1/reach/"))!) as unknown as Uint8Array).toString("utf8").split("\n")[0]!);
+    beforeEach(() => void (load.mockClear(), live.mockClear(), (cache = fakeCache()), (bucket = fakeBucket())));
+
+    it("gives the reduced trees' chance and says so, with and without an offset; the copy kept says which trees", async () => {
+      storeWindows(bucket, END, [], [END + H - DAY]);
+      await run(END + 1_000, bucket);
+      for (const [query, chance] of [["", 0.15], ["&offset=none", 0.45], ["&offset=3", 0.45]] as const) {
+        const body = await json(await asked(`?square=EN52&band=20m${query}`));
+        expect(body.reduced).toBe(true);
+        expect(body.fields.map((f) => f.chance)).toEqual([chance, chance]);
+        expect(body.fields.find((f) => f.field === "JO")!.receivers).toBe(6);
+      }
+      expect(live).not.toHaveBeenCalled();
+      expect(line1()).toEqual({ cuts: R.REACH_CUTS, reduced: true });
+    });
+
+    it("with it held, or a hole in the hour itself, the reply is as without it, byte for byte, and its trees are never loaded", async () => {
+      const holed = fakeBridge(captureOf(hourSpots()).filter((r) => r.at < END - 40 * 60_000 || r.at > END - 30 * 60_000));
+      for (const [skip, capture] of [[[], bridge], [[END + H - DAY], holed]] as [number[], typeof bridge][]) {
+        bucket = fakeBucket();
+        storeWindows(bucket, END, [[B.cellOf(b20, EN, JO), 3]], skip);
+        await run(END + 1_000, bucket, capture);
+        cache = fakeCache();
+        const text = await (await asked("?square=EN52&band=20m&offset=3")).text();
+        cache = fakeCache();
+        expect(text).toBe(await (await ask("?square=EN52&band=20m&offset=3")).text());
+        expect("reduced" in JSON.parse(text)).toBe(false);
+        expect(line1()).toEqual({ cuts: R.REACH_CUTS });
+      }
+      expect(load).not.toHaveBeenCalled();
+    });
+
+    it("trees that cannot be loaded are a 503, as the others are", async () => {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      storeWindows(bucket, END, [], [END + H - DAY]);
+      await run(END + 1_000, bucket);
+      expect((await asked("?square=EN52&band=20m", async () => { throw new Error("no trees"); })).status).toBe(503);
+      logged.mockRestore();
+    });
+  });
+
   it("refuses with 503 and no-store when there is no document, or it is over 45 minutes old", async () => {
     const old = await ask("?square=EN52&band=20m", undefined, END + 46 * 60_000);
     expect(old.status).toBe(503);
