@@ -354,7 +354,7 @@ async function decodesPage(env: Env, url: URL, call: string): Promise<Response> 
 /**
  * GET /v0/export/outcomes, /scores and /past-calls, the owner's only: a page of the callsign's
  * contact records, score copies or past calls, each as the one-reply copy gave it, never parsed
- * again; `next` is the request for the next page, or null after the last.
+ * again here; `next` is the request for the next page, or null after the last.
  */
 async function rowsPage(env: Env, url: URL, call: string): Promise<Response> {
   const after = url.searchParams.get("after") ?? "0";

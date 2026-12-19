@@ -9,7 +9,7 @@ import { timingRecord } from "./timing";
 import { keepCardsWithheld } from "./cards";
 import { exportPage } from "./export-page";
 import type { Curves } from "./live-score";
-import { calledBefore, keepInputs, type CalledBefore, type HistoryState } from "./score-inputs";
+import { calledBefore, keepInputs, operatorsNote, type CalledBefore, type HistoryState } from "./score-inputs";
 import type { FeedBridge } from "./feed-bridge";
 import { READ_BY_MS, READ_FROM_MS, attempts, badAnnouncement, checkParams, inForce, paramsHash, refuseAnnouncement, strictIso, type Version } from "./versions";
 
@@ -859,7 +859,8 @@ export class Outcomes extends DurableObject<Env> {
   /**
    * A page of the copy's contact records or score copies held under `call`, in every form, and not
    * set aside: the rows numbered after `after` (0 for the first page), in order, each as the JSON
-   * text of what the one-reply copy gave, the stored record or note put in as stored (exportPage).
+   * text of what the one-reply copy gave, the stored record or note put in as stored (exportPage),
+   * but for a score copy's history of other operators' calls (operatorsNote).
    */
   exportRows(kind: "outcomes" | "scores", call: string, after: number): { texts: string[]; after: number | null } {
     const sql = this.ctx.storage.sql;
@@ -871,7 +872,7 @@ export class Outcomes extends DurableObject<Env> {
       return exportPage(rows, (r) => `{"id":${r.id},"at":${JSON.stringify(r.at)},"from":${JSON.stringify(r.sender)},"record":${r.record}}`);
     }
     const rows = sql.exec<{ id: number; at: number; note: string }>(`SELECT id, at, note FROM score_rows WHERE ${where}`, after, ...forms);
-    return exportPage(rows, (r) => `{"id":${r.id},"at":${JSON.stringify(r.at)},"note":${r.note}}`);
+    return exportPage(rows, (r) => `{"id":${r.id},"at":${JSON.stringify(r.at)},"note":${operatorsNote(r.note)}}`);
   }
 
   async addOutcomes(records: unknown, ip: string, userAgent: string | null = null) {

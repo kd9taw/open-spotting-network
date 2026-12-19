@@ -208,6 +208,20 @@ export function keepInputs(
   return { at: spots?.at ?? null, row: spots?.row ?? null, window: spots?.state ?? "failed", history: history.state, of };
 }
 
+/**
+ * A copy's stored note as its operator is given it (Outcomes.exportRows): without the history's
+ * state and its n, ok and n10m, which count other operators' calls (the owner's call of
+ * 2026-12-19). Only a note with inputs is parsed; any other is given as stored. Inside a string
+ * the quotes are escaped, so the text looked for is always a key.
+ */
+export function operatorsNote(note: string): string {
+  if (!note.includes('"inputs":')) return note;
+  const copy = JSON.parse(note) as { inputs: Partial<KeptInputs> & Pick<KeptInputs, "of"> };
+  delete copy.inputs.history;
+  for (const values of Object.values(copy.inputs.of)) values.length = 7;
+  return JSON.stringify(copy);
+}
+
 /** Inputs 1 to 14 (INPUTS) of one station of a copy, null where missing. A score without h has no x. */
 export function inputsOf(score: NoteScore, kept: KeptInputs): (number | null)[] {
   const x = typeof score.h === "number" ? logit(score.h) : null, db = typeof score.snr === "number" ? score.snr / 10 : null;
