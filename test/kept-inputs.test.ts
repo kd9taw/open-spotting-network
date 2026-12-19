@@ -1,0 +1,382 @@
+// Decision 154: score version 1's inputs 1 to 14, worked out for each score request that keeps a
+// copy and kept beside the copy's scores under version 0. The reply, `p`, the fingerprint chain
+// and every reader of a copy stay as they were.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import golden from "./score-inputs-golden.json";
+
+vi.mock("cloudflare:workers", () => ({
+  DurableObject: class {
+    constructor(public ctx: unknown, public env: unknown) {}
+  },
+}));
+vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sockets in tests"); } }));
+
+const { Outcomes } = await import("../src/outcomes");
+const { FeedBridge } = await import("../src/feed-bridge");
+const { default: worker } = await import("../src/index");
+const { INPUTS, inputsOf } = await import("../src/score-inputs");
+const { scoreFor, noteIndex } = await import("../src/gate0");
+const { Server, playGolden, ctxOver } = await import("./inputs-server");
+const C = { Outcomes, FeedBridge, worker };
+
+// Node has no crypto.subtle.timingSafeEqual; the Workers runtime does.
+const subtle = crypto.subtle as SubtleCrypto & { timingSafeEqual?: (a: ArrayBuffer, b: ArrayBuffer) => boolean };
+subtle.timingSafeEqual ??= (a, b) => {
+  const [x, y] = [a, b].map((v) => new Uint8Array(v as ArrayBuffer)) as [Uint8Array, Uint8Array];
+  return x.length === y.length && x.every((v, i) => v === y[i]);
+};
+
+const T0 = 1_800_000_000; // seconds, on the hour
+const HOUR = 3_600_000, DAY = 24 * HOUR;
+const at = (ms: number) => vi.setSystemTime(ms);
+let s: InstanceType<typeof Server>;
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: T0 * 1000, toFake: ["Date"] });
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  s = new Server(C);
+  s.windowInputs = async (q: { targets: string[] }) => ({ state: "cold", row: null, inputs: q.targets.map(() => null), at: T0 });
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+const record = (x: Record<string, unknown> = {}) => ({
+  v: 1, kind: "call", call: "Q0OS", app: "osn-companion/0.3.1", t: Math.floor(Date.now() / 1000) - 60, band: "20m", mode: "FT8", me: "FN31", dx: "Q0DA",
+  snr: -5, snrAge: 10, ntx: 2, init: "me", p: null, shown: false, ok: true, logged: false, ...x,
+});
+/** [n, contacts, calls in the last 10 minutes] of Q0DA in a copy made now, and the history's state. */
+async function history(target = "Q0DA") {
+  await s.score({ targets: [target] });
+  const { inputs } = (await s.lastCopy()).note;
+  return { state: inputs!.history, got: inputs!.of.Q0DA!.slice(7) };
+}
+const ready = (n: number, ok: number, n10 = n) => ({ state: "ready", got: [n, ok, n10] });
+const tables = (q: string) => s.db.prepare(q).all() as Record<string, unknown>[];
+
+describe("the kept inputs are the frozen test's", () => {
+  it("gives features.py's value for every input of every station, window edges included", async () => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const played = await playGolden(C);
+    const copies = await played.copies();
+    expect(INPUTS).toEqual(golden.inputs);
+    expect(copies).toHaveLength(golden.requests.length);
+    let seen = 0;
+    golden.requests.forEach((q, i) => {
+      const { note, at: T } = copies[i]!;
+      expect(T).toBe(q.at);
+      expect(note.inputs).toMatchObject({ window: "ready", history: "ready", at: Math.floor(q.at / 1000) });
+      q.targets.forEach((t, j) => {
+        const got = inputsOf(note.scores[j]!, note.inputs!);
+        t.want.forEach((w, k) => {
+          const why = `request ${i}, ${t.call}, ${INPUTS[k]}`;
+          if (w === null) expect(got[k], why).toBeNull();
+          else expect(got[k], why).toBeCloseTo(w, 12);
+          seen++;
+        });
+      });
+    });
+    expect(seen).toBe(131 * 14);
+  }, 60_000);
+
+  it("keeps counts in place of their logarithms without losing any, up to a full ring", () => {
+    let wrong = 0;
+    for (let n = 0; n <= 1_400_000; n++) if (Math.round(Math.expm1(Math.log1p(n))) !== n) wrong++;
+    expect(wrong).toBe(0);
+  });
+});
+
+describe("the reply and the rest of the copy do not change", () => {
+  const SCORES = [{ call: "Q0DA", p: null, show: false }, { call: "Q0DB/P", p: null, show: false }];
+  const ask = { targets: [{ call: "Q0DA", snr: -7 }, "Q0DB/P"], app: "nexus/1.30.0" };
+
+  it("gives the same bytes whatever becomes of the inputs, and the same entries in the copy", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    s.estimates = [{ h: 0.31, basis: "own" }, null];
+    await s.outcome(record());
+    const answers: string[] = [];
+    const ways = [
+      s.windowInputs,
+      async (q: { targets: string[] }) => ({ state: "ready", row: T0 * 1000, at: T0, inputs: q.targets.map(() => ({ ops_snr_med: -3, ops_near1500_snr: null, ops_near1500_n: 0, dx_heard_me30: 0, dx_heard_me_snr: null, dxs_snr_med: null, dxs_n30: 0 })) }),
+      async () => { throw new Error("no such method"); },
+      () => { throw new Error("no such method"); },
+      async () => "nonsense",
+    ];
+    for (const way of ways) {
+      s.windowInputs = way as never;
+      answers.push(await s.score(ask));
+    }
+    const { ATTRIBUTION } = await import("../src/intake");
+    // Written out, so a change to the reply fails whatever the code says.
+    expect(new Set(answers)).toEqual(new Set([JSON.stringify({ v: 1, asOf: T0, ttl: 120, me: null, scores: SCORES, attribution: ATTRIBUTION })]));
+    for (const { note } of await s.copies()) {
+      const { inputs, ...rest } = note;
+      expect(inputs).toBeDefined();
+      expect(JSON.stringify(rest)).toBe(
+        '{"call":"Q0OP","band":"20m","mode":"FT8","app":"nexus/1.30.0","scores":[{"call":"Q0DA","p":null,"show":false,"h":0.31,"basis":"own","snr":-7,"version":0},{"call":"Q0DB/P","p":null,"show":false,"h":null,"basis":null,"version":0}]}');
+    }
+  });
+
+  it("asks for nothing and keeps nothing when the request says not to keep a copy", async () => {
+    const asked = vi.fn();
+    s.windowInputs = asked;
+    await s.score({ keep: false });
+    expect(asked).not.toHaveBeenCalled();
+    expect(await s.copies()).toEqual([]);
+  });
+
+  it("hashes the same grading row and chain with the inputs kept as without", async () => {
+    // The chain's random bytes made the same for both servers.
+    vi.spyOn(crypto, "getRandomValues").mockImplementation(((a: Uint8Array) => a.fill(7)) as never);
+    const chain = async (keep: boolean) => {
+      at(T0 * 1000);
+      s = new Server(C);
+      s.estimates = [{ h: 0.31, basis: "own" }];
+      s.windowInputs = async () => ({ state: "cold", row: null, at: T0, inputs: [null] });
+      await s.alarm();
+      await s.score({});
+      if (!keep) s.db.prepare("UPDATE score_rows SET note = json_remove(note, '$.inputs')").all();
+      at(T0 * 1000 + 60_000);
+      await s.outcome(record({ call: "Q0OP", t: T0 + 30 }));
+      for (let h = 1; h <= 3; h++) { at(T0 * 1000 + h * HOUR); await s.alarm(); }
+      const rows = tables("SELECT row FROM chain_rows");
+      expect(rows).toHaveLength(1);
+      return { rows, hashes: tables("SELECT hour, hash FROM fingerprints ORDER BY hour") };
+    };
+    const without = await chain(false);
+    expect(await chain(true)).toEqual(without);
+    // What a call is graded by has the fields it had.
+    const copies = await s.copies();
+    expect(copies[0]!.note.inputs).toBeDefined();
+    expect(Object.keys(scoreFor(noteIndex(copies), record({ call: "Q0OP", t: T0 + 30 }) as never)!)).toEqual(["call", "p", "show", "h", "basis", "version"]);
+  });
+});
+
+describe("the window's state", () => {
+  it("is recorded with the clock's stamp, its inputs missing unless ready, and the history kept all the same", async () => {
+    await s.startFeed();
+    s.windowInputs = (q) => s.feed.windowInputs(q);
+    await s.outcome(record());
+    at(T0 * 1000 + 5_400);
+    // Just started on an empty capture: two hours of rows are not known.
+    await s.score({});
+    expect((await s.lastCopy()).note.inputs).toEqual({ at: T0 + 5, row: null, window: "cold", history: "ready", of: { Q0DA: [null, null, null, null, null, null, null, 1, 1, 1] } });
+    const spot = ["Q0OP", "FN31", "Q0DA", "JO21", "20m", "FT8", -4];
+    for (let t = 0; t <= 2 * 3600; t += 60) { at((T0 + 10 + t) * 1000); await s.addSpots({ at: Date.now(), spots: [spot] }); }
+    const row = (T0 + 10 + 7200) * 1000;
+    await s.score({});
+    expect((await s.lastCopy()).note.inputs).toEqual({ at: row / 1000, row, window: "ready", history: "ready", of: { Q0DA: [-4, -4, 1, 1, -4, null, 0, 1, 1, 0] } });
+    at(row + 91_000);
+    await s.score({});
+    expect((await s.lastCopy()).note.inputs).toEqual({ at: row / 1000 + 91, row, window: "stale", history: "ready", of: { Q0DA: [null, null, null, null, null, null, null, 1, 1, 0] } });
+  });
+
+  it("asks again as of now when the answer waited for a reload", async () => {
+    await s.startFeed();
+    const asked: number[] = [];
+    (s.feed as unknown as { store: unknown }).store = { windowInputs: async (q: { at: number }) => {
+      asked.push(q.at);
+      if (asked.length === 1) at(Date.now() + 8_000);
+      return { state: "ready", row: 1, inputs: [] };
+    } };
+    expect(await s.feed.windowInputs({ call: "Q0OP", band: "20m", targets: [] })).toMatchObject({ at: T0 + 8, state: "ready" });
+    expect(asked).toEqual([T0, T0 + 8]);
+  });
+
+  it("holds a score request up by at most a second when the inputs never come, and says nothing of the request", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    s.windowInputs = () => new Promise(() => {});
+    const from = performance.now();
+    await s.score({});
+    const took = performance.now() - from;
+    expect(took).toBeGreaterThan(900);
+    expect(took).toBeLessThan(4_000);
+    expect((await s.lastCopy()).note.inputs).toMatchObject({ at: null, row: null, window: "failed", history: "ready" });
+    s.windowInputs = async () => { throw new Error("reset"); };
+    await s.score({});
+    expect((await s.lastCopy()).note.inputs!.window).toBe("failed");
+    const text = JSON.stringify(logged.mock.calls);
+    expect(text).toContain("reset");
+    for (const detail of ["Q0OP", "Q0DA", "FN31"]) expect(text).not.toContain(detail);
+  }, 20_000);
+});
+
+describe("the called station's history", () => {
+  it("answers and keeps the copy when the history cannot be read, and stores a record when the index cannot be written", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    s.hooks!.fault = (q) => { if (q.includes("called_rows")) throw new Error("disk"); };
+    await s.outcome(record());
+    expect(tables("SELECT id FROM outcome_rows")).toHaveLength(1);
+    expect(await history()).toEqual({ state: "filling", got: [null, null, null] });
+    s.hooks!.fault = undefined;
+    await s.outcome(record({ t: T0 - 61 }));
+    expect(await history()).toEqual(ready(2, 2));
+    s.hooks!.fault = (q) => { if (q.includes("called_rows")) throw new Error("disk"); };
+    expect(await history()).toEqual({ state: "failed", got: [null, null, null] });
+  });
+
+  it("takes every spelling of the called station, and leaves out the operator's own calls in any form", async () => {
+    await s.outcome(record({ dx: "Q0DA/P" }));
+    await s.outcome(record({ dx: "Q0DB" }));
+    await s.outcome(record({ call: "Q0OP/P" }));
+    expect(await history("Q0DA/P")).toEqual(ready(1, 1));
+  });
+
+  it("counts a record from when it was stored, and drops both of two that disagree from when the second came", async () => {
+    await s.outcome(record({ t: T0 - 900 }));
+    // Stored in the request's own millisecond: not yet held.
+    expect(await history()).toEqual(ready(0, 0));
+    at(T0 * 1000 + 1);
+    expect(await history()).toEqual(ready(1, 1, 0));
+    // Made two days ago, sent now.
+    await s.outcome(record({ t: T0 - 172_800, ok: false }));
+    at(T0 * 1000 + 2);
+    expect(await history()).toEqual(ready(2, 1, 0));
+    await s.outcome(record({ t: T0 - 900, ok: false }));
+    at(T0 * 1000 + 3);
+    expect(await history()).toEqual(ready(1, 0, 0));
+    // The copies made before are as they were.
+    expect((await s.copies()).map((c) => c.note.inputs!.of.Q0DA!.slice(7, 9))).toEqual([[0, 0], [1, 1], [2, 1], [1, 0]]);
+  });
+
+  it("loses an operator's calls at a removal in any form, has them back at an undo, and lets go of them with the records", async () => {
+    await s.outcome(record());
+    await s.outcome(record({ call: "Q0OT", ok: false }));
+    // Held under a suffixed form, as rows from before 2026-12-05 are.
+    s.db.prepare("INSERT INTO outcome_rows (at, sender, record) VALUES (?, 'm', ?)").all(Date.now(), JSON.stringify(record({ call: "Q0OS/P", t: T0 - 70 })));
+    await s.alarm();
+    at(Date.now() + 1000);
+    expect(await history()).toEqual(ready(3, 2));
+    await s.call("POST", "/v0/removal", { call: "Q0OS/M" });
+    expect(await history()).toEqual(ready(1, 0));
+    await s.call("DELETE", "/v0/removal", { call: "Q0OS" });
+    expect(await history()).toEqual(ready(3, 2));
+    await s.call("POST", "/v0/removal", { call: "Q0OS" });
+    // One of them sent in again is a new upload: back, as of now.
+    at(Date.now() + 1000);
+    await s.outcome(record({ t: T0 - 60 }));
+    at(Date.now() + 1000);
+    expect(await history()).toEqual(ready(2, 1));
+    at(Date.now() + 31 * DAY);
+    await s.alarm();
+    expect(tables("SELECT id FROM called_rows ORDER BY id")).toEqual(tables("SELECT id FROM outcome_rows ORDER BY id"));
+    expect(tables("SELECT id FROM called_rows")).toHaveLength(2);
+    expect(await history()).toEqual(ready(2, 1, 0));
+  });
+
+  it("gives none, and says so, past the most records it reads for one request", async () => {
+    for (let i = 0; i < 4; i++) await s.outcome(record({ t: T0 - 60 - i }));
+    at(Date.now() + 1);
+    const inner = s.outcomes as unknown as { calledMax: number };
+    inner.calledMax = 3;
+    expect(await history()).toEqual({ state: "over", got: [null, null, null] });
+    inner.calledMax = 4;
+    expect(await history()).toEqual(ready(4, 4));
+  });
+
+  it("is read through its index: no scan of the records", async () => {
+    const queries: string[] = [];
+    await s.outcome(record());
+    s.hooks!.fault = (q) => void queries.push(q);
+    await s.score({});
+    const read = queries.filter((q) => q.includes("called_rows"));
+    expect(read).toHaveLength(1);
+    const plan = (s.db.prepare(`EXPLAIN QUERY PLAN ${read[0]}`).all('["Q0DA"]', 1, 1) as { detail: string }[]).map((r) => r.detail);
+    expect(plan.filter((d) => /^SCAN (?!json_each)/.test(d))).toEqual([]);
+  });
+});
+
+describe("filling the index from records already stored", () => {
+  const STORED = 23;
+  function store() {
+    const insert = s.db.prepare("INSERT INTO outcome_rows (at, sender, record) VALUES (?, 'm', ?)");
+    for (let i = 0; i < STORED; i++) insert.all(T0 * 1000 - 1000, JSON.stringify(record({ t: T0 - 60 - i, ok: i % 2 === 0, dx: i % 5 ? "Q0DA" : "Q0DB" })));
+  }
+  const small = (n: number) => void ((s.outcomes as unknown as { calledStep: number }).calledStep = n);
+  const step = () => (s.outcomes as unknown as { indexCalled(): boolean }).indexCalled();
+
+  it("may stop after any step and go on in another object, each step bounded, and gives none until it is whole", async () => {
+    store();
+    const most = { rows: 0 };
+    s.hooks!.read = (q, rows) => { if (/outcome_rows/.test(q) && /LIMIT/.test(q)) most.rows = Math.max(most.rows, rows); };
+    for (let done = 0; done < STORED; done += 5) {
+      expect(await history()).toEqual({ state: "filling", got: [null, null, null] });
+      s.restart();
+      small(5);
+      step();
+    }
+    expect(await history()).toEqual(ready(18, 9));
+    expect(most.rows).toBe(5);
+    expect(tables("SELECT COUNT(*) AS n FROM called_rows")).toEqual([{ n: STORED }]);
+  });
+
+  it("repeats a step cut off between its two writes without counting a record twice", async () => {
+    store();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    small(5);
+    let faults = 0;
+    s.hooks!.fault = (q) => { if (/INTO called_to/.test(q) && faults++ % 2 === 0) throw new Error("cut off"); };
+    for (let i = 0; i < 20; i++) { try { step(); } catch { /* the next step does it again */ } }
+    expect(faults).toBeGreaterThan(4);
+    s.hooks!.fault = undefined;
+    expect(await history()).toEqual(ready(18, 9));
+  });
+
+  it("is done by the alarm, a bounded number of steps each, and by the records that come in", async () => {
+    store();
+    small(1);
+    (s.outcomes as unknown as { calledSteps: number }).calledSteps = 3;
+    await s.alarm();
+    expect(tables("SELECT COUNT(*) AS n FROM called_rows")).toEqual([{ n: 3 }]);
+    await s.outcome(record({ dx: "Q0DC" }));
+    expect(tables("SELECT COUNT(*) AS n FROM called_rows")).toEqual([{ n: 4 }]);
+    for (let i = 0; i < 8; i++) await s.alarm();
+    expect((await history()).state).toBe("ready");
+  });
+
+  it("catches up with records stored by code from before it", async () => {
+    await s.outcome(record());
+    store();
+    expect((await history()).state).toBe("filling");
+    await s.alarm();
+    at(Date.now() + 1);
+    expect(await history()).toEqual(ready(19, 10));
+  });
+});
+
+describe("a copy is cut and read as before", () => {
+  it("cuts the inputs to the stations called, with the scores", async () => {
+    s.estimates = [{ h: 0.5, basis: "own" }, { h: 0.5, basis: "own" }];
+    await s.score({ targets: ["Q0DA/P", "Q0DB"] });
+    at(Date.now() + 60_000);
+    await s.outcome(record({ call: "Q0OP", t: T0 + 30 }));
+    at(Date.now() + 9 * DAY);
+    await s.alarm();
+    const { note } = await s.lastCopy();
+    expect(note.cut).toBe(true);
+    expect(note.scores.map((x) => x.call)).toEqual(["Q0DA/P"]);
+    expect(Object.keys(note.inputs!.of)).toEqual(["Q0DA"]);
+    expect(inputsOf(note.scores[0]!, note.inputs!).slice(0, 2)).toEqual([0, 0]);
+  });
+
+  it("gives the operator's copy what is stored, and holds no inputs while it matches calls to copies", async () => {
+    await s.score({});
+    at(Date.now() + 60_000);
+    const r = record({ call: "Q0OP", t: T0 + 30 });
+    await s.outcome(r);
+    const page = JSON.parse((await s.call("GET", "/v0/export/scores?call=Q0OP")).text) as { scores: { note: unknown }[] };
+    expect(page.scores[0]!.note).toEqual((await s.lastCopy()).note);
+    const notes = (s.outcomes as unknown as { notesFor(c: unknown[]): { note: object }[] }).notesFor([{ record: r }]);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]!.note).not.toHaveProperty("inputs");
+  });
+
+  it("leaves the server starting as it did on a database from before", () => {
+    const db = s.db;
+    db.prepare("DROP TABLE called_rows").all();
+    db.prepare("DROP TABLE called_to").all();
+    expect(() => new Outcomes(ctxOver(db) as never, {} as never)).not.toThrow();
+  });
+});
