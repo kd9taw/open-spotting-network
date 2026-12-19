@@ -26,7 +26,8 @@ subtle.timingSafeEqual ??= (a, b) => {
   return x.length === y.length && x.every((v, i) => v === y[i]);
 };
 
-const GOLDEN = new URL("./unannounced-golden.json", import.meta.url);
+const GOLDEN = "test/unannounced-golden.json";
+const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
 const T0 = 1_800_000_000; // seconds, on the hour
 const HOUR = 3_600_000;
 const at = (ms: number) => vi.setSystemTime(ms);
@@ -91,7 +92,7 @@ describe("with no version announced", () => {
       learning: await play({}),
       contact: await play({ CONTACT_CURVE: JSON.stringify({ own: [0.2, 0.9], area: [-0.1, 0.8], snr: { own: [0.3, 0.9, 0.5], area: [0, 0.8, 0.4] } }) }),
     };
-    if (process.env.WRITE_GOLDEN === "1") writeFileSync(GOLDEN, `${JSON.stringify(got, null, 1)}\n`);
+    if (env.WRITE_GOLDEN === "1") writeFileSync(GOLDEN, `${JSON.stringify(got, null, 1)}\n`);
     const want = JSON.parse(readFileSync(GOLDEN, "utf8")) as typeof got;
     expect(Object.keys(got.learning).sort()).toEqual(Object.keys(want.learning).sort());
     for (const run of ["learning", "contact"] as const) for (const [key, text] of Object.entries(want[run])) expect(got[run][key], `${run}: ${key}`).toBe(text);
