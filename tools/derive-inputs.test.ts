@@ -87,7 +87,7 @@ describe("derive-inputs", () => {
     c[1]!.note.inputs!.window = "stale";
     const { status, out } = derive({ copies: c });
     expect(out).toContain("29 copies with inputs, 1 without");
-    expect(out).toContain("window: ready 28, stale 1");
+    expect(out).toContain("window: stale 1, ready 28; history: ready 29");
     expect(status).toBe(0);
     const late = derive({ files: files.slice(-20) });
     expect(late.out).toMatch(/30 copies not checked: the capture given does not reach two hours back/);

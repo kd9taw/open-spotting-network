@@ -21,6 +21,8 @@ export { Outcomes } from "./outcomes";
 export { Heard } from "./heard-object";
 
 const HOUR_MS = 3600_000;
+/** A score request waits at most this much longer than it would for the inputs kept with its copy. */
+const INPUTS_WAIT_MS = 1000;
 // GET /v0/reach's trees, some 7.5 MB of heap once parsed: loaded by the first request that needs
 // them and kept in the isolate, never at load, since every isolate loads this module, the cron's
 // and each Durable Object's included. Checked as they load: a model whose features are not the
@@ -237,16 +239,27 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   const { call, grid, band, mode, targets } = asked;
   const timing = { id, sentAt: Date.now() };
   let ok = true;
-  const estimates = await env.BRIDGE.getByName("feed").hearsYou({ call, grid, band, mode, targets, ...(curves && { curves }), timing }).catch((e: unknown) => {
+  const bridge = env.BRIDGE.getByName("feed");
+  const hears = bridge.hearsYou({ call, grid, band, mode, targets, ...(curves && { curves }), timing }).catch((e: unknown) => {
     ok = false;
     console.error("score: hearsYou failed:", e instanceof Error ? e.message : String(e));
     return [];
   });
+  // Score version 1's inputs, for the kept copy only (decision 154): they reach no reply, and
+  // without them the copy says so.
+  const inputs = asked.keep ? Promise.resolve().then(() => bridge.windowInputs({ call, band, targets })).catch((e: unknown) => {
+    console.error("score: windowInputs failed:", e instanceof Error ? e.message : String(e));
+    return undefined;
+  }) : undefined;
+  const estimates = await hears;
   const totalMs = Date.now() - timing.sentAt;
+  const spots = inputs && (await within(inputs, INPUTS_WAIT_MS));
+  const inputsMs = Date.now() - timing.sentAt - totalMs;
   const answerAt = Date.now();
-  const reply = await outcomes.answerScore(asked, estimates, version, { id, sentAt: answerAt });
-  // totalMs is the bridge's trip alone, as before; admitMs and answerMs are the Outcomes object's.
-  console.log(timingRecord({ msg: "hearsYou-timing", side: "worker", id, ask: asked }, { totalMs, ok, admitMs, answerMs: Date.now() - answerAt }));
+  const reply = await outcomes.answerScore(asked, estimates, version, { id, sentAt: answerAt }, spots);
+  // totalMs is the bridge's trip alone, as before; inputsMs what was waited past it for the inputs;
+  // admitMs and answerMs are the Outcomes object's.
+  console.log(timingRecord({ msg: "hearsYou-timing", side: "worker", id, ask: asked }, { totalMs, ok, inputsMs, admitMs, answerMs: Date.now() - answerAt }));
   return Response.json(reply);
 }
 
@@ -406,6 +419,13 @@ async function stats(env: Env, url: URL): Promise<Response> {
   // A reply missing a section is not kept, so the next request tries again.
   if (feed && held) await caches.default.put(key, reply.clone());
   return reply;
+}
+
+/** What `p` gives, or undefined once `ms` have passed. */
+async function within<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const late = new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), ms)));
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
 }
 
 const refuse = (r: Refusal) => Response.json({ why: r.why }, { status: r.status });

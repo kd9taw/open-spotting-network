@@ -9,6 +9,8 @@ import { timingRecord } from "./timing";
 import { keepCardsWithheld } from "./cards";
 import { exportPage } from "./export-page";
 import type { Curves } from "./live-score";
+import { calledBefore, keepInputs, type CalledBefore, type HistoryState } from "./score-inputs";
+import type { FeedBridge } from "./feed-bridge";
 import { READ_BY_MS, READ_FROM_MS, attempts, badAnnouncement, checkParams, inForce, paramsHash, refuseAnnouncement, strictIso, type Version } from "./versions";
 
 const SET_ASIDE_KEPT_MS = 30 * 86_400_000;
@@ -40,6 +42,11 @@ const CALLS_PER_PAGE = 2000;
 /** Score copies looked at at once by notesFor: a page of calls can span days of copies. */
 const COPIES_PER_PAGE = 5000;
 const FINGERPRINTS_PER_REPLY = 500;
+/** Records put in the index by called station in one step, and steps in one alarm. */
+const CALLED_STEP = 1000;
+const CALLED_STEPS_PER_ALARM = 20;
+/** The most call records read for one score request's inputs; past it the copy says "over" and has none. */
+const CALLED_MAX = 20_000;
 /**
  * A page of GET /v0/scores stops before the copy that would take its stored notes past this
  * many characters, whatever its limit, so a page stays well inside the object's memory and the
@@ -141,6 +148,10 @@ export class Outcomes extends DurableObject<Env> {
   /** CALLS_PER_PAGE and COPIES_PER_PAGE; tests set them smaller. */
   private callsPerPage = CALLS_PER_PAGE;
   private copiesPerPage = COPIES_PER_PAGE;
+  /** CALLED_STEP, CALLED_STEPS_PER_ALARM and CALLED_MAX; tests set them smaller. */
+  private calledStep = CALLED_STEP;
+  private calledSteps = CALLED_STEPS_PER_ALARM;
+  private calledMax = CALLED_MAX;
   /** Version 0's contact step: the CONTACT_CURVE setting, as before versions. */
   private contact: ReturnType<typeof parseContact>;
 
@@ -210,6 +221,12 @@ export class Outcomes extends DurableObject<Env> {
     // indexed apart, so a removal or copy finds a callsign's other forms (formsOf) by reading
     // those rows only, not every row.
     for (const t of TABLES) sql.exec(`CREATE INDEX IF NOT EXISTS ${t}_suffixed ON ${t} (${HELD[t]}) WHERE ${SUFFIXED(t)}`);
+    // Decision 154: each call record's id by the base callsign of the station called, for inputs
+    // 12 to 14. Nothing else of the record is here, so a removal, an undo and a record sent again
+    // show in outcome_rows alone. `called_to` holds the id up to which records have been looked at.
+    sql.exec("CREATE TABLE IF NOT EXISTS called_rows (id INTEGER PRIMARY KEY, dx TEXT)");
+    sql.exec("CREATE INDEX IF NOT EXISTS called_rows_dx ON called_rows (dx)");
+    sql.exec("CREATE TABLE IF NOT EXISTS called_to (one INTEGER PRIMARY KEY, id INTEGER)");
 
     const rows: IntakeRows = {
       insertOutcome: (at, r, from) => {
@@ -276,6 +293,56 @@ export class Outcomes extends DurableObject<Env> {
     // The day's figures, built here at the first alarm after midnight so no request waits for
     // them. A failed build is not retried with the whole alarm: the next request builds.
     this.tryStoreStats("alarm", () => this.midnightStats());
+    this.tryIndexCalled(this.calledSteps);
+  }
+
+  /**
+   * One step of the index by called station: the next records by id, then how far it has got.
+   * Records already stored and new ones go in the same way, so it may stop anywhere, even
+   * between its two writes (the step is then done again), and code without it may run
+   * meanwhile. True while there may be more.
+   */
+  private indexCalled(): boolean {
+    const sql = this.ctx.storage.sql;
+    const rows = sql.exec<{ id: number; dx: string | null }>(
+      "SELECT id, CASE WHEN record ->> 'kind' = 'call' THEN record ->> 'dx' END AS dx FROM outcome_rows WHERE id > ? ORDER BY id LIMIT ?", this.calledTo(), this.calledStep).toArray();
+    if (rows.length === 0) return false;
+    const calls = rows.filter((r) => r.dx !== null).map((r) => [r.id, base(r.dx!)]);
+    sql.exec("INSERT OR IGNORE INTO called_rows (id, dx) SELECT value ->> 0, value ->> 1 FROM json_each(?)", JSON.stringify(calls));
+    sql.exec("INSERT OR REPLACE INTO called_to (one, id) VALUES (1, ?)", rows.at(-1)!.id);
+    return rows.length === this.calledStep;
+  }
+
+  private calledTo(): number {
+    return this.ctx.storage.sql.exec<{ id: number }>("SELECT id FROM called_to").toArray()[0]?.id ?? 0;
+  }
+
+  /** At most `steps` steps of the index. A fault costs only the inputs kept until a later step mends it. */
+  private tryIndexCalled(steps: number) {
+    try {
+      for (let i = 0; i < steps && this.indexCalled(); i++);
+    } catch (e) {
+      console.error("called stations: not indexed, the next step tries again:", e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  /** Inputs 12 to 14's counts at `now` (ms) for each station of `targets`, for a request by `call`. */
+  private calledBefore(targets: string[], call: string, now: number): { state: HistoryState; of?: Map<string, CalledBefore> } {
+    const sql = this.ctx.storage.sql;
+    try {
+      if (sql.exec("SELECT 1 FROM outcome_rows WHERE id > ? LIMIT 1", this.calledTo()).toArray().length > 0) return { state: "filling" };
+      const by = new Map(targets.map((t) => [base(t), [] as { at: number; record: CallOutcome }[]]));
+      const rows = sql.exec<{ dx: string; at: number; record: string }>(
+        `SELECT c.dx, outcome_rows.at, outcome_rows.record FROM json_each(?) d CROSS JOIN called_rows c ON c.dx = d.value CROSS JOIN outcome_rows ON outcome_rows.id = c.id
+         WHERE outcome_rows.at < ? AND NOT ${SET_ASIDE.outcome_rows} LIMIT ?`,
+        JSON.stringify([...by.keys()]), now, this.calledMax + 1).toArray();
+      if (rows.length > this.calledMax) return { state: "over" };
+      for (const r of rows) by.get(r.dx)!.push({ at: r.at, record: JSON.parse(r.record) as CallOutcome });
+      return { state: "ready", of: new Map([...by].map(([dx, list]) => [dx, calledBefore(list, call, now)])) };
+    } catch (e) {
+      console.error("score: the called stations' history failed:", e instanceof Error ? e.message : String(e));
+      return { state: "failed" };
+    }
   }
 
   /** The announced versions, oldest first. */
@@ -473,6 +540,7 @@ export class Outcomes extends DurableObject<Env> {
       const called = new Set((JSON.parse(r.dx) as string[]).map(base));
       const note = JSON.parse(r.note) as ScoreNote;
       const cut: ScoreNote = { ...note, scores: note.scores.filter((s) => called.has(base(s.call))), cut: true };
+      if (note.inputs) cut.inputs = { ...note.inputs, of: Object.fromEntries(Object.entries(note.inputs.of).filter(([dx]) => called.has(dx))) };
       sql.exec("UPDATE score_rows SET note = ? WHERE id = ?", JSON.stringify(cut), r.id);
     }
   }
@@ -662,6 +730,7 @@ export class Outcomes extends DurableObject<Env> {
     for (const table of due ? TABLES : []) {
       sql.exec(`DELETE FROM ${table} WHERE EXISTS (SELECT 1 FROM set_aside s WHERE s.call = ${CALL[table]} AND ${table}.at <= s.at AND s.at < ?)`, cut);
     }
+    if (due) sql.exec("DELETE FROM called_rows WHERE id NOT IN (SELECT id FROM outcome_rows)");
     // Decision 118: a row deleted, or sent again into a later hour, keeps only its leaf.
     sql.exec(
       `UPDATE chain_rows SET row = NULL WHERE gone = 1 AND row IS NOT NULL AND NOT EXISTS (
@@ -808,6 +877,7 @@ export class Outcomes extends DurableObject<Env> {
   async addOutcomes(records: unknown, ip: string, userAgent: string | null = null) {
     const got = this.intake.addOutcomes(records, await markerFor(this.todaysSalt(), ip));
     this.countRecords("outcome", records, got, userAgent);
+    this.tryIndexCalled(1);
     return got;
   }
 
@@ -1106,7 +1176,7 @@ export class Outcomes extends DurableObject<Env> {
         const dx = new Set<string>();
         for (let i = firstAtOrAfter(list, h.at); i < list.length && list[i]!.ms <= h.at + WINDOW_S * 1000; i++) dx.add(list[i]!.dx);
         if (dx.size === 0) continue;
-        const note = JSON.parse(sql.exec<{ note: string }>("SELECT note FROM score_rows WHERE id = ?", h.id).one().note) as ScoreNote;
+        const { inputs: _, ...note } = JSON.parse(sql.exec<{ note: string }>("SELECT note FROM score_rows WHERE id = ?", h.id).one().note) as ScoreNote;
         notes.push({ id: h.id, at: h.at, note: { ...note, scores: note.scores.filter((x) => dx.has(base(x.call))) } });
       }
       if (heads.length < this.copiesPerPage) return notes;
@@ -1152,12 +1222,16 @@ export class Outcomes extends DurableObject<Env> {
     return { ...got, version: version.id, curves: version.params?.hearsYou };
   }
 
-  /** The reply, scored by `version` (as admitted; by default the one in force now), its copy naming it. */
-  answerScore(request: ScoreRequest, estimates: Estimate[], version?: number, timing?: Timing) {
+  /**
+   * The reply, scored by `version` (as admitted; by default the one in force now), its copy
+   * naming it and holding score version 1's inputs: `spots`, the bridge's, and the history here.
+   */
+  answerScore(request: ScoreRequest, estimates: Estimate[], version?: number, timing?: Timing, spots?: Awaited<ReturnType<FeedBridge["windowInputs"]>>) {
     const at = Date.now();
     const id = version ?? inForce(this.versions(), Date.now()).id;
     const params = this.versions().find((v) => v.id === id)?.params;
-    const reply = this.intake.answerScore(request, estimates, params ? { id, contact: params.contact } : undefined);
+    const reply = this.intake.answerScore(request, estimates, params ? { id, contact: params.contact } : undefined,
+      (now) => keepInputs(request.targets, spots?.inputs && spots, this.calledBefore(request.targets, request.call, now)));
     if (timing) this.logTiming("answerScore-timing", timing, request, at, {});
     return reply;
   }

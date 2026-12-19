@@ -260,6 +260,18 @@ export class FeedBridge extends DurableObject<Env> {
   }
 
   /**
+   * For a score request that keeps a copy: score version 1's spot inputs (BandStore.windowInputs),
+   * with the second they are as of. One that waited for a reload is asked again as of now, since
+   * the ring keeps only a few seconds more than the window.
+   */
+  async windowInputs(q: { call: string; band: string; targets: string[] }) {
+    const second = () => Math.floor(Date.now() / 1000);
+    let at = second(), got = await this.store.windowInputs({ ...q, at });
+    if (got.state === "ready" && second() !== at) got = await this.store.windowInputs({ ...q, at: (at = second()) });
+    return { at, ...got };
+  }
+
+  /**
    * One "hearsYou-timing" line per request. `at` is when the method began (the clock stands
    * still while code runs, so the method's own CPU is not in it). queueMs is the wait from
    * the Worker's send to that start; waitMs the wait for a reload under way (and for

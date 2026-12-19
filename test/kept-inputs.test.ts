@@ -212,6 +212,7 @@ describe("the called station's history", () => {
     expect(await history()).toEqual({ state: "filling", got: [null, null, null] });
     s.hooks!.fault = undefined;
     await s.outcome(record({ t: T0 - 61 }));
+    at(Date.now() + 1);
     expect(await history()).toEqual(ready(2, 2));
     s.hooks!.fault = (q) => { if (q.includes("called_rows")) throw new Error("disk"); };
     expect(await history()).toEqual({ state: "failed", got: [null, null, null] });
@@ -221,6 +222,7 @@ describe("the called station's history", () => {
     await s.outcome(record({ dx: "Q0DA/P" }));
     await s.outcome(record({ dx: "Q0DB" }));
     await s.outcome(record({ call: "Q0OP/P" }));
+    at(Date.now() + 1);
     expect(await history("Q0DA/P")).toEqual(ready(1, 1));
   });
 
@@ -284,7 +286,7 @@ describe("the called station's history", () => {
     const read = queries.filter((q) => q.includes("called_rows"));
     expect(read).toHaveLength(1);
     const plan = (s.db.prepare(`EXPLAIN QUERY PLAN ${read[0]}`).all('["Q0DA"]', 1, 1) as { detail: string }[]).map((r) => r.detail);
-    expect(plan.filter((d) => /^SCAN (?!json_each)/.test(d))).toEqual([]);
+    expect(plan.filter((d) => /^SCAN/.test(d) && !d.includes("VIRTUAL TABLE"))).toEqual([]);
   });
 });
 
@@ -300,7 +302,7 @@ describe("filling the index from records already stored", () => {
   it("may stop after any step and go on in another object, each step bounded, and gives none until it is whole", async () => {
     store();
     const most = { rows: 0 };
-    s.hooks!.read = (q, rows) => { if (/outcome_rows/.test(q) && /LIMIT/.test(q)) most.rows = Math.max(most.rows, rows); };
+    s.hooks!.read = (q, rows) => { if (/FROM outcome_rows WHERE id > \? ORDER BY id LIMIT/.test(q)) most.rows = Math.max(most.rows, rows); };
     for (let done = 0; done < STORED; done += 5) {
       expect(await history()).toEqual({ state: "filling", got: [null, null, null] });
       s.restart();

@@ -5,6 +5,7 @@
 
 import { AMATEUR, base } from "./gate0";
 import { checkHeard } from "./heard";
+import type { KeptInputs } from "./score-inputs";
 
 /** The calls anyone may make, from a web page too, and the method each takes. */
 export const PUBLIC: Record<string, string> = {
@@ -106,6 +107,8 @@ export interface ScoreNote {
    * copies made before versions, which were all version 0.
    */
   scores: { call: string; p: number | null; show: boolean; h?: number | null; basis?: "own" | "area" | null; x?: number[]; snr?: number; version?: number }[];
+  /** Score version 1's inputs for the same stations (decision 154). No score uses them. Absent on copies made before. */
+  inputs?: KeptInputs;
   /** Set once the hourly sweep has cut a kept copy to the stations called (decision 78). */
   cut?: true;
 }
@@ -528,14 +531,15 @@ export class Intake {
 
   /**
    * The reply to an admitted request, keeping a copy of it if the request says to. Scored
-   * by `version`'s contact step; by default version 0, whose step is `contact`.
+   * by `version`'s contact step; by default version 0, whose step is `contact`. `inputs`
+   * gives what is kept beside the scores, as of the copy's time.
    */
-  answerScore(request: ScoreRequest, estimates: Estimate[] = [], version: { id: number; contact?: ContactCurve } = { id: 0, contact: this.o.contact }) {
+  answerScore(request: ScoreRequest, estimates: Estimate[] = [], version: { id: number; contact?: ContactCurve } = { id: 0, contact: this.o.contact }, inputs?: (now: number) => KeptInputs) {
     const now = this.o.now();
     const { reply, kept } = scoreReply(request, Math.floor(now / 1000), estimates, version.contact, version.id);
     // Kept under the base callsign, as outcome records carry it, so that a request made as
     // K1ABC/P is found by the records of its calls and by a removal of K1ABC.
-    if (request.keep) this.o.rows.insertScore(now, { call: base(request.call), band: request.band, mode: request.mode, ...(request.app !== undefined && { app: request.app }), scores: kept });
+    if (request.keep) this.o.rows.insertScore(now, { call: base(request.call), band: request.band, mode: request.mode, ...(request.app !== undefined && { app: request.app }), scores: kept, ...(inputs && { inputs: inputs(now) }) });
     return reply;
   }
 

@@ -1,7 +1,12 @@
 // Score version 1's spot inputs (inputs 5 to 11 of the frozen test, validation SPEC.md, and
 // the dx's place they need), as pure rules over the spots the store picked out. The store
 // (src/band-store.ts) finds the spots; replaying the capture goes through the same store and
-// these same rules, so what is measured offline is what the server computes.
+// these same rules, so what is measured offline is what the server computes. Then the called
+// station's history (inputs 12 to 14) from call records, and the form all fourteen are kept in
+// beside a copy's scores (decision 154).
+import { attemptKey, base, type NoteScore } from "./gate0";
+import type { CallOutcome } from "./intake";
+import { logit } from "./live-score";
 
 /** The bands the study read; a request on any other has all these inputs missing. */
 export const INPUT_BANDS: ReadonlySet<string> = new Set(["160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m", "6m", "2m"]);
@@ -113,4 +118,95 @@ export function spotInputs(op: OperatorSpots, dx: DxSpots): SpotInputs {
     dxs_snr_med: dx.sentSnr15.length ? median(dx.sentSnr15) : null,
     dxs_n30: Math.log1p(dx.receivers30),
   };
+}
+
+/** Calls to one station by other operators, as a request could know them: how many, how many made a contact, how many in the 600 s before. */
+export interface CalledBefore {
+  n: number;
+  ok: number;
+  n10m: number;
+}
+
+/**
+ * Inputs 12 to 14's counts for a request by `call` answered at `T` (ms, the copy's `at`), from
+ * the records held of calls to one station, by their base callsigns: those stored before T and
+ * made before T, by another operator, `init` not "cq", two or more transmissions. The test
+ * callsign's are left out, and so are records that disagree about one call (decision 43), as
+ * far as they had come by T.
+ */
+export function calledBefore(records: { at: number; record: CallOutcome }[], call: string, T: number): CalledBefore {
+  const op = base(call), key = new Map<string, number>();
+  const held = records.filter(({ at, record: r }) => at < T && base(r.call) !== "Q0TEST");
+  // The server refuses a record the same in every field, so a second with the same key disagrees.
+  for (const { record: r } of held) key.set(attemptKey(r), (key.get(attemptKey(r)) ?? 0) + 1);
+  const out = { n: 0, ok: 0, n10m: 0 };
+  for (const { record: r } of held) {
+    if (r.t * 1000 >= T || base(r.call) === op || r.init === "cq" || r.ntx < 2 || key.get(attemptKey(r))! > 1) continue;
+    out.n++;
+    if (r.ok) out.ok++;
+    if (r.t * 1000 > T - 600_000) out.n10m++;
+  }
+  return out;
+}
+
+/** Inputs 1 to 14 of the frozen test's SPEC.md, in its order. */
+export const INPUTS = [
+  "x", "area", "db", "x_db", "ops_snr_med", "ops_near1500_snr", "ops_near1500_n", "dx_heard_me30", "dx_heard_me_snr", "dxs_snr_med", "dxs_n30",
+  "dx_rate", "dx_prev_n_l", "dx_calls_10m",
+] as const;
+
+/**
+ * Whether the history could be given: not while records already stored are still being indexed
+ * ("filling"), not past the most records read for one request ("over"), nor after a fault.
+ */
+export type HistoryState = "ready" | "filling" | "over" | "failed";
+
+/**
+ * The inputs kept with a copy, beside its scores and not in them: a score's entry is hashed
+ * into the fingerprint chain whole (src/fingerprints.ts) and goes to the fit and the graders.
+ */
+export interface KeptInputs {
+  /** The second the bridge answered at and the newest capture row it held: with the capture, all it takes to work the spot inputs out again. */
+  at: number | null;
+  row: number | null;
+  /** The window's state (WindowState, src/band-store.ts), or "failed" when the bridge did not answer. Inputs 5 to 11 are null unless it is "ready". */
+  window: "ready" | "cold" | "short" | "stale" | "failed";
+  /** Inputs 12 to 14 are null unless it is "ready". */
+  history: HistoryState;
+  /**
+   * By base callsign, so that an entry is found however the scores are cut: inputs 5 to 11,
+   * then the history's n, ok and n10m. Receivers are kept as counts, not as ln(1 + count).
+   * Inputs 1 to 4 are not here: the score's own h, basis and snr give them (inputsOf).
+   */
+  of: Record<string, (number | null)[]>;
+}
+
+const count = (ln1p: number | null) => (ln1p === null ? null : Math.round(Math.expm1(ln1p)));
+const ln1p = (n: number | null) => (n === null ? null : Math.log1p(n));
+
+export function keepInputs(
+  targets: string[], spots: { at: number; state: KeptInputs["window"]; row: number | null; inputs: (SpotInputs | null)[] } | undefined,
+  history: { state: HistoryState; of?: Map<string, CalledBefore> },
+): KeptInputs {
+  const of: KeptInputs["of"] = {};
+  targets.forEach((t, i) => {
+    const s = spots?.inputs[i] ?? MISSING, h = history.of?.get(base(t));
+    of[base(t)] = [
+      s.ops_snr_med, s.ops_near1500_snr, count(s.ops_near1500_n), s.dx_heard_me30, s.dx_heard_me_snr, s.dxs_snr_med, count(s.dxs_n30),
+      h?.n ?? null, h?.ok ?? null, h?.n10m ?? null,
+    ];
+  });
+  return { at: spots?.at ?? null, row: spots?.row ?? null, window: spots?.state ?? "failed", history: history.state, of };
+}
+
+/** Inputs 1 to 14 (INPUTS) of one station of a copy, null where missing. A score without h has no x. */
+export function inputsOf(score: NoteScore, kept: KeptInputs): (number | null)[] {
+  const x = typeof score.h === "number" ? logit(score.h) : null, db = typeof score.snr === "number" ? score.snr / 10 : null;
+  const [opMed, nearSnr, nearN, heardMe, heardMeSnr, dxMed, dxN, n, ok, n10m] = (kept.of[base(score.call)] ?? Array(10).fill(null)) as [
+    number | null, number | null, number | null, number | null, number | null, number | null, number | null, number | null, number | null, number | null];
+  return [
+    x, score.basis ? +(score.basis === "area") : null, db, x === null || db === null ? null : x * db,
+    opMed, nearSnr, ln1p(nearN), heardMe, heardMeSnr, dxMed, ln1p(dxN),
+    n === null ? null : (ok! + 2.5) / (n + 5), ln1p(n), n10m,
+  ];
 }
