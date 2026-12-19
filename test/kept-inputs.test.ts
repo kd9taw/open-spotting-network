@@ -360,6 +360,8 @@ describe("the called station's history", () => {
       expect(plan.filter((d) => /^SCAN/.test(d) && !/VIRTUAL TABLE|SCAN (set_aside|called_gone|called_counted)\b|SCAN s\b/.test(d)), q).toEqual([]);
       // Nor every record of calls to a station: the counts are read by station, the records by more.
       expect(plan.filter((d) => /INDEX called_by_\w+ \(dx=\?\)/.test(d)), q).toEqual([]);
+      // Nor every call to it in one second, which in a pileup is many: one attempt key's records.
+      expect(plan.filter((d) => /INDEX called_by_\w+ \(dx=\? AND ms=\?\)/.test(d)), q).toEqual([]);
     }
   });
 });
