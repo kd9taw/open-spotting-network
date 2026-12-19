@@ -430,11 +430,13 @@ export class Outcomes extends DurableObject<Env> {
         `SELECT d.value AS dx, IFNULL(t.n, 0) - IFNULL(c.n, 0) AS n, IFNULL(t.ok, 0) - IFNULL(c.ok, 0) AS ok
          FROM json_each(?) d LEFT JOIN called_totals t ON t.dx = d.value LEFT JOIN called_counts c ON c.dx = d.value AND c.caller = ?`,
         dxs, op).toArray().map((r) => [r.dx, { n: r.n, ok: r.ok, n10m: 0 }]));
+      // CROSS JOIN keeps SQLite to this order of tables: by the station alone it would read every
+      // record of calls to it.
       const read = sql.exec<{ id: number; dx: string; caller: string; key: string; counts: number; ok: number }>(
-        `SELECT b.id, b.dx, b.caller, b.key, b.counts, b.ok FROM json_each(?) d JOIN called_by b ON b.dx = d.value AND b.ms > ?
-         UNION SELECT b.id, b.dx, b.caller, b.key, b.counts, b.ok FROM json_each(?) d JOIN called_by b ON b.dx = d.value AND b.call IN (SELECT call FROM set_aside)
-         UNION SELECT m.id, m.dx, m.caller, m.key, m.counts, m.ok FROM outcome_rows o JOIN called_by b ON b.id = o.id
-           JOIN called_by m ON m.dx = b.dx AND m.ms IS b.ms AND m.key = b.key WHERE o.at >= ? AND b.dx IN (SELECT value FROM json_each(?))`,
+        `SELECT b.id, b.dx, b.caller, b.key, b.counts, b.ok FROM json_each(?) d CROSS JOIN called_by b ON b.dx = d.value AND b.ms > ?
+         UNION SELECT b.id, b.dx, b.caller, b.key, b.counts, b.ok FROM json_each(?) d CROSS JOIN called_by b ON b.dx = d.value AND b.call IN (SELECT call FROM set_aside)
+         UNION SELECT m.id, m.dx, m.caller, m.key, m.counts, m.ok FROM outcome_rows o CROSS JOIN called_by b ON b.id = o.id
+           CROSS JOIN called_by m ON m.dx = b.dx AND m.ms IS b.ms AND m.key = b.key WHERE o.at >= ? AND b.dx IN (SELECT value FROM json_each(?))`,
         dxs, now - CALLED_RECENT_MS, dxs, now, dxs).toArray();
       const keys = new Map<string, typeof read>();
       for (const r of read) keys.set(r.key, [...(keys.get(r.key) ?? []), r]);
@@ -448,7 +450,7 @@ export class Outcomes extends DurableObject<Env> {
       const dxOf = new Map(read.map((r) => [r.id, r.dx]));
       const by = new Map([...of.keys()].map((dx) => [dx, [] as { at: number; record: CallOutcome }[]]));
       for (const r of sql.exec<{ id: number; at: number; record: string }>(
-        `SELECT outcome_rows.id, outcome_rows.at, outcome_rows.record FROM json_each(?) j JOIN outcome_rows ON outcome_rows.id = j.value
+        `SELECT outcome_rows.id, outcome_rows.at, outcome_rows.record FROM json_each(?) j CROSS JOIN outcome_rows ON outcome_rows.id = j.value
          WHERE outcome_rows.at < ? AND NOT ${SET_ASIDE.outcome_rows}`,
         JSON.stringify([...dxOf.keys()]), now)) {
         by.get(dxOf.get(r.id)!)!.push({ at: r.at, record: JSON.parse(r.record) as CallOutcome });
