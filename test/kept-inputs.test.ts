@@ -358,6 +358,8 @@ describe("the called station's history", () => {
     for (const [q, bindings] of read) {
       const plan = (s.db.prepare(`EXPLAIN QUERY PLAN ${q}`).all(...(bindings as never[])) as { detail: string }[]).map((r) => r.detail);
       expect(plan.filter((d) => /^SCAN/.test(d) && !/VIRTUAL TABLE|SCAN (set_aside|called_gone|called_counted)\b|SCAN s\b/.test(d)), q).toEqual([]);
+      // Nor every record of calls to a station: the counts are read by station, the records by more.
+      expect(plan.filter((d) => /INDEX called_by_\w+ \(dx=\?\)/.test(d)), q).toEqual([]);
     }
   });
 });
