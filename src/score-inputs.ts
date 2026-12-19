@@ -19,6 +19,12 @@ export const DX_SNR_S = 900;
 /** The dx's place is its latest locator in (Ti - 7200, Ti]. */
 export const PLACE_S = 7200;
 const NEAR_KM = 1500;
+/**
+ * Once the bridge has said who hears the operator, the Worker waits this long for the inputs and
+ * then answers without them. It bounds that wait only: work in the bridge delays every request
+ * there, so a request's work is kept small (BandStore.inputsNow).
+ */
+export const INPUTS_WAIT_MS = 1000;
 
 export interface SpotInputs {
   ops_snr_med: number | null;
@@ -81,10 +87,10 @@ export function place(asSender: Seen | undefined, asReceiver: Seen | undefined, 
 
 /** The operator's spots as sender on the band, in the 30-minute window. */
 export interface OperatorSpots {
-  snr: number[];
-  /** Each receiver as written (a name number), and its square or null. */
-  receiver: number[];
-  square: (number | null)[];
+  /** The median of their dB; null without any. */
+  snr: number | null;
+  /** By the receiver's square: the best dB, and the receivers as written (name numbers). */
+  squares: Map<number, { best: number; receivers: Set<number> }>;
 }
 
 /** What the store found for one dx on the band. */
@@ -92,8 +98,8 @@ export interface DxSpots {
   place: number | null;
   /** Its reports of the operator, as receiver, in 30 minutes. */
   heardMe: number[];
-  /** dB of the spots it sent in the last 900 s. */
-  sentSnr15: number[];
+  /** The median dB of the spots it sent in the last 900 s; null without any. */
+  sentSnr15: number | null;
   /** Distinct receivers (as written) of the spots it sent in 30 minutes. */
   receivers30: number;
 }
@@ -102,20 +108,20 @@ export function spotInputs(op: OperatorSpots, dx: DxSpots): SpotInputs {
   let nearSnr: number | null = null, nearN: number | null = null;
   if (dx.place !== null) {
     const near = new Set<number>();
-    op.square.forEach((sq, i) => {
-      if (sq === null || km(dx.place!, sq) >= NEAR_KM) return;
-      near.add(op.receiver[i]!);
-      nearSnr = nearSnr === null ? op.snr[i]! : Math.max(nearSnr, op.snr[i]!);
-    });
+    for (const [sq, at] of op.squares) {
+      if (km(dx.place, sq) >= NEAR_KM) continue;
+      for (const r of at.receivers) near.add(r);
+      nearSnr = nearSnr === null ? at.best : Math.max(nearSnr, at.best);
+    }
     nearN = Math.log1p(near.size);
   }
   return {
-    ops_snr_med: op.snr.length ? median(op.snr) : null,
+    ops_snr_med: op.snr,
     ops_near1500_snr: nearSnr,
     ops_near1500_n: nearN,
     dx_heard_me30: dx.heardMe.length ? 1 : 0,
     dx_heard_me_snr: dx.heardMe.length ? Math.max(...dx.heardMe) : null,
-    dxs_snr_med: dx.sentSnr15.length ? median(dx.sentSnr15) : null,
+    dxs_snr_med: dx.sentSnr15,
     dxs_n30: Math.log1p(dx.receivers30),
   };
 }
@@ -169,8 +175,8 @@ export interface KeptInputs {
   /** The second the bridge answered at and the newest capture row it held: with the capture, all it takes to work the spot inputs out again. */
   at: number | null;
   row: number | null;
-  /** The window's state (WindowState, src/band-store.ts), or "failed" when the bridge did not answer. Inputs 5 to 11 are null unless it is "ready". */
-  window: "ready" | "cold" | "short" | "stale" | "failed";
+  /** The window's state (WindowState, src/band-store.ts), "busy" when too many requests were waiting for a reload, or "failed" when the bridge did not answer. Inputs 5 to 11 are null unless it is "ready". */
+  window: "ready" | "cold" | "short" | "stale" | "busy" | "failed";
   /** Inputs 12 to 14 are null unless it is "ready". */
   history: HistoryState;
   /**
@@ -184,8 +190,11 @@ export interface KeptInputs {
 const count = (ln1p: number | null) => (ln1p === null ? null : Math.round(Math.expm1(ln1p)));
 const ln1p = (n: number | null) => (n === null ? null : Math.log1p(n));
 
+/** The bridge's answer for a request's stations, in their order, and the second it is as of. */
+export type SpotsAnswer = { at: number; state: KeptInputs["window"]; row: number | null; inputs: (SpotInputs | null)[] };
+
 export function keepInputs(
-  targets: string[], spots: { at: number; state: KeptInputs["window"]; row: number | null; inputs: (SpotInputs | null)[] } | undefined,
+  targets: string[], spots: SpotsAnswer | undefined,
   history: { state: HistoryState; of?: Map<string, CalledBefore> },
 ): KeptInputs {
   const of: KeptInputs["of"] = {};

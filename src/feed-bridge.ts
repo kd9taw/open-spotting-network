@@ -11,6 +11,7 @@ import { putOnceMore } from "./r2-retry";
 import { removals } from "./dxcc-next";
 import type { Curves } from "./live-score";
 import { CURVES, SCORED_BANDS, SCORED_MODES } from "./score-curves";
+import { INPUTS_WAIT_MS, type SpotsAnswer } from "./score-inputs";
 import { FLOOR, bandName, bandOrder } from "./stats";
 import { Bridge, LAG_BUCKETS_S, TICK_MS, type BackoffState, type Dial, type MinuteRow } from "./bridge";
 import type { Spot } from "./spot";
@@ -27,6 +28,10 @@ const CAPTURE_MAX_BYTES = 8_500_000_000;
 const STATS_HELD_MS = 300_000;
 /** Other-mode batches on their way to the bucket at once (decision 204); past it a batch is dropped. */
 export const MAX_ARCHIVE_PUTS = 2;
+
+/** The most score requests that may wait for a reload for their copies' inputs: a burst brings 31 in 5 seconds (19 December 2026). */
+const INPUTS_WAITING_MAX = 100;
+const isScored = (q: { band: string; mode: string }) => SCORED_BANDS.has(q.band) && SCORED_MODES.has(q.mode);
 
 export class FeedBridge extends DurableObject<Env> {
   private bridge?: Bridge;
@@ -253,23 +258,28 @@ export class FeedBridge extends DurableObject<Env> {
    */
   async hearsYou(q: { call: string; grid: string; band: string; mode: string; targets: string[]; curves?: Curves; timing?: { id: string; sentAt: number } }) {
     const at = Date.now();
-    const scored = SCORED_BANDS.has(q.band) && SCORED_MODES.has(q.mode);
-    const got = scored ? await this.store.hearsYou(q.curves ?? CURVES, q, q.band, q.mode, q.targets) : q.targets.map(() => null);
+    const got = isScored(q) ? await this.store.hearsYou(q.curves ?? CURVES, q, q.band, q.mode, q.targets) : q.targets.map(() => null);
     this.logHearsYou(q, at, Date.now() - at);
     return got;
   }
 
   /**
    * For a score request that keeps a copy: score version 1's spot inputs (BandStore.windowInputs),
-   * with the second they are as of. One that waited for a reload is asked again as of now, since
-   * the ring keeps only a few seconds more than the window.
+   * with the second they are as of, read after the wait for a reload: the ring keeps only a few
+   * seconds more than the window. The wait is as long as the Worker's: while hearsYou waits too,
+   * and INPUTS_WAIT_MS where hearsYou answers at once. Past INPUTS_WAITING_MAX waiting, the rest
+   * are turned away as "busy". The work itself is done at once, so none is left for a Worker that
+   * has given up.
    */
-  async windowInputs(q: { call: string; band: string; targets: string[] }) {
+  async windowInputs(q: { call: string; band: string; mode: string; targets: string[] }): Promise<SpotsAnswer> {
     const second = () => Math.floor(Date.now() / 1000);
-    let at = second(), got = await this.store.windowInputs({ ...q, at });
-    if (got.state === "ready" && second() !== at) got = await this.store.windowInputs({ ...q, at: (at = second()) });
-    return { at, ...got };
+    if (this.inputsWaiting >= INPUTS_WAITING_MAX) return { at: second(), state: "busy", row: null, inputs: [] };
+    this.inputsWaiting++;
+    const settled = await this.store.settled(isScored(q) ? undefined : INPUTS_WAIT_MS).finally(() => this.inputsWaiting--);
+    const at = second();
+    return { at, ...this.store.inputsNow({ ...q, at }, settled) };
   }
+  private inputsWaiting = 0;
 
   /**
    * One "hearsYou-timing" line per request. `at` is when the method began (the clock stands

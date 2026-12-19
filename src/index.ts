@@ -6,6 +6,7 @@ import { dxccHeard } from "./dxcc-heard";
 import { reachModels, reachRoute, type ReachModel, type ReachModels } from "./reach";
 import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, type Refusal } from "./intake";
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
+import { INPUTS_WAIT_MS } from "./score-inputs";
 import { FLOOR } from "./stats";
 import { decodesOf, decodesPageOf, heardCountsRoute, heardHistoryRoute, heardRoute, historyPartOf, liveStatusOf, pastCallsCount, pastCallsOf, pastCallsPageOf, setHistoryAsideOf, setLiveAsideOf, uploadCountsOf } from "./heard-object";
 import { cardRoute, isCardPath, isStationCardPath } from "./cards";
@@ -21,8 +22,6 @@ export { Outcomes } from "./outcomes";
 export { Heard } from "./heard-object";
 
 const HOUR_MS = 3600_000;
-/** A score request waits at most this much longer than it would for the inputs kept with its copy. */
-const INPUTS_WAIT_MS = 1000;
 // GET /v0/reach's trees, some 7.5 MB of heap once parsed: loaded by the first request that needs
 // them and kept in the isolate, never at load, since every isolate loads this module, the cron's
 // and each Durable Object's included. Checked as they load: a model whose features are not the
@@ -247,7 +246,7 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   });
   // Score version 1's inputs, for the kept copy only (decision 154): they reach no reply, and
   // without them the copy says so.
-  const inputs = asked.keep ? Promise.resolve().then(() => bridge.windowInputs({ call, band, targets })).catch((e: unknown) => {
+  const inputs = asked.keep ? Promise.resolve().then(() => bridge.windowInputs({ call, band, mode, targets })).catch((e: unknown) => {
     console.error("score: windowInputs failed:", e instanceof Error ? e.message : String(e));
     return undefined;
   }) : undefined;

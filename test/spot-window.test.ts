@@ -657,10 +657,10 @@ describe("a request's work in a burst", () => {
       const sec = T0 + k * 290, batch = Array.from({ length: 25 + rnd(15) }, () => spot(calls[rnd(6)]!, rnd(4) ? `Q0R${k % 7}${rnd(30)}` : calls[rnd(6)]!, { band: rnd(3) ? "20m" : "40m", mode: ["FT8", "FT4", "WSPR"][rnd(3)]!, snrDb: rnd(40) - 25 }));
       await at(s, sec, batch);
       all.push(...batch.map((x) => ({ s: sec, x })));
-      for (const Ti of [sec, sec + 45, sec + 80]) {
-        const got = await s.windowInputs({ at: Ti, call: "Q0B", band: "20m", targets: ["Q0A", "Q0B", "Q0E", "Q0R11"] });
+      for (const [Ti, band] of [[sec, "20m"], [sec, "40m"], [sec + 45, "20m"], [sec + 80, "40m"]] as const) {
+        const got = await s.windowInputs({ at: Ti, call: "Q0B", band, targets: ["Q0A", "Q0B", "Q0E", "Q0R11"] });
         expect(got.state).toBe("ready");
-        const on = all.filter(({ s: t, x }) => t > Ti - 1800 && x.band === "20m" && x.mode !== "WSPR"), mine = on.filter(({ x }) => base(x.senderCall) === "Q0B");
+        const on = all.filter(({ s: t, x }) => t > Ti - 1800 && x.band === band && x.mode !== "WSPR"), mine = on.filter(({ x }) => base(x.senderCall) === "Q0B");
         ["Q0A", "Q0B", "Q0E", "Q0R11"].forEach((dx, i) => {
           const heard = mine.filter(({ x }) => base(x.receiverCall) === dx).map(({ x }) => x.snrDb), sent = on.filter(({ x }) => base(x.senderCall) === dx);
           expect(got.inputs[i]).toMatchObject({
@@ -671,5 +671,8 @@ describe("a request's work in a burst", () => {
       }
     }
     expect(all.length).toBeGreaterThan(1_500);
+    // Stations whose spots have all left are let go.
+    await at(s, now / 1000 + 1900, [spot("Q0NEW", "Q0RA")]);
+    expect([...(s as unknown as { lastSent: Map<string, number> }).lastSent.keys()]).toEqual(["Q0NEW"]);
   });
 });
