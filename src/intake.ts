@@ -313,7 +313,7 @@ export function parseContact(text: string | undefined): ContactCurve | undefined
 export function scoreReply(request: ScoreRequest, nowS: number, estimates: Estimate[] = [], contact?: ContactCurve, version = 0, form?: { form: Form; inputs?: KeptInputs }) {
   // Decision 153: from version 1 a form may take the contact step's place, its p from the inputs
   // the copy keeps, or none and why.
-  const none = form ? noScore(form.inputs) : null;
+  const none = form ? noScore(form.inputs, form.form.needsHistory) : null;
   const share = version >= 1 ? HIDDEN_SHARE_V1 : HIDDEN_SHARE;
   const kept = request.targets.map((call, i) => {
     const est = estimates[i] ?? null;

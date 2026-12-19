@@ -34,6 +34,13 @@ export interface Form {
   p: [number, number];
   /** Then rounded to this many decimal places (6). */
   digits: number;
+  /**
+   * No p while the called stations' history cannot be read (filling or failed): decision 226 (c),
+   * true. The frozen test never has inputs 12 to 14 missing (SPEC.md), so without it they would
+   * take the fit's medians, which the test never did. Under the hash, since it decides the number
+   * a request gets.
+   */
+  needsHistory: boolean;
 }
 
 /**
@@ -50,7 +57,8 @@ const keys = (o: object) => Object.keys(o).sort().join();
 export function formWrong(json: unknown): string | null {
   if (typeof json !== "object" || json === null || Array.isArray(json)) return "params.form: not an object";
   const f = json as Record<string, unknown>;
-  if (keys(f) !== "clip,digits,inputs,intercept,p") return "params.form: must be {inputs, intercept, clip, p, digits} and nothing else";
+  if (keys(f) !== "clip,digits,inputs,intercept,needsHistory,p") return "params.form: must be {inputs, intercept, clip, p, digits, needsHistory} and nothing else";
+  if (typeof f.needsHistory !== "boolean") return "params.form.needsHistory: must be true or false";
   if (!finite(f.intercept)) return "params.form.intercept: must be a number";
   if (!finite(f.clip) || f.clip <= 0) return "params.form.clip: must be a number above 0";
   if (!Number.isInteger(f.digits) || (f.digits as number) < 1 || (f.digits as number) > 12) return "params.form.digits: must be a whole number from 1 to 12";
@@ -86,22 +94,14 @@ export function formP(form: Form, values: (number | null)[]): number {
 }
 
 /**
- * No score without the called stations' history: a proposal (2026-12-19), not yet the owner's
- * decision. The frozen test never has inputs 12 to 14 missing (SPEC.md), so without this rule
- * they would take the fit's medians, which the test never did. Its cost is coverage: every
- * station of a request whose history is filling (records stored but not yet indexed), over
- * (more than CALLED_MAX records of calls to its stations, src/outcomes.ts) or failed.
- */
-export const SCORE_NEEDS_HISTORY = true;
-
-/**
  * Why a request gets no p from a form, or null when it may: the spot window not ready (decision
- * 154: cold, short, stale, busy, or the bridge did not answer in time), or under
- * SCORE_NEEDS_HISTORY the history not ready. A station without h gets none either ("no h").
+ * 154: cold, short, stale, busy, or the bridge did not answer in time), or, where the form's
+ * `needsHistory` says so (decision 226 (c)), the history not ready. A station without h gets none
+ * either ("no h").
  */
-export function noScore(kept: KeptInputs | undefined): string | null {
+export function noScore(kept: KeptInputs | undefined, needsHistory: boolean): string | null {
   if (!kept) return "window: failed";
   if (kept.window !== "ready") return `window: ${kept.window}`;
-  if (SCORE_NEEDS_HISTORY && kept.history !== "ready") return `history: ${kept.history}`;
+  if (needsHistory && kept.history !== "ready") return `history: ${kept.history}`;
   return null;
 }

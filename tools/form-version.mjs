@@ -22,7 +22,8 @@
 // (shortest round trip), which is the number the dump holds.
 //
 // The form's other numbers are the frozen test's: a 5 sd clip and p within 0.01 and 0.99; p is
-// served to 6 decimal places, which is what the rows are checked to.
+// served to 6 decimal places, which is what the rows are checked to (decision 226 (a)); and no p
+// while the called stations' history cannot be read (decision 226 (c)).
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -34,7 +35,7 @@ const entry = ["score-form", "score-curves", "fingerprints", "versions"].map((m)
 const built = await build({ stdin: { contents: entry, resolveDir: fileURLToPath(new URL("../src", import.meta.url)) }, bundle: true, write: false, format: "esm", target: "es2022", logLevel: "silent" });
 const { CURVES, canonicalJson, checkParams, formP, sha256, strictIso } = await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].contents).toString("base64")}`);
 
-export const CLIP = 5, RANGE = [0.01, 0.99], DIGITS = 6;
+export const CLIP = 5, RANGE = [0.01, 0.99], DIGITS = 6, NEEDS_HISTORY = true;
 
 /** A p rounded as formP rounds it. */
 const served = (p) => Math.round(Math.min(RANGE[1], Math.max(RANGE[0], p)) * 10 ** DIGITS) / 10 ** DIGITS;
@@ -52,7 +53,7 @@ export async function formVersion(dump, { cut, curves = CURVES }) {
     return { name: c.name, median: c.median, ...(missing !== undefined && { missing }), mean: c.mean, sd: c.sd, weight: coef.shift() };
   });
   if (coef.length !== 0 || inputs.some((c) => c.weight === undefined)) throw new Error(`dump.coef: ${dump.coef.length} numbers, where the inputs and their flags make ${dump.coef.length - coef.length + inputs.filter((c) => c.weight === undefined).length}`);
-  const params = { cut, form: { inputs, intercept: dump.intercept, clip: CLIP, p: RANGE, digits: DIGITS }, hearsYou: curves, baseline: dump.baseline };
+  const params = { cut, form: { inputs, intercept: dump.intercept, clip: CLIP, p: RANGE, digits: DIGITS, needsHistory: NEEDS_HISTORY }, hearsYou: curves, baseline: dump.baseline };
   const checked = checkParams(JSON.parse(JSON.stringify(params)));
   if (!checked.ok) throw new Error(`the server would refuse these numbers: ${checked.why}`);
   if (!Number.isFinite(strictIso(cut))) throw new Error(`cut: ${JSON.stringify(cut)} is not a time written as 2027-01-08T00:00:00Z`);
