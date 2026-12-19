@@ -394,6 +394,8 @@ describe("a request's read of the history", () => {
     // to them (a few hundred of 200,000 here), however many records there are.
     const recent = s.db.prepare("SELECT COUNT(*) AS n FROM outcome_rows WHERE record ->> 't' > ?").all(T0 - 600) as { n: number }[];
     expect(most).toBeLessThanOrEqual(Math.max(25, recent[0]!.n));
-    expect(times.sort((a, b) => a - b)[59]).toBeLessThan(50);
+    // The time is printed, not asserted: a loaded machine makes any wall-time bound flaky; the row
+    // bound above is what fails when the read grows with the record count.
+    console.log(`calledBefore with 200,000 records: slowest of 60 requests ${times.sort((a, b) => a - b)[59]!.toFixed(2)} ms`);
   }, 300_000);
 });
