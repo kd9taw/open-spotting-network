@@ -443,6 +443,13 @@
       "what": "About a day after an outage the server lacks part of yesterday's figures, which its forecasts read. It then works them out without those figures and adds reduced, true, to the reply; before, every next and chance was null for some hours. Such a forecast is a little less accurate; tested on past days it still did better than a simple forecast. reduced is absent in every other reply, and those are unchanged. A null stays null when the last hour was not measured, when either of the two hours before it is missing (bands/now and dxcc/next), or when fewer than 18 of the last 24 hours are held (dxcc/next).",
       "do": "Nothing is required. A program that shows these forecasts should show the words reduced forecast beside one when reduced is true. A program that refuses unknown fields must allow this one.",
       "effective": "2026-12-19", "sunset": null, "surface": "sha256:0e9b2a2e02615122e042300c85f179379558b6b48aa21416dc15a411fb2f9e1d"
+    },
+    {
+      "rev": 64, "date": "2026-12-19", "kind": "added", "applies": [],
+      "title": "A removal, its undo and the count of suffixed rows say how many call records the running counts dropped or took back",
+      "what": "Owner-only routes. The server now keeps the called station's history as running counts per station (decision 226), which hold no record set aside. The reply to a removal (POST /v0/removal) adds counted, how many of the callsign's call records the running counts gave up; the reply to its undo (DELETE /v0/removal) adds counted, how many they took back. The two can differ when some of the callsign's records were not yet counted when the removal came. GET /v0/removals/suffixed adds counted, how many rows of the running counts are held under a callsign with a prefix or suffix, with no callsign. Every other field is as before. The server does this from its next deploy.",
+      "do": "Nothing.",
+      "effective": null, "sunset": null, "surface": "sha256:0e9b2a2e02615122e042300c85f179379558b6b48aa21416dc15a411fb2f9e1d"
     }
   ]
 }
