@@ -216,6 +216,25 @@ it("a nearly silent 5 minutes between busy rows, as 17 Dec 18:45 to 18:51Z, make
   expect(make(busy)).toBe(true);
 });
 
+it("a nearly silent last 5 minutes, after the last row is stored, makes the hour no measure", () => {
+  const end = END, start = end - HOUR_MS;
+  // Busy rows every 30 s, then rows of 50 spots at 5:45, 3:45 and 1:45 before the end: no gap over
+  // 5 minutes, and every 5 minutes before a row is stored holds a busy row. Only the end is quiet.
+  const ats = [...Array.from({ length: 107 }, (_, i) => start + 15_000 + i * 30_000), end - 345_000, end - 225_000, end - 105_000];
+  const n = (at: number) => (at < end - 360_000 ? 12_588 : 50);
+  const qs = [0, 1, 2, 3].map((k) => {
+    const qEnd = end - k * QUARTER_MS, these = ats.filter((at) => at >= qEnd - QUARTER_MS && at < qEnd);
+    return { end: qEnd, rows: these, spots: these.map(n), cells: [] } as B.QuarterJson;
+  });
+  expect(ats.filter((at) => at >= end - 360_000)).toEqual([end - 345_000, end - 225_000, end - 105_000]);
+  expect(B.windowOf(end, qs).measured).toBe(false);
+  const m = D.hourMaker(end, new Set());
+  for (const q of qs) m.add({ end: q.end, rows: q.rows, spots: q.spots, s: [], r: [] } as D.DxQuarterJson);
+  expect(m.done().measured).toBe(false);
+  // The same rows busy are a measure.
+  expect(B.windowOf(end, qs.map((q) => ({ ...q, spots: q.rows.map(() => 12_588) }))).measured).toBe(true);
+});
+
 it("a quarter stored before the counts were kept has none, and its hour is judged by holes alone, as before", () => {
   const qs = [0, 1, 2, 3].map((k) => ({ end: END - k * QUARTER_MS, rows: Array.from({ length: 30 }, (_, i) => END - (k + 1) * QUARTER_MS + 15_000 + i * 30_000), cells: [] }));
   expect(B.windowOf(END, qs).measured).toBe(true);

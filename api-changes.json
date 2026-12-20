@@ -450,6 +450,13 @@
       "what": "Owner-only routes. The server now keeps the called station's history as running counts per station (decision 226), which hold no record set aside. The reply to a removal (POST /v0/removal) adds counted, how many of the callsign's call records the running counts gave up; the reply to its undo (DELETE /v0/removal) adds counted, how many they took back. The two can differ when some of the callsign's records were not yet counted when the removal came. GET /v0/removals/suffixed adds counted, how many rows of the running counts are held under a callsign with a prefix or suffix, with no callsign. Every other field is as before. The server does this from its next deploy.",
       "do": "Nothing.",
       "effective": null, "sunset": null, "surface": "sha256:0e9b2a2e02615122e042300c85f179379558b6b48aa21416dc15a411fb2f9e1d"
+    },
+    {
+      "rev": 65, "date": "2026-12-20", "kind": "changed", "applies": ["GET /v0/bands/now", "GET /v0/reach", "GET /v0/dxcc/next"],
+      "title": "An hour in which the feed was nearly silent is not measured, as an hour with a hole is not",
+      "what": "GET /v0/bands/now, GET /v0/reach and GET /v0/dxcc/next already took an hour as not measured when the server's capture of the feed had a hole in it. They now also do when any 5 minutes of the hour held fewer than 5,000 spots, all bands and modes, counted as the server's feed bridge counts the rows it stores. That happened on 17 December from 18:00 to 19:45 UTC, when the feed came back nearly silent: those hours were read as bands closed and nothing heard. From 5 to 19 December a normal day's quietest 5 minutes held 36,000 to 63,000 spots. In such an hour open is null (bands/now), chance and receivers are null (reach), and measured is false with no entities (dxcc/next), as after a hole. For the two hours after it, next is null on bands/now and dxcc/next, as after a hole. A day later it is yesterday's hour, and the forecasts that read it are given with reduced, true, as rev 63 describes. The schemas' descriptions of open, chance, receivers and measured say so. Every other reply is as before. The server does this from its next deploy.",
+      "do": "Nothing.",
+      "effective": null, "sunset": null, "surface": "sha256:b50ebb0cc32d0a262d0a43403910928b6f19924c521ef451a7dbceea7f3e3b84"
     }
   ]
 }

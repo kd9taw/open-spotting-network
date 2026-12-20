@@ -51,7 +51,7 @@
       "required": ["band", "open", "next", "usual", "days"],
       "properties": {
         "band": { "$ref": "#/$defs/bandName" },
-        "open": { "description": "Whether the band met the floor over the last 60 minutes; null when the server's capture of the feed had a hole in that hour, so it is no measure.", "type": ["boolean", "null"] },
+        "open": { "description": "Whether the band met the floor over the last 60 minutes; null when the server's capture of the feed had a hole in that hour, or any 5 minutes of it held fewer than 5,000 spots, all bands and modes, so it is no measure.", "type": ["boolean", "null"] },
         "next": { "description": "The chance, 0 to 1 in hundredths, that the band is open over the next 60 minutes; null when open is null, and while the server does not hold every earlier window the forecast needs (the two hours before; without the same hours yesterday it is given and marked reduced): the server builds a missing one from the spots it keeps, a few each run, so next can take up to about 90 minutes to appear after the figures start or after runs the server missed, and stays null at any hour whose spots it lacks. An hour with no record is never read as a closed band. Earlier days it holds no record of are left out, not counted as closed.", "type": ["number", "null"], "minimum": 0, "maximum": 1 },
         "usual": { "description": "On how many of the earlier days counted in days the band was open in the 60 minutes ending at this time of day.", "type": "integer", "minimum": 0 },
         "days": { "description": "How many earlier days, of the last 28, were measured at this time of day.", "type": "integer", "minimum": 0, "maximum": 28 }

@@ -86,7 +86,7 @@
             "pattern": "^[A-R]{2}$"
           },
           "chance": {
-            "description": "The chance, 0 to 1 in hundredths, that at least one receiver in this field reports the station in the 60 minutes from asOf, given that it transmits and is reported by someone; null when the server's capture of the feed had a hole in the last 60 minutes. An hour with no record is never read as a dead band.",
+            "description": "The chance, 0 to 1 in hundredths, that at least one receiver in this field reports the station in the 60 minutes from asOf, given that it transmits and is reported by someone; null when the server's capture of the feed had a hole in the last 60 minutes, or any 5 minutes of them held fewer than 5,000 spots, all bands and modes. An hour with no record is never read as a dead band.",
             "type": [
               "number",
               "null"
@@ -95,7 +95,7 @@
             "maximum": 1
           },
           "receivers": {
-            "description": "Distinct stations in this field that reported anything on the band in the last 60 minutes; null when fewer than floor, or when that hour had a hole in the capture. Never a name.",
+            "description": "Distinct stations in this field that reported anything on the band in the last 60 minutes; null when fewer than floor, or when that hour had a hole in the capture or any 5 minutes of it held fewer than 5,000 spots. Never a name.",
             "type": [
               "integer",
               "null"
