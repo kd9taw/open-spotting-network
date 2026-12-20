@@ -65,7 +65,7 @@
       }
     },
     "measured": {
-      "description": "False when the server's capture of the feed had a hole in the hour ending at asOf: then no band is listed as heard or not, and there is no next.",
+      "description": "False when the server's capture of the feed had a hole in the hour ending at asOf, or any 5 minutes of that hour held fewer than 5,000 spots, all bands, FT8 and FT4 together: then no band is listed as heard or not, and there is no next.",
       "type": "boolean"
     },
     "floor": {

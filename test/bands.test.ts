@@ -60,11 +60,13 @@ function captureOf(spots: Spot[], from = END - H, to = END) {
   return rows;
 }
 
+/** The bridge's count of each row's spots: a busy feed, of which a row here holds only the spots a test asks about (B.QUIET_SPOTS). */
+const BUSY_ROW = 20_000;
 function fakeBridge(rows: { at: number; data: Uint8Array }[]) {
   const got: number[] = [];
   return {
     got,
-    captureList: async (after: number, limit: number) => rows.filter((r) => r.at > after).sort((a, b) => a.at - b.at).slice(0, limit).map((r) => ({ at: r.at, spots: 0, bytes: r.data.length })),
+    captureList: async (after: number, limit: number) => rows.filter((r) => r.at > after).sort((a, b) => a.at - b.at).slice(0, limit).map((r) => ({ at: r.at, spots: BUSY_ROW, bytes: r.data.length })),
     captureGet: async (at: number) => (got.push(at), rows.find((r) => r.at === at)?.data ?? null),
   };
 }
@@ -517,7 +519,9 @@ describe("earlier windows built from the capture when the server has no record o
     it("leaves a capture without a gap exactly as before: the same bands/ files, byte for byte", async () => {
       const next = await runAlong(hours(END - 7 * H, END + 3 * H));
       for (let t = END - 2 * Q; t <= END + 12 * Q; t += Q) expect(next.get(t), new Date(t).toISOString()).toBeCloseTo(0.88, 2);
-      const files = [...bucket.held].filter(([k]) => k.startsWith("bands/")).sort(([a], [b]) => (a < b ? -1 : 1));
+      // The quarters keep their rows' counts since 2026-12-20 (B.QUIET_SPOTS): left out, every other byte is as recorded.
+      const unCounted = ([k, v]: [string, string]): [string, string] => [k, k.startsWith("bands/q/") ? JSON.stringify({ ...JSON.parse(v), spots: undefined }) : v];
+      const files = [...bucket.held].filter(([k]) => k.startsWith("bands/")).map(unCounted).sort(([a], [b]) => (a < b ? -1 : 1));
       const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(files))))].map((x) => x.toString(16).padStart(2, "0")).join("");
       // Recorded from the code before this check stopped storing windows with a gap.
       expect({ files: files.length, digest }).toEqual({ files: 102, digest: "0114a34122a5132027332aae76483cdd5c08f19a472541687a1d9573e2773d81" });

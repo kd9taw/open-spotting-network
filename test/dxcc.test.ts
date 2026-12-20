@@ -73,12 +73,14 @@ const hours = (from: number, to: number, each: (e: number) => Spot[] = hourSpots
   return rows;
 };
 
+/** The bridge's count of each row's spots: a busy feed, of which a row here holds only the spots a test asks about (B.QUIET_SPOTS). */
+const BUSY_ROW = 20_000;
 function fakeBridge(rows: { at: number; data: Uint8Array }[]) {
   const got: number[] = [];
   const calls: string[] = [];
   return {
     got, calls,
-    captureList: async (after: number, limit: number) => (calls.push("captureList"), rows.filter((r) => r.at > after).sort((a, b) => a.at - b.at).slice(0, limit).map((r) => ({ at: r.at, spots: 0, bytes: r.data.length }))),
+    captureList: async (after: number, limit: number) => (calls.push("captureList"), rows.filter((r) => r.at > after).sort((a, b) => a.at - b.at).slice(0, limit).map((r) => ({ at: r.at, spots: BUSY_ROW, bytes: r.data.length }))),
     captureGet: async (at: number) => (calls.push("captureGet"), got.push(at), rows.find((r) => r.at === at)?.data ?? null),
   };
 }

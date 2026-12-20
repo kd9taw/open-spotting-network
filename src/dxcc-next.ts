@@ -332,7 +332,7 @@ export async function rebuildDxcc(at: number, d: Omit<Deps, "model" | "reduced">
 /** The quarter ending at `end`, from the capture. */
 async function tally(capture: Capture, end: number, withheld: ReadonlySet<number>): Promise<DxQuarterJson> {
   const q = newDxQuarter(end);
-  await quarterRows(capture, end, (at, spots) => addDxRow(q, at, spots as unknown as DxSpot[], withheld));
+  await quarterRows(capture, end, (at, spots, n) => addDxRow(q, at, spots as unknown as DxSpot[], withheld, n));
   return dxQuarterToJson(q);
 }
 

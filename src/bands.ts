@@ -29,6 +29,15 @@ export const MODEL_DAYS = 6;
  * come every 30 s; the longest hole in the capture of 4 to 12 Dec was 190 s.
  */
 export const MAX_GAP_MS = 300_000;
+/**
+ * A window any MAX_GAP_MS of which held fewer spots than this, all bands and modes as the bridge
+ * counts its capture rows, is not a measure either: the feed was nearly silent, which reads as
+ * closed bands as a hole does. PROPOSED, for the owner to pick (2026-12-20): in the capture of
+ * 4 to 19 Dec 2026 the quietest 5 minutes of a window with no hole held 18,581 (4 Dec; 36,411
+ * from the 5th on), the middle one 99,222; the windows ending 19:00 to 19:45Z on 17 Dec, after
+ * the feed's outage, at most 291. Only those four trip it.
+ */
+export const QUIET_SPOTS = 5_000;
 
 const FIELDS = 18 * 18;
 const LOCATOR = /^[A-R]{2}[0-9]{2}/i;
@@ -70,14 +79,18 @@ export interface Quarter {
   end: number;
   /** When each row was stored, ms. */
   rows: number[];
+  /** Each row's spots as the bridge counts them; null once a row came without a count. */
+  spots: number[] | null;
   cells: Map<number, Tally>;
 }
 
-export const newQuarter = (end: number): Quarter => ({ end, rows: [], cells: new Map() });
+export const newQuarter = (end: number): Quarter => ({ end, rows: [], spots: [], cells: new Map() });
 
-/** Adds one capture row's spots. Only FT8 on NOW_BANDS with both locators counts. */
-export function addRow(q: Quarter, at: number, spots: Iterable<SpotLike>): void {
+/** Adds one capture row's spots, `n` of them in all as the bridge counts them. Only FT8 on NOW_BANDS with both locators is tallied. */
+export function addRow(q: Quarter, at: number, spots: Iterable<SpotLike>, n?: number): void {
   q.rows.push(at);
+  if (n === undefined) q.spots = null;
+  else q.spots?.push(n);
   for (const s of spots) {
     if (s.mode !== "FT8") continue;
     const band = BAND_INDEX.get(s.band);
@@ -111,6 +124,8 @@ export async function rowSpots(data: Uint8Array): Promise<SpotLike[]> {
 export interface QuarterJson {
   end: number;
   rows: number[];
+  /** Each row's spots, as `rows`; absent when a row came without a count, and in quarters stored before 2026-12-20. */
+  spots?: number[];
   /** [cell, [station, reports, ...] as senders, [station, reports, ...] as receivers] */
   cells: [number, number[], number[]][];
 }
@@ -118,7 +133,38 @@ const flat = (m: Map<number, number>) => [...m].flat();
 const addFlat = (m: Map<number, number>, a: number[]) => {
   for (let i = 0; i + 1 < a.length; i += 2) bump(m, a[i]!, a[i + 1]!);
 };
-export const quarterToJson = (q: Quarter): QuarterJson => ({ end: q.end, rows: q.rows, cells: [...q.cells].map(([c, t]) => [c, flat(t.s), flat(t.r)]) });
+export const quarterToJson = (q: Quarter): QuarterJson => ({ end: q.end, rows: q.rows, ...(q.spots && { spots: q.spots }), cells: [...q.cells].map(([c, t]) => [c, flat(t.s), flat(t.r)]) });
+
+/**
+ * Whether the hour ending at `end`, from its four quarters' rows, is a measure: all four held, no
+ * gap between rows (or at either end) over MAX_GAP_MS, and, when every quarter has its rows'
+ * counts, no MAX_GAP_MS of it with under QUIET_SPOTS spots, so a quiet stretch between busy rows
+ * is caught as a hole is.
+ */
+export function isMeasure(end: number, quarters: { end: number; rows: number[]; spots?: number[] }[]): boolean {
+  const start = end - HOUR_MS;
+  const ends = new Set(quarters.map((q) => q.end));
+  if (![0, 1, 2, 3].every((k) => ends.has(end - k * QUARTER_MS))) return false;
+  const counted = quarters.every((q) => q.spots?.length === q.rows.length);
+  const rows = quarters.flatMap((q) => q.rows.map((at, i) => [at, counted ? q.spots![i]! : 0] as const)).sort((a, b) => a[0] - b[0]);
+  let last = start;
+  for (const [at] of [...rows, [end]]) {
+    if (at - last > MAX_GAP_MS) return false;
+    last = Math.max(last, at);
+  }
+  if (!counted) return true;
+  // A row holds the spots that came before it was stored, so the spots of any 5 minutes inside the
+  // hour are least just before a row is stored, or at the end: those of the rows in [t - MAX_GAP_MS, t),
+  // for t each row's time, and the end's next millisecond.
+  let i = 0, sum = 0;
+  for (let j = 0; j <= rows.length; j++) {
+    const t = j < rows.length ? rows[j]![0] : end + 1;
+    while (i < j && rows[i]![0] < t - MAX_GAP_MS) sum -= rows[i++]![1];
+    if (t - MAX_GAP_MS > start && sum < QUIET_SPOTS) return false;
+    if (j < rows.length) sum += rows[j]![1];
+  }
+  return true;
+}
 
 /** One cell over a window: distinct senders and receivers, and whether it meets the floor. */
 export interface Figure {
@@ -126,7 +172,7 @@ export interface Figure {
   r: number;
   open: boolean;
 }
-/** The 60 minutes ending at `end`. `measured` is false when a quarter is missing or the capture has a hole. */
+/** The 60 minutes ending at `end`. `measured` is false when a quarter is missing, or the capture has a hole or a nearly silent stretch (isMeasure). */
 export interface Window {
   end: number;
   measured: boolean;
@@ -141,7 +187,7 @@ function side(m: Map<number, number>, reports: number): boolean {
   return top <= DOMINANCE * reports;
 }
 
-/** The window ending at `end` from its four quarters, in their stored form (any missing makes it unmeasured). */
+/** The window ending at `end` from its four quarters, in their stored form (unmeasured unless isMeasure). */
 export function windowOf(end: number, quarters: (QuarterJson | undefined)[]): Window {
   const start = end - HOUR_MS;
   const held = quarters.filter((q): q is QuarterJson => q !== undefined && q.end > start && q.end <= end);
@@ -166,17 +212,7 @@ export function windowOf(end: number, quarters: (QuarterJson | undefined)[]): Wi
       cells.set(cell, { s: s.size, r: r.size, open: side(s, reports) && side(r, reports) });
     }
   }
-  const ends = new Set(held.map((q) => q.end));
-  let measured = [0, 1, 2, 3].every((k) => ends.has(end - k * QUARTER_MS));
-  if (measured) {
-    const rows = held.flatMap((q) => q.rows).sort((a, b) => a - b);
-    let last = start;
-    for (const at of [...rows, end]) {
-      if (at - last > MAX_GAP_MS) measured = false;
-      last = Math.max(last, at);
-    }
-  }
-  return { end, measured, cells };
+  return { end, measured: isMeasure(end, held), cells };
 }
 
 export interface WindowJson {
