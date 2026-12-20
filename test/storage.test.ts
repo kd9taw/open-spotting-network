@@ -50,7 +50,7 @@ const storage = (d: DatabaseSync) => ({
   deleteAlarm: async () => {},
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   ran = [];
   db = new DatabaseSync(":memory:");
   const bucket = { put: async () => {}, delete: async () => {}, list: async () => ({ objects: [], truncated: false }) };
@@ -58,6 +58,8 @@ beforeEach(() => {
   env = { HEARD_ON: "on", ARCHIVE: bucket, OUTCOMES: { getByName: () => outcomes }, QUERY_TOKEN: TOKEN } as unknown as Env;
   const heardOf = new Map(["heard", "history"].map((name) => [name, new Heard({ storage: storage(new DatabaseSync(":memory:")), blockConcurrencyWhile: (f: () => Promise<void>) => f() } as never, env as never)]));
   (env as unknown as { HEARD: unknown }).HEARD = { getByName: (name: string) => heardOf.get(name) };
+  // The Outcomes constructor's first sweep runs after an await: let it finish before counting statements.
+  await new Promise((r) => setTimeout(r, 0));
   ran = [];
 });
 
@@ -70,13 +72,13 @@ const read = async () => {
 };
 /** `n` stored score copies of about `chars` characters each, put straight into the Outcomes table. */
 const write = (n: number, chars = 10_000) => {
-  for (let i = 0; i < n; i++) db.prepare("INSERT INTO score_rows (at, note) VALUES (?, ?)").run(Date.now(), JSON.stringify({ pad: "x".repeat(chars) }));
+  for (let i = 0; i < n; i++) db.prepare("INSERT INTO score_rows (at, note) VALUES (?, ?)").all(Date.now(), JSON.stringify({ pad: "x".repeat(chars) }));
 };
 
 describe("GET /v0/storage, the owner's", () => {
   it("without the owner's token it answers 401 and gives no size", async () => {
     write(5);
-    for (const headers of [{}, { authorization: "Bearer wrong" }, { authorization: TOKEN }]) {
+    for (const headers of [{}, { authorization: "Bearer wrong" }, { authorization: TOKEN }] as Record<string, string>[]) {
       const r = await get(headers);
       expect(r.status).toBe(401);
       const body = await r.text();
@@ -106,7 +108,7 @@ describe("GET /v0/storage, the owner's", () => {
 
   it("gives the rows held in each Outcomes table", async () => {
     write(3);
-    db.prepare("INSERT INTO outcome_rows (at, sender, record) VALUES (?, ?, ?)").run(1, "s", '{"t":1}');
+    db.prepare("INSERT INTO outcome_rows (at, sender, record) VALUES (?, ?, ?)").all(1, "s", '{"t":1}');
     const { rows } = (await read()).outcomes!;
     expect(rows.score_rows).toBe(3);
     expect(rows.outcome_rows).toBe(1);
@@ -129,6 +131,8 @@ describe("GET /v0/storage, the owner's", () => {
     ran = [];
     await read();
     expect(ran.length).toBeGreaterThan(3);
-    for (const q of ran) expect(q).toMatch(/^SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'$|^SELECT COUNT\(\*\) AS n FROM "\w+"$/);
+    const list = "SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 7) != 'sqlite_' AND substr(name, 1, 4) != '_cf_'";
+    for (const q of ran) if (q !== list) expect(q).toMatch(/^SELECT COUNT\(\*\) AS n FROM "\w+"$/);
+    expect(ran.filter((q) => q === list)).toHaveLength(3);
   });
 });

@@ -17,6 +17,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { WORKED_HEARD_S, decodedSender, locator } from "./cut-locators";
 import { base } from "./gate0";
+import { storageOf } from "./storage-size";
 import { HEARD_BANDS_AT_ONCE, HEARD_CALL_PER_HOUR, HEARD_IP_PER_HOUR, HEARD_MAX_BATCHES, HEARD_OFF_WHY, SENT, addTally, checkHeard, type HeardBatch, type HeardSlot, type HeardTally } from "./heard";
 import { HISTORY_BYTES_A_DAY_AN_ADDRESS, HISTORY_MAX_BYTES_A_CALL, HISTORY_NOT_OWNER_WHY, HISTORY_PARTS_A_DAY, HISTORY_PARTS_A_DAY_AN_ADDRESS, checkHistoryPart, splitOf, splitToRead, toNextDay, type HistoryAnswer, type HistoryPart } from "./heard-history";
 import { MAX_BODY_BYTES, markerFor, readCapped } from "./intake";
@@ -105,6 +106,12 @@ export async function heardCountsRoute(env: Env): Promise<Response> {
   const counts = [...live.counts, ...history.counts];
   const parts = [...live.parts, ...history.parts];
   return Response.json({ counts, parts });
+}
+
+/** GET /v0/storage's part for the Heard object: each name's size on disk and rows per table, no callsign. */
+export async function heardStorageOf(env: Env) {
+  const [heard, history] = await Promise.all([env.HEARD.getByName("heard").storage(), env.HEARD.getByName("history").storage()]);
+  return { heard, history };
 }
 
 /** The reply's `history` on a removal or undo that could not reach the Heard object. */
@@ -768,6 +775,11 @@ export class Heard extends DurableObject<Env> {
     return this.ctx.storage.sql
       .exec<{ key: string; size: number; version: string }>("SELECT key, gz AS size, hash AS version FROM history WHERE aside IS NULL AND key > ? ORDER BY key LIMIT ?", after, limit)
       .toArray();
+  }
+
+  /** This instance's size on disk and rows per table: its part of GET /v0/storage. */
+  storage() {
+    return storageOf(this.ctx.storage.sql);
   }
 
   /** The owner's private count (decision 203): this instance's rows, by day. */
