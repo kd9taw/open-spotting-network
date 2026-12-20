@@ -382,8 +382,9 @@ describe("promise 5: unconfirmed, and in no live product", () => {
     // decodeCounts, historyHeld and historyPartHeld answer the owner alone (decision 203): counts with
     // no callsign, and the history parts held, for the owner's second copy (src/copy.ts).
     // uploadCounts gives the owner's GET /v0/counts the day's counts of uploads, no callsign
-    // (test/owner-reads.test.ts).
-    expect(methods).toEqual(["add", "addHistory", "alarm", "decodeCounts", "exportDecodes", "exportPastCalls", "historyHeld", "historyPartHeld", "historyPartsOf", "historyToRead", "liveDecodesOf", "liveStatus", "pastCallsCount", "pastCallsOf", "setHistoryAside", "setLiveAside", "undoHistoryAside", "undoLiveAside", "uploadCounts"]);
+    // (test/owner-reads.test.ts). storage gives the owner's GET /v0/storage the object's size on
+    // disk and rows per table, no callsign (test/storage.test.ts).
+    expect(methods).toEqual(["add", "addHistory", "alarm", "decodeCounts", "exportDecodes", "exportPastCalls", "historyHeld", "historyPartHeld", "historyPartsOf", "historyToRead", "liveDecodesOf", "liveStatus", "pastCallsCount", "pastCallsOf", "setHistoryAside", "setLiveAside", "storage", "undoHistoryAside", "undoLiveAside", "uploadCounts"]);
   });
 
   it("no live product reads it: only the router and its own module name the Heard object or binding", () => {

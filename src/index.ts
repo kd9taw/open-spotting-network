@@ -8,7 +8,7 @@ import { ATTRIBUTION, MAX_BODY_BYTES, PUBLIC, isCall, parseContact, readCapped, 
 import { SCORED_BANDS, SCORED_MODES } from "./score-curves";
 import { INPUTS_WAIT_MS } from "./score-inputs";
 import { FLOOR } from "./stats";
-import { decodesOf, decodesPageOf, heardCountsRoute, heardHistoryRoute, heardRoute, historyPartOf, liveStatusOf, pastCallsCount, pastCallsOf, pastCallsPageOf, setHistoryAsideOf, setLiveAsideOf, uploadCountsOf } from "./heard-object";
+import { decodesOf, decodesPageOf, heardCountsRoute, heardStorageOf, heardHistoryRoute, heardRoute, historyPartOf, liveStatusOf, pastCallsCount, pastCallsOf, pastCallsPageOf, setHistoryAsideOf, setLiveAsideOf, uploadCountsOf } from "./heard-object";
 import { cardRoute, isCardPath, isStationCardPath } from "./cards";
 import { runProvisional, type CardsBucket } from "./provisional";
 import { putOnceMore } from "./r2-retry";
@@ -189,6 +189,14 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
     if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
     if (!(await authorised(request, env))) return new Response("Unauthorized", { status: 401 });
     return heardCountsRoute(env);
+  }
+  // The owner's watch on the 10 GB per-object limit: each SQLite-backed object's size on disk and
+  // rows per table (src/storage-size.ts). The feed bridge's size is on /status.
+  if (url.pathname === "/v0/storage") {
+    if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
+    if (!(await authorised(request, env))) return new Response("Unauthorized", { status: 401 });
+    const [outcomes, heard] = await Promise.all([env.OUTCOMES.getByName("log").storage(), heardStorageOf(env)]);
+    return Response.json({ outcomes, ...heard });
   }
   const posts = ["/v0/outcome", "/v0/station", "/v0/score", "/v0/check"];
   const gets = ["/v0/outcomes", "/v0/stations", "/v0/scores", "/v0/programs", "/v0/stats", "/v0/fingerprints"];

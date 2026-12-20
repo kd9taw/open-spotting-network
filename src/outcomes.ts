@@ -8,6 +8,7 @@ import { FLOOR as STATS_FLOOR, atLeastFloor, monday, recordStats, todayStats, we
 import { timingRecord } from "./timing";
 import { keepCardsWithheld } from "./cards";
 import { exportPage } from "./export-page";
+import { storageOf } from "./storage-size";
 import type { Curves } from "./live-score";
 import { calledBefore, countedCall, keepInputs, keyCounts, operatorsNote, type CalledBefore, type HistoryState } from "./score-inputs";
 import type { FeedBridge } from "./feed-bridge";
@@ -1433,6 +1434,11 @@ export class Outcomes extends DurableObject<Env> {
 
   listScores(after: number, limit: number) {
     return this.intake.listScores(after, limit);
+  }
+
+  /** This object's size on disk and rows per table: its part of GET /v0/storage. */
+  storage() {
+    return storageOf(this.ctx.storage.sql);
   }
 
   /**

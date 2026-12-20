@@ -449,7 +449,7 @@
       "title": "A removal, its undo and the count of suffixed rows say how many call records the running counts dropped or took back",
       "what": "Owner-only routes. The server now keeps the called station's history as running counts per station (decision 226), which hold no record set aside. The reply to a removal (POST /v0/removal) adds counted, how many of the callsign's call records the running counts gave up; the reply to its undo (DELETE /v0/removal) adds counted, how many they took back. The two can differ when some of the callsign's records were not yet counted when the removal came. GET /v0/removals/suffixed adds counted, how many rows of the running counts are held under a callsign with a prefix or suffix, with no callsign. Every other field is as before. The server does this from its next deploy.",
       "do": "Nothing.",
-      "effective": null, "sunset": null, "surface": "sha256:0e9b2a2e02615122e042300c85f179379558b6b48aa21416dc15a411fb2f9e1d"
+      "effective": "2026-12-19", "sunset": null, "surface": "sha256:0e9b2a2e02615122e042300c85f179379558b6b48aa21416dc15a411fb2f9e1d"
     },
     {
       "rev": 65, "date": "2026-12-20", "kind": "changed", "applies": ["GET /v0/bands/now", "GET /v0/reach", "GET /v0/dxcc/next"],
