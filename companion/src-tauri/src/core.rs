@@ -1399,8 +1399,11 @@ impl Core {
     pub fn view(&self, now: u64) -> View {
         // The clock is behind the moment the first screen was passed: every line is stamped
         // before it, so nothing is read. Two minutes' margin, so that an ordinary correction of
-        // the clock does not flash it. Said, never acted on: the moment stays as it is.
-        let ahead = self.settings.files_from.filter(|&from| self.settings.first_run_seen && from > now + 120);
+        // the clock does not flash it. Said, never acted on: the moment stays as it is. Not
+        // while UDP is what is read: the moment never holds datagrams back (`datagram`), and
+        // if they stop, the listener line says so.
+        let udp_read = !self.files_live(now) && self.last_heard.is_some();
+        let ahead = self.settings.files_from.filter(|&from| self.settings.first_run_seen && from > now + 120 && !udp_read);
         View {
             settings: self.settings.clone(),
             antenna_kinds: ANTENNA_KINDS,

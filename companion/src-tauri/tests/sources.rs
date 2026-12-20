@@ -243,6 +243,21 @@ fn no_clock_message_while_udp_is_what_is_read() {
 }
 
 #[test]
+fn the_clock_message_stays_when_the_files_are_read_beside_udp() {
+    // WSJT-X on this computer, sending UDP too: its lines are read and dropped below the
+    // moment, so the files are the source being held back.
+    let mut s = passed_at_t0_plus_300();
+    let behind = T0 + 300 - 3_600;
+    s.core.datagram(behind, &status(StatusFields::default()));
+    s.all(&rx(behind, -12, "CQ EARLY FN42"));
+    s.poll(behind + 14);
+    s.core.datagram(behind + 14, &decode((behind % 86_400) as u32, -12, "CQ EARLY FN42"));
+    let view = s.core.view(behind + 15);
+    assert!(view.not_reading);
+    assert_eq!(view.listener.text, AHEAD);
+}
+
+#[test]
 fn after_a_restart_nothing_written_while_closed_is_read() {
     let mut s = Station::new();
     s.poll(T0);
