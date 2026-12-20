@@ -533,6 +533,9 @@ impl Core {
         let (call, grid) = station.filter(|(call, grid)| callsign_note(call).is_none() && !call.is_empty() && grid.len() >= 4)?;
         let key: HeardKey = (call, grid.chars().take(4).collect::<String>().to_ascii_uppercase(), files.map_or(Program::Wsjtx, |f| f.program).name(), files.is_none());
         let program = files.and_then(|f| self.programs.get(&f.name)).cloned();
+        // Reading the files, nothing stamped before the consent moment is used, from them or
+        // from UDP. Reading UDP alone, the moment holds nothing back.
+        let floor = if key.3 { 0 } else { self.settings.files_from.unwrap_or(0) };
         if self.heard.as_ref().is_none_or(|(k, _)| *k != key) {
             // The first reader marks where history stops: a minute back, as a line read now
             // may be stamped up to then. Kept once; if it cannot be, history stops here anyway.
@@ -547,6 +550,7 @@ impl Core {
         }
         let (tx_text, power_w) = (self.settings.sends_outcomes(), self.settings.power_w);
         let (_, reader) = self.heard.as_mut()?;
+        reader.set_floor(floor);
         if let Some(p) = program {
             reader.program_settings(&p);
         }

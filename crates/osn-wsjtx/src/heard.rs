@@ -103,12 +103,14 @@ pub struct HeardReader {
     dx_call: String,
     /// Each station decoded sending in the last `WORKED_HEARD_S`, by base call: its latest slot.
     heard: HashMap<String, u64>,
+    /// No slot a datagram places before this is used, as no line stamped before it is.
+    floor: u64,
 }
 
 impl HeardReader {
     /// Decodes come from ALL.TXT; UDP only shows the program decoding or transmitting.
     pub fn new(builder: HeardBuilder) -> Self {
-        Self { builder, station: None, whole: true, udp_decodes: false, unmarked: 0, power_w: None, dx_call: String::new(), heard: HashMap::new() }
+        Self { builder, station: None, whole: true, udp_decodes: false, unmarked: 0, power_w: None, dx_call: String::new(), heard: HashMap::new(), floor: 0 }
     }
 
     /// Decodes come from UDP, for a client that reads no files; ALL.TXT's decodes are left out.
@@ -158,6 +160,12 @@ impl HeardReader {
     pub fn set_tx_text(&mut self, on: bool, power_w: Option<f64>) {
         self.builder.set_tx_text(on);
         self.power_w = power_w;
+    }
+
+    /// The moment the files are read from: a slot a datagram places before it is dropped,
+    /// as a line of ALL.TXT stamped before it is.
+    pub fn set_floor(&mut self, floor: u64) {
+        self.floor = floor;
     }
 
     /// What was sent in the slot starting at `t`. The call being worked (decision 210) is the
@@ -219,11 +227,17 @@ impl HeardReader {
                 self.dx_call = s.dx_call.clone();
                 if s.transmitting {
                     let slot = tx_slot(now, &mode) / 2;
+                    if slot < self.floor {
+                        return;
+                    }
                     let sent = self.sent(slot, s.tx_message.as_deref(), Some(s.tx_df));
                     self.builder.transmitted_with(slot, band, dial, &mode, sent);
                 } else if s.decoding {
                     let period = if mode == "FT4" { 15 } else { 30 };
                     let h = (2 * now).saturating_sub(decoding_lag_halves(&mode)) / period * period;
+                    if h / 2 < self.floor {
+                        return;
+                    }
                     self.builder.listened(h / 2, band, dial, &mode);
                 }
             }

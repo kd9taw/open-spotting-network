@@ -695,3 +695,18 @@ fn at_the_edge_of_the_moment_a_slot_from_udp_below_it_is_dropped_and_one_at_it_k
     assert!(slots.iter().any(|x| x["t"] == T0 + 30 && x.get("dec").is_some()), "the listened slot at the moment: {slots:?}");
     assert!(slots.iter().any(|x| x["t"] == T0 + 75 && x["tx"] == true), "the next transmission: {slots:?}");
 }
+
+#[test]
+fn reading_udp_alone_the_moment_holds_no_slot_back_as_before() {
+    let mut s = Station::answered(true);
+    s.poll(T0 + 3_600);
+    // No line of ALL.TXT is ever read: UDP is the source, and its station is the Status's.
+    for now in T0..T0 + 120 {
+        if now % 60 == 16 {
+            s.core.datagram(now, &support::tx("Q0BBB W9XYZ EN52", true));
+        }
+        s.core.tick(now);
+    }
+    let slots = waiting_slots(&s);
+    assert!(slots.iter().any(|x| x["t"] == T0 + 15 && x["tx"] == true), "{slots:?}");
+}
