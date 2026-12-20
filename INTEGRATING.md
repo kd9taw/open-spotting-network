@@ -598,7 +598,7 @@ where a receiver is likely to report it in the next hour.
   - `chance`: from 0 to 1, in hundredths: the chance that at least one receiver in that field
     reports the station, if it transmits and somebody somewhere reports it. Null for every field
     when the server's own record of the reports has a gap in the last 60 minutes, or any 5 minutes
-    of them held fewer than 5,000 reports, all bands and modes.
+    of them held fewer than 5,000 reports, all bands, FT8 and FT4 together.
   - `receivers`: how many different stations in the field reported any FT8 on the band in those 60
     minutes. Null when fewer than 5 stations did, or when the record has a gap or such a quiet 5
     minutes. A null here does not take away the `chance` beside it.
@@ -667,7 +667,7 @@ in the next hour?": for one Maidenhead field, each entity and band.
   them: an entity on the air only in another mode is not counted.
 - `measured`: false when the server's own record of the reports has a gap of more than five minutes in
   the hour before `asOf`, or lacks part of that hour, or any 5 minutes of that hour held fewer than
-  5,000 reports, all bands and modes. Then `entities` is empty. Say "not measured",
+  5,000 reports, all bands, FT8 and FT4 together. Then `entities` is empty. Say "not measured",
   never "nothing heard". A shorter gap leaves it true, and can still hide an entity.
 - `floor`: the lowest chance that gets a band listed by itself (see `entities`).
 - `cut`: the forecast was fitted on hours before this time.

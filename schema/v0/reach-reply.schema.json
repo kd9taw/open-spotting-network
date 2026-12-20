@@ -86,7 +86,7 @@
             "pattern": "^[A-R]{2}$"
           },
           "chance": {
-            "description": "The chance, 0 to 1 in hundredths, that at least one receiver in this field reports the station in the 60 minutes from asOf, given that it transmits and is reported by someone; null when the server's capture of the feed had a hole in the last 60 minutes, or any 5 minutes of them held fewer than 5,000 spots, all bands and modes. An hour with no record is never read as a dead band.",
+            "description": "The chance, 0 to 1 in hundredths, that at least one receiver in this field reports the station in the 60 minutes from asOf, given that it transmits and is reported by someone; null when the server's capture of the feed had a hole in the last 60 minutes, or any 5 minutes of them held fewer than 5,000 spots, all bands, FT8 and FT4 together. An hour with no record is never read as a dead band.",
             "type": [
               "number",
               "null"
