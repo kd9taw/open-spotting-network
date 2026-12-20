@@ -135,7 +135,7 @@ fn the_consent_moment_is_kept_and_the_window_cannot_change_it() {
 // The clock behind the consent moment (option A of the owner's choice, 2026-12-20): the
 // window says why nothing is read, and changes nothing.
 
-const AHEAD: &str = "When you pressed \"Carry on\", this computer's clock said 2026-12-04 16:05 UTC. The Companion reads nothing WSJT-X or JTDX wrote before that moment, so nothing is read or sent until then.";
+const AHEAD: &str = "When the Companion first started reading, this computer's clock said 2026-12-04 16:05 UTC. The Companion reads nothing WSJT-X or JTDX wrote before that moment, so nothing is read or sent until then.";
 
 /// A Companion whose moment was stored at 2026-12-04 16:05 UTC (`T0 + 300`).
 fn passed_at_t0_plus_300() -> Station {
@@ -234,7 +234,7 @@ fn no_clock_message_while_udp_is_what_is_read() {
         if now >= t + 14 {
             let view = s.core.view(now);
             assert!(!view.not_reading, "the strip does not say \"Not reading yet\" at {now}");
-            assert!(!view.listener.text.starts_with("When you pressed"), "at {now}: {}", view.listener.text);
+            assert!(!view.listener.text.starts_with("When the Companion first started reading"), "at {now}: {}", view.listener.text);
         }
     }
     s.core.tick(t + 2000);

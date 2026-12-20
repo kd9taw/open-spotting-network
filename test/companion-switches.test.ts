@@ -171,7 +171,7 @@ describe("the history button (decisions 165 and 167 e)", () => {
 // Option A of the clock message (the owner, 2026-12-20): said, never acted on.
 describe("the clock behind the moment the first screen was passed", () => {
   const answered = (): Saved => ({ ...newInstall(), first_run_seen: true, take_part: true, send_heard: true, files_from: 1_796_400_300 });
-  const line = "When you pressed \"Carry on\", this computer's clock said 2026-12-04 16:05 UTC. The Companion reads nothing WSJT-X or JTDX wrote before that moment, so nothing is read or sent until then.";
+  const line = "When the Companion first started reading, this computer's clock said 2026-12-04 16:05 UTC. The Companion reads nothing WSJT-X or JTDX wrote before that moment, so nothing is read or sent until then.";
 
   it("shows the program's line in full and \"Not reading yet\" in the strip, and asks nothing of the program", async () => {
     const saved = answered();

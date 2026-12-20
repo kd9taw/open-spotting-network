@@ -1496,7 +1496,7 @@ fn refused_group(ip: IpAddr) -> bool {
 /// first screen was passed (option A, the owner, 2026-12-20).
 fn clock_behind(from: u64) -> String {
     let (date, minute) = (history::date(from / 86_400), from % 86_400 / 60);
-    format!("When you pressed \"Carry on\", this computer's clock said {date} {:02}:{:02} UTC. The Companion reads nothing WSJT-X or JTDX wrote before that moment, so nothing is read or sent until then.", minute / 60, minute % 60)
+    format!("When the Companion first started reading, this computer's clock said {date} {:02}:{:02} UTC. The Companion reads nothing WSJT-X or JTDX wrote before that moment, so nothing is read or sent until then.", minute / 60, minute % 60)
 }
 
 /// Why nothing is asked or sent under `call`, if the server would refuse it (decision 121).
