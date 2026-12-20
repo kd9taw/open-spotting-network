@@ -208,6 +208,41 @@ fn the_clock_message_moves_no_moment_and_reads_nothing_early() {
 }
 
 #[test]
+fn no_clock_message_while_udp_is_what_is_read() {
+    // WSJT-X on another computer, or an ALL.TXT that does not grow: UDP is never held back by
+    // the moment, so the window must not say that nothing is read (review 1).
+    let mut s = Station::new();
+    s.core.program_settings("WSJT-X", Some(ProgramSettings { my_call: Some("Q0OLD".into()), my_grid: Some("EN52".into()), ..Default::default() }));
+    let t = T0 + 600;
+    s.poll(t + 86_400);
+    assert_eq!(s.core.settings().files_from, Some(t + 86_400), "the moment is a day ahead");
+    s.core.score_done(t - 60, empty_score_reply());
+    for now in t - 60..t + 120 {
+        s.poll(now);
+        let datagrams: Vec<Vec<u8>> = match now as i64 - t as i64 {
+            -45 => vec![status(StatusFields::default())],
+            14 => vec![decode((t % 86_400) as u32, -12, "CQ K1ABC FN42")],
+            15 => vec![tx("K1ABC W9XYZ EN52", true)],
+            28 => vec![tx("K1ABC W9XYZ EN52", false)],
+            45 => vec![tx("K1ABC W9XYZ EN52", true)],
+            58 => vec![tx("K1ABC W9XYZ EN52", false)],
+            _ => vec![],
+        };
+        for d in datagrams {
+            s.core.datagram(now, &d);
+        }
+        if now >= t + 14 {
+            let view = s.core.view(now);
+            assert!(!view.not_reading, "the strip does not say \"Not reading yet\" at {now}");
+            assert!(!view.listener.text.starts_with("When you pressed"), "at {now}: {}", view.listener.text);
+        }
+    }
+    s.core.tick(t + 2000);
+    let outbox = fs::read_to_string(s.dir.join("data").join("outbox.jsonl")).unwrap_or_default();
+    assert!(outbox.contains(r#""call":"W9XYZ""#), "UDP was read and its record made: {outbox}");
+}
+
+#[test]
 fn after_a_restart_nothing_written_while_closed_is_read() {
     let mut s = Station::new();
     s.poll(T0);
