@@ -2,7 +2,6 @@
 // DXCC treat an hour any 5 minutes of which held under QUIET_SPOTS spots as they treat a hole in
 // the capture, so a silent "yesterday" takes the reduced forecast instead of reading as closed.
 // The capture rows' spot counts are the bridge's own (captureList), all bands and modes.
-import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { beforeAll, expect, it, vi } from "vitest";
 import * as B from "../src/bands";
@@ -173,14 +172,18 @@ it("promise 3, the other side: yesterday's hours at the threshold are held, and 
  * Everything a reply is made from or kept as, as SHA-256 of its bytes: but the quarters, which gain
  * the rows' counts. An issued copy is filed under the day it was written, so that part of its name is left out.
  */
-const hash = (v: unknown) => createHash("sha256").update(typeof v === "string" ? v : new Uint8Array(v as ArrayBuffer)).digest("hex");
+async function hash(v: unknown): Promise<string> {
+  const bytes = typeof v === "string" ? new TextEncoder().encode(v) : new Uint8Array(v as ArrayBuffer);
+  return [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+const hashes = async (entries: [string, unknown][]) => Object.fromEntries(await Promise.all(entries.map(async ([k, v]) => [k, await hash(v)] as const)));
 const kept = (held: Map<string, unknown>) =>
-  Object.fromEntries([...held].filter(([k]) => !k.startsWith("bands/q/") && !k.startsWith("dxcc/q/")).map(([k, v]) => [k.replace(/\/\d{4}-\d{2}-\d{2}\//, "/<day>/"), hash(v)]).sort(([a], [b]) => a.localeCompare(b)));
+  hashes([...held].filter(([k]) => !k.startsWith("bands/q/") && !k.startsWith("dxcc/q/")).map(([k, v]): [string, unknown] => [k.replace(/\/\d{4}-\d{2}-\d{2}\//, "/<day>/"), v]).sort(([a], [b]) => a.localeCompare(b)));
 
 it("promise 4: on a normal day the replies and every stored figure are byte for byte what they were before", async () => {
   const { env, held } = server([], thisHour(BUSY));
   const r = await replies(env);
-  const now = { replies: Object.fromEntries(Object.entries(r.text).map(([k, v]) => [k, hash(v)])), kept: kept(held) };
+  const now = { replies: await hashes(Object.entries(r.text)), kept: await kept(held) };
   expect(now).toEqual(golden);
 });
 

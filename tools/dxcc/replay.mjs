@@ -38,7 +38,7 @@ for (let end = from + H; end <= to; end += H) {
       const parsed = [];
       for (const l of gunzipSync(readFileSync(`${dir}/${at}.gz`)).toString("utf8").split("\n")) if (l) try { parsed.push(JSON.parse(l)); } catch {}
       spots += parsed.length;
-      D.addDxRow(q, at, parsed, none);
+      D.addDxRow(q, at, parsed, none, parsed.length);
     }
     maker.add(D.dxQuarterToJson(q));
   }

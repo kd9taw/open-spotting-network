@@ -9,7 +9,7 @@
 // replay the capture (tools/dxcc/), so the inputs the trees were fitted on are the ones the
 // server computes.
 
-import { DAY_MS, HOUR_MS, MAX_GAP_MS, NOW_BANDS, QUARTER_MS, fieldIndex, stationId, type Tree } from "./bands";
+import { DAY_MS, HOUR_MS, NOW_BANDS, fieldIndex, isMeasure, stationId, type Tree } from "./bands";
 
 /** What is counted: FT8 and FT4 together, as the study measured (the owner's answer of 15 Dec). */
 export const DXCC_MODES = ["FT8", "FT4"];
@@ -92,12 +92,14 @@ export interface DxQuarter {
   end: number;
   /** When each row was stored, ms. */
   rows: number[];
+  /** Each row's spots as the bridge counts them; null once a row came without a count. */
+  spots: number[] | null;
   /** Senders by key (field, band, entity). */
   s: Map<number, Set<number>>;
   /** Receivers by field * 16 + band. */
   r: Map<number, Set<number>>;
 }
-export const newDxQuarter = (end: number): DxQuarter => ({ end, rows: [], s: new Map(), r: new Map() });
+export const newDxQuarter = (end: number): DxQuarter => ({ end, rows: [], spots: [], s: new Map(), r: new Map() });
 const put = (m: Map<number, Set<number>>, k: number, v: number) => {
   const s = m.get(k);
   if (s) s.add(v);
@@ -105,12 +107,14 @@ const put = (m: Map<number, Set<number>>, k: number, v: number) => {
 };
 
 /**
- * Adds one capture row's spots. Counted: FT8 or FT4, on the 11 bands, a receiver locator, a
- * sender entity 1 to 1023 and both callsigns. A spot either of whose stations is on the
- * removals list (`withheld`, station hashes) is not counted at all.
+ * Adds one capture row's spots, `n` of them in all as the bridge counts them. Counted: FT8 or
+ * FT4, on the 11 bands, a receiver locator, a sender entity 1 to 1023 and both callsigns. A spot
+ * either of whose stations is on the removals list (`withheld`, station hashes) is not counted at all.
  */
-export function addDxRow(q: DxQuarter, at: number, spots: Iterable<DxSpot>, withheld: ReadonlySet<number>): void {
+export function addDxRow(q: DxQuarter, at: number, spots: Iterable<DxSpot>, withheld: ReadonlySet<number>, n?: number): void {
   q.rows.push(at);
+  if (n === undefined) q.spots = null;
+  else q.spots?.push(n);
   for (const x of spots) {
     if (x.mode !== "FT8" && x.mode !== "FT4") continue;
     const band = BAND_INDEX.get(x.band);
@@ -130,6 +134,8 @@ export function addDxRow(q: DxQuarter, at: number, spots: Iterable<DxSpot>, with
 export interface DxQuarterJson {
   end: number;
   rows: number[];
+  /** Each row's spots, as `rows`; absent when a row came without a count, and in quarters stored before 2026-12-20. */
+  spots?: number[];
   /** [key, count, hash x count] repeated, senders then receivers. */
   s: number[];
   r: number[];
@@ -139,7 +145,7 @@ const flatSets = (m: Map<number, Set<number>>) => {
   for (const [k, s] of m) out.push(k, s.size, ...s);
   return out;
 };
-export const dxQuarterToJson = (q: DxQuarter): DxQuarterJson => ({ end: q.end, rows: q.rows, s: flatSets(q.s), r: flatSets(q.r) });
+export const dxQuarterToJson = (q: DxQuarter): DxQuarterJson => ({ end: q.end, rows: q.rows, ...(q.spots && { spots: q.spots }), s: flatSets(q.s), r: flatSets(q.r) });
 
 /** One hour's counts: distinct stations, never a station. */
 export interface Hour {
@@ -159,15 +165,14 @@ export interface Hour {
 
 /**
  * Makes one hour from its four quarters, one at a time: `add` each (stored JSON), then
- * `done`. The hour is a measure only when all four are there and no gap between capture rows
- * (or at either end) is over MAX_GAP_MS, the rule bands/now uses. Senders on the removals
+ * `done`. The hour is a measure by the rule bands/now uses (isMeasure): all four there, no gap
+ * between capture rows over MAX_GAP_MS, no nearly silent stretch. Senders on the removals
  * list are dropped here too; a quarter does not keep which receiver heard a sender, so when
  * the list gains a station the cron drops its quarters and tallies them again (src/dxcc-next.ts).
  */
 export function hourMaker(end: number, withheld: ReadonlySet<number>) {
   const s = new Map<number, Set<number>>(), r = new Map<number, Set<number>>();
-  const rows: number[] = [];
-  const ends = new Set<number>();
+  const rows: { end: number; rows: number[]; spots?: number[] }[] = [];
   const merge = (into: Map<number, Set<number>>, flat: number[]) => {
     for (let i = 0; i + 1 < flat.length; ) {
       const k = flat[i]!, c = flat[i + 1]!;
@@ -178,22 +183,13 @@ export function hourMaker(end: number, withheld: ReadonlySet<number>) {
   return {
     add(q: DxQuarterJson) {
       if (q.end <= end - HOUR_MS || q.end > end) return;
-      ends.add(q.end);
-      rows.push(...q.rows);
+      rows.push({ end: q.end, rows: q.rows, ...(q.spots && { spots: q.spots }) });
       merge(s, q.s);
       merge(r, q.r);
     },
     done(): Hour {
       const h: Hour = { end, measured: false, n: new Map(), r: new Map(), g: new Map(), ga: new Map(), fa: new Map() };
-      let measured = [0, 1, 2, 3].every((k) => ends.has(end - k * QUARTER_MS));
-      if (measured) {
-        let last = end - HOUR_MS;
-        for (const at of [...rows.sort((a, b) => a - b), end]) {
-          if (at - last > MAX_GAP_MS) measured = false;
-          last = Math.max(last, at);
-        }
-      }
-      if (!measured) return h;
+      if (!isMeasure(end, rows)) return h;
       h.measured = true;
       const g = new Map<number, Set<number>>(), ga = new Map<number, Set<number>>(), fa = new Map<number, Set<number>>();
       for (const [k, set] of s) {

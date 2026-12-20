@@ -77,7 +77,7 @@ for (const at of files) {
   const parsed = [];
   for (const l of gunzipSync(readFileSync(`${dir}/${at}.gz`)).toString("utf8").split("\n")) if (l) try { parsed.push(JSON.parse(l)); } catch {}
   spots += parsed.length;
-  B.addRow(q, at, parsed);
+  B.addRow(q, at, parsed, parsed.length);
   if (at >= from - Q) for (const s of parsed) keep(at, s);
 }
 for (const e of [...quarters.keys()]) finish(e);

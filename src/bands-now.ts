@@ -41,7 +41,8 @@ export interface Bucket {
   delete(key: string): Promise<void>;
 }
 export interface Capture {
-  captureList(after: number, limit: number): Promise<{ at: number }[]> | { at: number }[];
+  /** `spots`: the row's spots as the bridge counted them when it stored the row. */
+  captureList(after: number, limit: number): Promise<{ at: number; spots?: number }[]> | { at: number; spots?: number }[];
   captureGet(at: number): Promise<Uint8Array | null> | Uint8Array | null;
 }
 
@@ -110,14 +111,14 @@ export async function reducedModel<M extends { features: string[] }>(of: string,
   }
 }
 
-/** Each capture row stored in [end - 15 min, end), its spots, in order (also the provisional figures', src/provisional.ts). */
-export async function quarterRows(capture: Capture, end: number, each: (at: number, spots: SpotLike[]) => void): Promise<void> {
+/** Each capture row stored in [end - 15 min, end), its spots and the bridge's count of them, in order (also the provisional figures', src/provisional.ts). */
+export async function quarterRows(capture: Capture, end: number, each: (at: number, spots: SpotLike[], n: number | undefined) => void): Promise<void> {
   let after = end - QUARTER_MS - 1;
   for (;;) {
     const rows = (await capture.captureList(after, 100)).filter((r) => r.at < end);
-    for (const { at } of rows) {
+    for (const { at, spots } of rows) {
       const data = await capture.captureGet(at);
-      if (data) each(at, await rowSpots(data));
+      if (data) each(at, await rowSpots(data), spots);
     }
     if (rows.length < 100) return;
     after = rows.at(-1)!.at;
@@ -127,7 +128,7 @@ export async function quarterRows(capture: Capture, end: number, each: (at: numb
 /** One quarter from the capture rows stored in [end - 15 min, end). */
 async function quarterFromCapture(capture: Capture, end: number): Promise<QuarterJson> {
   const q = newQuarter(end);
-  await quarterRows(capture, end, (at, spots) => addRow(q, at, spots));
+  await quarterRows(capture, end, (at, spots, n) => addRow(q, at, spots, n));
   return quarterToJson(q);
 }
 
