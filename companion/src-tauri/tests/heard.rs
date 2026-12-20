@@ -627,3 +627,71 @@ fn turning_outcomes_off_takes_what_was_sent_out_of_what_waits() {
     assert!(s.outbox().text().contains("CQ Q0AAA FN42"), "the decodes still wait");
     assert!(!s.core.heard_may_send(), "a batch taken before is not posted: {taken:?}");
 }
+
+// The consent moment holds for what UDP shows too (owner, 2026-12-20: "Drop them, as the rule
+// says"). While the files are what is read, a slot that a Status or a Decode places before
+// `files_from` is dropped like a line stamped before it; at or after it, nothing changes.
+
+/// Eight minutes from `start` of WSJT-X writing a decode a minute to ALL.TXT and sending UDP:
+/// the Decode of it, my transmission in the second slot, and a Status decoding the third.
+/// Ticked every second.
+fn minutes_beside_udp(s: &mut Station, start: u64) {
+    for now in start..start + 8 * 60 {
+        let slot = now - now % 60;
+        match now % 60 {
+            0 => append(&s.folder.join("ALL.TXT"), &rx(slot, "CQ Q0AAA FN42")),
+            14 => s.core.datagram(now, &support::wsjtx::decode((slot % 86_400) as u32, -12, "CQ Q0AAA FN42")),
+            16 => s.core.datagram(now, &support::tx("Q0BBB Q0RX EN52", true)),
+            48 => s.core.datagram(now, &support::wsjtx::status(support::wsjtx::StatusFields { decoding: true, ..Default::default() })),
+            _ => {}
+        }
+        if now % 15 == 1 {
+            s.poll(now);
+        }
+        s.core.tick(now);
+    }
+}
+
+/// The slots waiting to be sent, as JSON.
+fn waiting_slots(s: &Station) -> Vec<serde_json::Value> {
+    s.outbox().text().lines().flat_map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["slots"].as_array().unwrap().clone()).collect()
+}
+
+#[test]
+fn with_the_clock_behind_the_moment_no_slot_from_udp_is_queued_and_nothing_is_sent() {
+    let mut s = Station::answered(true);
+    s.poll(T0 + 3_600);
+    assert_eq!(s.core.settings().files_from, Some(T0 + 3_600));
+    // The clock goes back an hour: ALL.TXT grows, every line below the moment.
+    minutes_beside_udp(&mut s, T0);
+    assert!(s.core.view(T0 + 8 * 60).not_reading, "the clock message is shown");
+    assert_eq!(waiting_slots(&s), Vec::<serde_json::Value>::new(), "no transmitted or listened slot below the moment");
+    assert_eq!(s.outbox().text(), "", "nothing at all waits in heard.jsonl");
+    assert_eq!(osn_companion::outbox::Outbox::new(&s.dir.join("data")).text(), "", "and no outcome waits");
+    assert!(s.core.heard_request(T0 + 8 * 60).is_none(), "nothing is sent");
+}
+
+#[test]
+fn slots_from_udp_at_or_after_the_moment_are_queued_as_before() {
+    let mut s = Station::answered(true);
+    s.poll(T0);
+    assert_eq!(s.core.settings().files_from, Some(T0));
+    minutes_beside_udp(&mut s, T0);
+    let slots = waiting_slots(&s);
+    assert!(!s.core.view(T0 + 8 * 60).not_reading);
+    assert!(slots.iter().any(|x| x["t"] == T0 + 15 && x["tx"] == true), "the transmitted slot at the moment's minute: {slots:?}");
+    assert!(slots.iter().any(|x| x["t"] == T0 + 30 && x["tx"].is_null() && x.get("dec").is_some()), "the listened slot: {slots:?}");
+    assert!(slots.iter().any(|x| x["t"] == T0), "the decoded slot at the moment itself: {slots:?}");
+}
+
+#[test]
+fn at_the_edge_of_the_moment_a_slot_from_udp_below_it_is_dropped_and_one_at_it_kept() {
+    let mut s = Station::answered(true);
+    s.poll(T0 + 30);
+    assert_eq!(s.core.settings().files_from, Some(T0 + 30));
+    minutes_beside_udp(&mut s, T0);
+    let slots = waiting_slots(&s);
+    assert!(!slots.iter().any(|x| x["t"].as_u64() < Some(T0 + 30)), "nothing below the moment: {slots:?}");
+    assert!(slots.iter().any(|x| x["t"] == T0 + 30 && x.get("dec").is_some()), "the listened slot at the moment: {slots:?}");
+    assert!(slots.iter().any(|x| x["t"] == T0 + 75 && x["tx"] == true), "the next transmission: {slots:?}");
+}
