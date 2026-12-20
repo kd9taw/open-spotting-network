@@ -59,7 +59,7 @@ type Group = { group: string; label: string; ticked: boolean };
 let calls: string[] = [];
 let history: { phase: string; groups: Group[] } = { phase: "idle", groups: [] };
 
-async function openWindow(saved: Saved) {
+async function openWindow(saved: Saved, more: Record<string, unknown> = {}) {
   calls = [];
   const els = new Map<string, El>();
   const $ = (id: string) => {
@@ -95,6 +95,7 @@ async function openWindow(saved: Saved) {
       words: {},
     },
     history: { available: saved.first_run_seen && saved.take_part !== false && saved.send_heard === true, phase: history.phase, line: "", note: "", groups: history.groups, unreadable: 0, refused: 0, words: {} },
+    ...more,
   });
   const invoke = async (cmd: string, args: { settings?: Saved; stop?: boolean; heard?: boolean; group?: string; on?: boolean }) => {
     calls.push(cmd === "history_tick" ? `${cmd} ${args.group} ${args.on}` : cmd);
@@ -164,5 +165,27 @@ describe("the history button (decisions 165 and 167 e)", () => {
     await $("history-pause").fire("click");
     expect(calls.at(-1)).toBe("history_pause");
     expect($("history-send").disabled).toBe(false);
+  });
+});
+
+// Option A of the clock message (the owner, 2026-12-20): said, never acted on.
+describe("the clock behind the moment the first screen was passed", () => {
+  const answered = (): Saved => ({ ...newInstall(), first_run_seen: true, take_part: true, send_heard: true, files_from: 1_796_400_300 });
+  const line = "When you pressed \"Carry on\", this computer's clock said 2026-12-04 16:05 UTC. The Companion reads nothing WSJT-X or JTDX wrote before that moment, so nothing is read or sent until then.";
+
+  it("shows the program's line in full and \"Not reading yet\" in the strip, and asks nothing of the program", async () => {
+    const saved = answered();
+    const $ = await openWindow(saved, { not_reading: true, listener: { ok: false, text: line } });
+    expect($("listener").hidden).toBe(false);
+    expect($("listener").textContent).toBe(line);
+    expect($("strip-listener").querySelector("span").textContent).toBe("Not reading yet");
+    expect(calls).toEqual(["state"]);
+    expect(saved.files_from).toBe(1_796_400_300);
+  });
+
+  it("is gone once the program no longer says it", async () => {
+    const $ = await openWindow(answered(), { not_reading: false, listener: { ok: true, text: "Hearing WSJT-X. Reading WSJT-X's files." } });
+    expect($("listener").hidden).toBe(true);
+    expect($("strip-listener").querySelector("span").textContent).toBe("Hearing WSJT-X");
   });
 });

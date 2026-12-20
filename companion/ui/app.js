@@ -116,7 +116,9 @@ function show(view) {
     $(id).title = text;
   };
   const hearing = view.listener.ok && view.listener.text.startsWith("Hearing");
-  strip("strip-listener", hearing ? "Hearing WSJT-X" : view.listener.ok ? "Waiting for WSJT-X" : "Not hearing WSJT-X", hearing ? "ok" : view.listener.ok ? "off" : "");
+  // The clock is behind the moment the first screen was passed: the line above says why.
+  const listenerText = view.not_reading ? "Not reading yet" : hearing ? "Hearing WSJT-X" : view.listener.ok ? "Waiting for WSJT-X" : "Not hearing WSJT-X";
+  strip("strip-listener", listenerText, hearing ? "ok" : view.listener.ok ? "off" : "");
   $("strip-listener").title = view.listener.text;
   // What is really happening: "Take part in OSN" off stops all three switches.
   const part = settings.take_part !== false;

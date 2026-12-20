@@ -132,6 +132,81 @@ fn the_consent_moment_is_kept_and_the_window_cannot_change_it() {
     assert_eq!(again.settings().files_from, Some(T0));
 }
 
+// The clock behind the consent moment (option A of the owner's choice, 2026-12-20): the
+// window says why nothing is read, and changes nothing.
+
+const AHEAD: &str = "When you pressed \"Carry on\", this computer's clock said 2026-12-04 16:05 UTC. The Companion reads nothing WSJT-X or JTDX wrote before that moment, so nothing is read or sent until then.";
+
+/// A Companion whose moment was stored at 2026-12-04 16:05 UTC (`T0 + 300`).
+fn passed_at_t0_plus_300() -> Station {
+    let mut s = Station::new();
+    s.poll(T0 + 300);
+    assert_eq!(s.core.settings().files_from, Some(T0 + 300));
+    s
+}
+
+#[test]
+fn a_clock_behind_the_consent_moment_is_said_in_the_listener_line_and_the_strip() {
+    let s = passed_at_t0_plus_300();
+    for now in [T0 + 300 - 86_400, T0 + 300 - 121] {
+        let view = s.core.view(now);
+        assert!(!view.listener.ok, "shown in full at {now}");
+        assert_eq!(view.listener.text, AHEAD, "at {now}");
+        assert!(view.not_reading, "the strip says \"Not reading yet\" at {now}");
+    }
+}
+
+#[test]
+fn no_clock_message_within_two_minutes_of_the_moment_nor_before_the_first_screen() {
+    let s = passed_at_t0_plus_300();
+    for now in [T0 + 300 - 120, T0 + 300 - 1] {
+        let view = s.core.view(now);
+        assert_ne!(view.listener.text, AHEAD, "at {now}");
+        assert!(!view.not_reading, "at {now}");
+    }
+    // Before the first screen: no moment yet, and one left in the file is not spoken of.
+    let s = Station::unanswered();
+    assert!(!s.core.view(T0).not_reading);
+    let dir = Dir::new("clock-unanswered");
+    let config = dir.path().join("config");
+    let left = Settings { first_run_seen: false, send_outcomes: true, files_from: Some(T0 + 86_400), ..Settings::default() };
+    fs::create_dir_all(&config).unwrap();
+    left.save(&config.join("settings.json")).unwrap();
+    let core = Core::open(&config, &dir.path().join("data")).unwrap();
+    assert!(!core.settings().first_run_seen);
+    let view = core.view(T0);
+    assert_ne!(view.listener.text, AHEAD);
+    assert!(!view.not_reading);
+}
+
+#[test]
+fn the_clock_message_clears_once_the_clock_reaches_the_moment() {
+    let mut s = passed_at_t0_plus_300();
+    assert!(s.core.view(T0 + 300 - 3_600).not_reading);
+    s.all(&rx(T0 + 300, -12, "CQ K1ABC FN42"));
+    s.poll(T0 + 314);
+    let view = s.core.view(T0 + 314);
+    assert!(!view.not_reading);
+    assert_ne!(view.listener.text, AHEAD);
+    assert_eq!(s.rows(T0 + 314), ["K1ABC"]);
+}
+
+#[test]
+fn the_clock_message_moves_no_moment_and_reads_nothing_early() {
+    let mut s = passed_at_t0_plus_300();
+    // The clock an hour behind: shown, polled, saved from the window, restarted.
+    let behind = T0 + 300 - 3_600;
+    s.all(&rx(behind, -12, "CQ EARLY FN42"));
+    s.poll(behind + 14);
+    assert!(s.core.view(behind + 14).not_reading);
+    assert!(s.rows(behind + 14).is_empty(), "nothing stamped before the moment is used");
+    let from_window = s.core.settings().clone();
+    s.core.save_settings(Settings { files_from: Some(behind), ..from_window }).unwrap();
+    assert_eq!(s.core.settings().files_from, Some(T0 + 300));
+    let again = Core::open(&s.dir.join("config"), &s.dir.join("data")).unwrap();
+    assert_eq!(again.settings().files_from, Some(T0 + 300));
+}
+
 #[test]
 fn after_a_restart_nothing_written_while_closed_is_read() {
     let mut s = Station::new();

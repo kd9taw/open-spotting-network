@@ -108,6 +108,9 @@ pub struct View {
     pub update: Option<UpdateView>,
     /// Whether the one-time notice for those upgrading from 0.2.x is shown.
     pub upgrade_notice: bool,
+    /// This computer's clock is behind the moment the first screen was passed, so nothing is
+    /// read yet: the listener line says why, and the strip says "Not reading yet".
+    pub not_reading: bool,
     /// What the radio decodes: its switch, notice, words and counts.
     pub heard: HeardView,
     /// The history upload: its button, progress and the callsigns to tick.
@@ -1394,10 +1397,17 @@ impl Core {
     }
 
     pub fn view(&self, now: u64) -> View {
+        // The clock is behind the moment the first screen was passed: every line is stamped
+        // before it, so nothing is read. Two minutes' margin, so that an ordinary correction of
+        // the clock does not flash it. Said, never acted on: the moment stays as it is.
+        let ahead = self.settings.files_from.filter(|&from| self.settings.first_run_seen && from > now + 120);
         View {
             settings: self.settings.clone(),
             antenna_kinds: ANTENNA_KINDS,
-            listener: self.listener_status(now),
+            listener: match ahead {
+                Some(from) => ListenerStatus { ok: false, text: clock_behind(from) },
+                None => self.listener_status(now),
+            },
             station: self.session.station().map(|(call, grid, band, mode)| StationView { call, grid, band: band.to_string(), mode }),
             rows: self.session.recent_calls(now).into_iter().map(|call| Row { p: self.shown_score(&call, now), call }).collect(),
             attribution: self.attribution.clone(),
@@ -1410,6 +1420,7 @@ impl Core {
             last_sent: self.last_sent,
             update: self.update.clone(),
             upgrade_notice: self.settings.upgrade_notice == Some(true),
+            not_reading: ahead.is_some(),
             heard: self.heard_view(),
             history: self.history_view(),
         }
@@ -1476,6 +1487,13 @@ fn refused_group(ip: IpAddr) -> bool {
         }
         IpAddr::V6(_) => false,
     }
+}
+
+/// What the listener line says while this computer's clock is behind `from`, the moment the
+/// first screen was passed (option A, the owner, 2026-12-20).
+fn clock_behind(from: u64) -> String {
+    let (date, minute) = (history::date(from / 86_400), from % 86_400 / 60);
+    format!("When you pressed \"Carry on\", this computer's clock said {date} {:02}:{:02} UTC. The Companion reads nothing WSJT-X or JTDX wrote before that moment, so nothing is read or sent until then.", minute / 60, minute % 60)
 }
 
 /// Why nothing is asked or sent under `call`, if the server would refuse it (decision 121).

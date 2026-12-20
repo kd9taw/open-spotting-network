@@ -69,7 +69,7 @@ const NEW_UI: [&str; 14] = [
 
 /// Words the window's script adds: switch states and the status strip. `{}` stands for a
 /// value filled in. Anything else new in app.js that reads as words fails.
-const NEW_JS: [&str; 13] = [
+const NEW_JS: [&str; 14] = [
     // Matched against the program's own message, never shown.
     "Hearing",
     "On",
@@ -87,6 +87,9 @@ const NEW_JS: [&str; 13] = [
     // The update banner ("Ask, then install", the owner, 2026-12-08).
     "OSN Companion {} is ready.",
     "Installing…",
+    // The strip while the clock is behind the moment the first screen was passed (option A,
+    // the owner, 2026-12-20). The line above it comes from the program (`core::clock_behind`).
+    "Not reading yet",
 ];
 
 /// The labels of the controls the decided text names. Each must read exactly so.
