@@ -1454,6 +1454,22 @@ export class Outcomes extends DurableObject<Env> {
       .toArray()
       .map((r) => ({ day: r.day, program: r.program, version: r.version, test: r.test === 1, accepted: r.accepted, refused: r.refused }));
   }
+
+  /**
+   * Contact outcome records (POST /v0/outcome) by UTC day, program and version, from the same
+   * counts as scoreCounts: accepted (new and stored), repeats and refused, Q0TEST's apart. The
+   * owner's part of GET /v0/counts.
+   */
+  outcomeCounts() {
+    return this.ctx.storage.sql
+      .exec<{ day: string; program: string; version: string; test: number; accepted: number; repeats: number; refused: number }>(
+        `SELECT day, program, version, test, SUM(CASE WHEN result = 'accepted' THEN n ELSE 0 END) AS accepted, SUM(CASE WHEN result = 'repeat' THEN n ELSE 0 END) AS repeats,
+           SUM(CASE WHEN result IN ('accepted', 'repeat') THEN 0 ELSE n END) AS refused
+         FROM program_days WHERE kind = 'outcome' GROUP BY day, program, version, test ORDER BY day, program, version, test`,
+      )
+      .toArray()
+      .map((r) => ({ day: r.day, program: r.program, version: r.version, test: r.test === 1, accepted: r.accepted, repeats: r.repeats, refused: r.refused }));
+  }
 }
 
 /** A call row as countCalls takes it. */
