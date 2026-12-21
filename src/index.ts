@@ -395,14 +395,16 @@ async function pastCalls(request: Request, env: Env): Promise<Response> {
  * GET /v0/counts, the owner's only, by UTC day: `live`, decode batches taken by POST /v0/heard
  * and the files and bytes (gzipped) written for them; `history`, the parts and bytes stored by
  * POST /v0/heard/history; `scores`, score requests by program and version, accepted and
- * refused, Q0TEST's apart (`test`), for the last 31 days. Counted when they happen, so the
- * uploads start on the day this was deployed.
+ * refused, Q0TEST's apart (`test`), for the last 31 days; `outcomes`, contact outcome records
+ * the same way, with repeats apart. Counted when they happen, so the uploads start on the day
+ * this was deployed.
  */
 async function counts(request: Request, env: Env): Promise<Response> {
   if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
   if (!(await authorised(request, env))) return new Response("Unauthorized", { status: 401 });
-  const [uploads, scores] = await Promise.all([uploadCountsOf(env), env.OUTCOMES.getByName("log").scoreCounts()]);
-  return Response.json({ ...uploads, scores });
+  const log = env.OUTCOMES.getByName("log");
+  const [uploads, scores, outcomes] = await Promise.all([uploadCountsOf(env), log.scoreCounts(), log.outcomeCounts()]);
+  return Response.json({ ...uploads, scores, outcomes });
 }
 
 /**
