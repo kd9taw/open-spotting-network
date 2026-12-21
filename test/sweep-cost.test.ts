@@ -47,10 +47,10 @@ describe("the hourly sweep's work", () => {
     const { outcomes, ran } = open();
     await outcomes.alarm();
     const both = ran.filter((r) => /score_rows/.test(r.query) && /outcome_rows/.test(r.query));
-    expect(both.map((r) => r.query.trim().split(" ")[0])).toEqual(["DELETE", "SELECT"]);
+    expect(both.map((r) => r.query.trim().split(" ")[0])).toEqual(["DELETE", "DELETE", "SELECT"]);
     for (const { plan } of both) {
       expect(plan).toMatch(/SEARCH o USING INDEX outcome_rows_t/);
-      expect(plan).toMatch(/SEARCH (score_rows|s) USING INDEX score_rows_at \(at<\?\)/);
+      expect(plan).toMatch(/SEARCH (score_rows|s) USING INDEX score_rows_at \((at>\? AND )?at<\?\)/);
       expect(plan).not.toMatch(/SCAN (o|s|score_rows)\b/);
     }
   });

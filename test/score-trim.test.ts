@@ -1,6 +1,6 @@
-// The early trim of score copies no call followed (UNFOLLOWED_KEPT_MS): off by default, so
-// decision 63's eight days stand; on, the hourly alarm deletes such copies once they are that
-// old, a bounded batch at a time, and nothing else.
+// The early trim of score copies no call followed (UNFOLLOWED_KEPT_MS): two days
+// (decision 235). The hourly alarm deletes such copies once they are that old, a bounded batch at
+// a time, and nothing else; null turns it off, and decision 63's eight days stand.
 
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -55,10 +55,20 @@ const call = (db: DatabaseSync, age: number, afterMs: number) =>
 const ids = (db: DatabaseSync) => (db.prepare("SELECT id FROM score_rows ORDER BY id").all() as { id: number }[]).map((r) => r.id);
 
 describe("the early trim of unfollowed score copies", () => {
-  it("is off by default: the alarm keeps every copy younger than eight days, followed or not", async () => {
-    expect(UNFOLLOWED_KEPT_MS).toBeNull();
+  it("is on at two days: the alarm deletes an unfollowed copy past them and keeps a followed one", async () => {
+    expect(UNFOLLOWED_KEPT_MS).toBe(2 * DAY);
+    const { db, outcomes } = open();
+    const young = copy(db, 2 * DAY - 60_000);
+    copy(db, 2 * DAY + 60_000);
+    const followed = copy(db, 3 * DAY);
+    call(db, 3 * DAY, 60_000);
+    await outcomes.alarm();
+    expect(ids(db)).toEqual([young, followed]);
+  });
+
+  it("off, keeps every copy younger than eight days, followed or not", async () => {
     const { db, outcomes, ran, trim } = open();
-    expect(trim.unfollowedKeptMs).toBeNull();
+    trim.unfollowedKeptMs = null;
     const kept = [HOUR, DAY, 3 * DAY, 7 * DAY, 8 * DAY - HOUR].map((age) => copy(db, age));
     const old = copy(db, 8 * DAY + HOUR);
     await outcomes.alarm();

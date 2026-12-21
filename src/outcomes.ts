@@ -60,10 +60,10 @@ const BAND_CHANGES_PER_ALARM = 1000;
  * Decision 63 keeps each score copy eight days, for a call record sent up to seven days late.
  * Set to a shorter time, a copy no stored call record followed (as decision 63 matches them) is
  * deleted once this old instead, and a call sent later than that is held without its copy.
- * Null keeps the eight days: nothing more is deleted. Off until the owner decides (the
- * OUTCOMES object's size, 2026-12-21).
+ * Null keeps the eight days: nothing more is deleted. Two days since decision 235, for the
+ * OUTCOMES object's size: of 8,112 calls received 5 to 12 December 2026, none came later.
  */
-export const UNFOLLOWED_KEPT_MS: number | null = null;
+export const UNFOLLOWED_KEPT_MS: number | null = 2 * 86_400_000;
 /** At most this many unfollowed copies are deleted by one alarm, oldest first. */
 const UNFOLLOWED_PER_ALARM = 5000;
 /** An operator's number is drawn from the unused ones up to twice the count so far, and at least this. */
