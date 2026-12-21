@@ -1,6 +1,20 @@
 The OSN Companion reads the files WSJT-X or JTDX writes on your computer, and listens to it on the network if you set that up. It reports how your calls end and what your radio decodes. Once the score is ready, it will show for each station it decodes how likely a call is to end in a contact; while the score is being learned, every station shows a dash. It never sends WSJT-X or JTDX anything, never changes their files, never takes another program's port and never keys your radio.
 
-## What is new in 0.5.0
+## What is new in 0.5.1
+
+0.5.1 is a fix release. No switch changes, and nothing new is sent.
+
+- **The window says why nothing is read when your computer's clock is behind.** The Companion reads nothing WSJT-X or JTDX wrote before the moment it first started reading, once you had passed its first screen. If your computer's clock was later set back past that moment, nothing was read and the window did not say why. Now the line about WSJT-X says, for example: "When the Companion first started reading, this computer's clock said 2026-12-20 14:05 UTC. The Companion reads nothing WSJT-X or JTDX wrote before that moment, so nothing is read or sent until then." The strip at the top says **Not reading yet**. It shows only when the clock is more than two minutes behind that moment, and not while the Companion is hearing WSJT-X over the network instead of reading its files. Nothing changes on its own: once the clock passes that moment, reading starts.
+- **Listening and transmitting periods follow the same rule as decodes.** While the Companion reads the files and also hears WSJT-X or JTDX on the network, a period the network placed before that same moment could still be sent as a period you were listening or transmitting in. Such periods are now dropped, as the decodes from the files are.
+- **Scores for more stations at once.** A score request now carries up to 250 of the stations your radio is decoding, up from 100, as the server now takes. On a busy band, stations past the first 100 no longer wait for a later request.
+
+## Updating
+
+- From 0.5.0: there is no new screen, no switch changes, and every switch you had turned off stays off.
+- From 0.4.x: updating does everything updating to 0.5.0 did, listed below.
+
+## What was new in 0.5.0
+
 
 - **What you sent goes with what your radio decodes.** While **Send contact outcomes** and **Send what my radio decodes** are both on, each period you were transmitting in also carries what you sent: the message, with any locator of six characters or more in it cut to four characters, its audio offset, and the transmit power you entered under **Station details**. It may be published with your callsign as the receiver. With **Send contact outcomes** off, a transmitting period says only that you were transmitting, as before.
 - **Past calls from your history.** While **Send contact outcomes** is on, **Send history** also sends the text of your own past transmissions and their audio offsets. From them the server works out which stations you called in the past and whether a contact followed, and keeps that with your callsign. These past calls carry no score and are never part of the score's public test. While **Send contact outcomes** is off, your transmissions are read only to learn your callsign and locator on each day, and their text is not sent.
@@ -11,7 +25,7 @@ The OSN Companion reads the files WSJT-X or JTDX writes on your computer, and li
   - A transmission keyed just before midnight UTC now belongs to the next day's first period, and every day's decodes stay on their day.
 - **Locators and callsigns are told apart.** A callsign shaped like a locator, such as RP80AB, is kept whole when it is your own or the station you are working; a locator you type in free text is still cut. A locator in your free text, such as `Q2DX JO22OI`, is no longer taken for a callsign, so it no longer shows up as a day under another callsign.
 
-## Updating from 0.4.x
+### Updating from 0.4.x to 0.5.0
 
 - There is no new screen, and no switch changes. If **Send contact outcomes** and **Send what my radio decodes** are on, what your radio decodes starts carrying what you sent, as above. **What is sent** says so under both switches.
 - Every switch you had turned off stays off.
