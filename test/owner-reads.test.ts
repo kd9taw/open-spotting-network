@@ -204,7 +204,7 @@ describe("GET /v0/counts, the owner's", () => {
     const r = await call("GET", "/v0/counts");
     expect(r.status).toBe(200);
     expect(r.headers.get("access-control-allow-origin")).toBeNull();
-    expect(await r.json()).toEqual({ live: [], history: [], scores: [] });
+    expect(await r.json()).toEqual({ live: [], history: [], scores: [], outcomes: [] });
   });
 
   it("counts the live decode uploads by day: batches taken, and files and bytes written", async () => {
@@ -258,6 +258,26 @@ describe("GET /v0/counts, the owner's", () => {
       { day: "2026-12-13", program: "nexus", version: "1.26.1", test: true, accepted: 2, refused: 1 },
       { day: "2026-12-13", program: "other", version: "-", test: true, accepted: 1, refused: 0 },
       { day: "2026-12-14", program: "nexus", version: "1.26.1", test: true, accepted: 1, refused: 0 },
+    ]);
+  });
+
+  it("counts contact outcome records by day, program and version: accepted, repeats and refused, tests apart, checks and other kinds not", async () => {
+    const t = Math.floor(Date.now() / 1000);
+    const rec = (extra: Record<string, unknown> = {}) => ({ v: 1, kind: "call", call: "Q0TEST", app: "nexus/1.26.1", t, band: "20m", mode: "FT8", me: "EN52", dx: "QL1AA", snr: -14, snrAge: 30, ntx: 4, init: "me", p: null, shown: null, ok: true, logged: true, ...extra });
+    const send = (records: unknown[]) => call("POST", "/v0/outcome", { records }, {});
+    expect((await send([rec(), rec({ dx: "QL1AB" }), rec({ app: "nexus/1.26.0" }), rec({ band: "" }), rec({ app: "WSJT-X/2.7.0", call: "W9XYZ" })])).status).toBe(200);
+    // The same record again is a repeat, not a second accepted one.
+    expect((await send([rec()])).status).toBe(200);
+    // A check stores nothing and is not an outcome; nor is a score request.
+    await call("POST", "/v0/check", { records: [rec({ dx: "QL1AC" })] }, {});
+    await call("POST", "/v0/score", ask({ app: "nexus/1.26.1" }));
+    vi.setSystemTime(NOW + DAY);
+    expect((await send([rec({ t: t + 86_400 })])).status).toBe(200);
+    expect((await counts()).outcomes).toEqual([
+      { day: "2026-12-13", program: "nexus", version: "1.26.0", test: true, accepted: 1, repeats: 0, refused: 0 },
+      { day: "2026-12-13", program: "nexus", version: "1.26.1", test: true, accepted: 2, repeats: 1, refused: 1 },
+      { day: "2026-12-13", program: "wsjt-x", version: "2.7.0", test: false, accepted: 1, repeats: 0, refused: 0 },
+      { day: "2026-12-14", program: "nexus", version: "1.26.1", test: true, accepted: 1, repeats: 0, refused: 0 },
     ]);
   });
 });

@@ -56,6 +56,16 @@ const CALLED_RECENT_MS = 600_000;
 export const SCORES_PAGE_CHARS = 8_000_000;
 /** At most this many stored band-change rows are deleted by one alarm. */
 const BAND_CHANGES_PER_ALARM = 1000;
+/**
+ * Decision 63 keeps each score copy eight days, for a call record sent up to seven days late.
+ * Set to a shorter time, a copy no stored call record followed (as decision 63 matches them) is
+ * deleted once this old instead, and a call sent later than that is held without its copy.
+ * Null keeps the eight days: nothing more is deleted. Off until the owner decides (the
+ * OUTCOMES object's size, 2026-12-21).
+ */
+export const UNFOLLOWED_KEPT_MS: number | null = null;
+/** At most this many unfollowed copies are deleted by one alarm, oldest first. */
+const UNFOLLOWED_PER_ALARM = 5000;
 /** An operator's number is drawn from the unused ones up to twice the count so far, and at least this. */
 const OPERATOR_NUMBERS_MIN = 100;
 /** An owner's call refused. */
@@ -152,6 +162,9 @@ export class Outcomes extends DurableObject<Env> {
   /** CALLED_STEP and CALLED_STEPS_PER_ALARM; tests set them smaller. */
   private calledStep = CALLED_STEP;
   private calledSteps = CALLED_STEPS_PER_ALARM;
+  /** UNFOLLOWED_KEPT_MS and UNFOLLOWED_PER_ALARM; tests set them. */
+  private unfollowedKeptMs = UNFOLLOWED_KEPT_MS;
+  private unfollowedPerAlarm = UNFOLLOWED_PER_ALARM;
   /** Version 0's contact step: the CONTACT_CURVE setting, as before versions. */
   private contact: ReturnType<typeof parseContact>;
 
@@ -307,6 +320,7 @@ export class Outcomes extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     this.dropBandChanges();
+    this.dropUnfollowed();
     this.dropSetAside();
     this.ctx.storage.sql.exec("DELETE FROM program_days WHERE day < ?", utcDay(Date.now() - PROGRAM_DAYS_KEPT * DAY_MS));
     const next = this.intake.sweep();
@@ -884,6 +898,25 @@ export class Outcomes extends DurableObject<Env> {
     }
   }
 
+  /**
+   * With UNFOLLOWED_KEPT_MS set, deletes the copies made between eight days and that long ago
+   * that no stored call record followed, at most a batch an alarm, oldest first. Older copies are
+   * the sweep's (dropScoresBefore), so the copies kept for their calls are not read every hour.
+   * A fault is logged and left to the next alarm.
+   */
+  private dropUnfollowed() {
+    if (this.unfollowedKeptMs === null) return;
+    const now = Date.now();
+    try {
+      this.ctx.storage.sql.exec(
+        `DELETE FROM score_rows WHERE id IN (SELECT id FROM score_rows WHERE at >= ? AND at < ?
+           AND NOT EXISTS (SELECT 1 FROM outcome_rows o WHERE ${followed("score_rows", SCORE_USED_MS)}) ORDER BY at LIMIT ?)`,
+        now - SCORES_KEPT_MS, now - this.unfollowedKeptMs, this.unfollowedPerAlarm);
+    } catch (e) {
+      console.error("unfollowed copies: not deleted, the next alarm tries again:", e instanceof Error ? e.message : String(e));
+    }
+  }
+
   /** Deletes what has been set aside for 30 days, and the requests that set it aside. */
   private dropSetAside() {
     const sql = this.ctx.storage.sql;
@@ -1453,6 +1486,22 @@ export class Outcomes extends DurableObject<Env> {
       )
       .toArray()
       .map((r) => ({ day: r.day, program: r.program, version: r.version, test: r.test === 1, accepted: r.accepted, refused: r.refused }));
+  }
+
+  /**
+   * Contact outcome records (POST /v0/outcome) by UTC day, program and version, from the same
+   * counts as scoreCounts: accepted (new and stored), repeats and refused, Q0TEST's apart. The
+   * owner's part of GET /v0/counts.
+   */
+  outcomeCounts() {
+    return this.ctx.storage.sql
+      .exec<{ day: string; program: string; version: string; test: number; accepted: number; repeats: number; refused: number }>(
+        `SELECT day, program, version, test, SUM(CASE WHEN result = 'accepted' THEN n ELSE 0 END) AS accepted, SUM(CASE WHEN result = 'repeat' THEN n ELSE 0 END) AS repeats,
+           SUM(CASE WHEN result IN ('accepted', 'repeat') THEN 0 ELSE n END) AS refused
+         FROM program_days WHERE kind = 'outcome' GROUP BY day, program, version, test ORDER BY day, program, version, test`,
+      )
+      .toArray()
+      .map((r) => ({ day: r.day, program: r.program, version: r.version, test: r.test === 1, accepted: r.accepted, repeats: r.repeats, refused: r.refused }));
   }
 }
 
