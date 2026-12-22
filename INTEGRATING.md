@@ -179,8 +179,8 @@ station is on the list. Otherwise make no request.
   what the operator is told (Task F, points 2 and 4) and say in its release notes that signal
   reports are now sent.
 - `keep`: required. `true` while the operator sends records, `false` otherwise. With `true` the
-  server keeps its own copy of the reply, with the signal reports and the `app` sent, for eight
-  days, to check records against. After that it keeps only the entry for a station the operator
+  server keeps its own copy of the reply, with the signal reports and the `app` sent, for up to
+  eight days, to check records against. After that it keeps only the entry for a station the operator
   called, with its signal report and the `app`, for as long as that call's record. Each copy
   also holds what version 1 of the score is being tested on: for each station, figures worked out
   from recent PSK Reporter spots, and how many calls other operators made to it and how many ended
@@ -449,8 +449,8 @@ operator's language. Leave none of these out (a program with only some of Tasks 
 2. About once a minute the program also sends their callsign, four-character locator, band and mode,
    and the callsigns the radio is decoding, each with how strongly the radio heard it (the dB
    figure). While records are being sent, the server keeps its own copy of each reply, with the
-   signal reports sent, for eight days; after that, only the part for a station they called, for
-   as long as that call's record.
+   signal reports sent, for up to eight days; after that, only the part for a station they called,
+   for as long as that call's record.
 3. The server sees their internet address, as any server does.
 4. Not sent: audio or the logbook.
 5. How to stop: the names of the switches, and where they are.
