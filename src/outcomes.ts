@@ -1,9 +1,9 @@
 // The Durable Object around the intake: the storage for what clients send in.
 
 import { DurableObject } from "cloudflare:workers";
-import { GENESIS, blind, canonicalJson, commitment, digest, gradingRow, hourName, link, part, publicPart, removalLine, rowLeaf, sha256 } from "./fingerprints";
+import { GENESIS, blind, canonicalJson, commitment, digest, gradingRow, hourName, link, midnightLine, part, publicPart, removalLine, rowLeaf, sha256 } from "./fingerprints";
 import { CAP, MIN_ATTEMPTS, MIN_USERS, UNFOLLOWED_KEPT_MS, WINDOW_S, base, countCalls, matchCalls, noteIndex, scoreFor, type NoteScore, type StoredNote } from "./gate0";
-import { Intake, SCORES_KEPT_MS, SCORE_USED_MS, canonical, markerFor, parseContact, type AddResult, type CallOutcome, type Estimate, type IntakeRows, type Refusal, type ScoreRequest, type Outcome, type ScoreNote, type Station } from "./intake";
+import { Intake, SCORES_KEPT_MS, SCORE_USED_MS, canonical, checkOutcome, markerFor, parseContact, type AddResult, type CallOutcome, type Estimate, type IntakeRows, type Refusal, type ScoreRequest, type Outcome, type ScoreNote, type Station } from "./intake";
 import { FLOOR as STATS_FLOOR, atLeastFloor, monday, recordStats, todayStats, weekOperators } from "./stats";
 import { timingRecord } from "./timing";
 import { keepCardsWithheld } from "./cards";
@@ -35,6 +35,8 @@ const HOUR_MS = 3_600_000;
  * the next alarms go on from there.
  */
 const CHAIN_HOURS_PER_ALARM = 24;
+/** Seconds a batch held back for a midnight's count is told to wait (holdForMidnight). */
+const HELD_RETRY_S = 300;
 /**
  * Call rows read at once where every row counts (GET /v0/stats, a version's read size), so
  * what the object holds stays this size however many rows are stored.
@@ -128,10 +130,10 @@ const HELD: Record<Table, string> = { outcome_rows: "record ->> 'call'", station
 const SUFFIXED = (t: Table) => `instr(${HELD[t]}, '/') > 0`;
 /** `?, ?, ...`, one for each of `values`. */
 const marks = (values: unknown[]) => values.map(() => "?").join(", ");
-/** True for a row stored no later than a removal request for its callsign. */
-const SET_ASIDE = Object.fromEntries(
-  TABLES.map((t) => [t, `EXISTS (SELECT 1 FROM set_aside s WHERE s.call = ${CALL[t]} AND ${t}.at <= s.at)`]),
-) as Record<Table, string>;
+/** True for a row stored no later than a removal request for its callsign, one made before `before` (ms) where given. */
+const asideSql = (t: Table, before?: number) =>
+  `EXISTS (SELECT 1 FROM set_aside s WHERE s.call = ${CALL[t]} AND ${t}.at <= s.at${before === undefined ? "" : ` AND s.at < ${before}`})`;
+const SET_ASIDE = Object.fromEntries(TABLES.map((t) => [t, asideSql(t)])) as Record<Table, string>;
 /**
  * True for a call record `o` that followed the score copy `s` (a table or its alias) within
  * `windowMs`, by the same callsign, band and mode. The times are compared in ms; the lines
@@ -151,6 +153,8 @@ export class Outcomes extends DurableObject<Env> {
   /** CALLS_PER_PAGE and COPIES_PER_PAGE; tests set them smaller. */
   private callsPerPage = CALLS_PER_PAGE;
   private copiesPerPage = COPIES_PER_PAGE;
+  /** Decision 151's size; tests set it smaller. */
+  private readSize: Size = { calls: MIN_ATTEMPTS, operators: MIN_USERS };
   /** CALLED_STEP and CALLED_STEPS_PER_ALARM; tests set them smaller. */
   private calledStep = CALLED_STEP;
   private calledSteps = CALLED_STEPS_PER_ALARM;
@@ -534,55 +538,98 @@ export class Outcomes extends DurableObject<Env> {
    * stored, from its start and before that midnight, each graded by a copy naming the
    * version) reach 3,000 from 150 operators, at most 100 from one, the version is read
    * there; if the midnight eight weeks after its start passes short of that, it is
-   * undecided. Every midnight is looked at once, in order, even after missed alarms, and
-   * what is found is stored and never changed.
+   * undecided. Every midnight from the 14th is looked at once, in order, even after missed
+   * alarms, and what is found is stored and never changed, in one transaction with its line
+   * for the chain (midnightLine), which is published with the read.
+   *
+   * What is counted is what stood at that midnight, however late the look: a removal made
+   * since does not count, and an undo waits for the look (undoSetAside). A midnight is looked
+   * at only once the chain holds the hour two before it, which is hashed after it: every
+   * removal made before the midnight then has its lines in the chain or in the next hour, so
+   * the grader can tell whose calls the count may have been without.
    */
   private checkReads() {
     const sql = this.ctx.storage.sql;
-    const now = Date.now();
+    const hashed = sql.exec<{ hour: number | null }>("SELECT MAX(hour) AS hour FROM fingerprints").one().hour;
     for (const v of this.versions()) {
-      if (v.withdrawn !== null || v.read !== null || v.undecided !== null) continue;
-      const checked = sql.exec<{ checked: number | null }>("SELECT checked FROM score_versions WHERE id = ?", v.id).one().checked;
-      for (let m = (checked ?? v.start) + DAY_MS; m <= now && m <= v.start + READ_BY_MS; m += DAY_MS) {
-        const met = m >= v.start + READ_FROM_MS && this.sizeMet(v, m);
-        if (met) sql.exec("UPDATE score_versions SET read = ? WHERE id = ?", m, v.id);
-        else if (m === v.start + READ_BY_MS) sql.exec("UPDATE score_versions SET undecided = ? WHERE id = ?", m, v.id);
-        sql.exec("UPDATE score_versions SET checked = ? WHERE id = ?", m, v.id);
-        if (met) break;
+      for (let m = this.midnightDue(v.id); m !== null && hashed !== null && m - 2 * HOUR_MS <= hashed; m = this.midnightDue(v.id)) {
+        const midnight = m, size = this.versionSize(v, midnight);
+        this.ctx.storage.transactionSync(() => {
+          sql.exec("INSERT INTO chain_lines (hour, line) VALUES (NULL, ?)", midnightLine(v.id, hourName(midnight), size.calls, atLeastFloor(size.operators)));
+          if (size.calls >= this.readSize.calls && size.operators >= this.readSize.operators) sql.exec("UPDATE score_versions SET read = ? WHERE id = ?", midnight, v.id);
+          else if (midnight === v.start + READ_BY_MS) sql.exec("UPDATE score_versions SET undecided = ? WHERE id = ?", midnight, v.id);
+          sql.exec("UPDATE score_versions SET checked = ? WHERE id = ?", midnight, v.id);
+        });
       }
     }
   }
 
-  /** Whether version `v`'s counted calls before midnight `m` reach decision 13's size (decision 151's numbers). */
-  private sizeMet(v: Version, m: number) {
-    const met = (s: Size) => s.calls >= MIN_ATTEMPTS && s.operators >= MIN_USERS;
-    return met(this.versionSize(v, m, met));
+  /** The first midnight already passed at which version `id` could be read and that is not yet looked at, or null. */
+  private midnightDue(id: number): number | null {
+    const v = this.ctx.storage.sql
+      .exec<{ start: number; checked: number | null }>("SELECT start, checked FROM score_versions WHERE id = ? AND withdrawn IS NULL AND read IS NULL AND undecided IS NULL", id)
+      .toArray()[0];
+    if (!v) return null;
+    const m = Math.max((v.checked ?? v.start) + DAY_MS, v.start + READ_FROM_MS);
+    return m <= Date.now() && m <= v.start + READ_BY_MS ? m : null;
+  }
+
+  /** Whether a midnight of a running version waits for its count (checkReads). */
+  private midnightWaits(): boolean {
+    return this.versions().some((v) => this.midnightDue(v.id) !== null);
   }
 
   /**
-   * The size of version `v`'s counted calls before midnight `m`: as many as countVersion's
-   * `counted` holds, and its operators. Read a page at a time; it stops early once
-   * `enough` holds, since reading on can only add to both.
+   * What to answer in place of taking `records`, or null to take them. A set-aside record sent again
+   * comes back as of now (insertOutcome), so out of a midnight it stood at that still waits for its
+   * count; and once counted, while the chain does not hold the midnight's own hour (as a rule until
+   * 01:00), a record of that hour would leave no row there. Until then a batch with any record already
+   * held waits whole, nothing of it stored. Whether that record is set aside, or when it was stored,
+   * which a removal can change, makes no difference, so that the answer does not tell a sender that a
+   * callsign was removed. The look is tried first.
+   *
+   * The intake's checks and limits come before any record is looked for. Batches are counted for this
+   * apart (tryOutcomes), so that waiting uses up nothing of what a client may send afterwards.
    */
-  private versionSize(v: Version, m: number, enough: (s: Size) => boolean = () => false): Size {
+  private holdForMidnight(records: unknown, from: string): AddResult | null {
+    const sql = this.ctx.storage.sql;
+    const open = () => this.midnightWaits()
+      || sql.exec("SELECT 1 FROM score_versions WHERE checked > ? + (SELECT MAX(hour) FROM fingerprints) LIMIT 1", HOUR_MS).toArray().length > 0;
+    if (!open()) return null;
+    let held = false;
+    const { error } = this.intake.tryOutcomes(records, from, (r) => {
+      held ||= sql.exec("SELECT 1 FROM outcome_rows WHERE record = ?", canonical(r)).toArray().length > 0;
+    });
+    // Over the limit, some records were not looked for, so none is taken: each is to be sent again.
+    if (error?.status === 429) return { accepted: 0, refused: (records as unknown[]).map((_, i) => ({ i, why: error.why })), error };
+    if (!held) return null; // the intake refuses what is no list, or too long
+    this.checkReads();
+    if (!open()) return null;
+    return { accepted: 0, refused: [], error: { status: 503, why: "busy: the server is making its count of the midnight before; send this batch again in a few minutes", retryAfter: HELD_RETRY_S } };
+  }
+
+  /**
+   * The size of version `v`'s counted calls before midnight `m`, as they stood then: as many
+   * as countVersion's `counted` holds, and its operators. Read a page at a time.
+   */
+  private versionSize(v: Version, m: number): Size {
     const size = { calls: 0, operators: 0 }, perUser = new Map<string, number>();
-    for (const page of this.callPages("at < ? AND (record ->> 't') < ? AND (record ->> 't') >= ?", m, m / 1000, v.start / 1000)) {
-      addCounted(size, perUser, this.countVersion(v, page).attempts);
-      if (enough(size)) break;
+    for (const page of this.callPages(m, "at < ? AND (record ->> 't') < ? AND (record ->> 't') >= ?", m, m / 1000, v.start / 1000)) {
+      addCounted(size, perUser, this.countVersion(v, page, m).attempts);
     }
     return size;
   }
 
   /**
-   * The call rows not set aside that match `where`, by the time of the call, a page at a
-   * time. The calls made in one second are never split between pages: decision 43 compares
+   * The call rows not set aside (by a removal made before `asideBefore`, where given) that
+   * match `where`, by the time of the call, a page at a time. The calls made in one second are never split between pages: decision 43 compares
    * records of the same call, which share its time, so each page is matched as the whole
    * list would be (and notesFor finds a call's copies whatever page it is in).
    */
-  private *callPages(where: string, ...bindings: number[]): Generator<StoredCall[]> {
+  private *callPages(asideBefore: number | undefined, where: string, ...bindings: number[]): Generator<StoredCall[]> {
     const sql = this.ctx.storage.sql;
     const select = `SELECT id, at, sender, record, record ->> 't' AS t FROM outcome_rows
-      WHERE record ->> 'kind' = 'call' AND ${where} AND NOT ${SET_ASIDE.outcome_rows}`;
+      WHERE record ->> 'kind' = 'call' AND ${where} AND NOT ${asideSql("outcome_rows", asideBefore)}`;
     type Row = { id: number; at: number; sender: string; record: string; t: number };
     // A record's `t` is a whole number from 0 (src/intake.ts).
     for (let after = -1; ;) {
@@ -604,9 +651,9 @@ export class Outcomes extends DurableObject<Env> {
    * it, and its row lies in an hour the read does not open), graded by copies naming it. Its
    * `counted` is the size the read is tested on, before decision 118's marker cap.
    */
-  private countVersion(v: Version, calls: StoredCall[]) {
+  private countVersion(v: Version, calls: StoredCall[], asideBefore?: number) {
     const since = calls.filter((c) => c.record.t * 1000 >= v.start && c.at >= v.start);
-    return countCalls(since, this.notesFor(since), v.start / 1000, undefined, v.id);
+    return countCalls(since, this.notesFor(since, `AND NOT ${asideSql("score_rows", asideBefore)}`), v.start / 1000, undefined, v.id);
   }
 
   /** The owner's list of versions, with the attempts used. */
@@ -655,7 +702,7 @@ export class Outcomes extends DurableObject<Env> {
    * Withdraws a version before its read (decision 118: a fail). Before its start it never
    * starts; while it runs, scores are version 0's, hidden, until the next one starts. A
    * midnight already passed is looked at first, so a version whose read has come is read,
-   * not withdrawn.
+   * not withdrawn; while one cannot be looked at yet (checkReads), it is refused.
    */
   withdraw(id: unknown): { error?: OwnerRefusal; value?: Listed } {
     this.checkReads();
@@ -663,6 +710,7 @@ export class Outcomes extends DurableObject<Env> {
     if (!v) return { error: { status: 404, why: "version: no such version" } };
     if (v.read !== null || v.undecided !== null) return { error: { status: 409, why: `version ${v.id}: already read` } };
     if (v.withdrawn !== null) return { error: { status: 409, why: `version ${v.id}: already withdrawn` } };
+    if (this.midnightDue(v.id) !== null) return { error: { status: 409, why: `version ${v.id}: a midnight's count is not written yet: withdraw after this hour's alarm` } };
     this.ctx.storage.sql.exec("UPDATE score_versions SET withdrawn = ? WHERE id = ?", Date.now(), v.id);
     return { value: this.listVersions().versions.find((x) => x.version === v.id) };
   }
@@ -748,7 +796,7 @@ export class Outcomes extends DurableObject<Env> {
             hour, hour + HOUR_MS)
           .toArray()
           .map((r) => ({ id: r.id, at: r.at, sender: r.sender, record: JSON.parse(r.record) as CallOutcome, aside: r.aside }));
-        const notes = calls.length ? this.notesFor(calls, true) : [];
+        const notes = calls.length ? this.notesFor(calls, "") : [];
         const index = noteIndex(notes);
         const removals = sql.exec<{ call: string; at: number }>("SELECT call, at FROM set_aside").toArray();
         const random = [...crypto.getRandomValues(new Uint8Array(96))].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -861,8 +909,10 @@ export class Outcomes extends DurableObject<Env> {
     }
     if (to > until + HOUR_MS) throw new Error(`the chain does not reach ${hourName(to - HOUR_MS)} yet: read after the alarm of ${hourName(to + HOUR_MS)}`);
     // A removal or undo since the alarm: its rows have changed and its line is in no hour yet, so the read could not be verified.
-    const pending = sql.exec<{ line: string }>("SELECT line FROM chain_lines WHERE hour IS NULL").toArray().map((l) => Date.parse((JSON.parse(l.line) as { hour: string }).hour));
-    if (pending.some((h) => h >= from && h < to)) throw new Error("a removal or undo of the read's rows is not yet in the chain: read after the next alarm");
+    const pending = sql.exec<{ line: string }>("SELECT line FROM chain_lines WHERE hour IS NULL").toArray().map((l) => JSON.parse(l.line) as { hour?: string; midnight?: string; version?: number });
+    if (pending.some((l) => l.hour !== undefined && Date.parse(l.hour) >= from && Date.parse(l.hour) < to)) throw new Error("a removal or undo of the read's rows is not yet in the chain: read after the next alarm");
+    // Every midnight's count is in the chain before anything of the read is known.
+    if (pending.some((l) => l.midnight !== undefined && l.version === version)) throw new Error("the count at a midnight is not yet in the chain: read after the next alarm");
     const hours = sql.exec<{ hour: number; salt: string; line_salt: string }>(
       "SELECT hour, salt, line_salt FROM fingerprints WHERE hour >= ? AND hour <= ? ORDER BY hour", from, until).toArray();
     const graded = [], after = [];
@@ -1016,8 +1066,16 @@ export class Outcomes extends DurableObject<Env> {
     return { ...this.setAsideCounts(forms), counted: counted - this.countedOf(forms) };
   }
 
-  /** Undoes a set-aside not yet deleted, for a request made by mistake, in every form. Returns what came back. */
+  /**
+   * Undoes a set-aside not yet deleted, for a request made by mistake, in every form. Returns what
+   * came back. Refused while a midnight of a running version waits for its count (checkReads), a
+   * minute a day unless alarms are missed: the calls were out at that midnight, and would be counted.
+   */
   undoSetAside(call: string) {
+    this.checkReads();
+    if (this.midnightWaits()) {
+      return { error: { status: 409 as const, why: "a midnight's count for the running score version is not written yet: undo after this hour's alarm" } };
+    }
     const forms = this.formsOf(call);
     const back = this.setAsideCounts(forms);
     const counted = this.countedOf(forms);
@@ -1118,7 +1176,11 @@ export class Outcomes extends DurableObject<Env> {
   }
 
   async addOutcomes(records: unknown, ip: string, userAgent: string | null = null) {
-    const got = this.intake.addOutcomes(records, await markerFor(this.todaysSalt(), ip));
+    const from = await markerFor(this.todaysSalt(), ip);
+    // Nothing of a batch held back is stored; the client keeps it.
+    const hold = this.holdForMidnight(records, from);
+    if (hold) return hold;
+    const got = this.intake.addOutcomes(records, from);
     this.countRecords("outcome", records, got, userAgent);
     this.tryIndexCalled(1);
     return got;
@@ -1364,7 +1426,7 @@ export class Outcomes extends DurableObject<Env> {
     const records = recordStats();
     const gate = { calls: 0, operators: 0 }, perUser = new Map<string, number>();
     const paired = { calls: 0, operators: new Set<string>() };
-    for (const page of this.callPages("at < ? AND (record ->> 't') < ?", midnight, midnight / 1000)) {
+    for (const page of this.callPages(undefined, "at < ? AND (record ->> 't') < ?", midnight, midnight / 1000)) {
       const notes = this.notesFor(page);
       for (const o of page) records.add(o.record);
       addCounted(gate, perUser, (running ? this.countVersion(running, page) : countCalls(page, notes, undefined, undefined, 0)).attempts);
@@ -1387,10 +1449,10 @@ export class Outcomes extends DurableObject<Env> {
    * each cut to the stations those calls went to, as the hourly sweep cuts kept copies.
    * A copy is matched only to a call by the same callsign, band and mode made within
    * WINDOW_S after it, and only by the station called, so the matching finds exactly what
-   * it would in the whole list, while what is read stays small. `asideToo` reads those set
-   * aside as well, for the chain alone.
+   * it would in the whole list, while what is read stays small. `standing` leaves out those set
+   * aside: the chain leaves out none, and a version's size those set aside before its midnight.
    */
-  private notesFor(calls: { record: CallOutcome }[], asideToo = false): StoredNote[] {
+  private notesFor(calls: { record: CallOutcome }[], standing = `AND NOT ${SET_ASIDE.score_rows}`): StoredNote[] {
     const sql = this.ctx.storage.sql;
     const byKey = new Map<string, { ms: number; dx: string }[]>();
     for (const { record: r } of calls) {
@@ -1411,7 +1473,7 @@ export class Outcomes extends DurableObject<Env> {
       const heads = sql
         .exec<{ id: number; at: number; key: string }>(
           `SELECT id, at, (note ->> 'call') || ' ' || (note ->> 'band') || ' ' || (note ->> 'mode') AS key FROM score_rows
-           WHERE at >= ? AND (at > ? OR id > ?) AND at <= ? ${asideToo ? "" : `AND NOT ${SET_ASIDE.score_rows}`} ORDER BY at, id LIMIT ?`,
+           WHERE at >= ? AND (at > ? OR id > ?) AND at <= ? ${standing} ORDER BY at, id LIMIT ?`,
           at, at, id, last, this.copiesPerPage)
         .toArray();
       for (const h of heads) {

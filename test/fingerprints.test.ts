@@ -20,7 +20,7 @@ const { default: worker } = await import("../src/index");
 const { GENESIS, blind, canonicalJson, hourName, link, rowLeaf, sha256 } = await import("../src/fingerprints");
 const { countCalls } = await import("../src/gate0");
 // @ts-expect-error: a plain Node script, without types; tools/verify-read.test.ts tests it alone.
-const { verifyRead } = await import("../tools/verify-read.mjs");
+const { verifyHours } = await import("../tools/verify-read.mjs");
 
 const subtle = crypto.subtle as SubtleCrypto & { timingSafeEqual?: (a: ArrayBuffer, b: ArrayBuffer) => boolean };
 subtle.timingSafeEqual ??= (a, b) => {
@@ -123,7 +123,7 @@ async function verified(from: number, to: number) {
     hours.push(...page.hours);
     if (!page.more) break;
   }
-  const result = await verifyRead(read, hours);
+  const result = await verifyHours(read, hours);
   return { read, result };
 }
 
@@ -322,11 +322,11 @@ describe("the hourly fingerprint chain", () => {
     const hours = (await chain()).hours;
     const h = read.graded[0]!;
     const edited = { ...h, rows: [h.rows[0]!.replace('"contact":true', '"contact":false'), h.rows[1]!] };
-    await expect(verifyRead({ ...read, graded: [edited] }, hours)).rejects.toThrow(/commitment/);
-    await expect(verifyRead({ ...read, graded: [{ ...h, rows: h.rows.slice(1) }] }, hours)).rejects.toThrow(/commitment/);
+    await expect(verifyHours({ ...read, graded: [edited] }, hours)).rejects.toThrow(/commitment/);
+    await expect(verifyHours({ ...read, graded: [{ ...h, rows: h.rows.slice(1) }] }, hours)).rejects.toThrow(/commitment/);
     // Dropping a row by calling it removed, with no removal committed, fails too.
     const leaf = await rowLeaf(0, h.rows[0]!);
-    await expect(verifyRead({ ...read, graded: [{ ...h, rows: h.rows.slice(1), gone: [leaf] }] }, hours)).rejects.toThrow(/no removal/);
+    await expect(verifyHours({ ...read, graded: [{ ...h, rows: h.rows.slice(1), gone: [leaf] }] }, hours)).rejects.toThrow(/no removal/);
   });
 
   it("hashes records set aside by a removal before the hour was hashed as removed, so that an undo can restore them", async () => {

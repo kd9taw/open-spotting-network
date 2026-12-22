@@ -235,7 +235,9 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
     const records = typeof body.json === "object" && body.json !== null ? (body.json as { records?: unknown }).records : undefined;
     // A check runs the same checks and limits and stores nothing.
     const { error, accepted, refused } = await (kind === "check" ? outcomes.checkOutcomes(records, ip, userAgent) : outcomes.addOutcomes(records, ip, userAgent));
-    return Response.json(error ? { accepted, refused, why: error.why } : { accepted, refused }, { status: error?.status ?? 200 });
+    return Response.json(error ? { accepted, refused, why: error.why } : { accepted, refused }, {
+      status: error?.status ?? 200, headers: error?.retryAfter === undefined ? undefined : { "retry-after": String(error.retryAfter) },
+    });
   }
   if (kind === "station") {
     const { error } = await outcomes.setStation(body.json, ip, userAgent);
@@ -347,6 +349,8 @@ async function removal(request: Request, env: Env, url: URL): Promise<Response> 
   if (["/v0/export/outcomes", "/v0/export/scores", "/v0/export/past-calls"].includes(url.pathname)) return rowsPage(env, url, call);
   const set = request.method === "POST";
   const done = await (set ? outcomes.setAside(call) : outcomes.undoSetAside(call));
+  // An undo refused for the moment changes nothing, here or below.
+  if ("error" in done) return Response.json({ why: done.error.why }, { status: done.error.status });
   await outcomes.writeCardsWithheld(Date.now());
   // Then the callsign's decode history (src/heard-history.ts) and the transmission parts in its
   // live decode records (decision 215), neither of which ever fails the removal.

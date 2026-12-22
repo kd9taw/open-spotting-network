@@ -1,7 +1,16 @@
 // Checks a version's published read (decisions 118 and 119) against the outside copy of
 // the hourly chain: recomputes each hour's commitment from its salts, rows and lines, and
 // checks that every row shown as removed was removed by a line committed after its hour,
-// and not undone. Exits non-zero on any mismatch. The rule is in src/fingerprints.ts.
+// and not undone. Then checks the read's midnight by the count lines in those hours: one for each
+// midnight from the 14th day after the version's start, the read being at the first that meets
+// decision 151's size (tools/midnight-lines.mjs). Exits non-zero on any mismatch. The rule is in
+// src/fingerprints.ts.
+//
+// It prints each count beside what the read shows of that midnight, so that one resting on rows
+// removed since is seen, and lists the lines committed late (countsSaid): neither is a mismatch.
+//
+// It also lists the removals and undos committed in the 48 hours of the chain before the read, as
+// the hour and the number of call rows, since one of those can have moved the read a day.
 //
 //   node tools/verify-read.mjs <read.json> <fingerprints/v0.jsonl>
 //
@@ -30,6 +39,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { appendable } from "./fingerprints.mjs";
+import { midnightLines, countsSaid } from "./midnight-lines.mjs";
 
 const HOUR_MS = 3_600_000;
 const PUBLIC = "band,called,contact,db,hour,mode,op,p,version";
@@ -41,8 +51,25 @@ const leaf = (version, rowHash) => sha256(`${version}\n${rowHash}`);
 /** The read as published: everything but the owner's blind salts (D3). */
 export const publishable = ({ owner_only: _owner, ...read }) => read;
 
-/** Throws on any mismatch; returns the number of graded hours, rows shown and rows removed. */
-export async function verifyRead(read, chain) {
+/**
+ * The whole check of a version's read: verifyHours, then its count lines (midnightLines; `size` is
+ * decision 151's unless given: the tests give a smaller one). Throws on any mismatch. Beside
+ * verifyHours' figures it returns the number of midnights counted, their lines (`counts`) and, for
+ * the last 48 graded hours, those with removals or undos committed in them, and how many rows each took out or put back.
+ */
+export async function verifyRead(read, chain, size) {
+  const hours = await verifyHours(read, chain);
+  const counts = midnightLines(read, size);
+  const changes = read.graded.slice(-48).flatMap((e) => {
+    const lines = e.lines.map((l) => JSON.parse(l));
+    const removed = lines.filter((l) => l.removed !== undefined).length, restored = lines.filter((l) => l.restored !== undefined).length;
+    return removed + restored ? [{ hour: e.hour, removed, restored }] : [];
+  });
+  return { ...hours, midnights: counts.length, counts, changes };
+}
+
+/** The read's hours against the chain. Throws on any mismatch; returns the number of graded hours, rows shown and rows removed. */
+export async function verifyHours(read, chain) {
   await appendable(chain, []);
   const byHour = new Map(chain.map((e) => [e.hour, e]));
   /** The names of the hours from `a` to `b` (ms), both included. */
@@ -89,6 +116,7 @@ export async function verifyRead(read, chain) {
     if (c !== kept.commitment) throw new Error(`hour ${e.hour}: the commitment does not match the chain`);
     for (const l of e.lines) {
       const o = JSON.parse(l);
+      if (o.midnight !== undefined) continue; // a count line: midnightLines
       const leaf = o.removed ?? o.restored;
       if (Date.parse(o.hour) >= Date.parse(e.hour)) throw new Error(`hour ${e.hour}: a line about ${o.hour} was committed before that hour was hashed`);
       lines.push({ at: Date.parse(e.hour), hour: o.hour, leaf, removed: o.removed !== undefined });
@@ -135,6 +163,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const r = await verifyRead(read, chain);
     console.log(`ok: ${r.hours} graded hour(s), ${r.rows} row(s) shown, ${r.removed} removed`);
     console.log(`version ${read.version}: graded ${read.from} to before ${read.to}, lines to ${read.until}, read at ${read.at}`);
+    console.log(`${r.midnights} midnight(s) counted from the 14th day, the read at the first that meets the size`);
+    for (const l of countsSaid(r.counts)) console.log(l);
+    console.log(`removals and undos committed in the 48 hours before the read: ${r.changes.length ? "" : "none"}`);
+    for (const c of r.changes) console.log(`  ${c.hour}: ${c.removed} row(s) removed, ${c.restored} put back`);
     if (out) {
       writeFileSync(out, `${JSON.stringify(read)}\n`);
       console.log(`wrote ${out}: the read to publish, without the owner's blind salts`);

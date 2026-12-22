@@ -19,7 +19,7 @@ const { default: worker } = await import("../src/index");
 const { canonicalJson, hourName, sha256 } = await import("../src/fingerprints");
 const { CURVES } = await import("../src/score-curves");
 // @ts-expect-error: a plain Node script, without types; tools/verify-read.test.ts tests it alone.
-const { verifyRead, publishable } = await import("../tools/verify-read.mjs");
+const { verifyHours, verifyRead, publishable } = await import("../tools/verify-read.mjs");
 // @ts-expect-error: a plain Node script, without types; tools/grade-version.test.ts tests it alone.
 const { gradedCalls, gradeVersion } = await import("../tools/grade-version.mjs");
 
@@ -176,7 +176,7 @@ async function alarmsUntil(until: number) {
 async function graded(to = Math.floor(Date.now() / HOUR) * HOUR + HOUR) {
   await alarmsUntil(Math.max(Date.now(), to) + 2 * HOUR + 2 * MIN);
   const read = await outcomes.readOut(S1, to, 1);
-  const checked = await verifyRead(read, await publicChain());
+  const checked = await verifyHours(read, await publicChain());
   const blind = db.prepare("SELECT hour, blind FROM fingerprints WHERE hour >= ? AND hour < ?").all(S1, to) as { hour: number; blind: string }[];
   const kept = await all<{ id: number; at: number; record: Rec }>("/v0/outcomes");
   const g = gradedCalls({ ...read, owner_only: { blind_salts: Object.fromEntries(blind.map((h) => [hourName(h.hour), h.blind])) } }, {
@@ -451,7 +451,7 @@ describe("what a removal leaves behind", { timeout: 60_000 }, () => {
     await remove("Q0AA");
     await expect(outcomes.readOut(S1, to, 1)).rejects.toThrow(/next alarm/);
     await alarmsUntil(T + 5 * HOUR);
-    expect(await verifyRead(await outcomes.readOut(S1, to, 1), await publicChain())).toMatchObject({ rows: 0, removed: 1 });
+    expect(await verifyHours(await outcomes.readOut(S1, to, 1), await publicChain())).toMatchObject({ rows: 0, removed: 1 });
   });
 
   it("hours hashed before this code: a call skipped then stays out, and nothing hashed changes at the undo", async () => {
@@ -589,9 +589,8 @@ describe("the read's midnight and a removal undone since", { timeout: 240_000 },
     expect(await grade()).toMatchObject({ counted: 3000, operators: 150 });
   });
 
-  // The rows agree; what refuses it is decision 151's guard that no one chooses when counting
-  // stops, which such an undo gets round. Whether to grade it is the owner's to decide.
-  it("refuses, as before, a read put off a day by a removal in force at the midnight before and undone since", async () => {
+  // Refused until each midnight's count was a line of the chain (test/midnight-lines.test.ts).
+  it("grades a read put off a day by a removal in force at the midnight before and undone since", async () => {
     await size();
     const midnight = S1 + 14 * DAY;
     at(S1 + 13 * DAY);
@@ -602,6 +601,6 @@ describe("the read's midnight and a removal undone since", { timeout: 240_000 },
     await undo("Q0AA");
     await alarmsUntil(midnight + DAY + 2 * HOUR + 2 * MIN);
     expect((await listed()).versions[0]!.read).toBe(hourName(midnight + DAY));
-    await expect(grade()).rejects.toThrow(/already met at the midnight before its read/);
+    expect(await grade()).toMatchObject({ counted: 3000, operators: 150 });
   });
 });

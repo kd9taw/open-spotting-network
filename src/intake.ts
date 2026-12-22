@@ -337,8 +337,10 @@ export function scoreReply(request: ScoreRequest, nowS: number, estimates: Estim
 }
 
 export interface Refusal {
-  status: 400 | 413 | 429;
+  status: 400 | 413 | 429 | 503;
   why: string;
+  /** Seconds to wait, on a 503. */
+  retryAfter?: number;
 }
 
 /** The body as JSON, read no further than `max` bytes whatever its declared length. */
@@ -471,6 +473,14 @@ export class Intake {
    */
   checkOutcomes(records: unknown, from: string): AddResult {
     return this.take(records, from, "k", () => true);
+  }
+
+  /**
+   * The same checks and limits as `addOutcomes`, nothing stored: `seen` is given each record that
+   * passes. Counted apart, as checks are.
+   */
+  tryOutcomes(records: unknown, from: string, seen: (record: Outcome) => void): AddResult {
+    return this.take(records, from, "h", (r) => (seen(r), true));
   }
 
   /** `store` keeps a record and says whether it was new; `prefix` keeps its counts apart. */

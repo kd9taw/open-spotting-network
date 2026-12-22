@@ -1,4 +1,4 @@
-// GET /v0/stats's figures (buildStats) and a version's read size (sizeMet) at scale: read
+// GET /v0/stats's figures (buildStats) and a version's read size (versionSize) at scale: read
 // from the call rows a page at a time, never all at once, and the same figures as the
 // whole-table computation they replace. That computation is kept below, as it was on
 // 2026-12-09, as the reference the paged one is compared with on generated data.
@@ -249,9 +249,13 @@ function oldBuildStats() {
   };
 }
 
+/** As the size stood at `m`: a removal made since does not count. */
 function oldSize(v: Version, m: number) {
+  db.prepare("BEGIN").all();
+  db.prepare("DELETE FROM set_aside WHERE at >= ?").all(m);
   const calls = allCalls("at < ? AND (record ->> 't') < ? AND (record ->> 't') >= ?", m, m / 1000, v.start / 1000);
   const { counted } = oldCountVersion(v, calls);
+  db.prepare("ROLLBACK").all();
   return { calls: counted.length, operators: new Set(counted.map((a: { user: string }) => a.user)).size };
 }
 
@@ -283,7 +287,7 @@ describe("buildStats: read a page at a time, the same figures", () => {
   }
 });
 
-describe("sizeMet: read a page at a time, the same size at every midnight", () => {
+describe("versionSize: read a page at a time, the same size at every midnight", () => {
   for (const [seed, page] of [[5, PAGE], [6, 211]] as const) {
     it(`seed ${seed}, pages of ${page}`, () => {
       const busiest = generate(seed, 300);
@@ -297,32 +301,16 @@ describe("sizeMet: read a page at a time, the same size at every midnight", () =
         watching = true;
         returned = [];
         expect(outcomes.versionSize(v, m)).toEqual(want);
-        const isMet = outcomes.sizeMet(v, m);
         watching = false;
-        expect(isMet).toBe(want.calls >= MIN_ATTEMPTS && want.operators >= MIN_USERS);
         if (returned.length) expect(Math.max(...returned)).toBeLessThanOrEqual(Math.max(page, busiest));
-        met.push(isMet);
+        met.push(want.calls >= MIN_ATTEMPTS && want.operators >= MIN_USERS);
       }
-      // The size is crossed within the run, so both answers are compared.
+      // The size is crossed within the run, so counts on both sides of it are compared.
       expect(met).toContain(true);
       expect(met).toContain(false);
       expect(callRows()).toBeGreaterThan(4 * page);
     }, 60_000);
   }
-
-  it("stops reading once the size is met", () => {
-    generate(7, 300);
-    announce();
-    outcomes.callsPerPage = 50;
-    const v: Version = outcomes.versions()[0];
-    watching = true;
-    outcomes.versionSize(v, START + 21 * DAY);
-    const whole = returned.length;
-    returned = [];
-    expect(outcomes.sizeMet(v, START + 21 * DAY)).toBe(true);
-    watching = false;
-    expect(returned.length).toBeLessThan(whole);
-  }, 60_000);
 });
 
 describe("the paged reads use indexes, not a scan per page", () => {
