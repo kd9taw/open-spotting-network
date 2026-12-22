@@ -123,7 +123,7 @@ export function countsSaid(lines, size = SIZE) {
       return [
         `  ${l.midnight}: ${l.calls} calls from ${l.operators ?? `under ${FLOOR}`} operators; scored calls shown ${l.shown.calls} from ${l.shown.operators}; rows removed since hashed ${l.gone}${r ? `; by the export ${r.low.calls} to ${r.high.calls} from ${r.low.operators} to ${r.high.operators}, removed rows aside; the grader's own count ${r.own.calls} from ${r.own.operators}` : ""}`,
         ...(calls || operators ? [`    ${calls} call(s) and ${operators} operator(s) can rest only on removed rows: of the ${l.gone}, ${l.goneBefore} were removed in the chain before the midnight, and those count only if the chain stood still over it`] : []),
-        ...(!met(l.calls, l.operators ?? 0) && met(most.calls + l.gone, most.operators + l.gone) ? [`    below the size, but it may have been met: what is left gives up to ${most.calls} calls from ${most.operators} operators, and the ${l.gone} removed row(s) could add to that; ${WHY}`] : []),
+        ...(!met(l.calls, l.operators ?? 0) && met(most.calls + l.gone, most.operators + l.gone) ? [`    below the size, but it may have been met: what is left gives up to ${most.calls} calls from ${most.operators} operators${l.gone ? `, and the ${l.gone} removed row(s) could add to that` : ""}; ${WHY}`] : []),
         ...(r && met(l.calls, l.operators ?? 0) && !met(r.low.calls, r.low.operators) ? [`    meets the size, but it may not have been met: what is left could give as few as ${r.low.calls} calls from ${r.low.operators} operators; ${WHY}`] : []),
       ];
     }),

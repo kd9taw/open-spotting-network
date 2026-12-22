@@ -355,7 +355,7 @@ describe("the second review's false lines: each is said in words", { timeout: T 
     const { read, checked, g } = await graded();
     return { check: countsSaid(checked.counts, SIZE).join("\n"), verdict: countsSaid(g.midnights, SIZE).join("\n"), changes: changesSaid(read).join("\n") };
   };
-  const BELOW = /T00:00:00Z: 10 calls from 5 operators; .*\n    below the size, but it may have been met: what is left gives up to 12 calls from 6 operators, and the 0 removed row\(s\) could add/;
+  const BELOW = /T00:00:00Z: 10 calls from 5 operators; .*\n    below the size, but it may have been met: what is left gives up to 12 calls from 6 operators; an honest count can look like this/;
 
   it("A: a sixth operator first calling at 23:10 left out, the read a day later", async () => {
     queue.push(...BASE().slice(0, 10), ...calls("Q0FF", 2, M14 - 50 * MIN, 3 * MIN), ...MORE());
