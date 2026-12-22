@@ -31,12 +31,12 @@
   },
   "an operation failing while windows are built": {
     "operations": 58,
-    "failed": 52,
-    "stored": "06da43098d6c3dd275b02b7c22731004a84a25e74f668c99649bf8b5b13d1ffb"
+    "failed": 45,
+    "stored": "f3f8085adf5f658911be606fd3969267134be8ce0cddeb78c1be437414a95f84"
   },
   "an operation failing in steady state": {
     "operations": 52,
-    "failed": 52,
-    "stored": "d77c7dce54218af49816cbc8cf440b09f8b5d49d538d035ce5706322f82bf53d"
+    "failed": 45,
+    "stored": "a9ec748ebf44adfae239e757194347d15d26326320d132a3bc7000321e8add38"
   }
 }

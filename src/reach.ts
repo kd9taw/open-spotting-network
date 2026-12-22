@@ -12,6 +12,7 @@ import { DAY_MS, HOUR_MS, NOW_BANDS, QUARTER_MS, cellParts, chance, fieldCode, f
 import type { Bucket } from "./bands-now";
 import { ATTRIBUTION } from "./intake";
 import { keepIssued } from "./issued";
+import { attempt, putThrice } from "./r2-retry";
 import { FLOOR } from "./stats";
 
 /** The field model's inputs, in order (src/reach-model.json): areas and counts, and positions. */
@@ -175,16 +176,17 @@ export async function storeReach(bucket: Bucket, now: number, window: Window, ye
   if (counts instanceof Error) throw counts;
   const doc = reachDoc(now, window, yesterday, sides, counts);
   const text = JSON.stringify(doc);
-  await bucket.put(inputsKey(doc.asOf), text);
+  await attempt(`reach: storing ${inputsKey(doc.asOf)}`, putThrice(() => bucket.put(inputsKey(doc.asOf), text)));
   const kept = await bucket.get(NOW_KEY);
   const keptAsOf = kept ? (await kept.json<ReachDoc>()).asOf : -Infinity;
   if (keptAsOf <= doc.asOf) {
-    await bucket.put(NOW_KEY, text);
+    await putThrice(() => bucket.put(NOW_KEY, text));
     // The inputs every reply is made from, kept as issued (src/issued.ts) after the models' cuts,
     // one line each; never throws.
     await keepIssued(bucket, "reach", String(doc.asOf), `${JSON.stringify({ cuts: REACH_CUTS, ...(needsReduced(doc) && { reduced: true }) })}\n${text}\n`);
   }
-  await bucket.delete(inputsKey((now - INPUTS_KEPT_MS - QUARTER_MS) / 1000));
+  const old = inputsKey((now - INPUTS_KEPT_MS - QUARTER_MS) / 1000);
+  await attempt(`reach: deleting ${old}`, bucket.delete(old));
 }
 
 /** Counting that never throws: a failure is returned, so the run stores bands first. */

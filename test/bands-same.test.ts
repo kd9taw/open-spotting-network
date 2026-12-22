@@ -6,9 +6,10 @@
 // The capture is made up (Q0 prefix), and the models are small fixed trees that read every
 // input, so refitting the real models does not touch the record.
 import { gzipSync } from "node:zlib";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { Model, Quarter, QuarterJson, Window } from "../src/bands";
 import type { ReachModel } from "../src/reach";
+import { faultyPuts, throughRetries } from "./r2-flaky";
 
 vi.mock("cloudflare:workers", () => ({ DurableObject: class {} }));
 vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sockets in tests"); } }));
@@ -176,13 +177,17 @@ describe("what a run stores and the routes reply is byte for byte what it was", 
       if (!ran) {
         failed++;
         for (const key of ["bands/now.json", "reach/now.json"]) expect([before.held.get(key), whole.held.get(key)]).toContain(bucket.held.get(key));
-        // Reach is stored after bands: never newer than it.
-        if (bucket.held.get("reach/now.json") !== before.held.get("reach/now.json")) expect(bucket.held.get("bands/now.json")).toBe(whole.held.get("bands/now.json"));
+      } else {
+        // Only what a later run makes again can fail and leave the run standing: its figures are the
+        // whole run's, but for the chances and yesterday's counts of an earlier window it could not build.
+        for (const key of ["bands/now.json", "reach/now.json"]) {
+          if (name === "in steady state") expect(bucket.held.get(key)).toBe(whole.held.get(key));
+          else expect((JSON.parse(bucket.held.get(key)!) as { asOf: number }).asOf).toBe(now / 1000);
+        }
       }
       logs.push(`${ran} ${bucket.log.join("\n")}`);
     }
     quiet.mockRestore();
-    if (name === "in steady state") expect(failed).toBe(whole.ops());
     same(`an operation failing ${name}` as keyof typeof golden, { operations: logs.length, failed, stored: await sha(logs.join("\n\n")) });
   }, 60_000);
 });
@@ -243,4 +248,100 @@ describe("the windows read only for whether a cell was open", () => {
     expect(doc(light)).toEqual(doc(whole));
     expect(doc(whole).cells.some((c) => c[3] > 0 && c[2] !== null)).toBe(true);
   });
+});
+
+describe("a storage fault: R2 refuses puts with its internal error (10001)", () => {
+  const FROM = END - 27 * H, HOUR4 = [END, END + Q, END + 2 * Q, END + 3 * Q];
+  const rows = quarters(FROM - H, END + 27 * H);
+  const doc = (b: Logged, key: string) => JSON.parse(b.held.get(key)!) as { asOf: number; measured: boolean; cells: number[][] };
+  /** The clean server's documents by the quarter, and its bucket just before END. */
+  const clean = async (to: number) => {
+    const b = loggedBucket(), at = new Map<number, Map<string, string>>();
+    let start = new Map<string, string>();
+    for (let e = FROM; e <= to; e += Q) {
+      if (e === END) start = new Map(b.held);
+      await run(b, rows, e);
+      at.set(e, new Map(b.held));
+    }
+    return { at, start };
+  };
+  const from = (held: Map<string, string>) => {
+    const b = loggedBucket();
+    for (const [k, v] of held) b.held.set(k, v);
+    return b;
+  };
+  const quiet = async (work: () => Promise<void>) => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await work();
+    } finally {
+      logged.mockRestore();
+      vi.useRealTimers();
+    }
+  };
+  let twin: Awaited<ReturnType<typeof clean>>;
+  beforeAll(async () => { twin = await clean(END + 26 * H); }, 60_000);
+
+  it.each([
+    ["the kept quarters", (k: string) => k.startsWith("bands/q/")],
+    ["the kept windows", (k: string) => k.startsWith("bands/w/")],
+    ["every kept helper", (k: string) => /^(bands\/[qw]|reach\/in)\//.test(k)],
+  ])("for an hour on %s: every run publishes both figures, and after it all fills in", (_, fails) => quiet(async () => {
+    const b = from(twin.start), f = faultyPuts(b, fails);
+    for (const e of HOUR4) {
+      await throughRetries(run(b, rows, e));
+      const want = twin.at.get(e)!;
+      // The same open cells and the same reach counts as with no fault; a chance may be missing, never another.
+      const got = doc(b, "bands/now.json"), whole = JSON.parse(want.get("bands/now.json")!) as typeof got;
+      expect(got.asOf).toBe(e / 1000);
+      expect(got.cells.map((c) => c.slice(0, 2))).toEqual(whole.cells.map((c) => c.slice(0, 2)));
+      expect(b.held.get("reach/now.json")).toBe(want.get("reach/now.json"));
+    }
+    f.on = false;
+    for (let e = END + H; e <= END + 26 * H; e += Q) {
+      await run(b, rows, e);
+      if (e < END + 3 * H) continue;
+      for (const k of ["bands/now.json", "reach/now.json"]) expect(b.held.get(k), `${k} ${(e - END) / H} hours on`).toBe(twin.at.get(e)!.get(k));
+    }
+  }), 120_000);
+
+  it("for an hour by chance, each document served is a whole run's, dated by its inputs", () => quiet(async () => {
+    const g = rng(7), b = from(twin.start);
+    faultyPuts(b, () => g() < 0.5);
+    let kept = 0;
+    for (const e of HOUR4) {
+      await throughRetries(run(b, rows, e).then(() => kept++, () => {}));
+      for (const k of ["bands/now.json", "reach/now.json"]) {
+        const got = doc(b, k), whole = JSON.parse((twin.at.get(got.asOf * 1000)!).get(k)!) as typeof got;
+        expect(got.asOf).toBeLessThanOrEqual(e / 1000);
+        if (k.startsWith("reach")) expect(got).toEqual(whole);
+        else expect(got.cells.map((c) => c.slice(0, 2))).toEqual(whole.cells.map((c) => c.slice(0, 2)));
+      }
+    }
+    expect(kept).toBeGreaterThan(0);
+  }), 60_000);
+
+  it("on large objects only: both figures come out as with no fault", () => quiet(async () => {
+    const b = from(twin.start), big = Math.max(...["bands/now.json", "reach/now.json"].map((k) => twin.at.get(END)!.get(k)!.length));
+    const f = faultyPuts(b, (_, v) => v.length > big);
+    await throughRetries(run(b, rows, END));
+    expect(new Set(f.tries).size).toBeLessThan(f.tries.length);
+    for (const k of ["bands/now.json", "reach/now.json"]) expect(b.held.get(k)).toBe(twin.at.get(END)!.get(k));
+  }));
+
+  it("on bands/now.json: reach is stored all the same, the last whole bands document stays, and the run says it failed", () => quiet(async () => {
+    const b = from(twin.start);
+    faultyPuts(b, (k) => k === "bands/now.json");
+    await expect(throughRetries(run(b, rows, END))).rejects.toThrow("(10001)");
+    expect(b.held.get("bands/now.json")).toBe(twin.start.get("bands/now.json"));
+    expect(b.held.get("reach/now.json")).toBe(twin.at.get(END)!.get("reach/now.json"));
+  }));
+
+  it("on every put: a run makes few tries, and leaves what was served as it was", () => quiet(async () => {
+    const b = from(twin.start), f = faultyPuts(b, () => true);
+    await expect(throughRetries(run(b, rows, END))).rejects.toThrow("(10001)");
+    expect(f.tries.length).toBeLessThan(25);
+    for (const k of ["bands/now.json", "reach/now.json"]) expect(b.held.get(k)).toBe(twin.start.get(k));
+  }));
 });

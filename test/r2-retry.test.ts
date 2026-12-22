@@ -9,7 +9,7 @@ vi.mock("cloudflare:workers", () => ({
 }));
 vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sockets in tests"); } }));
 
-const { putOnceMore, R2_RETRY_MS } = await import("../src/r2-retry");
+const { attempt, putEach, putOnceMore, putThrice, PUTS_GIVEN_UP, R2_RETRY_MS, R2_WAITS_MS } = await import("../src/r2-retry");
 const worker = (await import("../src/index")).default;
 const INTERNAL = "put: We encountered an internal error. Please try again. (10001)";
 
@@ -39,23 +39,67 @@ describe("putOnceMore", () => {
     expect(n).toBe(2);
   });
 
-  it("one retry in all when a put already retried is wrapped again (a retrying bucket handed to keepIssued)", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout"] });
-    let n = 0;
-    const inner = () => putOnceMore(async () => Promise.reject(new Error(`put: internal error #${++n} (10001)`)));
-    const got = putOnceMore(inner);
-    const seen = expect(got).rejects.toThrow("#2 (10001)");
-    await vi.advanceTimersByTimeAsync(4 * R2_RETRY_MS);
-    await seen;
-    expect(n).toBe(2);
-  });
-
   it("does not retry any other error", async () => {
     for (const e of [new Error("put: Unauthorized (10002)"), new Error("put: too large (100100)"), new Error("bucket down"), "10001"]) {
       let n = 0;
       await expect(putOnceMore(async () => (n++, Promise.reject(e)))).rejects.toBe(e);
       expect(n).toBe(1);
     }
+  });
+});
+
+describe("putThrice", () => {
+  it("puts again after one second and after four more, then gives the last error; any other error at once", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    let n = 0;
+    const got = putThrice(async () => Promise.reject(new Error(`put: internal error #${++n} (10001)`)));
+    const seen = expect(got).rejects.toThrow("#3 (10001)");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(n).toBe(2);
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(n).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await seen;
+    expect(n).toBe(3);
+    await expect(putThrice(async () => (n++, Promise.reject(new Error("bucket down"))))).rejects.toThrow("bucket down");
+    expect(n).toBe(4);
+  });
+});
+
+describe("attempt", () => {
+  it("says whether the work was done, and logs a failure without throwing it", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await attempt("storing x", Promise.resolve())).toBe(true);
+    expect(await attempt("storing x", Promise.reject(new Error("bucket down")))).toBe(false);
+    expect(logged.mock.calls).toEqual([["storing x failed, and the run goes on:", "bucket down"]]);
+    logged.mockRestore();
+  });
+});
+
+describe("putEach", () => {
+  const keys = Array.from({ length: 100 }, (_, i) => `k${String(i).padStart(3, "0")}`);
+  const through = async <T>(work: Promise<T>): Promise<T> => {
+    for (const ms of R2_WAITS_MS) await vi.advanceTimersByTimeAsync(ms);
+    return work;
+  };
+  it("tries every key, then only those refused, twice more; the waits are the run's, not each key's", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const tries: string[] = [];
+    const got = await through(putEach(keys, async (k) => {
+      tries.push(k);
+      const n = tries.filter((t) => t === k).length;
+      if (k === "k007" || (Number(k.slice(1)) % 3 === 0 && n < 2)) throw new Error(INTERNAL);
+      if (k === "k050") throw new Error("put: too large (100100)");
+    }));
+    expect(got.failed).toEqual(["k007", "k050"]);
+    expect(tries.length).toBe(100 + 35 + 1);
+    expect(tries.filter((t) => t === "k050")).toHaveLength(1);
+  });
+  it("stops at PUTS_GIVEN_UP failures in a row, with no second pass, and names every key not stored", async () => {
+    let n = 0;
+    const got = await putEach(keys, async () => { if (++n > 5) throw new Error(INTERNAL); });
+    expect(n).toBe(5 + PUTS_GIVEN_UP);
+    expect(got.failed).toEqual(keys.slice(5));
   });
 });
 

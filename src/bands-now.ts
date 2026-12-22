@@ -13,6 +13,7 @@ import {
 } from "./bands";
 import { ATTRIBUTION } from "./intake";
 import { keepIssued } from "./issued";
+import { attempt, putOnceMore, putThrice } from "./r2-retry";
 import { storeReach, tryFieldCounts } from "./reach";
 import { DOMINANCE, FLOOR } from "./stats";
 
@@ -149,11 +150,17 @@ async function ownQuarters(d: { bucket: Bucket; capture: Capture }, now: number)
       q = await quarterFromCapture(d.capture, end);
       // A quarter with no row at all is a hole, not a quiet quarter: it is not kept. Nor is
       // the newest, whose last rows may reach the capture after this run: the next rebuilds it.
-      if (q.rows.length && end !== now) await d.bucket.put(qKey(end), JSON.stringify(q));
+      if (q.rows.length && end !== now) await keepQuarter(d.bucket, q);
     }
     if (q.rows.length) quarters.push(q);
   }
   return { quarters, read };
+}
+
+/** Stores a quarter for the runs after this one. One that cannot be stored is read from the capture again by the next that needs it. */
+async function keepQuarter(bucket: Bucket, q: QuarterJson): Promise<void> {
+  const text = JSON.stringify(q);
+  await attempt(`bands: storing ${qKey(q.end)}`, putOnceMore(() => bucket.put(qKey(q.end), text)));
 }
 
 /**
@@ -195,16 +202,22 @@ export async function refreshBands(at: number, d: { bucket: Bucket; capture: Cap
   // Runs can overlap: one that finishes after a later run's must not put older figures back.
   const stored = await d.bucket.get(NOW_KEY);
   const storedAsOf = stored ? (await stored.json<BandsDoc>()).asOf : -Infinity;
+  // Bands that cannot be stored fail the run only once reach, whose figures stand by themselves, is stored.
+  let failed: { reason: unknown } | null = null;
   if (storedAsOf <= doc.asOf) {
     const text = JSON.stringify(doc);
-    await d.bucket.put(NOW_KEY, text);
-    // The document every reply is made from, kept as issued (src/issued.ts); never throws.
-    await keepIssued(d.bucket, "bands", String(doc.asOf), text);
+    try {
+      await putThrice(() => d.bucket.put(NOW_KEY, text));
+      // The document every reply is made from, kept as issued (src/issued.ts); never throws.
+      await keepIssued(d.bucket, "bands", String(doc.asOf), text);
+    } catch (reason) {
+      failed = { reason };
+    }
   }
-  await d.bucket.delete(qKey(now - QUARTERS_KEPT_MS - QUARTER_MS));
-  await d.bucket.delete(wKey(now - WINDOWS_KEPT_MS - QUARTER_MS));
-  // After bands is stored: a failure here fails the run, and never bands/now.
+  for (const old of [qKey(now - QUARTERS_KEPT_MS - QUARTER_MS), wKey(now - WINDOWS_KEPT_MS - QUARTER_MS)]) await attempt(`bands: deleting ${old}`, d.bucket.delete(old));
+  // After bands: a failure here fails the run, and never bands/now.
   await storeReach(d.bucket, now, window, windows.get(now - 23 * HOUR_MS), sides.get(now), counts);
+  if (failed) throw failed.reason;
   return doc;
 }
 
@@ -213,10 +226,13 @@ export async function refreshBands(at: number, d: { bucket: Bucket; capture: Cap
  * capture rows over MAX_GAP_MS). One with a gap would read the gap as a closed band to every
  * later run, so it is not kept: it stays missing, and snapshot() gives no chance while a
  * window it reads is missing. Both the run's own windows and the earlier ones built pass here.
+ * Answers whether it is a measure: one that could not be stored is used by this run all the same,
+ * and built again by a later run that reads it (buildMissing).
  */
 async function keepWindow(bucket: Bucket, w: Window): Promise<boolean> {
   if (!w.measured) return false;
-  await bucket.put(wKey(w.end), JSON.stringify(windowToJson(w)));
+  const text = JSON.stringify(windowToJson(w));
+  await attempt(`bands: storing ${wKey(w.end)}`, putOnceMore(() => bucket.put(wKey(w.end), text)));
   return true;
 }
 
@@ -257,7 +273,7 @@ async function builtWindow(d: { bucket: Bucket; capture: Capture }, end: number,
       if (budget.left <= 0) return undefined;
       budget.left--;
       q = await quarterFromCapture(d.capture, qEnd);
-      if (q.rows.length) await d.bucket.put(qKey(qEnd), JSON.stringify(q));
+      if (q.rows.length) await keepQuarter(d.bucket, q);
     }
     // A quarter with no row is a hole: the window cannot be a measure.
     if (!q.rows.length) return undefined;

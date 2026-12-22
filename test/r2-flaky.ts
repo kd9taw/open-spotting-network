@@ -29,3 +29,15 @@ export async function throughRetries<T>(work: Promise<T>): Promise<T> {
   while (!done) await vi.advanceTimersByTimeAsync(R2_RETRY_MS);
   return settled;
 }
+
+/** Makes `bucket.put` refuse with the passing error whatever `fails` picks, while `on`; `tries` holds every key tried. */
+export function faultyPuts<B extends { put: (key: string, value: never, ...rest: never[]) => Promise<unknown> }>(bucket: B, fails: (key: string, value: string | Uint8Array) => boolean) {
+  const f = { on: true, tries: [] as string[] };
+  const put = bucket.put.bind(bucket);
+  bucket.put = (async (key: string, value: never, ...rest: never[]) => {
+    f.tries.push(key);
+    if (f.on && fails(key, value)) throw new Error(INTERNAL);
+    return put(key, value, ...rest);
+  }) as B["put"];
+  return f;
+}

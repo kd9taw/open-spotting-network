@@ -476,7 +476,7 @@ describe("earlier windows built from the capture when the server has no record o
         const again = await N.refreshBands(END + 1_000, { bucket, capture: fakeBridge(rows), model: tiny([C20]) });
         expect(JSON.parse(bucket.held.get("bands/now.json")!)).toEqual(again);
       }
-      expect(errors).toHaveBeenCalledWith(expect.stringMatching(/^bands: building the window ending/), "bucket refuses");
+      expect(errors).toHaveBeenCalledWith(expect.stringMatching(/^bands: storing bands\/[qw]\//), "bucket refuses");
     } finally {
       errors.mockRestore();
     }

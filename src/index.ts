@@ -1,4 +1,4 @@
-import { bandsNow, refreshBands, type Bucket, type Model } from "./bands-now";
+import { bandsNow, refreshBands, type Model } from "./bands-now";
 import bandsModel from "./bands-model.json";
 import { DXCC_CRON, REBUILD_CRON, dxccNext, rebuildDxcc, refreshDxcc } from "./dxcc-next";
 import type { DxModel } from "./dxcc";
@@ -10,8 +10,7 @@ import { INPUTS_WAIT_MS } from "./score-inputs";
 import { FLOOR } from "./stats";
 import { decodesOf, decodesPageOf, heardCountsRoute, heardStorageOf, heardHistoryRoute, heardRoute, historyPartOf, liveStatusOf, pastCallsCount, pastCallsOf, pastCallsPageOf, setHistoryAsideOf, setLiveAsideOf, uploadCountsOf } from "./heard-object";
 import { cardRoute, isCardPath, isStationCardPath } from "./cards";
-import { runProvisional, type CardsBucket } from "./provisional";
-import { putOnceMore } from "./r2-retry";
+import { runProvisional } from "./provisional";
 import { timingId, timingRecord } from "./timing";
 import { startJobs } from "./jobs";
 import { DAILY_CRON, fingerprintIssued } from "./issued";
@@ -99,18 +98,11 @@ export default {
     if (controller.cron === REBUILD_CRON) return void (await rebuildDxcc(at, { bucket: env.ARCHIVE, capture }));
     // Once a day, alone: the fingerprint of the forecasts kept as issued (src/issued.ts).
     if (controller.cron === DAILY_CRON) return void (await fingerprintIssued(at, env.ARCHIVE));
-    // Each of their puts is made once more on R2's passing internal error (src/r2-retry.ts).
-    const archive: Bucket = {
-      get: (key) => env.ARCHIVE.get(key),
-      put: (key, value, options) => putOnceMore(() => env.ARCHIVE.put(key, value, options)),
-      delete: (key) => env.ARCHIVE.delete(key),
-    };
-    const cards: CardsBucket = { get: (key) => env.CARDS.get(key), put: (key, value) => putOnceMore(() => env.CARDS.put(key, value)) };
     const first = await Promise.allSettled([
-      refreshBands(at, { bucket: archive, capture, model: bandsModel as Model, reduced: () => unpacked<Model>(import("./bands-reduced-model.json.gz")) }),
+      refreshBands(at, { bucket: env.ARCHIVE, capture, model: bandsModel as Model, reduced: () => unpacked<Model>(import("./bands-reduced-model.json.gz")) }),
       at % 86_400_000 < 15 * 60_000 && env.OUTCOMES.getByName("log").writeCardsWithheld(at),
     ]);
-    const provisional = await runProvisional(cards, capture, at).then(
+    const provisional = await runProvisional(env.CARDS, capture, at).then(
       () => null,
       (e: unknown) => ({ reason: e }),
     );
