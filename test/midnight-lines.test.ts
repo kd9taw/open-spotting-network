@@ -23,6 +23,8 @@ const { CURVES } = await import("../src/score-curves");
 // @ts-expect-error: a plain Node script, without types.
 const { verifyRead, publishable } = await import("../tools/verify-read.mjs");
 // @ts-expect-error: a plain Node script, without types.
+const { countsSaid } = await import("../tools/midnight-lines.mjs");
+// @ts-expect-error: a plain Node script, without types.
 const { gradeVersion } = await import("../tools/grade-version.mjs");
 
 const subtle = crypto.subtle as SubtleCrypto & { timingSafeEqual?: (a: ArrayBuffer, b: ArrayBuffer) => boolean };
@@ -115,6 +117,8 @@ async function score(op: string, dx = "Q1DX") {
   expect((await call("/v0/score", { body: { v: 1, call: op, grid: "EN52", band: "20m", mode: "FT8", targets: [dx], keep: true } }, ipOf(op))).status).toBe(200);
 }
 const send = async (r: Rec) => expect((await outcomes.addOutcomes([r], ipOf(r.call))).refused.map((x) => x.why).join()).toBe("");
+/** The same through the real route, as a client sends it. */
+const post = (records: Rec[], ip = ipOf(records[0]!.call)) => call("/v0/outcome", { body: { records } }, ip);
 const remove = async (op: string) => expect((await call("/v0/removal", { body: { call: op } })).status).toBe(200);
 const undo = async (op: string) => (await call("/v0/removal", { method: "DELETE", body: { call: op } })).status;
 
@@ -290,6 +294,158 @@ describe("the design's cheats are refused", { timeout: T }, () => {
     await until(M14 + 30 * MIN);
     falsify(M14, { calls: 12, operators: 6 });
     expect(await play([], M14 + 3 * HOUR)).toEqual([hourName(M14), expect.stringMatching(/cannot be right/)]);
+  });
+});
+
+describe("the review's cheats: a false line is refused, or what it rests on is printed", { timeout: T }, () => {
+  /** "Not met" written at a midnight that Q0FF's calls made met. */
+  const falseShort = async (...events: Event[]) => {
+    queue.push(...BASE().slice(0, 10), ...calls("Q0FF", 2, S1 + 30 * HOUR), ...MORE(), ...events);
+    await until(M14 + 30 * MIN);
+    falsify(M14, { calls: 10, operators: 5 });
+    return play([], M15 + 3 * HOUR);
+  };
+
+  it("an operator removed and undone on day 3 excuses no line eleven days later", async () => {
+    expect((await falseShort(removed("Q0FF", S1 + 3 * DAY), undone("Q0FF", S1 + 4 * DAY + 5 * HOUR)))[1]).toMatch(/2027-02-06.*cannot be right/);
+  });
+
+  it("nor does one removed at 00:20, after the midnight, and undone at 01:30", async () => {
+    expect((await falseShort(removed("Q0FF", M14 + 20 * MIN), undone("Q0FF", M14 + 90 * MIN)))[1]).toMatch(/2027-02-06.*cannot be right/);
+  });
+
+  it("an early stop resting on rows removed long before is printed, not refused", async () => {
+    queue.push(...BASE().slice(0, 6), ...calls("Q1EE", 10, S1 + 40 * HOUR), removed("Q1EE", S1 + 4 * DAY));
+    await until(M14 + 30 * MIN);
+    falsify(M14, { calls: 12, operators: 6 });
+    await until(M14 + 3 * HOUR);
+    const { checked, g } = await graded();
+    expect(checked.counts).toMatchObject([{ calls: 12, operators: 6, shown: { calls: 6, operators: 3 }, gone: 10, goneBefore: 10 }]);
+    for (const counts of [checked.counts, g.midnights]) {
+      expect(countsSaid(counts).join("\n")).toMatch(/12 calls from 6 operators; .*6 from 3.*\n.*6 call\(s\) and 3 operator\(s\) rest on removed rows.*10 of the 10 .*before the midnight/);
+    }
+  });
+
+  it("a false \"not met\" hidden by a removal since, never undone, is printed as one that could have been met", async () => {
+    expect((await falseShort(removed("Q0FF", M14 + 20 * MIN)))[1]).toBe("ok");
+    const { checked, g } = await graded();
+    for (const counts of [checked.counts, g.midnights]) {
+      expect(countsSaid(counts, SIZE).join("\n")).toMatch(/2027-02-06T00:00:00Z: 10 calls from 5 operators; .*\n    not met, but it could have been with rows removed since: 2 of the 2 were removed after it/);
+    }
+  });
+
+  it("a look held back six hours, with a removal meanwhile, is listed as late", async () => {
+    const o = outcomes as unknown as { checkReads: () => void }, look = o.checkReads;
+    queue.push(...BASE(), ...MORE(), { at: M14 - MIN, run: () => { o.checkReads = () => {}; } }, removed("Q0FF", M14 + 4 * HOUR),
+      { at: M14 + 6 * HOUR + 2 * MIN, run: () => { o.checkReads = look; look.call(outcomes); falsify(M14, { calls: 10, operators: 5 }); } }, undone("Q0FF", M14 + 8 * HOUR));
+    await until(M15 + 3 * HOUR);
+    const { checked, g } = await graded();
+    for (const counts of [checked.counts, g.midnights]) {
+      expect(counts.map((l: { late: number }) => l.late)).toEqual([6, 0]);
+      expect(countsSaid(counts).join("\n")).toMatch(/committed after their midnight's own hour: 1\n  2027-02-06T00:00:00Z: 6 hour\(s\) late, in hour 2027-02-06T05:00:00Z/);
+    }
+    // And the grader's own count shows which operators it allowed for.
+    expect(countsSaid(g.midnights).join("\n")).toMatch(/10 calls from 5 operators; .*by the export 10 to 12 from 5 to 6/);
+  });
+});
+
+describe("a call held twice with two results, one record sent again after the midnight", { timeout: T }, () => {
+  // Both stood at the midnight, so neither counted (decision 43); sent again after a removal, one
+  // has left that midnight, and in the export the other counts for it alone.
+  for (const [name, off, back] of [["over some hours", 20 * MIN, 5 * HOUR], ["within the hour, so that the other's lines cancel", 5 * MIN, 9 * MIN]] as const) {
+    it(name, async () => {
+      let r: Rec;
+      queue.push(...BASE().slice(0, 10), ...MORE(),
+        { at: M14 - 14 * HOUR, run: async () => { await score("Q0FF"); await send((r = record("Q0FF", "Q1DX", { logged: false }))); await send({ ...r, ok: false }); } },
+        removed("Q0FF", M14 + off), { at: M14 + off + MIN, run: async () => expect((await post([r])).status).toBe(200) }, undone("Q0FF", M14 + back));
+      await until(M14 + 5 * MIN);
+      expect(countLines()).toMatchObject([{ calls: 10, operators: 5 }]);
+      expect((await play([], M15 + 3 * HOUR))[1]).toBe("ok");
+    });
+  }
+});
+
+describe("a record sent again while a midnight waits for its count is held back", { timeout: T }, () => {
+  const M17 = M16 + DAY;
+  const heldOf = (op: string) => (db.prepare("SELECT at, record FROM outcome_rows WHERE record ->> 'call' = ? ORDER BY id").all(op) as { at: number; record: string }[]);
+  /** The same six, Q0EE's calls recent enough to be sent again too: a record is refused after seven days. */
+  const RECENT = () => [...BASE().filter((e) => Math.floor((e.at - S1) / DAY) !== 4), ...calls("Q0EE", 2, M14 - 40 * HOUR)];
+  const again = (op: string, ms: number, status: number): Event => ({ at: ms, run: async () => expect((await post(heldOf(op).map((r) => JSON.parse(r.record) as Rec))).status).toBe(status) });
+
+  it("alarm on time: removed ten seconds after the midnight, sent again before the look", async () => {
+    queue.push(...BASE(), ...MORE(), removed("Q0FF", M14 + 10_000), again("Q0FF", M14 + 20_000, 503), again("Q0FF", M14 + 2 * MIN, 200));
+    expect(await play([], M15 + 3 * HOUR)).toEqual([hourName(M14), "ok"]);
+    expect(countLines()).toMatchObject([{ calls: 12, operators: 6 }]);
+  });
+
+  it("alarms out over three midnights", async () => {
+    skip = (t) => t > M14 - 5 * HOUR && t < M16 + 4 * HOUR;
+    queue.push(...BASE(), ...calls("Q1DD", 2, M16 + 5 * HOUR), removed("Q0FF", M16 + 2 * HOUR), again("Q0FF", M16 + 3 * HOUR, 503));
+    expect(await play([], M17 + 4 * HOUR)).toEqual([hourName(M14), "ok"]);
+  });
+
+  it("two operators", async () => {
+    queue.push(...RECENT(), ...MORE(), removed("Q0FF", M14 + 10_000), removed("Q0EE", M14 + 12_000), again("Q0FF", M14 + 20_000, 503), again("Q0EE", M14 + 21_000, 503),
+      undone("Q0FF", M14 + 2 * HOUR), undone("Q0EE", M14 + 2 * HOUR + MIN));
+    expect(await play([], M15 + 3 * HOUR)).toEqual([hourName(M14), "ok"]);
+  });
+
+  it("after the look too, a record of the midnight's own hour, until the chain holds that hour: moved, it would leave no row there", async () => {
+    for (const undo of [true, false]) {
+      await fresh();
+      queue = [...BASE().slice(0, 10), ...calls("Q0FF", 2, M14 - 30 * MIN), ...MORE(), removed("Q0FF", M14 + 2 * MIN), again("Q0FF", M14 + 3 * MIN, 503),
+        ...(undo ? [undone("Q0FF", M14 + 10 * MIN)] : []), again("Q0FF", M14 + HOUR + 2 * MIN, 200)];
+      expect(await play([], M14 + 4 * HOUR)).toEqual([hourName(M14), "ok"]);
+      expect(countLines()).toMatchObject([{ calls: 12, operators: 6 }]);
+    }
+  });
+
+  it("stores nothing of the batch, says when to send it again, and takes it whole after the look", async () => {
+    queue.push(...BASE());
+    await until(M14 + 5_000);
+    await remove("Q0FF");
+    const before = heldOf("Q0FF"), old = JSON.parse(before[0]!.record) as Rec, fresh = record("Q0FF", "Q1NEW");
+    const counts = () => db.prepare("SELECT * FROM counts ORDER BY key").all();
+    const limits = counts();
+    const r = await post([fresh, old]);
+    expect([r.status, r.headers.get("retry-after"), await r.json()]).toEqual([503, "300", { accepted: 0, refused: [], why: expect.stringMatching(/^busy: .*send this batch again/) }]);
+    expect([heldOf("Q0FF"), counts()]).toEqual([before, limits]);
+    // A check stores nothing, and a batch with nothing sent before never waits.
+    expect((await call("/v0/check", { body: { records: [old] } })).status).toBe(200);
+    expect((await post([record("Q0AA", "Q1NEW")])).status).toBe(200);
+    await until(M14 + 2 * MIN);
+    expect(await (await post([fresh, old])).json()).toEqual({ accepted: 2, refused: [] });
+    expect(heldOf("Q0FF").map((x) => x.at)).toEqual([M14 + 2 * MIN, before[1]!.at, M14 + 2 * MIN]);
+    expect((await all<{ id: number; record: Rec }>("/v0/outcomes")).filter((o) => o.record.call === "Q0FF")).toHaveLength(2);
+  });
+
+  it("answers a repeat the same whether or not its callsign was removed", async () => {
+    queue.push(...RECENT());
+    await until(M14 + 5_000);
+    await remove("Q0FF");
+    const answers = [];
+    for (const op of ["Q0FF", "Q0EE"]) {
+      const r = await post([JSON.parse(heldOf(op)[0]!.record) as Rec]);
+      answers.push([r.status, r.headers.get("retry-after"), await r.text()]);
+    }
+    expect(answers[0]).toEqual(answers[1]);
+    expect(answers[0]![0]).toBe(503);
+  });
+
+  it("looks first where it can, and then takes the batch", async () => {
+    queue.push(...BASE(), removed("Q0FF", M14 + 10_000));
+    await until(M14 + 30_000);
+    await (outcomes as unknown as { chainHours: () => Promise<void> }).chainHours(); // and the alarm ends there
+    expect((await post(heldOf("Q0FF").map((r) => JSON.parse(r.record) as Rec))).status).toBe(200);
+    expect(countLines()).toMatchObject([{ calls: 12, operators: 6 }]);
+  });
+
+  it("holds nothing back before a version's 14th midnight, or with none announced", async () => {
+    for (const announced of [true, false]) {
+      await fresh(announced);
+      queue = [...BASE().slice(0, 4), removed("Q0BB", S1 + 3 * DAY + 10_000), again("Q0BB", S1 + 3 * DAY + 20_000, 200)];
+      await until(S1 + 10 * DAY + MIN);
+    }
   });
 });
 
@@ -542,6 +698,12 @@ describe("random stories on an honest server", { timeout: 24 * HOUR }, () => {
     const rnd = rng(seed), some = (n: number) => Math.floor(rnd() * n);
     await fresh();
     queue = [];
+    // Answered 503 while a midnight waits for its look: the client keeps the batch and sends it again.
+    const sendAgain = (of: () => Rec): Event["run"] => async () => {
+      const r = of(), got = await outcomes.addOutcomes([r], ipOf(r.call));
+      if (got.error?.status === 503) queue.push({ at: Date.now() + 5 * MIN, run: sendAgain(() => r) });
+      else expect(got.refused.filter((x) => !x.why.startsWith("t: "))).toEqual([]); // over seven days old by now
+    };
     const made: Rec[] = [], events: Event[] = [], want = new Map<string, { calls: number; operators: number }>();
     // From half a day before the 14th midnight back to two days, or after it: the size is met about when the removals come.
     for (const op of OPS) {
@@ -551,13 +713,14 @@ describe("random stories on an honest server", { timeout: 24 * HOUR }, () => {
         const dx = ["Q1DX", "Q1EU"][some(2)]!;
         let r: Rec;
         events.push({ at: t, run: () => score(op, dx) }, { at: t + some(170_000), run: () => { r = record(op, dx, { ok: how < 0.5, logged: false }); made.push(r); } });
-        events.push({ at: t + 170_000 + wait, run: () => send(r) });
-        if (how > 0.85) events.push({ at: t + 180_000 + wait + some(5 * HOUR), run: () => send({ ...r, ok: !r.ok }) });
+        events.push({ at: t + 170_000 + wait, run: () => sendAgain(() => r)() });
+        if (how > 0.85) events.push({ at: t + 180_000 + wait + some(5 * HOUR), run: () => sendAgain(() => ({ ...r, ok: !r.ok }))() });
       }
     }
     const near = () => {
       const m = M14 + some(4) * DAY, x = rnd();
-      return m + Math.floor((rnd() - 0.5) * (x < 0.3 ? 40 * MIN : x < 0.7 ? 8 * HOUR : 3 * DAY));
+      if (x < 0.25) return m + some(MIN); // between the midnight and its look
+      return m + Math.floor((rnd() - 0.5) * (x < 0.5 ? 40 * MIN : x < 0.8 ? 8 * HOUR : 3 * DAY));
     };
     let touched = false;
     const tryUndo = (op: string): Event["run"] => async () => {
@@ -568,11 +731,12 @@ describe("random stories on an honest server", { timeout: 24 * HOUR }, () => {
       const op = OPS[some(OPS.length)]!, t = near(), after = rnd() < 0.5;
       touched = true;
       events.push({ at: t, after, run: () => remove(op) });
+      // And some of its records sent again soon after, often while a midnight waits for its look.
+      if (rnd() < 0.6) events.push({ at: t + (rnd() < 0.5 ? some(30_000) : some(20 * MIN)), run: async () => { for (const r of made.filter((x) => x.call === op)) await sendAgain(() => r)(); } });
       if (rnd() < 0.7) events.push({ at: t + MIN + Math.floor(rnd() ** 3 * 2 * DAY), run: tryUndo(op) });
     }
-    // A record sent again, which brings a removed one back as of now; not while a midnight waits for its look.
-    const waits = () => (outcomes as unknown as { midnightDue: (id: number) => number | null }).midnightDue(1) !== null;
-    for (let k = some(3); k > 0; k--) events.push({ at: near(), run: () => (made.length && !waits() ? outcomes.addOutcomes([made[some(made.length)]!], "192.0.2.1") : null) });
+    // A record sent again, which brings a removed one back as of now, some of them while a midnight waits for its look.
+    for (let k = some(3); k > 0; k--) events.push({ at: near(), run: () => (made.length ? sendAgain(() => made[some(made.length)]!)() : null) });
     // What stood at each midnight itself, counted from the export before anything of that day.
     for (let m = M14; m <= M14 + 5 * DAY; m += DAY) {
       events.unshift({ at: m, run: async () => {
@@ -607,7 +771,8 @@ describe("random stories on an honest server", { timeout: 24 * HOUR }, () => {
   }
 
   it("each line is the count as at its midnight, and no honest read is refused", async () => {
-    const n = Number(vars.STORIES ?? 15), first = Number(vars.STORY ?? 1), tally = { read: 0, touched: 0 };
+    // From the 20th: the 30th is wrong without holdForMidnight.
+    const n = Number(vars.STORIES ?? 15), first = Number(vars.STORY ?? 20), tally = { read: 0, touched: 0 };
     const failed: string[] = [];
     for (let seed = first; seed < first + n; seed++) {
       const r = await story(seed).catch((e: Error) => void failed.push(e.message.slice(0, 400)));

@@ -25,8 +25,10 @@
 // one chooses when counting stops: tools/midnight-lines.mjs. Every such midnight is counted again
 // from the export, as the server's checkReads counts, and the verdict stops only at a line that
 // cannot be right (checkMidnights): a removal or an undo since a midnight changes what the export
-// holds of it, but not its line. Pull the export right after POST /v0/versions/read all the same,
-// before any removal: a row removed in between, its line not yet in the read, makes the read refused.
+// holds of it, but not its line. Each line is printed beside that count, with what of it rests on
+// removed rows, and those committed late are listed; neither stops the verdict.
+// Pull the export right after POST /v0/versions/read all the same, before any removal: a row removed
+// in between, its line not yet in the read, makes the read refused.
 //
 // WHAT IS GRADED comes from the owner's private export, not from the read: a read holds
 // every call record of the version, counted or not, and no published field tells them
@@ -76,7 +78,7 @@ import { Worker } from "node:worker_threads";
 import { canonicalJson, hourName, publicPart } from "../src/fingerprints.ts";
 import { CAP, attemptKey, base, countCalls, noteIndex, scoreFor } from "../src/gate0.ts";
 import { predictP } from "./fit-version.mjs";
-import { FLOOR, SIZE, midnightLines } from "./midnight-lines.mjs";
+import { FLOOR, SIZE, midnightLines, countsSaid } from "./midnight-lines.mjs";
 
 export { SIZE };
 
@@ -232,21 +234,27 @@ export function checkRead(read, versions, doc, size = SIZE) {
 /**
  * Counts each midnight of `lines` again from the export, as src/outcomes.ts checkReads does, and
  * throws at a line that cannot be right however three kinds of calls are taken: those of
- * operators whose rows the read's lines show removed or put back, in or out; the rows removed
- * since, each as one more call from one more operator, or not; and, in or out, those of operators
- * whose first call was so new that a removal at the time and its undo left no line. `opOf` is
- * gradedCalls': the read's number of each operator.
+ * operators of whom a row was removed by the last line on it committed before the count line's
+ * hour, in or out; the rows removed since, each as one more call from one more operator, or not;
+ * and, in or out, those of operators whose first call was so new that a removal at the time and its
+ * undo left no line. A row removed long before the midnight is let count too, since a chain that
+ * stood still hides when it was removed: what a count rests on is given back, not judged. `opOf` is
+ * gradedCalls': the read's number of each operator. Returns the lines, each with its `recount`,
+ * the lowest and the highest without the removed rows.
  */
 export function checkMidnights(read, lines, { outcomes, notes }, opOf) {
   const { version } = read, start = Date.parse(read.from);
-  const named = new Set([...read.graded, ...read.after].flatMap((e) => e.lines.map((l) => JSON.parse(l))).map((l) => l.removed ?? l.restored));
-  const touched = new Set();
-  for (const e of read.graded) for (const row of e.rows) if (named.has(sha256(`${version}\n${sha256(row)}`))) touched.add(JSON.parse(row).pub.op);
+  const opOfLeaf = new Map(read.graded.flatMap((e) => e.rows.map((row) => [sha256(`${version}\n${sha256(row)}`), JSON.parse(row).pub.op])));
+  const changes = [...read.graded, ...read.after].flatMap((e) => e.lines.map((l) => ({ ...JSON.parse(l), by: Date.parse(e.hour) }))).filter((l) => opOfLeaf.has(l.removed ?? l.restored));
   const index = noteIndex(notes);
   const madeAt = new Map(notes.flatMap((n) => n.note.scores.map((s) => [s, n.at])));
   const sorted = outcomes.filter((o) => o.record.kind === "call" && o.at >= start && o.record.t * 1000 >= start).sort((p, q) => p.id - q.id);
-  for (const line of lines) {
+  return lines.map((line) => {
     const m = Date.parse(line.midnight);
+    // Each shown row by its last change before the line's hour: a removal made before the midnight
+    // was in the chain by then, and its undo, which waits for the look, was not.
+    const lastOf = new Map(changes.filter((l) => l.by < Date.parse(line.hour)).map((l) => [l.removed ?? l.restored, l]));
+    const touched = new Set([...lastOf].filter(([, l]) => l.removed !== undefined).map(([leaf]) => opOfLeaf.get(leaf)));
     // The last hour hashed before the line was written: a removal's line about a row of an
     // earlier one was committed by then, and one about a row from it on may never have been.
     const fresh = Date.parse(line.hour) - HOUR_MS;
@@ -263,18 +271,22 @@ export function checkMidnights(read, lines, { outcomes, notes }, opOf) {
     // As new, a call sent late on a copy made before any of the operator's calls came in: a
     // removal between the two held the copy back and touched no call.
     const late = new Set(since.filter((o) => o.at >= fresh && madeAt.get(scoreFor(index, o)) < first.get(base(o.record.call))).map((o) => attemptKey(o.record)));
+    const gone = read.graded.filter((e) => Date.parse(e.hour) < m).reduce((n, e) => n + e.gone.length, 0);
+    // And a call held twice with two results, neither counted, if one record was sent again since:
+    // removed first, it left its old row removed, and the other now counts alone.
+    if (gone) for (const o of sorted) if (o.at >= m) late.add(attemptKey(o.record));
     const low = new Map(), high = new Map([...twice].filter(([user]) => either(user)).map(([user, keys]) => [user, keys.length]));
     for (const { user, key } of countCalls(since, notes, start / 1000, undefined, version).attempts) {
       high.set(user, (high.get(user) ?? 0) + 1);
       if (!either(user) && !late.has(key)) low.set(user, (low.get(user) ?? 0) + 1);
     }
     const calls = (per) => [...per.values()].reduce((n, k) => n + Math.min(CAP, k), 0);
-    const gone = read.graded.filter((e) => Date.parse(e.hour) < m).reduce((n, e) => n + e.gone.length, 0);
     const [fewest, most] = line.operators === null ? [0, FLOOR - 1] : [line.operators, line.operators];
     if (line.calls < calls(low) || line.calls > calls(high) + gone || most < low.size || fewest > high.size + gone) {
       throw new Error(`the count line for the midnight ${line.midnight}, ${line.calls} calls from ${line.operators ?? `under ${FLOOR}`} operators, cannot be right: by the export, ${calls(low)} to ${calls(high) + gone} calls from ${low.size} to ${high.size + gone} operators`);
     }
-  }
+    return { ...line, recount: { low: { calls: calls(low), operators: low.size }, high: { calls: calls(high), operators: high.size } } };
+  });
 }
 
 /**
@@ -553,7 +565,7 @@ export async function gradeVersion(read, { doc, versions, outcomes, notes, seed 
   if (doc.contact && doc.form) throw new Error("the version's params have a contact step and a form: a contact step or a form, not both");
   const lines = checkRead(read, versions, doc, size);
   const g = gradedCalls(read, { doc, outcomes, notes, rule: doc.form ? await loadFormRule() : undefined });
-  checkMidnights(read, lines, { outcomes, notes }, g.opOf);
+  const midnights = checkMidnights(read, lines, { outcomes, notes }, g.opOf);
   const rows = g.calls;
   const ops = new Set(rows.map((r) => r.op));
   const markers = new Map(), disagree = {};
@@ -568,7 +580,7 @@ export async function gradeVersion(read, { doc, versions, outcomes, notes, seed 
   const coverage = g.attempts / (g.attempts + g.noScore);
   const head = {
     version: read.version, calls: rows.length, unscored: g.noScore, operators: ops.size, days: new Set(rows.map((r) => r.day)).size, coverage,
-    counted: g.counted, capped: g.attempts - g.counted, markerCapped: g.counted - rows.length, manyMarkers, disagree, graded: rows.map((r) => r.row),
+    counted: g.counted, capped: g.attempts - g.counted, markerCapped: g.counted - rows.length, manyMarkers, disagree, midnights, graded: rows.map((r) => r.row),
   };
   const opts = { seed, resamples };
   const fits = todayFits(rows);
@@ -620,6 +632,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(`version ${read.version}: the read's hours from ${read.from} to ${read.to} (the chain until ${read.until}, read at ${read.at}); params sha256 ${sha256(canonicalJson(doc))}, the announced hash`);
     if (gradedFile) writeFileSync(gradedFile, r.graded.map((h) => `${h}\n`).join(""));
     console.log(`version ${r.version}: ${r.counted} counted calls (the size is tested on these), ${r.calls} graded after the marker cap, from ${r.operators} operators over ${r.days} days; ${r.unscored} without a score (coverage ${pct(r.coverage)}); ${r.capped} past an operator's first 100; ${r.markerCapped} past a marker's 100 in a day`);
+    for (const l of countsSaid(r.midnights)) console.log(l);
     if (r.calls < SIZE.calls || r.operators < SIZE.operators) console.log(`  after the marker cap the graded calls are under ${SIZE.calls} from ${SIZE.operators}: graded all the same, the size being tested before the cap (D2)`);
     for (const m of r.manyMarkers) console.log(`  operator ${m.op} graded from ${m.markers} markers on ${m.day}`);
     const differ = Object.entries(r.disagree);

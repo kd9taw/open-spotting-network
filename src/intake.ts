@@ -337,8 +337,10 @@ export function scoreReply(request: ScoreRequest, nowS: number, estimates: Estim
 }
 
 export interface Refusal {
-  status: 400 | 413 | 429;
+  status: 400 | 413 | 429 | 503;
   why: string;
+  /** Seconds to wait, on a 503. */
+  retryAfter?: number;
 }
 
 /** The body as JSON, read no further than `max` bytes whatever its declared length. */

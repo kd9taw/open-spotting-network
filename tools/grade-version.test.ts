@@ -591,14 +591,19 @@ describe("grade-version: each count line against the export", { timeout: 120_000
     await line({ calls: true14.calls + 2, operators: 47 });
     await expect(line({ calls: true14.calls + 3 })).rejects.toThrow(/cannot be right/);
     await expect(line({ operators: 48 })).rejects.toThrow(/cannot be right/);
-    // One of K1OP's rows named by a removal: all of that operator's calls may have been out, and no other's.
+    // One of K1OP's rows removed when the line was written: all of that operator's calls may have been out, and no other's.
     const row = w.read.graded.flatMap((e) => e.rows).find((r) => JSON.parse(r).pub.op === 500 && JSON.parse(r).pub.called !== null)!;
     const sha = (t: string) => createHash("sha256").update(t).digest("hex");
-    w.read.graded.at(-30)!.lines.push(canonicalJson({ hour: hourName(START), restored: sha(`1\n${sha(row)}`) }));
+    const named = (kind: string) => canonicalJson({ hour: hourName(START), [kind]: sha(`1\n${sha(row)}`) });
+    w.read.graded.at(-30)!.lines.push(named("removed"));
     const own = w.outcomes.filter((o) => o.record.call === w.outcomes[0]!.record.call && o.record.t * 1000 < Date.parse(w.read.to)).length;
     await line({ calls: true14.calls - own, operators: 44 });
     await expect(line({ calls: true14.calls - own - 1, operators: 44 })).rejects.toThrow(/cannot be right/);
     await expect(line({ calls: true14.calls - own, operators: 43 })).rejects.toThrow(/cannot be right/);
+    // Put back before the line's hour, it was in; removed in that hour or later, too.
+    w.read.graded.at(-28)!.lines.push(named("restored"));
+    last.lines.push(named("removed"));
+    await expect(line({ calls: true14.calls - own, operators: 44 })).rejects.toThrow(/cannot be right/);
   });
 });
 
@@ -905,7 +910,7 @@ describe("grade-version: the same output, to the last bit, as before the speed-u
     crowd300: () => crowd(300, 13, { resamples: 200, doc: off }),
   };
   const printable = (r: Awaited<ReturnType<typeof grade>>) => {
-    const { graded, ...rest } = r;
+    const { graded, midnights: _, ...rest } = r; // the counts at each midnight came later
     return JSON.stringify({ ...rest, graded: createHash("sha256").update(graded.join("\n")).digest("hex") });
   };
 
@@ -1032,6 +1037,9 @@ import(${JSON.stringify(REAL)});`);
       expect(run("doc")).toEqual({ status: 0, stderr: "", stdout: `NOT CHECKED against the outside copy of the chain (no --chain): practice only
 version 1: the read's hours from 2027-01-15T00:00:00Z to 2027-01-29T00:00:00Z (the chain until 2027-01-29T00:00:00Z, read at 2027-01-29T00:00:00Z); params sha256 8cbcda75c5ae802925a0a24b0958dc9e1c954e7f51afe5336291914c750fb056, the announced hash
 version 1: 6000 counted calls (the size is tested on these), 6000 graded after the marker cap, from 150 operators over 10 days; 0 without a score (coverage 100.0%); 0 past an operator's first 100; 0 past a marker's 100 in a day
+the count at each midnight from the 14th day, beside what the read shows of it:
+  2027-01-29T00:00:00Z: 6000 calls from 150 operators; scored calls shown 6000 from 150; rows removed since hashed 0; by the export 6000 to 6000 from 150 to 150, removed rows aside
+count lines committed after their midnight's own hour: none
   today's baseline    contact rate: Brier 0.25000, score 0.22280, edge 10.9%; lower bound of the gain, operators redrawn 2.530e-2, days redrawn 2.720e-2
   past-only baseline  contact rate: Brier 0.25000, score 0.22280, edge 10.9%; lower bound of the gain, operators redrawn 2.530e-2, days redrawn 2.720e-2
   margin over the stricter (today's): 10.9%; bar 6.0%

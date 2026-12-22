@@ -235,7 +235,9 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
     const records = typeof body.json === "object" && body.json !== null ? (body.json as { records?: unknown }).records : undefined;
     // A check runs the same checks and limits and stores nothing.
     const { error, accepted, refused } = await (kind === "check" ? outcomes.checkOutcomes(records, ip, userAgent) : outcomes.addOutcomes(records, ip, userAgent));
-    return Response.json(error ? { accepted, refused, why: error.why } : { accepted, refused }, { status: error?.status ?? 200 });
+    return Response.json(error ? { accepted, refused, why: error.why } : { accepted, refused }, {
+      status: error?.status ?? 200, headers: error?.retryAfter === undefined ? undefined : { "retry-after": String(error.retryAfter) },
+    });
   }
   if (kind === "station") {
     const { error } = await outcomes.setStation(body.json, ip, userAgent);

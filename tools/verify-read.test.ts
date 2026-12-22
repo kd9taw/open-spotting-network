@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { GENESIS, canonicalJson, commitment, digest, hourName, link, part, rowLeaf, sha256 } from "../src/fingerprints";
-import { SIZE } from "./midnight-lines.mjs";
+import { SIZE, countsSaid } from "./midnight-lines.mjs";
 import { publishable, verifyHours, verifyRead } from "./verify-read.mjs";
 
 const H0 = Date.UTC(2027, 0, 23); // a version's start
@@ -63,9 +63,14 @@ describe("the count lines of a read", () => {
 
   it("accepts one line a midnight from the 14th day, the read at the first that meets decision 151's size", async () => {
     expect(SIZE).toEqual({ calls: 3000, operators: 150, days: 14 });
-    expect(await check({ 14: [short], 15: [few], 16: [met] }, 16)).toEqual({ hours: 384, rows: 0, removed: 0, midnights: 3, changes: [] });
-    // A late one, after missed alarms, is still that midnight's.
-    expect(await check({ 14: [short], 16: [few, met] }, 16)).toMatchObject({ midnights: 3 });
+    const got = await check({ 14: [short], 15: [few], 16: [met] }, 16);
+    expect(got).toMatchObject({ hours: 384, rows: 0, removed: 0, midnights: 3, changes: [] });
+    expect(got.counts.map((l) => l.late)).toEqual([0, 0, 0]);
+    expect(countsSaid(got.counts).at(-1)).toMatch(/own hour: none$/);
+    // A late one, after missed alarms, is still that midnight's, and is listed.
+    const late = await check({ 14: [short], 16: [few, met] }, 16);
+    expect(late.midnights).toBe(3);
+    expect(countsSaid(late.counts).slice(-2)).toEqual([expect.stringMatching(/own hour: 1$/), `  ${name(15 * 24)}: 24 hour(s) late, in hour ${name(16 * 24 - 1)}`]);
   });
 
   it("refuses a missing, doubled, stray, early or malformed line", async () => {
@@ -206,6 +211,9 @@ describe("the read verifier", () => {
     const run = () => execFileSync(process.execPath, ["tools/verify-read.mjs", join(dir, "read.json"), join(dir, "v0.jsonl")], { encoding: "utf8" });
     expect(run()).toMatch(/336 graded hour/);
     expect(run()).toMatch(/1 midnight\(s\) counted/);
+    // One scored call shown, one row removed since: what the count rests on is said.
+    expect(run()).toMatch(/3000 calls from 150 operators; scored calls shown 1 from 1; rows removed since hashed 1\n    2999 call\(s\) and 149 operator\(s\) rest on removed rows; 1 of the 1 /);
+    expect(run()).toMatch(/own hour: none/);
     expect(run()).toMatch(new RegExp(`48 hours before the read: \\n  ${name(300)}: 1 row\\(s\\) removed, 0 put back`));
     writeFileSync(join(dir, "read.json"), JSON.stringify({ ...read, graded: [{ ...(read.graded[0] as object), rows: [] }, ...read.graded.slice(1)] }));
     expect(run).toThrow();

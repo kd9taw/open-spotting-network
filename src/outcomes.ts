@@ -3,7 +3,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { GENESIS, blind, canonicalJson, commitment, digest, gradingRow, hourName, link, midnightLine, part, publicPart, removalLine, rowLeaf, sha256 } from "./fingerprints";
 import { CAP, MIN_ATTEMPTS, MIN_USERS, UNFOLLOWED_KEPT_MS, WINDOW_S, base, countCalls, matchCalls, noteIndex, scoreFor, type NoteScore, type StoredNote } from "./gate0";
-import { Intake, SCORES_KEPT_MS, SCORE_USED_MS, canonical, markerFor, parseContact, type AddResult, type CallOutcome, type Estimate, type IntakeRows, type Refusal, type ScoreRequest, type Outcome, type ScoreNote, type Station } from "./intake";
+import { Intake, SCORES_KEPT_MS, SCORE_USED_MS, canonical, checkOutcome, markerFor, parseContact, type AddResult, type CallOutcome, type Estimate, type IntakeRows, type Refusal, type ScoreRequest, type Outcome, type ScoreNote, type Station } from "./intake";
 import { FLOOR as STATS_FLOOR, atLeastFloor, monday, recordStats, todayStats, weekOperators } from "./stats";
 import { timingRecord } from "./timing";
 import { keepCardsWithheld } from "./cards";
@@ -35,6 +35,8 @@ const HOUR_MS = 3_600_000;
  * the next alarms go on from there.
  */
 const CHAIN_HOURS_PER_ALARM = 24;
+/** Seconds a batch held back for a midnight's count is told to wait (holdForMidnight). */
+const HELD_RETRY_S = 300;
 /**
  * Call rows read at once where every row counts (GET /v0/stats, a version's read size), so
  * what the object holds stays this size however many rows are stored.
@@ -572,6 +574,41 @@ export class Outcomes extends DurableObject<Env> {
     return m <= Date.now() && m <= v.start + READ_BY_MS ? m : null;
   }
 
+  /** Whether a midnight of a running version waits for its count (checkReads). */
+  private midnightWaits(): boolean {
+    return this.versions().some((v) => this.midnightDue(v.id) !== null);
+  }
+
+  /**
+   * Why `records` cannot be taken now, or null. A set-aside record sent again comes back as of now
+   * (insertOutcome), so out of a midnight it stood at that still waits for its count: the whole
+   * batch then waits for the look, tried here first. After it, a record of the midnight's own hour
+   * waits until the chain holds that hour, as a rule at 01:00: sent again before, it would be in the
+   * count and leave no row where it was. A record not set aside waits just the same, so that the
+   * answer does not tell a sender that a callsign was removed.
+   */
+  private holdForMidnight(records: unknown): Refusal | null {
+    if (!Array.isArray(records)) return null;
+    const sql = this.ctx.storage.sql, nowS = Math.floor(Date.now() / 1000);
+    const holds = () => {
+      let from = 0, to = Number.MAX_SAFE_INTEGER;
+      if (!this.midnightWaits()) {
+        // The last midnight looked at, while its own hour is not in the chain.
+        const m = sql.exec<{ m: number }>("SELECT checked AS m FROM score_versions WHERE checked > ? + (SELECT MAX(hour) FROM fingerprints) ORDER BY checked DESC LIMIT 1", HOUR_MS).toArray()[0]?.m;
+        if (m === undefined) return false;
+        [from, to] = [m - HOUR_MS, m];
+      }
+      return records.some((json) => {
+        const got = checkOutcome(json, nowS);
+        return got.ok && sql.exec("SELECT 1 FROM outcome_rows WHERE record = ? AND at >= ? AND at < ?", canonical(got.record), from, to).toArray().length > 0;
+      });
+    };
+    if (!holds()) return null;
+    this.checkReads();
+    if (!holds()) return null;
+    return { status: 503, why: "busy: the server is making its count of the midnight before; send this batch again in a few minutes", retryAfter: HELD_RETRY_S };
+  }
+
   /**
    * The size of version `v`'s counted calls before midnight `m`, as they stood then: as many
    * as countVersion's `counted` holds, and its operators. Read a page at a time.
@@ -1037,7 +1074,7 @@ export class Outcomes extends DurableObject<Env> {
    */
   undoSetAside(call: string) {
     this.checkReads();
-    if (this.versions().some((v) => this.midnightDue(v.id) !== null)) {
+    if (this.midnightWaits()) {
       return { error: { status: 409 as const, why: "a midnight's count for the running score version is not written yet: undo after this hour's alarm" } };
     }
     const forms = this.formsOf(call);
@@ -1140,7 +1177,11 @@ export class Outcomes extends DurableObject<Env> {
   }
 
   async addOutcomes(records: unknown, ip: string, userAgent: string | null = null) {
-    const got = this.intake.addOutcomes(records, await markerFor(this.todaysSalt(), ip));
+    const from = await markerFor(this.todaysSalt(), ip);
+    // Nothing is stored or counted of a batch held back; the client keeps it.
+    const hold = this.holdForMidnight(records);
+    if (hold) return { accepted: 0, refused: [], error: hold };
+    const got = this.intake.addOutcomes(records, from);
     this.countRecords("outcome", records, got, userAgent);
     this.tryIndexCalled(1);
     return got;

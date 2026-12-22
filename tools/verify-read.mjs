@@ -6,6 +6,9 @@
 // decision 151's size (tools/midnight-lines.mjs). Exits non-zero on any mismatch. The rule is in
 // src/fingerprints.ts.
 //
+// It prints each count beside what the read shows of that midnight, so that one resting on rows
+// removed since is seen, and lists the lines committed late (countsSaid): neither is a mismatch.
+//
 // It also lists the removals and undos committed in the 48 hours of the chain before the read, as
 // the hour and the number of call rows, since one of those can have moved the read a day.
 //
@@ -36,7 +39,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { appendable } from "./fingerprints.mjs";
-import { midnightLines } from "./midnight-lines.mjs";
+import { midnightLines, countsSaid } from "./midnight-lines.mjs";
 
 const HOUR_MS = 3_600_000;
 const PUBLIC = "band,called,contact,db,hour,mode,op,p,version";
@@ -51,18 +54,18 @@ export const publishable = ({ owner_only: _owner, ...read }) => read;
 /**
  * The whole check of a version's read: verifyHours, then its count lines (midnightLines; `size` is
  * decision 151's unless given: the tests give a smaller one). Throws on any mismatch. Beside
- * verifyHours' figures it returns the number of midnights counted and, for the last 48 graded
- * hours, those with removals or undos committed in them, and how many rows each took out or put back.
+ * verifyHours' figures it returns the number of midnights counted, their lines (`counts`) and, for
+ * the last 48 graded hours, those with removals or undos committed in them, and how many rows each took out or put back.
  */
 export async function verifyRead(read, chain, size) {
   const hours = await verifyHours(read, chain);
-  const midnights = midnightLines(read, size).length;
+  const counts = midnightLines(read, size);
   const changes = read.graded.slice(-48).flatMap((e) => {
     const lines = e.lines.map((l) => JSON.parse(l));
     const removed = lines.filter((l) => l.removed !== undefined).length, restored = lines.filter((l) => l.restored !== undefined).length;
     return removed + restored ? [{ hour: e.hour, removed, restored }] : [];
   });
-  return { ...hours, midnights, changes };
+  return { ...hours, midnights: counts.length, counts, changes };
 }
 
 /** The read's hours against the chain. Throws on any mismatch; returns the number of graded hours, rows shown and rows removed. */
@@ -161,6 +164,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(`ok: ${r.hours} graded hour(s), ${r.rows} row(s) shown, ${r.removed} removed`);
     console.log(`version ${read.version}: graded ${read.from} to before ${read.to}, lines to ${read.until}, read at ${read.at}`);
     console.log(`${r.midnights} midnight(s) counted from the 14th day, the read at the first that meets the size`);
+    for (const l of countsSaid(r.counts)) console.log(l);
     console.log(`removals and undos committed in the 48 hours before the read: ${r.changes.length ? "" : "none"}`);
     for (const c of r.changes) console.log(`  ${c.hour}: ${c.removed} row(s) removed, ${c.restored} put back`);
     if (out) {
