@@ -18,7 +18,7 @@ const row = (op: number, i: number, called = "K1ABC", version = 1) =>
 const removed = (i: number, leaf: string) => canonicalJson({ hour: name(i), removed: leaf });
 const restored = (i: number, leaf: string) => canonicalJson({ hour: name(i), restored: leaf });
 
-const count = (day: number, calls: number, operators: number | null, version = 1) => canonicalJson({ version, midnight: name(24 * day), calls, operators });
+const count = (day: number, calls: number | null, operators: number | null, version = 1) => canonicalJson({ version, midnight: name(24 * day), calls, operators });
 
 type Spec = { rows?: string[]; others?: string[]; gone?: string[]; lines?: string[] };
 /** A row's leaf, by the version it names. */
@@ -77,7 +77,7 @@ describe("the count lines of a read", () => {
     await expect(check({ 14: [short], 16: [met] }, 16)).rejects.toThrow(/no count line for the midnight 2027-02-07/);
     await expect(check({}, 14)).rejects.toThrow(/no count line/);
     await expect(check({ 14: [short], 15: [few], 16: [met, few] }, 16)).rejects.toThrow(/two count lines for the midnight 2027-02-07/);
-    await expect(check({ 13: [count(13, 10, null)], 14: [count(14, 3000, 150)] }, 14)).rejects.toThrow(/not one from/);
+    await expect(check({ 13: [count(13, null, null)], 14: [count(14, 3000, 150)] }, 14)).rejects.toThrow(/not one from/);
     await expect(check({ 14: [count(14, 3000, 150)] }, 14, { 337: { lines: [count(15, 3000, 150)] } })).rejects.toThrow(/committed before it|not one from/);
     await expect(check({ 14: [count(14, 3000, 150)], 13: [] }, 14, { 334: { lines: [count(14, 3000, 150)] }, 335: {} })).rejects.toThrow(/committed before it/);
     for (const bad of [{ calls: 3000.5 }, { operators: 4 }, { operators: "150" }, { version: "1" }, { midnight: "2027-02-06T01:00:00Z" }, { note: 1 }]) {
@@ -88,12 +88,28 @@ describe("the count lines of a read", () => {
   it("refuses a read not at the first midnight that meets the size, or not at a midnight it may be at", async () => {
     await expect(check({ 14: [count(14, 3000, 150)], 15: [count(15, 3000, 150)] }, 15)).rejects.toThrow(/already met at the midnight 2027-02-06/);
     await expect(check({ 14: [short] }, 14)).rejects.toThrow(/not met at the read/);
-    await expect(check({ 14: [count(14, 3000, null)] }, 14)).rejects.toThrow(/not met at the read/);
+    await expect(check({ 14: [count(14, null, null)] }, 14)).rejects.toThrow(/not met at the read/);
     await expect(check({ 13: [count(13, 3000, 150)] }, 13)).rejects.toThrow(/not at a midnight from 14/);
   });
 
+  it("refuses a line hiding one count alone, or a count under the floor", async () => {
+    for (const half of [count(14, 3000, null), count(14, null, 150), count(14, null, 4)]) {
+      await expect(check({ 14: [half] }, 14), half).rejects.toThrow(/malformed/);
+    }
+  });
+
+  it("accepts a line hiding both counts, says so, and never takes it for one that meets the size", async () => {
+    const got = await check({ 14: [count(14, null, null)], 15: [count(15, 3000, 150)] }, 15);
+    expect(got.counts).toMatchObject([{ calls: null, operators: null }, { calls: 3000, operators: 150 }]);
+    expect(countsSaid(got.counts)).toContain(`  ${name(14 * 24)}: fewer than 5 operators were counted, so the count of their calls is not shown; scored calls shown 0 from 0; removed rows 0`);
+    // Not even a size of nothing, which 0 calls from 0 operators would meet.
+    const none = { calls: 0, operators: 0, days: 14 }, { chain, read } = await version({ 14: [count(14, null, null)] }, 14);
+    await expect(verifyRead(read, chain, none)).rejects.toThrow(/not met at the read/);
+    expect(countsSaid(got.counts.slice(0, 1), none).join("\n")).toMatch(/\n    below the size, but/);
+  });
+
   it("leaves another version's lines to that version's read", async () => {
-    expect(await check({ 14: [count(14, 3000, 150), count(14, 7, null, 2)] }, 14)).toMatchObject({ midnights: 1 });
+    expect(await check({ 14: [count(14, 3000, 150), count(14, null, null, 2)] }, 14)).toMatchObject({ midnights: 1 });
     await expect(check({ 14: [count(14, 3000, 150, 2)] }, 14)).rejects.toThrow(/no count line/);
   });
 });

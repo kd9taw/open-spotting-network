@@ -1,7 +1,8 @@
 // The count lines of a version's read, for tools/verify-read.mjs and tools/grade-version.mjs. At
 // each midnight UTC from the 14th after the version's start the server writes what it counted into
 // the hourly chain, and the version is read at the first midnight whose line meets decision 151's
-// size. The line is {calls, midnight, operators, version} (src/fingerprints.ts midnightLine).
+// size. The line is {calls, midnight, operators, version} (src/fingerprints.ts midnightLine),
+// both counts null where fewer than FLOOR operators were counted.
 // Here, and not in either tool, since the grader's worker may load neither's command line.
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -10,10 +11,12 @@ const CAP = 100; // src/gate0.ts
 export const SIZE = { calls: 3000, operators: 150, days: 14 };
 /** The latest read, in days after the start: src/versions.ts READ_BY_MS. */
 const LATEST_DAYS = 56;
-/** Fewer operators than this are written as null: src/stats.ts FLOOR. */
+/** With fewer operators than this a line gives neither count, both null: src/stats.ts FLOOR. */
 export const FLOOR = 5;
 const name = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 const isCount = (n) => Number.isInteger(n) && n >= 0;
+/** A line's counts in words. */
+export const countSaid = (l) => l.operators === null ? `fewer than ${FLOOR} operators were counted, so the count of their calls is not shown` : `${l.calls} calls from ${l.operators} operators`;
 
 /**
  * The lines of the read's version, one for each midnight from the 14th day to the read, oldest
@@ -29,8 +32,8 @@ export function midnightLines(read, size = SIZE) {
     for (const text of e.lines) {
       const l = JSON.parse(text);
       if (l.midnight === undefined) continue;
-      if (Object.keys(l).join() !== "calls,midnight,operators,version" || !Number.isInteger(l.version) || !isCount(l.calls)
-        || !(l.operators === null || (isCount(l.operators) && l.operators >= FLOOR)) || name(Math.floor(Date.parse(l.midnight) / DAY_MS) * DAY_MS) !== l.midnight) {
+      if (Object.keys(l).join() !== "calls,midnight,operators,version" || !Number.isInteger(l.version)
+        || !((l.calls === null && l.operators === null) || (isCount(l.calls) && isCount(l.operators) && l.operators >= FLOOR)) || name(Math.floor(Date.parse(l.midnight) / DAY_MS) * DAY_MS) !== l.midnight) {
         throw new Error(`hour ${e.hour}: a malformed count line: ${text}`);
       }
       // Another version's, running when this read was made: checked at its own read.
@@ -48,7 +51,7 @@ export function midnightLines(read, size = SIZE) {
   for (const m of wanted) if (!lines.has(m)) throw new Error(`there is no count line for the midnight ${m}`);
   for (const m of lines.keys()) if (!wanted.includes(m)) throw new Error(`a count line for the midnight ${m}, which is not one from ${wanted[0]} to the read`);
   const inOrder = wanted.map((m) => lines.get(m));
-  const met = (l) => l.calls >= size.calls && l.operators !== null && l.operators >= size.operators;
+  const met = (l) => l.operators !== null && l.calls >= size.calls && l.operators >= size.operators;
   const first = inOrder.find(met);
   if (first?.midnight !== wanted.at(-1)) {
     throw new Error(first ? `the size was already met at the midnight ${first.midnight}, by its count line, not first at the read, ${read.to}` : `the size is not met at the read, ${read.to}, by its count line`);
@@ -111,10 +114,11 @@ export function changesSaid(read) {
  * figures it can be held against, a remark where those leave open which side of `size` it was on, and
  * the late lines. A remark gives a limit and no reason, since the figures cannot tell one. A count
  * above what the read's rows can give is refused by the verdict; the public check only says so.
+ * Of a line that hides its counts the verdict checked the operators alone, and says that.
  */
 export function countsSaid(lines, size = SIZE) {
   const late = lines.filter((l) => l.late > 0);
-  const met = (n) => n.calls >= size.calls && n.operators >= size.operators;
+  const met = (n) => n.operators !== null && n.calls >= size.calls && n.operators >= size.operators;
   return [
     `the count at each midnight from the 14th day, beside the scored calls the read shows as received before it (at most ${CAP} an operator). Those can include calls that never count, such as an answer to the operator's CQ, a call from an old program, or two records of one call that disagree; the read alone cannot tell them apart:`,
     `  a remark that this check "cannot rule out" something can come after removals, and is not by itself a sign of a fault`,
@@ -122,8 +126,8 @@ export function countsSaid(lines, size = SIZE) {
       const r = l.recount, high = r?.high ?? l.shown, most = { calls: high.calls + l.gone, operators: high.operators + l.gone }, least = r?.low ?? l.shown;
       const from = r ? "the export" : "the scored calls shown", rows = `the ${l.gone} removed row(s)`;
       const limit = `That is a limit: it does not say what counted${l.gone ? `. The chain has the last removal of ${l.goneBefore} of the removed rows in an hour that began more than two hours before the midnight` : ""}`;
-      const said = [`  ${l.midnight}: ${l.calls} calls from ${l.operators ?? `under ${FLOOR}`} operators; scored calls shown ${l.shown.calls} from ${l.shown.operators}; removed rows ${l.gone}${r ? `; by the export ${r.low.calls} to ${r.high.calls} from ${r.low.operators} to ${r.high.operators}, removed rows aside; the grader's own count ${r.own.calls} from ${r.own.operators}` : ""}`];
-      if (l.calls > most.calls || l.operators > most.operators) {
+      const said = [`  ${l.midnight}: ${countSaid(l)}; scored calls shown ${l.shown.calls} from ${l.shown.operators}; removed rows ${l.gone}${r ? `; by the export ${r.low.calls} to ${r.high.calls} from ${r.low.operators} to ${r.high.operators}, removed rows aside; the grader's own count ${r.own.calls} from ${r.own.operators}${l.operators === null ? `; only "fewer than ${FLOOR} operators" was checked against the export, not the calls` : ""}` : ""}`];
+      if (l.operators !== null && (l.calls > most.calls || l.operators > most.operators)) {
         said.push(`    the read does not support this count: with every removed row it gives at most ${most.calls} calls from ${most.operators} operators. This check does not refuse the line for that`);
       } else if (met(l) && !met(least)) {
         said.push(`    meets the size, but this check cannot rule out that it was not met: ${l.gone ? `without ${rows}, ` : ""}${from} can give ${r ? "as few as" : "at most"} ${least.calls} calls from ${least.operators} operators. ${limit}`);

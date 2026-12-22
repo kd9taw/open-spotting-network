@@ -25,7 +25,9 @@
 // one chooses when counting stops: tools/midnight-lines.mjs. Every such midnight is counted again
 // from the export, as the server's checkReads counts, and the verdict stops only at a line that
 // cannot be right (checkMidnights): a removal or an undo since a midnight changes what the export
-// holds of it, but not its line. Each line is printed beside that count, with what of it rests on
+// holds of it, but not its line. A line that hides both counts, fewer
+// than 5 operators counted, is held to that alone: its calls cannot be checked.
+// Each line is printed beside that count, with what of it rests on
 // removed rows, and those committed late are listed; neither stops the verdict.
 // Pull the export right after POST /v0/versions/read all the same, before any removal: a row removed
 // in between, its line not yet in the read, makes the read refused.
@@ -78,7 +80,7 @@ import { Worker } from "node:worker_threads";
 import { canonicalJson, hourName, publicPart } from "../src/fingerprints.ts";
 import { CAP, attemptKey, base, countCalls, noteIndex, scoreFor } from "../src/gate0.ts";
 import { predictP } from "./fit-version.mjs";
-import { FLOOR, SIZE, midnightLines, changesSaid, countsSaid } from "./midnight-lines.mjs";
+import { FLOOR, SIZE, midnightLines, changesSaid, countSaid, countsSaid } from "./midnight-lines.mjs";
 
 export { SIZE };
 
@@ -238,7 +240,8 @@ export function checkRead(read, versions, doc, size = SIZE) {
  * hour, in or out; the rows removed since, each as one more call from one more operator, or not;
  * and, in or out, those of operators whose first call was so new that a removal at the time and its
  * undo left no line. A row removed long before the midnight is let count too, since a chain that
- * stood still hides when it was removed: what a count rests on is given back, not judged. `opOf` is
+ * stood still hides when it was removed: what a count rests on is given back, not judged. Of a
+ * line that hides its counts only the operators, under FLOOR, are checked. `opOf` is
  * gradedCalls': the read's number of each operator. Returns the lines, each with its `recount`,
  * the lowest and the highest without the removed rows, and the export's own count (`own`).
  */
@@ -283,8 +286,8 @@ export function checkMidnights(read, lines, { outcomes, notes }, opOf) {
     }
     const calls = (per) => [...per.values()].reduce((n, k) => n + Math.min(CAP, k), 0);
     const [fewest, most] = line.operators === null ? [0, FLOOR - 1] : [line.operators, line.operators];
-    if (line.calls < calls(low) || line.calls > calls(high) + gone || most < low.size || fewest > high.size + gone) {
-      throw new Error(`the count line for the midnight ${line.midnight}, ${line.calls} calls from ${line.operators ?? `under ${FLOOR}`} operators, cannot be right: by the export, ${calls(low)} to ${calls(high) + gone} calls from ${low.size} to ${high.size + gone} operators`);
+    if ((line.calls !== null && (line.calls < calls(low) || line.calls > calls(high) + gone)) || most < low.size || fewest > high.size + gone) {
+      throw new Error(`the count line for the midnight ${line.midnight}, ${countSaid(line)}, cannot be right: by the export, ${calls(low)} to ${calls(high) + gone} calls from ${low.size} to ${high.size + gone} operators`);
     }
     return { ...line, recount: { low: { calls: calls(low), operators: low.size }, high: { calls: calls(high), operators: high.size }, own: { calls: calls(own), operators: own.size } } };
   });

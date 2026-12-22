@@ -135,7 +135,7 @@ function readOf(outcomes: ReturnType<typeof world>["outcomes"], notes: ReturnTyp
     const m = hour + HOUR_MS;
     if (m % DAY_MS === 0 && m >= START + size.days * DAY_MS) {
       const s = sizeAt(outcomes, notes, version, m);
-      graded.at(-1)!.lines.push(midnightLine(version, hourName(m), s.calls, s.operators >= 5 ? s.operators : null));
+      graded.at(-1)!.lines.push(midnightLine(version, hourName(m), ...(s.operators >= 5 ? [s.calls, s.operators] as const : [null, null] as const)));
     }
   }
   const salts = Object.fromEntries(graded.map((e) => [e.hour, blindSalt(Date.parse(e.hour))]));
@@ -576,7 +576,7 @@ describe("grade-version: each count line against the export", { timeout: 120_000
   it("with no removal near, stops at a line that is one call or one operator off, either way", async () => {
     expect((await rewritten(0, () => ({}))).verdict).toBe("pass");
     for (const back of [0, 1]) {
-      for (const change of [(l: { calls: number }) => ({ calls: l.calls + 1 }), (l: { calls: number }) => ({ calls: l.calls - 1 }), () => ({ operators: 46 }), () => ({ operators: 44 }), () => ({ operators: null })]) {
+      for (const change of [(l: { calls: number }) => ({ calls: l.calls + 1 }), (l: { calls: number }) => ({ calls: l.calls - 1 }), () => ({ operators: 46 }), () => ({ operators: 44 }), () => ({ calls: null, operators: null })]) {
         await expect(rewritten(back, change as never), `${back} ${change}`).rejects.toThrow(/cannot be right|size is not met/);
       }
     }

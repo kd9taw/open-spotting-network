@@ -138,7 +138,7 @@ async function publicChain() {
     if (!page.more) return hours;
   }
 }
-type Line = { calls: number; midnight: string; operators: number | null; version: number };
+type Line = { calls: number | null; midnight: string; operators: number | null; version: number };
 /** Every count line, in the order written, with the hour it is committed in (null: not yet). */
 const countLines = () =>
   (db.prepare("SELECT hour, line FROM chain_lines WHERE line LIKE '%midnight%' ORDER BY id").all() as { hour: number | null; line: string }[])
@@ -260,7 +260,7 @@ function falsify(m: number, x: Partial<Line>) {
   const l = db.prepare("SELECT id, line FROM chain_lines WHERE hour IS NULL AND line LIKE ?").get(`%${hourName(m)}%`) as { id: number; line: string };
   const line = { ...(JSON.parse(l.line) as Line), ...x };
   db.prepare("UPDATE chain_lines SET line = ? WHERE id = ?").all(canonicalJson(line), l.id);
-  const met = line.calls >= SIZE.calls && line.operators !== null && line.operators >= SIZE.operators;
+  const met = line.calls !== null && line.operators !== null && line.calls >= SIZE.calls && line.operators >= SIZE.operators;
   db.prepare("UPDATE score_versions SET read = ?").all(met ? m : null);
 }
 
@@ -285,8 +285,15 @@ describe("the design's cheats are refused", { timeout: T }, () => {
   it("12 a false \"not met\" line, and the read a day later", async () => {
     queue.push(...BASE(), ...MORE());
     await until(M14 + 30 * MIN);
-    falsify(M14, { calls: 10, operators: null });
+    falsify(M14, { calls: null, operators: null });
     expect(await play([], M15 + 3 * HOUR)).toEqual([hourName(M15), expect.stringMatching(/count line for the midnight 2027-02-06.*cannot be right/)]);
+  });
+
+  it("a line hiding both counts where five operators are certain", async () => {
+    queue.push(...BASE().slice(0, 10), ...MORE());
+    await until(M14 + 30 * MIN);
+    falsify(M14, { calls: null, operators: null });
+    expect(await play([], M15 + 3 * HOUR)).toEqual([hourName(M15), expect.stringMatching(/count line for the midnight 2027-02-06T00:00:00Z, fewer than 5 operators were counted, so the count of their calls is not shown, cannot be right: by the export, 10 to 10 calls from 5 to 5 operators$/)]);
   });
 
   it("a false \"met\" line, for a read a day early", async () => {
@@ -844,11 +851,20 @@ describe("what a line says", { timeout: T }, () => {
     expect(countLines()).toMatchObject([{ calls: 12, operators: 6 }]);
   });
 
-  it("gives no operators under five; /v0/stats then hides the calls too", async () => {
-    queue.push(...BASE().slice(0, 8));
+  it("gives neither count under five operators, as /v0/stats; the check and the verdict accept it and say so", async () => {
+    queue.push(...BASE().slice(0, 8), ...MORE());
     await until(M14 + 30 * MIN);
-    expect(countLines()).toMatchObject([{ calls: 8, operators: null }]);
+    const { line } = db.prepare("SELECT line FROM chain_lines WHERE hour IS NULL").get() as { line: string };
+    expect(line).toBe(`{"calls":null,"midnight":"2027-02-06T00:00:00Z","operators":null,"version":1}`);
     expect(await gate()).toMatchObject({ calls: null, operators: null });
+    expect(await play([], M16 + 3 * HOUR)).toEqual([hourName(M16), "ok"]);
+    // At five, both.
+    expect(countLines()).toMatchObject([{ calls: null, operators: null }, { calls: 10, operators: 5 }, { calls: 12, operators: 6 }]);
+    const { checked, g } = await graded();
+    const hidden = `  ${hourName(M14)}: fewer than 5 operators were counted, so the count of their calls is not shown; scored calls shown 8 from 4; removed rows 0`;
+    expect(countsSaid(checked.counts, SIZE)).toContain(hidden);
+    // The verdict holds the operators against the export, and says that it cannot the calls.
+    expect(countsSaid(g.midnights, SIZE)).toContain(`${hidden}; by the export 8 to 8 from 4 to 4, removed rows aside; the grader's own count 8 from 4; only "fewer than 5 operators" was checked against the export, not the calls`);
   });
 });
 
@@ -938,7 +954,7 @@ describe("random stories on an honest server", { timeout: 24 * HOUR }, () => {
     expect(lines.map((l) => l.midnight), `seed ${seed}`).toEqual(lines.map((_, i) => hourName(M14 + i * DAY)));
     for (const l of lines) {
       const w = want.get(l.midnight);
-      if (w) expect([l.calls, l.operators], `seed ${seed}, ${l.midnight}`).toEqual([w.calls, w.operators >= 5 ? w.operators : null]);
+      if (w) expect([l.calls, l.operators], `seed ${seed}, ${l.midnight}`).toEqual(w.operators >= 5 ? [w.calls, w.operators] : [null, null]);
     }
     if (read === null) return { touched, read: false };
     expect(lines.at(-1)!.midnight, `seed ${seed}`).toBe(read);

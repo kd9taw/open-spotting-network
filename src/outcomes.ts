@@ -540,7 +540,8 @@ export class Outcomes extends DurableObject<Env> {
    * there; if the midnight eight weeks after its start passes short of that, it is
    * undecided. Every midnight from the 14th is looked at once, in order, even after missed
    * alarms, and what is found is stored and never changed, in one transaction with its line
-   * for the chain (midnightLine), which is published with the read.
+   * for the chain (midnightLine), which is published with the read and, like buildStats' gate,
+   * gives neither count under the floor of operators.
    *
    * What is counted is what stood at that midnight, however late the look: a removal made
    * since does not count, and an undo waits for the look (undoSetAside). A midnight is looked
@@ -553,9 +554,9 @@ export class Outcomes extends DurableObject<Env> {
     const hashed = sql.exec<{ hour: number | null }>("SELECT MAX(hour) AS hour FROM fingerprints").one().hour;
     for (const v of this.versions()) {
       for (let m = this.midnightDue(v.id); m !== null && hashed !== null && m - 2 * HOUR_MS <= hashed; m = this.midnightDue(v.id)) {
-        const midnight = m, size = this.versionSize(v, midnight);
+        const midnight = m, size = this.versionSize(v, midnight), shown = size.operators >= STATS_FLOOR;
         this.ctx.storage.transactionSync(() => {
-          sql.exec("INSERT INTO chain_lines (hour, line) VALUES (NULL, ?)", midnightLine(v.id, hourName(midnight), size.calls, atLeastFloor(size.operators)));
+          sql.exec("INSERT INTO chain_lines (hour, line) VALUES (NULL, ?)", midnightLine(v.id, hourName(midnight), shown ? size.calls : null, shown ? size.operators : null));
           if (size.calls >= this.readSize.calls && size.operators >= this.readSize.operators) sql.exec("UPDATE score_versions SET read = ? WHERE id = ?", midnight, v.id);
           else if (midnight === v.start + READ_BY_MS) sql.exec("UPDATE score_versions SET undecided = ? WHERE id = ?", midnight, v.id);
           sql.exec("UPDATE score_versions SET checked = ? WHERE id = ?", midnight, v.id);
