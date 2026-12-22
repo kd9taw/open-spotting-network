@@ -469,7 +469,7 @@ describe("promises 5 and 6: the read", { timeout: 240_000 }, () => {
     expect((await listed()).versions[0]!.read).toBeNull();
     expect((await readRoute(1)).status).toBe(409);
     at(S1 + 56 * DAY + 2 * HOUR);
-    await outcomes.alarm();
+    for (let i = 0; i < 42; i++) await outcomes.alarm(); // each catches the chain a day up, and looks at that midnight
     expect((await listed()).versions[0]!.undecided).toBe(hourName(S1 + 56 * DAY));
     const r = await readRoute(1);
     expect(r.status).toBe(409);
@@ -511,7 +511,7 @@ describe("promises 5 and 6: the read", { timeout: 240_000 }, () => {
     at(S1 + 15 * DAY + 5 * HOUR);
     await busyDay(1, 1);
     at(S1 + 16 * DAY + 2 * HOUR);
-    await outcomes.alarm();
+    for (let i = 0; i < 2; i++) await outcomes.alarm(); // each catches the chain a day up, and looks at that midnight
     expect((await listed()).versions[0]!.read).toBe(hourName(S1 + 16 * DAY));
   });
 

@@ -11,7 +11,7 @@ import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { blind, canonicalJson, gradingRow, hourName, publicPart } from "../src/fingerprints";
+import { blind, canonicalJson, gradingRow, hourName, midnightLine, publicPart } from "../src/fingerprints";
 import { base, countCalls, noteIndex, scoreFor } from "../src/gate0";
 import { scoreReply, type ContactCurve, type ScoreRequest } from "../src/intake";
 import type { Form } from "../src/score-form";
@@ -71,18 +71,23 @@ function world(calls: Call[], o: { version?: number; contact?: ContactCurve; for
   }
   const readAt = serverRead(outcomes, notes, version, o.size ?? SMALL);
   const to = o.to ?? readAt ?? Math.ceil((Math.max(...calls.map((c) => c.t + (c.delay ?? 30))) * 1000 + 1) / DAY_MS) * DAY_MS;
-  return { outcomes, notes, readAt, read: readOf(outcomes, notes, version, to) };
+  return { outcomes, notes, readAt, read: readOf(outcomes, notes, version, to, START, o.size ?? SMALL) };
 }
 
+/** As src/outcomes.ts versionSize counts it: the calls and operators at midnight `m`. */
+function sizeAt(outcomes: { at: number; record: { kind: string; t: number } }[], notes: unknown[], version: number, m: number) {
+  const since = outcomes.filter((o) => o.record.kind === "call" && o.at >= START && o.at < m && o.record.t * 1000 < m && o.record.t * 1000 >= START);
+  const { counted } = countCalls(since as never, notes as never, S0, undefined, version);
+  return { calls: counted.length, operators: new Set(counted.map((a) => a.user)).size };
+}
 /**
- * As src/outcomes.ts checkReads and countVersion find it: the first midnight after START at
- * which `size` holds (at least `days` full UTC days, and the count), or null.
+ * As src/outcomes.ts checkReads finds it: the first midnight after START at which `size` holds
+ * (at least `days` full UTC days, and the count), or null.
  */
 function serverRead(outcomes: { at: number; record: { kind: string; t: number } }[], notes: unknown[], version: number, size: Size) {
   const met = (m: number) => {
-    const since = outcomes.filter((o) => o.record.kind === "call" && o.at >= START && o.at < m && o.record.t * 1000 < m && o.record.t * 1000 >= START);
-    const { counted } = countCalls(since as never, notes as never, S0, undefined, version);
-    return m >= START + size.days * DAY_MS && counted.length >= size.calls && new Set(counted.map((a) => a.user)).size >= size.operators;
+    const s = sizeAt(outcomes, notes, version, m);
+    return m >= START + size.days * DAY_MS && s.calls >= size.calls && s.operators >= size.operators;
   };
   for (let m = START + DAY_MS; m <= START + 56 * DAY_MS; m += DAY_MS) if (met(m)) return m;
   return null;
@@ -108,9 +113,10 @@ const blindOf = (salt: string, record: unknown, copy: unknown, marker: string) =
 
 /**
  * As src/outcomes.ts builds a read: per stored hour, the rows of `version`, the others by
- * hash; with the owner's blind salts of the graded hours, as POST /v0/versions/read gives them.
+ * hash; with the owner's blind salts of the graded hours, as POST /v0/versions/read gives them,
+ * and each midnight's count line, from `size`'s first day on, in the hour before it.
  */
-function readOf(outcomes: ReturnType<typeof world>["outcomes"], notes: ReturnType<typeof world>["notes"], version: number, to: number, from = START) {
+function readOf(outcomes: ReturnType<typeof world>["outcomes"], notes: ReturnType<typeof world>["notes"], version: number, to: number, from = START, size: Size = SMALL) {
   const index = noteIndex(notes as never);
   const numbers = new Map<string, number>();
   const graded = [];
@@ -125,7 +131,12 @@ function readOf(outcomes: ReturnType<typeof world>["outcomes"], notes: ReturnTyp
       if (v === version) rows.push(row);
       else others.push({ version: v, row: `${o.id}` });
     }
-    graded.push({ hour: hourName(hour), salt: "0".repeat(64), rows: rows.sort(), others, gone: [], line_salt: "0".repeat(64), lines: [] });
+    graded.push({ hour: hourName(hour), salt: "0".repeat(64), rows: rows.sort(), others, gone: [] as string[], line_salt: "0".repeat(64), lines: [] as string[] });
+    const m = hour + HOUR_MS;
+    if (m % DAY_MS === 0 && m >= START + size.days * DAY_MS) {
+      const s = sizeAt(outcomes, notes, version, m);
+      graded.at(-1)!.lines.push(midnightLine(version, hourName(m), s.calls, s.operators >= 5 ? s.operators : null));
+    }
   }
   const salts = Object.fromEntries(graded.map((e) => [e.hour, blindSalt(Date.parse(e.hour))]));
   return { v: 1, version, from: hourName(from), to: hourName(to), until: hourName(to), at: hourName(to), graded, after: [], owner_only: { blind_salts: salts } };
@@ -493,7 +504,7 @@ describe("grade-version: a version with a form (decision 153)", { timeout: 120_0
     // A copy that does not come out again stops it.
     noteOf(w, 3).scores[0]!.p! += 1e-6;
     writeFileSync(file("scores"), JSON.stringify(w.notes));
-    writeFileSync(file("read"), JSON.stringify(readOf(w.outcomes, w.notes, 1, Date.parse(w.read.to))));
+    writeFileSync(file("read"), JSON.stringify(readOf(w.outcomes, w.notes, 1, Date.parse(w.read.to), START, SIZE)));
     const bad = spawnSync(process.execPath, ["tools/grade-version.mjs", file("read"), file("doc"), "--outcomes", file("outcomes"), "--scores", file("scores"), "--versions", file("versions"), "--resamples", "200"], { encoding: "utf8", timeout: 60_000 });
     expect([bad.status, bad.stderr]).toEqual([1, expect.stringMatching(/p does not come out the same/)]);
   });
@@ -524,18 +535,18 @@ describe("grade-version: the read's window and hash, against GET /v0/versions", 
     await expect(grade(w, { versions })).rejects.toThrow(/was read at/);
   });
 
-  it("refuses when the export does not meet the size at the listed read", async () => {
+  it("refuses when the size is not met at the listed read", async () => {
     const w = big();
     const early = w.readAt! - 3 * DAY_MS;
     w.read = readOf(w.outcomes, w.notes, 1, early);
-    await expect(grade(w, { versions: versionsOf(w, DOC, { read: early }) })).rejects.toThrow(/not met at its read/);
+    await expect(grade(w, { versions: versionsOf(w, DOC, { read: early }) })).rejects.toThrow(/not met at the read/);
   });
 
-  it("refuses when the export already met the size at the midnight before the listed read", async () => {
+  it("refuses when the size was already met at the midnight before the listed read", async () => {
     const w = big();
     const late = w.readAt! + DAY_MS;
     w.read = readOf(w.outcomes, w.notes, 1, late);
-    await expect(grade(w, { versions: versionsOf(w, DOC, { read: late }) })).rejects.toThrow(/already met at the midnight before/);
+    await expect(grade(w, { versions: versionsOf(w, DOC, { read: late }) })).rejects.toThrow(/already met at the midnight/);
   });
 
   it("refuses params whose hash is not the announced one", async () => {
@@ -550,6 +561,44 @@ describe("grade-version: the read's window and hash, against GET /v0/versions", 
     await expect(grade(w, { versions: versionsOf(w, DOC, { read: null }) })).rejects.toThrow(/has no read/);
     await expect(grade({ ...w, read: { ...w.read, version: 2 } }, { versions: versionsOf(w) })).rejects.toThrow(/not in the versions list/);
     await expect(grade(w, { versions: undefined })).rejects.toThrow(/not in the versions list/);
+  });
+});
+
+describe("grade-version: each count line against the export", { timeout: 120_000 }, () => {
+  /** The world of 45 operators, read at its first midnight with 1,000 calls, with one line rewritten. */
+  async function rewritten(back: number, change: (l: { calls: number; operators: number | null }) => object) {
+    const w = world(exact(0.1, 45));
+    const e = w.read.graded.at(-1 - 24 * back)!, l = JSON.parse(e.lines[0]!);
+    e.lines[0] = canonicalJson({ ...l, ...change(l) });
+    return grade(w);
+  }
+
+  it("with no removal near, stops at a line that is one call or one operator off, either way", async () => {
+    expect((await rewritten(0, () => ({}))).verdict).toBe("pass");
+    for (const back of [0, 1]) {
+      for (const change of [(l: { calls: number }) => ({ calls: l.calls + 1 }), (l: { calls: number }) => ({ calls: l.calls - 1 }), () => ({ operators: 46 }), () => ({ operators: 44 }), () => ({ operators: null })]) {
+        await expect(rewritten(back, change as never), `${back} ${change}`).rejects.toThrow(/cannot be right|size is not met/);
+      }
+    }
+  });
+
+  it("takes the rows removed since as in the count or not, and the calls of an operator put back too", async () => {
+    const w = world(exact(0.1, 45));
+    const last = w.read.graded.at(-1)!, true14 = JSON.parse(last.lines[0]!);
+    // Two rows removed since: up to two more calls, from up to two more operators, not three.
+    w.read.graded[3]!.gone.push("a".repeat(64), "b".repeat(64));
+    const line = (x: object) => { last.lines[0] = canonicalJson({ ...true14, ...x }); return grade(w); };
+    await line({ calls: true14.calls + 2, operators: 47 });
+    await expect(line({ calls: true14.calls + 3 })).rejects.toThrow(/cannot be right/);
+    await expect(line({ operators: 48 })).rejects.toThrow(/cannot be right/);
+    // One of K1OP's rows named by a removal: all of that operator's calls may have been out, and no other's.
+    const row = w.read.graded.flatMap((e) => e.rows).find((r) => JSON.parse(r).pub.op === 500 && JSON.parse(r).pub.called !== null)!;
+    const sha = (t: string) => createHash("sha256").update(t).digest("hex");
+    w.read.graded.at(-30)!.lines.push(canonicalJson({ hour: hourName(START), restored: sha(`1\n${sha(row)}`) }));
+    const own = w.outcomes.filter((o) => o.record.call === w.outcomes[0]!.record.call && o.record.t * 1000 < Date.parse(w.read.to)).length;
+    await line({ calls: true14.calls - own, operators: 44 });
+    await expect(line({ calls: true14.calls - own - 1, operators: 44 })).rejects.toThrow(/cannot be right/);
+    await expect(line({ calls: true14.calls - own, operators: 43 })).rejects.toThrow(/cannot be right/);
   });
 });
 
@@ -710,7 +759,7 @@ describe("grade-version: the verdict", { timeout: 120_000 }, () => {
     expect(w.readAt).toBeNull();
     const at = START + 10 * DAY_MS;
     w.read = readOf(w.outcomes, w.notes, 1, at);
-    await expect(grade(w, { versions: versionsOf(w, DOC, { read: at }) })).rejects.toThrow(/not met at its read/);
+    await expect(grade(w, { versions: versionsOf(w, DOC, { read: at }) })).rejects.toThrow(/not met at the read/);
   });
 
   it("grades nothing short of decision 13's size: such a version has no read", async () => {
@@ -764,11 +813,10 @@ describe("decision 151's read: 14 full UTC days, 3,000 counted calls, 150 operat
       for (let i = 0; i < each; i++) calls.push({ user: `K${k + 1}OP`, t: S0 + day * 86400 + k * 300 + i, h: 0.6, ok: i % 2 === 0 });
     return calls;
   }
-  /** checkRead on the export of `calls`, with the version listed as read at `at`. */
+  /** checkRead on an honest server's lines for `calls`, with the version listed as read at `at`. */
   function check(calls: Call[], at: number) {
     const w = world(calls, { size: SIZE, to: at });
-    const read = { version: 1, from: hourName(START), to: hourName(at) };
-    return () => checkRead(read, versionsOf(w, DOC, { read: at }), DOC, { outcomes: w.outcomes, notes: w.notes });
+    return () => checkRead(w.read, versionsOf(w, DOC, { read: at }), DOC);
   }
 
   it("is the server's size, and the grader's default", async () => {
@@ -778,7 +826,7 @@ describe("decision 151's read: 14 full UTC days, 3,000 counted calls, 150 operat
     // A world the old size reads at its first midnight: graded with no size given, it is refused.
     const w = world(exact(0.1));
     expect(w.readAt).toBe(START + 9 * DAY_MS);
-    await expect(gradeVersion(w.read, { doc: DOC, versions: versionsOf(w), outcomes: w.outcomes, notes: w.notes, resamples: 50 })).rejects.toThrow(/not met at its read/);
+    await expect(gradeVersion(w.read, { doc: DOC, versions: versionsOf(w), outcomes: w.outcomes, notes: w.notes, resamples: 50 })).rejects.toThrow(/not at a midnight from 14/);
   });
 
   it("reads 150 operators' 3,000 calls of the first day at the 14th midnight, not before", () => {
@@ -786,21 +834,21 @@ describe("decision 151's read: 14 full UTC days, 3,000 counted calls, 150 operat
     expect(world(calls, { size: SIZE }).readAt).toBe(START + 14 * DAY_MS);
     // The size is met at every midnight from the first; the midnight before the read is 13 days on, so not "already met".
     expect(check(calls, START + 14 * DAY_MS)).not.toThrow();
-    expect(check(calls, START + 13 * DAY_MS)).toThrow(/not met at its read/);
-    expect(check(calls, START + 15 * DAY_MS)).toThrow(/already met at the midnight before/);
+    expect(check(calls, START + 13 * DAY_MS)).toThrow(/not at a midnight from 14/);
+    expect(check(calls, START + 15 * DAY_MS)).toThrow(/already met at the midnight/);
   });
 
   it("does not read 2,999 calls at 14 days", () => {
     const calls = crowd(150, 20);
     calls.pop();
     expect(world(calls, { size: SIZE }).readAt).toBeNull();
-    expect(check(calls, START + 14 * DAY_MS)).toThrow(/not met at its read/);
+    expect(check(calls, START + 14 * DAY_MS)).toThrow(/not met at the read/);
   });
 
   it("does not read 149 operators, however many calls", () => {
     const calls = crowd(149, 30);
     expect(world(calls, { size: SIZE }).readAt).toBeNull();
-    expect(check(calls, START + 14 * DAY_MS)).toThrow(/not met at its read/);
+    expect(check(calls, START + 14 * DAY_MS)).toThrow(/not met at the read/);
   });
 
   it("reads at the first midnight at which all hold, after the 14th", () => {
@@ -808,7 +856,7 @@ describe("decision 151's read: 14 full UTC days, 3,000 counted calls, 150 operat
     const calls = [...crowd(140, 20), ...crowd(10, 20, 20, 140)];
     expect(world(calls, { size: SIZE }).readAt).toBe(START + 21 * DAY_MS);
     expect(check(calls, START + 21 * DAY_MS)).not.toThrow();
-    expect(check(calls, START + 20 * DAY_MS)).toThrow(/not met at its read/);
+    expect(check(calls, START + 20 * DAY_MS)).toThrow(/not met at the read/);
   });
 
   it("grades no version undecided at eight weeks", async () => {
