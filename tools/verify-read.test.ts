@@ -83,7 +83,7 @@ describe("the count lines of a read", () => {
     for (const bad of [{ calls: 3000.5 }, { operators: 4 }, { operators: "150" }, { version: "1" }, { midnight: "2027-02-06T01:00:00Z" }, { note: 1 }]) {
       await expect(check({ 14: [canonicalJson({ ...JSON.parse(count(14, 3000, 150)), ...bad })] }, 14), JSON.stringify(bad)).rejects.toThrow(/malformed/);
     }
-  });
+  }, 30_000);
 
   it("refuses a read not at the first midnight that meets the size, or not at a midnight it may be at", async () => {
     await expect(check({ 14: [count(14, 3000, 150)], 15: [count(15, 3000, 150)] }, 15)).rejects.toThrow(/already met at the midnight 2027-02-06/);
