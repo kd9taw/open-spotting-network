@@ -117,11 +117,11 @@ export function countsSaid(lines, size = SIZE) {
   const met = (n) => n.calls >= size.calls && n.operators >= size.operators;
   return [
     `the count at each midnight from the 14th day, beside the scored calls the read shows as received before it (at most ${CAP} an operator). Those can include calls that never count, such as an answer to the operator's CQ, a call from an old program, or two records of one call that disagree; the read alone cannot tell them apart:`,
-    `  a remark that this check "cannot rule out" something is expected after removals, and is not by itself a sign of a fault`,
+    `  a remark that this check "cannot rule out" something can come after removals, and is not by itself a sign of a fault`,
     ...lines.flatMap((l) => {
       const r = l.recount, high = r?.high ?? l.shown, most = { calls: high.calls + l.gone, operators: high.operators + l.gone }, least = r?.low ?? l.shown;
       const from = r ? "the export" : "the scored calls shown", rows = `the ${l.gone} removed row(s)`;
-      const limit = `That is a limit: it does not say what counted${l.gone ? `. The chain has the removal of ${l.goneBefore} of the removed rows in an hour that began more than two hours before the midnight` : ""}`;
+      const limit = `That is a limit: it does not say what counted${l.gone ? `. The chain has the last removal of ${l.goneBefore} of the removed rows in an hour that began more than two hours before the midnight` : ""}`;
       const said = [`  ${l.midnight}: ${l.calls} calls from ${l.operators ?? `under ${FLOOR}`} operators; scored calls shown ${l.shown.calls} from ${l.shown.operators}; removed rows ${l.gone}${r ? `; by the export ${r.low.calls} to ${r.high.calls} from ${r.low.operators} to ${r.high.operators}, removed rows aside; the grader's own count ${r.own.calls} from ${r.own.operators}` : ""}`];
       if (l.calls > most.calls || l.operators > most.operators) {
         said.push(`    the read does not support this count: with every removed row it gives at most ${most.calls} calls from ${most.operators} operators. This check does not refuse the line for that`);

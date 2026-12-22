@@ -1038,7 +1038,7 @@ import(${JSON.stringify(REAL)});`);
 version 1: the read's hours from 2027-01-15T00:00:00Z to 2027-01-29T00:00:00Z (the chain until 2027-01-29T00:00:00Z, read at 2027-01-29T00:00:00Z); params sha256 8cbcda75c5ae802925a0a24b0958dc9e1c954e7f51afe5336291914c750fb056, the announced hash
 version 1: 6000 counted calls (the size is tested on these), 6000 graded after the marker cap, from 150 operators over 10 days; 0 without a score (coverage 100.0%); 0 past an operator's first 100; 0 past a marker's 100 in a day
 the count at each midnight from the 14th day, beside the scored calls the read shows as received before it (at most 100 an operator). Those can include calls that never count, such as an answer to the operator's CQ, a call from an old program, or two records of one call that disagree; the read alone cannot tell them apart:
-  a remark that this check "cannot rule out" something is expected after removals, and is not by itself a sign of a fault
+  a remark that this check "cannot rule out" something can come after removals, and is not by itself a sign of a fault
   2027-01-29T00:00:00Z: 6000 calls from 150 operators; scored calls shown 6000 from 150; removed rows 0; by the export 6000 to 6000 from 150 to 150, removed rows aside; the grader's own count 6000 from 150
 count lines late in the chain (one on time is in the hour before its midnight): none
 removals and undos committed in the chain from two days before the 14th midnight to the pull, rows of any version: none

@@ -300,7 +300,7 @@ describe("the design's cheats are refused", { timeout: T }, () => {
 /** The remark on a line below the size: the most the figures can give, and how many of the `gone` removed rows the chain has well before the midnight. */
 const below = (most: number, operators: number, gone = 0, before = 0) => new RegExp(`\\n    below the size, but this check cannot rule out that it was met: the (scored calls shown|export)${
   gone ? ` with the ${gone} removed row\\(s\\), each taken as one more call from one more operator,` : ""} can give at most ${most} calls from ${operators} operators\\. That is a limit: it does not say what counted${
-  gone ? `\\. The chain has the removal of ${before} of the removed rows in an hour that began more than two hours before the midnight` : ""}\\n`);
+  gone ? `\\. The chain has the last removal of ${before} of the removed rows in an hour that began more than two hours before the midnight` : ""}\\n`);
 
 describe("the review's cheats: a false line is refused, or what it rests on is printed", { timeout: T }, () => {
   /** "Not met" written at a midnight that Q0FF's calls made met. */
@@ -327,7 +327,7 @@ describe("the review's cheats: a false line is refused, or what it rests on is p
     const { checked, g } = await graded();
     expect(checked.counts).toMatchObject([{ calls: 12, operators: 6, shown: { calls: 6, operators: 3 }, gone: 10, goneBefore: 10 }]);
     for (const counts of [checked.counts, g.midnights]) {
-      expect(countsSaid(counts, SIZE).join("\n")).toMatch(/12 calls from 6 operators; .*6 from 3; removed rows 10.*\n    meets the size, but this check cannot rule out that it was not met: without the 10 removed row\(s\), .* can give (at most|as few as) 6 calls from 3 operators\. .* The chain has the removal of 10 of the removed rows in an hour that began more than two hours before the midnight\n/);
+      expect(countsSaid(counts, SIZE).join("\n")).toMatch(/12 calls from 6 operators; .*6 from 3; removed rows 10.*\n    meets the size, but this check cannot rule out that it was not met: without the 10 removed row\(s\), .* can give (at most|as few as) 6 calls from 3 operators\. .* The chain has the last removal of 10 of the removed rows in an hour that began more than two hours before the midnight\n/);
     }
   });
 
@@ -425,7 +425,7 @@ describe("the second review's false lines: each is said in words", { timeout: T 
     const { check, verdict } = await said();
     for (const text of [check, verdict]) {
       expect(text).toMatch(below(12, 7, 2, 2));
-      expect(text).toMatch(/\n    meets the size, but this check cannot rule out that it was not met: without the 4 removed row\(s\), .* 10 calls from 5 operators\. .* The chain has the removal of 2 of the removed rows /);
+      expect(text).toMatch(/\n    meets the size, but this check cannot rule out that it was not met: without the 4 removed row\(s\), .* 10 calls from 5 operators\. .* The chain has the last removal of 2 of the removed rows /);
     }
   });
 
@@ -451,7 +451,7 @@ describe("the second review's false lines: each is said in words", { timeout: T 
       expect(text).toMatch(below(12, 6, 2, 0));
       expect(text).not.toMatch(/honest|because/);
       // Said once, under the heading, and not of a count above what the read can give.
-      expect(text.match(/\n  a remark that this check "cannot rule out" something is expected after removals, and is not by itself a sign of a fault\n/g)).toHaveLength(1);
+      expect(text.match(/\n  a remark that this check "cannot rule out" something can come after removals, and is not by itself a sign of a fault\n/g)).toHaveLength(1);
     }
   });
 
