@@ -7,6 +7,8 @@
 
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import outcomeReplySchema from "../schema/v0/outcome-reply.schema.json";
+import { valid } from "./json-schema";
 
 vi.mock("cloudflare:workers", () => ({
   DurableObject: class {
@@ -534,7 +536,9 @@ describe("a record sent again while a midnight waits for its count is held back"
     const counts = () => db.prepare("SELECT * FROM counts WHERE key NOT LIKE 'h%' ORDER BY key").all();
     const limits = counts();
     const r = await post([fresh, old]);
-    expect([r.status, r.headers.get("retry-after"), await r.json()]).toEqual([503, "300", { accepted: 0, refused: [], why: expect.stringMatching(/^busy: .*send this batch again/) }]);
+    const said = await r.json();
+    expect([r.status, r.headers.get("retry-after"), said]).toEqual([503, "300", { accepted: 0, refused: [], why: expect.stringMatching(/^busy: .*send this batch again/) }]);
+    expect(valid(outcomeReplySchema, said)).toBe(true);
     expect([heldOf("Q0FF"), counts()]).toEqual([before, limits]);
     // A check stores nothing, and a batch with nothing sent before never waits.
     expect((await call("/v0/check", { body: { records: [old] } })).status).toBe(200);

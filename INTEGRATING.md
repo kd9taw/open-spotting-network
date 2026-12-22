@@ -374,6 +374,7 @@ and `examples/v0/outcome-refused-reply.json`.
 | 200 | Remove the whole batch, the refused records too. Sending those again gets the same answer. |
 | 400 or 413 | The batch itself is malformed. Remove it and report `why`. |
 | 429 | The body still carries `accepted` and `refused`. Keep the records whose `why` begins `limit:`. Remove the rest: they were taken, or refused for what they are. Then follow rule 7. If you cannot do this, keep the whole batch: records already taken are accepted again, stored once, and use allowance again. |
+| 503 | Keep the whole batch; try again at the next upload. |
 | Any other status, or no reply | Keep the batch. Try again at the next upload, no sooner. |
 
 **Check.** Against a mock, one test for each row of the table. The bytes posted equal the lines in

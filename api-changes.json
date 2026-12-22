@@ -465,6 +465,14 @@
       "what": "A contact record that reaches the server about two days or more after its call is stored but paired with no score copy, so it does not count in the test.",
       "do": "Send records soon after the call.",
       "effective": null, "sunset": null, "surface": "sha256:070b54a4f09ab453e4e7cf1b4e12b866d55bc5694ddec3ec656d90a2a1e60adf"
+    },
+    {
+      "rev": 67, "date": "2026-12-22", "kind": "changed",
+      "applies": ["POST /v0/outcome"],
+      "title": "POST /v0/outcome can answer 503 while the server makes a midnight's count",
+      "what": "503 when the batch repeats a record already held while the server makes a midnight's count: nothing of it was taken; send it again after Retry-After. The server does this from its next deploy.",
+      "do": "Keep the whole batch; try again at the next upload.",
+      "effective": null, "sunset": null, "surface": "sha256:28acbfc8cfd4cdd00a6276ec3ff7e55f1363cbd56d89447729585b98b32f4b5d"
     }
   ]
 }
