@@ -332,7 +332,9 @@ What the server checks in each field (the schema states the same rules):
 **How the server pairs a record.** It looks for its own kept copy of a score reply made in the 180
 seconds before `t`, for the same callsign, the same `band` text and the same `mode`, that includes
 the station called. So `band` in a record must be written exactly as in the score request, and the
-station must have been among the `targets`.
+station must have been among the `targets`. A record that reaches the server about two days or more
+after its call (2 days less 180 seconds after `t`, or later) is stored but paired with no copy, so
+it does not count in the test. Send records soon after the call.
 
 **Check.** Every file in `examples/v0/cases/` passes. To run a case: make a tracker from `station`;
 apply `events` in the order listed; on `scoreReply` remember its `t`; on `tick` take the settled
