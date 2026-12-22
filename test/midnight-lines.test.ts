@@ -867,8 +867,13 @@ describe("what a line says", { timeout: T }, () => {
     const { checked, g } = await graded();
     const hidden = `  ${hourName(M14)}: fewer than 5 operators were counted, so the count of their calls is not shown; scored calls shown 8 from 4; removed rows 0`;
     expect(countsSaid(checked.counts, SIZE)).toContain(hidden);
-    // The verdict holds the operators against the export, and says that it cannot the calls.
-    expect(countsSaid(g.midnights, SIZE)).toContain(`${hidden}; by the export 8 to 8 from 4 to 4, removed rows aside; the grader's own count 8 from 4; only "fewer than 5 operators" was checked against the export, not the calls`);
+    // The verdict, whose output is published, holds the operators against the export and gives none of its figures.
+    expect(countsSaid(g.midnights, SIZE)).toContain(`${hidden}; only "fewer than 5 operators" was checked against the export, not the calls, and the export's figures are not shown`);
+    // Nor in the remark, where they could be worked out from the removed rows beside them.
+    const recount = { low: { calls: 71, operators: 3 }, high: { calls: 72, operators: 4 }, own: { calls: 73, operators: 4 } };
+    const remark = countsSaid([{ ...g.midnights[0], gone: 10, goneBefore: 9, recount }], SIZE).join("\n");
+    expect(remark).toMatch(/\n    below the size, but this check cannot rule out that it was met: the export with the 10 removed row\(s\), each taken as one more call from one more operator, can give a count that meets it; its figures are not shown\. That is a limit: it does not say what counted\. The chain has the last removal of 9 of the removed rows /);
+    expect(remark).not.toMatch(/7[123]|82|14 operators|from [34]\b(?!;)|grader's own/);
   });
 });
 

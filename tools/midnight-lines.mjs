@@ -114,7 +114,8 @@ export function changesSaid(read) {
  * figures it can be held against, a remark where those leave open which side of `size` it was on, and
  * the late lines. A remark gives a limit and no reason, since the figures cannot tell one. A count
  * above what the read's rows can give is refused by the verdict; the public check only says so.
- * Of a line that hides its counts the verdict checked the operators alone, and says that.
+ * Of a line that hides its counts the verdict checked the operators alone, and says that. Its output
+ * is published, so there it gives none of the export's figures, nor one they could be worked out from.
  */
 export function countsSaid(lines, size = SIZE) {
   const late = lines.filter((l) => l.late > 0);
@@ -126,14 +127,14 @@ export function countsSaid(lines, size = SIZE) {
       const r = l.recount, high = r?.high ?? l.shown, most = { calls: high.calls + l.gone, operators: high.operators + l.gone }, least = r?.low ?? l.shown;
       const from = r ? "the export" : "the scored calls shown", rows = `the ${l.gone} removed row(s)`;
       const limit = `That is a limit: it does not say what counted${l.gone ? `. The chain has the last removal of ${l.goneBefore} of the removed rows in an hour that began more than two hours before the midnight` : ""}`;
-      const said = [`  ${l.midnight}: ${countSaid(l)}; scored calls shown ${l.shown.calls} from ${l.shown.operators}; removed rows ${l.gone}${r ? `; by the export ${r.low.calls} to ${r.high.calls} from ${r.low.operators} to ${r.high.operators}, removed rows aside; the grader's own count ${r.own.calls} from ${r.own.operators}${l.operators === null ? `; only "fewer than ${FLOOR} operators" was checked against the export, not the calls` : ""}` : ""}`];
+      const said = [`  ${l.midnight}: ${countSaid(l)}; scored calls shown ${l.shown.calls} from ${l.shown.operators}; removed rows ${l.gone}${!r ? "" : l.operators === null ? `; only "fewer than ${FLOOR} operators" was checked against the export, not the calls, and the export's figures are not shown` : `; by the export ${r.low.calls} to ${r.high.calls} from ${r.low.operators} to ${r.high.operators}, removed rows aside; the grader's own count ${r.own.calls} from ${r.own.operators}`}`];
       if (l.operators !== null && (l.calls > most.calls || l.operators > most.operators)) {
         said.push(`    the read does not support this count: with every removed row it gives at most ${most.calls} calls from ${most.operators} operators. This check does not refuse the line for that`);
       } else if (met(l) && !met(least)) {
         said.push(`    meets the size, but this check cannot rule out that it was not met: ${l.gone ? `without ${rows}, ` : ""}${from} can give ${r ? "as few as" : "at most"} ${least.calls} calls from ${least.operators} operators. ${limit}`);
       }
       if (!met(l) && met(most)) {
-        said.push(`    below the size, but this check cannot rule out that it was met: ${from}${l.gone ? ` with ${rows}, each taken as one more call from one more operator,` : ""} can give at most ${most.calls} calls from ${most.operators} operators. ${limit}`);
+        said.push(`    below the size, but this check cannot rule out that it was met: ${from}${l.gone ? ` with ${rows}, each taken as one more call from one more operator,` : ""} can give ${r && l.operators === null ? "a count that meets it; its figures are not shown" : `at most ${most.calls} calls from ${most.operators} operators`}. ${limit}`);
       }
       return said;
     }),
