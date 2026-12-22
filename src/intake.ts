@@ -475,6 +475,14 @@ export class Intake {
     return this.take(records, from, "k", () => true);
   }
 
+  /**
+   * The same checks and limits as `addOutcomes`, nothing stored: `seen` is given each record that
+   * passes. Counted apart, as checks are.
+   */
+  tryOutcomes(records: unknown, from: string, seen: (record: Outcome) => void): AddResult {
+    return this.take(records, from, "h", (r) => (seen(r), true));
+  }
+
   /** `store` keeps a record and says whether it was new; `prefix` keeps its counts apart. */
   private take(records: unknown, from: string, prefix: string, store: (record: Outcome) => boolean): AddResult {
     const out: AddResult = { accepted: 0, refused: [] };

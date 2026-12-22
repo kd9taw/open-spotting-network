@@ -580,33 +580,32 @@ export class Outcomes extends DurableObject<Env> {
   }
 
   /**
-   * Why `records` cannot be taken now, or null. A set-aside record sent again comes back as of now
-   * (insertOutcome), so out of a midnight it stood at that still waits for its count: the whole
-   * batch then waits for the look, tried here first. After it, a record of the midnight's own hour
-   * waits until the chain holds that hour, as a rule at 01:00: sent again before, it would be in the
-   * count and leave no row where it was. A record not set aside waits just the same, so that the
-   * answer does not tell a sender that a callsign was removed.
+   * What to answer in place of taking `records`, or null to take them. A set-aside record sent again
+   * comes back as of now (insertOutcome), so out of a midnight it stood at that still waits for its
+   * count; and once counted, while the chain does not hold the midnight's own hour (as a rule until
+   * 01:00), a record of that hour would leave no row there. Until then a batch with any record already
+   * held waits whole, nothing of it stored. Whether that record is set aside, or when it was stored,
+   * which a removal can change, makes no difference, so that the answer does not tell a sender that a
+   * callsign was removed. The look is tried first.
+   *
+   * The intake's checks and limits come before any record is looked for. Batches are counted for this
+   * apart (tryOutcomes), so that waiting uses up nothing of what a client may send afterwards.
    */
-  private holdForMidnight(records: unknown): Refusal | null {
-    if (!Array.isArray(records)) return null;
-    const sql = this.ctx.storage.sql, nowS = Math.floor(Date.now() / 1000);
-    const holds = () => {
-      let from = 0, to = Number.MAX_SAFE_INTEGER;
-      if (!this.midnightWaits()) {
-        // The last midnight looked at, while its own hour is not in the chain.
-        const m = sql.exec<{ m: number }>("SELECT checked AS m FROM score_versions WHERE checked > ? + (SELECT MAX(hour) FROM fingerprints) ORDER BY checked DESC LIMIT 1", HOUR_MS).toArray()[0]?.m;
-        if (m === undefined) return false;
-        [from, to] = [m - HOUR_MS, m];
-      }
-      return records.some((json) => {
-        const got = checkOutcome(json, nowS);
-        return got.ok && sql.exec("SELECT 1 FROM outcome_rows WHERE record = ? AND at >= ? AND at < ?", canonical(got.record), from, to).toArray().length > 0;
-      });
-    };
-    if (!holds()) return null;
+  private holdForMidnight(records: unknown, from: string): AddResult | null {
+    const sql = this.ctx.storage.sql;
+    const open = () => this.midnightWaits()
+      || sql.exec("SELECT 1 FROM score_versions WHERE checked > ? + (SELECT MAX(hour) FROM fingerprints) LIMIT 1", HOUR_MS).toArray().length > 0;
+    if (!open()) return null;
+    let held = false;
+    const { error } = this.intake.tryOutcomes(records, from, (r) => {
+      held ||= sql.exec("SELECT 1 FROM outcome_rows WHERE record = ?", canonical(r)).toArray().length > 0;
+    });
+    // Over the limit, some records were not looked for, so none is taken: each is to be sent again.
+    if (error?.status === 429) return { accepted: 0, refused: (records as unknown[]).map((_, i) => ({ i, why: error.why })), error };
+    if (!held) return null; // the intake refuses what is no list, or too long
     this.checkReads();
-    if (!holds()) return null;
-    return { status: 503, why: "busy: the server is making its count of the midnight before; send this batch again in a few minutes", retryAfter: HELD_RETRY_S };
+    if (!open()) return null;
+    return { accepted: 0, refused: [], error: { status: 503, why: "busy: the server is making its count of the midnight before; send this batch again in a few minutes", retryAfter: HELD_RETRY_S } };
   }
 
   /**
@@ -1178,9 +1177,9 @@ export class Outcomes extends DurableObject<Env> {
 
   async addOutcomes(records: unknown, ip: string, userAgent: string | null = null) {
     const from = await markerFor(this.todaysSalt(), ip);
-    // Nothing is stored or counted of a batch held back; the client keeps it.
-    const hold = this.holdForMidnight(records);
-    if (hold) return { accepted: 0, refused: [], error: hold };
+    // Nothing of a batch held back is stored; the client keeps it.
+    const hold = this.holdForMidnight(records, from);
+    if (hold) return hold;
     const got = this.intake.addOutcomes(records, from);
     this.countRecords("outcome", records, got, userAgent);
     this.tryIndexCalled(1);

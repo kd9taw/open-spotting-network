@@ -352,7 +352,7 @@ describe("the review's cheats: a false line is refused, or what it rests on is p
 describe("a call held twice with two results, one record sent again after the midnight", { timeout: T }, () => {
   // Both stood at the midnight, so neither counted (decision 43); sent again after a removal, one
   // has left that midnight, and in the export the other counts for it alone.
-  for (const [name, off, back] of [["over some hours", 20 * MIN, 5 * HOUR], ["within the hour, so that the other's lines cancel", 5 * MIN, 9 * MIN]] as const) {
+  for (const [name, off, back] of [["over some hours", 70 * MIN, 5 * HOUR], ["within an hour, so that the other's lines cancel", 65 * MIN, 69 * MIN]] as const) {
     it(name, async () => {
       let r: Rec;
       queue.push(...BASE().slice(0, 10), ...MORE(),
@@ -373,7 +373,7 @@ describe("a record sent again while a midnight waits for its count is held back"
   const again = (op: string, ms: number, status: number): Event => ({ at: ms, run: async () => expect((await post(heldOf(op).map((r) => JSON.parse(r.record) as Rec))).status).toBe(status) });
 
   it("alarm on time: removed ten seconds after the midnight, sent again before the look", async () => {
-    queue.push(...BASE(), ...MORE(), removed("Q0FF", M14 + 10_000), again("Q0FF", M14 + 20_000, 503), again("Q0FF", M14 + 2 * MIN, 200));
+    queue.push(...BASE(), ...MORE(), removed("Q0FF", M14 + 10_000), again("Q0FF", M14 + 20_000, 503), again("Q0FF", M14 + HOUR + 2 * MIN, 200));
     expect(await play([], M15 + 3 * HOUR)).toEqual([hourName(M14), "ok"]);
     expect(countLines()).toMatchObject([{ calls: 12, operators: 6 }]);
   });
@@ -390,7 +390,7 @@ describe("a record sent again while a midnight waits for its count is held back"
     expect(await play([], M15 + 3 * HOUR)).toEqual([hourName(M14), "ok"]);
   });
 
-  it("after the look too, a record of the midnight's own hour, until the chain holds that hour: moved, it would leave no row there", async () => {
+  it("after the look too, until the chain holds the midnight's own hour: a record of that hour, moved, would leave no row there", async () => {
     for (const undo of [true, false]) {
       await fresh();
       queue = [...BASE().slice(0, 10), ...calls("Q0FF", 2, M14 - 30 * MIN), ...MORE(), removed("Q0FF", M14 + 2 * MIN), again("Q0FF", M14 + 3 * MIN, 503),
@@ -405,7 +405,8 @@ describe("a record sent again while a midnight waits for its count is held back"
     await until(M14 + 5_000);
     await remove("Q0FF");
     const before = heldOf("Q0FF"), old = JSON.parse(before[0]!.record) as Rec, fresh = record("Q0FF", "Q1NEW");
-    const counts = () => db.prepare("SELECT * FROM counts ORDER BY key").all();
+    // The hold keeps its own count (h...); what the client may send stays whole.
+    const counts = () => db.prepare("SELECT * FROM counts WHERE key NOT LIKE 'h%' ORDER BY key").all();
     const limits = counts();
     const r = await post([fresh, old]);
     expect([r.status, r.headers.get("retry-after"), await r.json()]).toEqual([503, "300", { accepted: 0, refused: [], why: expect.stringMatching(/^busy: .*send this batch again/) }]);
@@ -413,9 +414,9 @@ describe("a record sent again while a midnight waits for its count is held back"
     // A check stores nothing, and a batch with nothing sent before never waits.
     expect((await call("/v0/check", { body: { records: [old] } })).status).toBe(200);
     expect((await post([record("Q0AA", "Q1NEW")])).status).toBe(200);
-    await until(M14 + 2 * MIN);
+    await until(M14 + HOUR + 2 * MIN);
     expect(await (await post([fresh, old])).json()).toEqual({ accepted: 2, refused: [] });
-    expect(heldOf("Q0FF").map((x) => x.at)).toEqual([M14 + 2 * MIN, before[1]!.at, M14 + 2 * MIN]);
+    expect(heldOf("Q0FF").map((x) => x.at)).toEqual([M14 + HOUR + 2 * MIN, before[1]!.at, M14 + HOUR + 2 * MIN]);
     expect((await all<{ id: number; record: Rec }>("/v0/outcomes")).filter((o) => o.record.call === "Q0FF")).toHaveLength(2);
   });
 
@@ -432,9 +433,67 @@ describe("a record sent again while a midnight waits for its count is held back"
     expect(answers[0]![0]).toBe(503);
   });
 
-  it("looks first where it can, and then takes the batch", async () => {
+  it("and the same after the look, though a removed record sent again before the midnight has a newer time", async () => {
+    queue.push(...RECENT(), removed("Q0FF", M14 - 2 * HOUR), again("Q0FF", M14 - 30 * MIN, 200), again("Q0EE", M14 - 30 * MIN, 200));
+    await until(M14 + 10 * MIN);
+    const answers = [];
+    for (const op of ["Q0FF", "Q0EE"]) {
+      const r = await post([JSON.parse(heldOf(op)[0]!.record) as Rec]);
+      answers.push([r.status, r.headers.get("retry-after"), await r.text()]);
+    }
+    expect(answers[0]).toEqual(answers[1]);
+  });
+
+  /** The queries that look for a held record, while `run` runs. */
+  const looked = async (run: () => Promise<unknown>) => {
+    const sql = (outcomes as unknown as { ctx: { storage: { sql: { exec: (q: string, ...b: unknown[]) => unknown } } } }).ctx.storage.sql, exec = sql.exec;
+    let n = 0;
+    sql.exec = (q, ...b) => { if (q.startsWith("SELECT 1 FROM outcome_rows WHERE record = ?")) n++; return exec(q, ...b); };
+    try { await run(); } finally { sql.exec = exec; }
+    return n;
+  };
+
+  it("an oversized batch, or one that is no list, is refused as ever, and nothing is looked up for it", async () => {
+    queue.push(...BASE());
+    await until(M14 + 5_000);
+    const r = JSON.parse(heldOf("Q0FF")[0]!.record) as Rec;
+    expect(await looked(async () => {
+      expect((await post(Array.from({ length: 51 }, () => r))).status).toBe(400);
+      expect((await call("/v0/outcome", { body: { records: { 0: r } } })).status).toBe(400);
+    })).toBe(0);
+  });
+
+  it("held batches have the hour's limit too, and past it nothing is looked up or stored; the batch is taken whole once the look is made", async () => {
+    skip = (t) => t > M14 - 5 * HOUR && t < M14 + 3 * HOUR;
     queue.push(...BASE(), removed("Q0FF", M14 + 10_000));
-    await until(M14 + 30_000);
+    await until(M14 + 2 * HOUR + 10 * MIN);
+    const old = JSON.parse(heldOf("Q0FF")[0]!.record) as Rec, batch = [old, ...Array.from({ length: 49 }, (_, i) => record("Q0FF", "Q1NEW", { t: Math.floor(Date.now() / 1000) - i }))];
+    for (let i = 0; i < 4; i++) expect((await post(batch)).status).toBe(503);
+    const before = heldOf("Q0FF");
+    expect(await looked(async () => {
+      const r = await post(batch), said = (await r.json()) as { accepted: number; refused: { i: number; why: string }[] };
+      expect([r.status, said.accepted, said.refused.length]).toEqual([429, 0, 50]);
+      // Every one says "limit:", which a client keeps: none was taken.
+      expect(said.refused.every((x, i) => x.i === i && x.why.startsWith("limit: "))).toBe(true);
+    })).toBe(0);
+    expect(heldOf("Q0FF")).toEqual(before);
+    // Within the same hour, the look made: the holds used up nothing of what may be sent.
+    await outcomes.alarm();
+    expect(await (await post(batch)).json()).toEqual({ accepted: 50, refused: [] });
+  });
+
+  it("a client already over its limit is told so, not held", async () => {
+    skip = (t) => t > M14 - 5 * HOUR && t < M14 + 3 * HOUR;
+    queue.push(...BASE());
+    await until(M14 + 2 * HOUR + 10 * MIN);
+    for (let k = 0; k < 4; k++) expect((await post(Array.from({ length: 50 }, (_, i) => record("Q0FF", "Q1NEW", { t: Math.floor(Date.now() / 1000) - k * 50 - i })))).status).toBe(200);
+    expect(await looked(async () => expect((await post([JSON.parse(heldOf("Q0FF")[0]!.record) as Rec])).status).toBe(429))).toBe(0);
+  });
+
+  it("looks first where it can, and then takes the batch", async () => {
+    skip = (t) => t > M14 - 5 * HOUR;
+    queue.push(...BASE(), removed("Q0FF", M14 + 10_000));
+    await until(M14 + 4 * HOUR);
     await (outcomes as unknown as { chainHours: () => Promise<void> }).chainHours(); // and the alarm ends there
     expect((await post(heldOf("Q0FF").map((r) => JSON.parse(r.record) as Rec))).status).toBe(200);
     expect(countLines()).toMatchObject([{ calls: 12, operators: 6 }]);
