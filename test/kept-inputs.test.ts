@@ -151,7 +151,7 @@ describe("the reply and the rest of the copy do not change", () => {
     // What a call is graded by has the fields it had.
     const copies = await s.copies();
     expect(copies[0]!.note.inputs).toBeDefined();
-    expect(Object.keys(scoreFor(noteIndex(copies), record({ call: "Q0OP", t: T0 + 30 }) as never)!)).toEqual(["call", "p", "show", "h", "basis", "version"]);
+    expect(Object.keys(scoreFor(noteIndex(copies), { at: T0 * 1000 + 60_000, record: record({ call: "Q0OP", t: T0 + 30 }) as never })!)).toEqual(["call", "p", "show", "h", "basis", "version"]);
   });
 });
 

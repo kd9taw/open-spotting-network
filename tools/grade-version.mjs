@@ -294,7 +294,7 @@ export function gradedCalls(read, { doc, outcomes, notes, rule }) {
     if (r.kind !== "call") continue;
     const isGraded = gradedKeys.has(attemptKey(r)) && stored.get(attemptKey(r)) === o;
     if (!isGraded && !(o.at >= from && o.at < to)) continue;
-    const copy = scoreFor(index, r);
+    const copy = scoreFor(index, o);
     const v = copy ? (copy.version ?? 0) : r.t * 1000 >= from ? version : null;
     if (v !== version) continue;
     const hour = hourName(Math.floor(o.at / HOUR_MS) * HOUR_MS);

@@ -2,7 +2,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { GENESIS, blind, canonicalJson, commitment, digest, gradingRow, hourName, link, part, publicPart, removalLine, rowLeaf, sha256 } from "./fingerprints";
-import { CAP, MIN_ATTEMPTS, MIN_USERS, WINDOW_S, base, countCalls, matchCalls, noteIndex, scoreFor, type StoredNote } from "./gate0";
+import { CAP, MIN_ATTEMPTS, MIN_USERS, UNFOLLOWED_KEPT_MS, WINDOW_S, base, countCalls, matchCalls, noteIndex, scoreFor, type StoredNote } from "./gate0";
 import { Intake, SCORES_KEPT_MS, SCORE_USED_MS, canonical, markerFor, parseContact, type AddResult, type CallOutcome, type Estimate, type IntakeRows, type Refusal, type ScoreRequest, type Outcome, type ScoreNote, type Station } from "./intake";
 import { FLOOR as STATS_FLOOR, atLeastFloor, monday, recordStats, todayStats, weekOperators } from "./stats";
 import { timingRecord } from "./timing";
@@ -56,14 +56,6 @@ const CALLED_RECENT_MS = 600_000;
 export const SCORES_PAGE_CHARS = 8_000_000;
 /** At most this many stored band-change rows are deleted by one alarm. */
 const BAND_CHANGES_PER_ALARM = 1000;
-/**
- * Decision 63 keeps each score copy eight days, for a call record sent up to seven days late.
- * Set to a shorter time, a copy no stored call record followed (as decision 63 matches them) is
- * deleted once this old instead, and a call sent later than that is held without its copy.
- * Null keeps the eight days: nothing more is deleted. Two days since decision 235, for the
- * OUTCOMES object's size: of 8,112 calls received 5 to 12 December 2026, none came later.
- */
-export const UNFOLLOWED_KEPT_MS: number | null = 2 * 86_400_000;
 /** At most this many unfollowed copies are deleted by one alarm, oldest first. */
 const UNFOLLOWED_PER_ALARM = 5000;
 /** An operator's number is drawn from the unused ones up to twice the count so far, and at least this. */
@@ -742,18 +734,18 @@ export class Outcomes extends DurableObject<Env> {
       const versions = this.versions();
       for (let hour = last ? last.hour + HOUR_MS : current - 2 * HOUR_MS, n = 0; hour < current - HOUR_MS && n < CHAIN_HOURS_PER_ALARM; hour += HOUR_MS, n++) {
         const calls = sql
-          .exec<{ id: number; sender: string; record: string }>(
-            `SELECT id, sender, record FROM outcome_rows WHERE record ->> 'kind' = 'call' AND at >= ? AND at < ? AND NOT ${SET_ASIDE.outcome_rows} ORDER BY id`,
+          .exec<{ id: number; at: number; sender: string; record: string }>(
+            `SELECT id, at, sender, record FROM outcome_rows WHERE record ->> 'kind' = 'call' AND at >= ? AND at < ? AND NOT ${SET_ASIDE.outcome_rows} ORDER BY id`,
             hour, hour + HOUR_MS)
           .toArray()
-          .map((r) => ({ id: r.id, sender: r.sender, record: JSON.parse(r.record) as CallOutcome }));
+          .map((r) => ({ id: r.id, at: r.at, sender: r.sender, record: JSON.parse(r.record) as CallOutcome }));
         const index = calls.length ? noteIndex(this.notesFor(calls)) : new Map<string, StoredNote[]>();
         const random = [...crypto.getRandomValues(new Uint8Array(96))].map((b) => b.toString(16).padStart(2, "0")).join("");
         const [salt, blindSalt, lineSalt] = [0, 64, 128].map((i) => random.slice(i, i + 64)) as [string, string, string];
         const rows: { id: number; row: string; leaf: string }[] = [];
         const numbered = new Map<string, { version: number; call: string; n: number }>();
-        for (const { id, sender, record } of calls) {
-          const copy = scoreFor(index, record);
+        for (const { id, at, sender, record } of calls) {
+          const copy = scoreFor(index, { at, record });
           // The copy's version (decision 118); a copy kept before versions is version 0; a
           // call no copy grades takes the version in force when it was made.
           const version = copy ? (copy.version ?? 0) : inForce(versions, record.t * 1000).id;

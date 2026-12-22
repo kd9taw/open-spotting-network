@@ -117,8 +117,8 @@ function readOf(outcomes: ReturnType<typeof world>["outcomes"], notes: ReturnTyp
   for (let hour = from; hour < to; hour += HOUR_MS) {
     const rows: string[] = [], others: { version: number; row: string }[] = [];
     for (const o of outcomes.filter((x) => x.at >= hour && x.at < hour + HOUR_MS)) {
-      const r = o.record as never as Parameters<typeof scoreFor>[1];
-      const copy = scoreFor(index, r);
+      const r = o.record as never as Parameters<typeof scoreFor>[1]["record"];
+      const copy = scoreFor(index, { at: o.at, record: r });
       const v = copy ? (copy.version ?? 0) : r.t * 1000 >= START ? version : 0;
       if (!numbers.has(r.call)) numbers.set(r.call, 500 - numbers.size * 7);
       const row = gradingRow(publicPart(numbers.get(r.call)!, v, r, copy), blindOf(blindSalt(hour), r, copy, o.from));
@@ -305,7 +305,7 @@ describe("grade-version: what is graded", { timeout: 120_000 }, () => {
   it("binds the export's private fields to the chain through each row's blind (D3)", async () => {
     const w = world(exact(0.1));
     // The test's blind is the server's.
-    const o = w.outcomes[0]!, copy = scoreFor(noteIndex(w.notes as never), o.record as never);
+    const o = w.outcomes[0]!, copy = scoreFor(noteIndex(w.notes as never), o as never);
     expect(blindOf("ab".repeat(32), o.record, copy, o.from)).toBe(await blind("ab".repeat(32), o.record as never, copy, o.from));
     expect((await grade(w)).verdict).toBe("pass");
     // Each of these changes nothing published, so only the blind can show it.

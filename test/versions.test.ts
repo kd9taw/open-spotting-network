@@ -21,6 +21,8 @@ const { CURVES } = await import("../src/score-curves");
 const { PUBLIC } = await import("../src/intake");
 // @ts-expect-error: a plain Node script, without types; tools/verify-read.test.ts tests it alone.
 const { verifyRead, publishable } = await import("../tools/verify-read.mjs");
+// @ts-expect-error: a plain Node script, without types; tools/grade-version.test.ts tests it alone.
+const { gradedCalls } = await import("../tools/grade-version.mjs");
 
 const subtle = crypto.subtle as SubtleCrypto & { timingSafeEqual?: (a: ArrayBuffer, b: ArrayBuffer) => boolean };
 subtle.timingSafeEqual ??= (a, b) => {
@@ -646,5 +648,61 @@ describe("promise 8: nothing new on a public route", () => {
     expect(stats.gate!.phase).toBe("testing");
     const fp = (await (await call("/v0/fingerprints", { auth: false })).json()) as Record<string, unknown>;
     expect(Object.keys(fp).sort()).toEqual(["genesis", "hours", "more", "v"]);
+  });
+});
+
+describe("a call received about two days late or more has no copy: the server's rows and the grader's", { timeout: 60_000 }, () => {
+  it("agree on every case, with the trim on", async () => {
+    await announce(1, S1);
+    const late = 2 * DAY - 180_000; // LATE_MS: test/gate0.test.ts
+    const T = S1 + 10 * 60_000;
+    /** Records to send, by when, and whether each is matched to its own copy. */
+    const due: { at: number; r: ReturnType<typeof record>; own: boolean }[] = [];
+    const cases: [name: string, delay: number, own: boolean][] = [
+      ["on time", 60_000, true], ["a day late", DAY, true], ["one ms before the line", late - 1, true],
+      ["at the line", late, false], ["three days late", 3 * DAY, false], ["seven days late", 7 * DAY - 60_000, false],
+    ];
+    const scored = new Map<string, number>();
+    for (const [i, [, delay, own]] of cases.entries()) {
+      const op = `Q0A${"ABCDEF"[i]}`;
+      // Two copies: one kept by a call sent at once, then the one the late call was made on.
+      at(T + i * 600_000);
+      await score(op, ["Q1DX"]);
+      await send([record(op, "Q1DX", nowS() + 30)]);
+      at(T + i * 600_000 + 60_000);
+      const p = (await score(op, [{ call: "Q1DX", snr: 5 }])).scores[0]!;
+      expect(p).toBeDefined();
+      scored.set(op, notes().at(-1)!.scores[0].p);
+      const t = nowS() + 30;
+      due.push({ at: t * 1000 + delay, r: record(op, "Q1DX", t), own });
+    }
+    // Made just before the version's start, and received long after it: version 0's.
+    const before = record("Q0BB", "Q1DX", S1 / 1000 - 30);
+    due.push({ at: S1 + 3 * DAY, r: before, own: false });
+    due.sort((a, b) => a.at - b.at);
+    for (const d of due) {
+      await alarmsUntil(d.at);
+      await send([d.r]);
+    }
+    const to = Math.floor(Date.now() / HOUR) * HOUR + HOUR;
+    await alarmsUntil(to + HOUR + 60_000);
+
+    const read = await outcomes.readOut(S1, to, 1);
+    const blind = db.prepare("SELECT hour, blind FROM fingerprints WHERE hour >= ? AND hour < ?").all(S1, to) as { hour: number; blind: string }[];
+    const list = async (path: string) => (await call(path)).json();
+    const w = {
+      doc: PARAMS, outcomes: await list("/v0/outcomes"), notes: await list("/v0/scores"),
+    };
+    // Throws unless every row the grader makes from the export is the server's, copy and all.
+    const g = gradedCalls({ ...read, owner_only: { blind_salts: Object.fromEntries(blind.map((h) => [hourName(h.hour), h.blind])) } }, w);
+    const own = due.filter((d) => d.own);
+    expect(own).toHaveLength(3);
+    expect(g).toMatchObject({ attempts: cases.length + own.length, noScore: 0 });
+    const rows = read.graded.flatMap((h: { rows: string[] }) => h.rows.map((s) => JSON.parse(s).pub as { p: number | null }));
+    expect(rows).toHaveLength(2 * cases.length);
+    // Without a copy a row has no p; the call before the start is version 0's, shown by its hash alone.
+    expect(rows.filter((r: { p: number | null }) => r.p === null)).toHaveLength(cases.length - own.length);
+    for (const d of own) expect(g.calls.map((c: { p: number }) => c.p)).toContain(scored.get(d.r.call));
+    expect(read.graded.flatMap((h: { others: { version: number }[] }) => h.others.map((o) => o.version))).toEqual([0]);
   });
 });

@@ -541,15 +541,44 @@ describe("a call that arrives after its score copy was deleted", () => {
     expect(row.blind).toBe(want);
   });
 
-  it("keeps its copy, and is matched and chained with it, when it arrives before the alarm", async () => {
+  it("counts as having none even when it arrives before the alarm that would delete its copy", async () => {
     const r = await threeDaysLate();
     await send(r);
     await outcomes.alarm();
     expect(await copyTimes()).toEqual([T - 160_000, T, T + 60_000]);
     const m = countCalls(await stored(), await kept());
-    expect(m.noNote).toBe(0);
-    expect(m.matched.find((x) => x.record.t === r.t)!.score.h).toBe(0.2);
-    const { row, want } = await chained(r, { call: "Q1DX", p: null, show: false, h: 0.2, basis: "own", x: [0, -0], version: 0 });
+    expect(m.noNote).toBe(1);
+    expect(m.matched.map((x) => x.record.t)).not.toContain(r.t);
+    const { row, want } = await chained(r, null);
     expect(row.blind).toBe(want);
+  });
+
+  // In seconds from T: the call sent at once, the copies, and the call sent three days late.
+  it.each([
+    { name: "copies 100 s apart, the first call before both", first: 0, copies: [100, 200], late: 210, left: [] },
+    { name: "copies 60 s apart, the first kept by its own call", first: 30, copies: [0, 60], late: 90, left: [0] },
+  ])("is matched to no older copy either, whether the alarm or the record comes first: $name", async ({ first, copies, late, left }) => {
+    for (const alarmFirst of [true, false]) {
+      fresh();
+      const events: [number, () => Promise<unknown>][] = [
+        [first, () => called("Q0AA", "Q1DX", 0)],
+        ...copies.map((c, i): [number, () => Promise<unknown>] => [c, () => copy("Q0AA", ["Q1DX"], 0.1 * (i + 1))]),
+      ];
+      for (const [s, run] of events.sort(([a], [b]) => a - b)) {
+        at(T + s * 1000);
+        await run();
+      }
+      at(T + late * 1000);
+      const r = record("Q0AA", "Q1DX", 0);
+      at(T + 3 * DAY);
+      if (alarmFirst) {
+        await outcomes.alarm();
+        expect(await copyTimes()).toEqual(left.map((s) => T + s * 1000));
+      }
+      await send(r);
+      expect(countCalls(await stored(), await kept()).matched.map((x) => x.record.t)).not.toContain(r.t);
+      const { row, want } = await chained(r, null);
+      expect(row.blind).toBe(want);
+    }
   });
 });
