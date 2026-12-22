@@ -61,10 +61,9 @@ export function midnightLines(read, size = SIZE) {
  * the version stored before it that still stand (at most 100 an operator) and their operators,
  * which no count without a removal can pass. Among them can be calls that never count (`init` "cq",
  * an old program): a published row holds neither field, so they cannot be left out here. `gone`, the
- * rows shown as removed; and `goneBefore`, those whose removal the chain held before the hour two
- * before the midnight. On time,
- * those were out at the midnight and are not in its count; they can be only if they were removed
- * while the chain stood still past the midnight, which the read cannot show.
+ * rows shown as removed; and `goneBefore`, those whose removal the chain has in an hour that began
+ * more than two hours before the midnight, which does not say when they were removed: a chain that
+ * is behind puts a removal in an earlier hour.
  */
 function beside(read, lines) {
   const last = new Map();
@@ -108,32 +107,29 @@ export function changesSaid(read) {
 }
 
 /**
- * The count lines (midnightLines, or grade-version's with `recount`) in words: what each count rests
- * on, whether one below `size` could have been met or, by the recount, one that meets it may not have
- * been, and those late. An honest line can have any of these remarks but one: a count above what the
- * read's rows can give, which the verdict refuses and the public check only says.
+ * The count lines (midnightLines, or grade-version's with `recount`) in words: each count beside the
+ * figures it can be held against, a remark where those leave open which side of `size` it was on, and
+ * the late lines. A remark gives a limit and no reason, since the figures cannot tell one. A count
+ * above what the read's rows can give is refused by the verdict; the public check only says so.
  */
 export function countsSaid(lines, size = SIZE) {
   const late = lines.filter((l) => l.late > 0);
-  const met = (c, o) => c >= size.calls && o >= size.operators;
+  const met = (n) => n.calls >= size.calls && n.operators >= size.operators;
   return [
     `the count at each midnight from the 14th day, beside the scored calls the read shows as received before it (at most ${CAP} an operator). Those can include calls that never count, such as an answer to the operator's CQ, a call from an old program, or two records of one call that disagree; the read alone cannot tell them apart:`,
+    `  a remark that this check "cannot rule out" something is expected after removals, and is not by itself a sign of a fault`,
     ...lines.flatMap((l) => {
-      const r = l.recount, most = r?.high ?? l.shown, after = l.gone - l.goneBefore;
-      const calls = Math.max(0, l.calls - most.calls), operators = Math.max(0, (l.operators ?? 0) - most.operators), rows = Math.max(calls, operators);
-      const said = [`  ${l.midnight}: ${l.calls} calls from ${l.operators ?? `under ${FLOOR}`} operators; scored calls shown ${l.shown.calls} from ${l.shown.operators}; removed rows ${l.gone}${l.gone ? ` (removal in the chain well before the midnight ${l.goneBefore}, around it or after ${after})` : ""}${r ? `; by the export ${r.low.calls} to ${r.high.calls} from ${r.low.operators} to ${r.high.operators}, removed rows aside; the grader's own count ${r.own.calls} from ${r.own.operators}` : ""}`];
-      if (rows > l.gone) {
-        said.push(`    the read does not support this count: with every removed row it gives at most ${most.calls + l.gone} calls from ${most.operators + l.gone} operators. This check does not refuse the line for that`);
-      } else if (rows) {
-        said.push(`    at least ${calls} call(s) and ${operators} operator(s) of this count can come only from removed rows, ${rows > after ? `${rows - after} or more of them with the removal in the chain well before the midnight: those can count only if the chain was running behind then` : "as when they were removed after the midnight"}`);
+      const r = l.recount, high = r?.high ?? l.shown, most = { calls: high.calls + l.gone, operators: high.operators + l.gone }, least = r?.low ?? l.shown;
+      const from = r ? "the export" : "the scored calls shown", rows = `the ${l.gone} removed row(s)`;
+      const limit = `That is a limit: it does not say what counted${l.gone ? `. The chain has the removal of ${l.goneBefore} of the removed rows in an hour that began more than two hours before the midnight` : ""}`;
+      const said = [`  ${l.midnight}: ${l.calls} calls from ${l.operators ?? `under ${FLOOR}`} operators; scored calls shown ${l.shown.calls} from ${l.shown.operators}; removed rows ${l.gone}${r ? `; by the export ${r.low.calls} to ${r.high.calls} from ${r.low.operators} to ${r.high.operators}, removed rows aside; the grader's own count ${r.own.calls} from ${r.own.operators}` : ""}`];
+      if (l.calls > most.calls || l.operators > most.operators) {
+        said.push(`    the read does not support this count: with every removed row it gives at most ${most.calls} calls from ${most.operators} operators. This check does not refuse the line for that`);
+      } else if (met(l) && !met(least)) {
+        said.push(`    meets the size, but this check cannot rule out that it was not met: ${l.gone ? `without ${rows}, ` : ""}${from} can give ${r ? "as few as" : "at most"} ${least.calls} calls from ${least.operators} operators. ${limit}`);
       }
-      // A row removed well before the midnight was out at it, unless the chain was behind: no reason to think the size was met.
-      if (!met(l.calls, l.operators ?? 0) && met(most.calls + after, most.operators + after)) {
-        const rest = `the ${after} row(s) with the removal in the chain around the midnight or after`;
-        said.push(`    below the size, but ${r ? `by the export it could have been met: up to ${most.calls} calls from ${most.operators} operators${after ? `, and ${rest}` : ""}` : `it could be met if all the shown calls counted${after ? ` and so did ${rest}` : ""}, which the read cannot tell`}. An honest line can look like this: a call may have been removed before the midnight, even if it is shown now, or have two records that disagree${r && !after ? "" : ", or be of a kind that never counts"}`);
-      }
-      if (r && met(l.calls, l.operators ?? 0) && !met(r.low.calls, r.low.operators)) {
-        said.push(`    meets the size, but the export can vouch for only ${r.low.calls} calls from ${r.low.operators} operators. An honest line can look like this: the other calls may since have been removed, put back or sent again, or be from an operator new shortly before the midnight`);
+      if (!met(l) && met(most)) {
+        said.push(`    below the size, but this check cannot rule out that it was met: ${from}${l.gone ? ` with ${rows}, each taken as one more call from one more operator,` : ""} can give at most ${most.calls} calls from ${most.operators} operators. ${limit}`);
       }
       return said;
     }),

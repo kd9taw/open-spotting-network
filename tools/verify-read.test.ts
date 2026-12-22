@@ -212,7 +212,7 @@ describe("the read verifier", () => {
     expect(run()).toMatch(/336 graded hour/);
     expect(run()).toMatch(/1 midnight\(s\) counted/);
     // One scored call shown, one row removed: accepted, and said to be more than the read supports.
-    expect(run()).toMatch(/3000 calls from 150 operators; scored calls shown 1 from 1; removed rows 1 .*\n    the read does not support this count: with every removed row it gives at most 2 calls from 2 operators\. This check does not refuse the line for that\n/);
+    expect(run()).toMatch(/3000 calls from 150 operators; scored calls shown 1 from 1; removed rows 1\n    the read does not support this count: with every removed row it gives at most 2 calls from 2 operators\. This check does not refuse the line for that\n/);
     expect(run()).toMatch(/before its midnight\): none/);
     expect(run()).toMatch(new RegExp(`to the pull, rows of any version\\. An hour here .*:\\n  ${name(300)}: 1 row\\(s\\) removed, 0 put back\\n`));
     writeFileSync(join(dir, "read.json"), JSON.stringify({ ...read, graded: [{ ...(read.graded[0] as object), rows: [] }, ...read.graded.slice(1)] }));
