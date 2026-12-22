@@ -23,7 +23,7 @@
             }
           }
         },
-        "why": { "description": "Present when the batch as a whole was refused (status 400) or a limit was reached (status 429).", "type": "string" }
+        "why": { "description": "Present when the batch as a whole was refused (status 400 or 503) or a limit was reached (status 429).", "type": "string" }
       }
     },
     {

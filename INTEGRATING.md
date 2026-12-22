@@ -70,7 +70,8 @@ Records are made for FT8 and FT4 only. The program listens and reports. It never
    `Retry-After` seconds have passed. If it cannot read the header, it waits until the next whole
    hour of Unix time, which is the same moment.
 8. **Do not resend a batch answered 200.** A repeated record is accepted again and uses up the
-   operator's hourly allowance. Resend only after no reply at all, or a 429.
+   operator's hourly allowance. Resend only where the reply table of Task D says to keep the batch
+   or some of its records.
 9. **Name the program.** Every request MUST carry `app` as `name/version`, and the same text as the
    `User-Agent` header where the platform lets you set it. The `GET` requests of Tasks H to J have
    no `app`: there the header alone names the program.

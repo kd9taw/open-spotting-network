@@ -19,8 +19,8 @@ Things to know before you start:
   `t: more than seven days old`. Change `t` to a recent time to try them.
 - Callsigns must be in capitals. Unknown keys are refused, in records, station
   descriptions and score requests alike. A field that may be null may also be left out.
-- An error is a status of 400, 413 or 429 with a body of `{"why": "..."}`, except on
-  `/v0/outcome`, which reports each refused record (see below). On a 429, wait and send
+- An error is a status of 400, 413, 429 or 503 with a body of `{"why": "..."}`, except on
+  `/v0/outcome`, which reports each refused record (see below). On a 429 or 503, wait and send
   again later. On `/v0/outcome` a 429 refuses only the records over a limit; the rest of
   the batch is judged as usual.
 
