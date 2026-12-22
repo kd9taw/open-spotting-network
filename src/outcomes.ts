@@ -2,7 +2,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { GENESIS, blind, canonicalJson, commitment, digest, gradingRow, hourName, link, part, publicPart, removalLine, rowLeaf, sha256 } from "./fingerprints";
-import { CAP, MIN_ATTEMPTS, MIN_USERS, UNFOLLOWED_KEPT_MS, WINDOW_S, base, countCalls, matchCalls, noteIndex, scoreFor, type StoredNote } from "./gate0";
+import { CAP, MIN_ATTEMPTS, MIN_USERS, UNFOLLOWED_KEPT_MS, WINDOW_S, base, countCalls, matchCalls, noteIndex, scoreFor, type NoteScore, type StoredNote } from "./gate0";
 import { Intake, SCORES_KEPT_MS, SCORE_USED_MS, canonical, markerFor, parseContact, type AddResult, type CallOutcome, type Estimate, type IntakeRows, type Refusal, type ScoreRequest, type Outcome, type ScoreNote, type Station } from "./intake";
 import { FLOOR as STATS_FLOOR, atLeastFloor, monday, recordStats, todayStats, weekOperators } from "./stats";
 import { timingRecord } from "./timing";
@@ -202,9 +202,14 @@ export class Outcomes extends DurableObject<Env> {
     // only to the owner, by the owner-only read of a version and for its graded hours alone
     // (D3, the owner's call of 2026-12-07), and is never published.
     sql.exec("CREATE TABLE IF NOT EXISTS fingerprints (hour INTEGER PRIMARY KEY, salt TEXT, blind TEXT, line_salt TEXT, commitment TEXT, hash TEXT)");
-    // Each row as hashed (decision 119), by the hour and the record's id. A row removed since
-    // is `gone`, and loses its text when the record is deleted; its leaf stays for the read.
+    // Each row as hashed (decision 119), by the hour and the record's id. A row removed since,
+    // or set aside when hashed, is `gone`, and loses its text when the record is deleted; its leaf
+    // stays for the read.
     sql.exec("CREATE TABLE IF NOT EXISTS chain_rows (hour INTEGER, id INTEGER, leaf TEXT, row TEXT, gone INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (hour, id))");
+    // The second row of a call hashed while its copy (`copy`, by id) was set aside by a removal
+    // made before the call came: as it is with that copy, hashed as removed, so that an undo can
+    // bring it back in place of the first. It loses its text with the copy or the call.
+    sql.exec("CREATE TABLE IF NOT EXISTS chain_withheld (hour INTEGER, id INTEGER, copy INTEGER, leaf TEXT, row TEXT, gone INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (hour, id))");
     // Removals and undos of hashed rows; `hour` is the hour they are committed in, null until then.
     sql.exec("CREATE TABLE IF NOT EXISTS chain_lines (id INTEGER PRIMARY KEY AUTOINCREMENT, hour INTEGER, line TEXT)");
     // Decision 119's numbered operators, by base callsign, afresh in each version: a random
@@ -718,8 +723,12 @@ export class Outcomes extends DurableObject<Env> {
    * Decision 118: adds every UTC hour not yet in the chain, from two hours before the first
    * alarm on. Hour H is hashed only once H + 1 has passed: a record's `t` may be up to ten
    * minutes ahead, so a copy that grades a record stored in H can be made early in H + 1.
-   * An hour's rows are the call records stored in it and not set aside, each with the
-   * kept-copy entry it is graded by; its lines are the removals and undos not yet committed.
+   * An hour's rows are the call records stored in it, each with the kept-copy entry it is
+   * graded by; its lines are the removals and undos not yet committed. What is set aside is
+   * hashed too, since a removal can be undone for 30 days and an undo can only restore a row
+   * that was hashed: a call set aside is hashed as removed, its removal a line of the next
+   * hour; and a call whose copy a removal before it set aside is hashed twice, as it stands
+   * now, without the copy, and with it, as removed.
    * Nothing else runs meanwhile, so a removal falls wholly before or after an hour's hash.
    * Each hour is written in one transaction: a fault leaves whole hours only, and the next
    * alarm goes on from the last of them.
@@ -734,35 +743,50 @@ export class Outcomes extends DurableObject<Env> {
       const versions = this.versions();
       for (let hour = last ? last.hour + HOUR_MS : current - 2 * HOUR_MS, n = 0; hour < current - HOUR_MS && n < CHAIN_HOURS_PER_ALARM; hour += HOUR_MS, n++) {
         const calls = sql
-          .exec<{ id: number; at: number; sender: string; record: string }>(
-            `SELECT id, at, sender, record FROM outcome_rows WHERE record ->> 'kind' = 'call' AND at >= ? AND at < ? AND NOT ${SET_ASIDE.outcome_rows} ORDER BY id`,
+          .exec<{ id: number; at: number; sender: string; record: string; aside: number }>(
+            `SELECT id, at, sender, record, ${SET_ASIDE.outcome_rows} AS aside FROM outcome_rows WHERE record ->> 'kind' = 'call' AND at >= ? AND at < ? ORDER BY id`,
             hour, hour + HOUR_MS)
           .toArray()
-          .map((r) => ({ id: r.id, at: r.at, sender: r.sender, record: JSON.parse(r.record) as CallOutcome }));
-        const index = calls.length ? noteIndex(this.notesFor(calls)) : new Map<string, StoredNote[]>();
+          .map((r) => ({ id: r.id, at: r.at, sender: r.sender, record: JSON.parse(r.record) as CallOutcome, aside: r.aside }));
+        const notes = calls.length ? this.notesFor(calls, true) : [];
+        const index = noteIndex(notes);
+        const removals = sql.exec<{ call: string; at: number }>("SELECT call, at FROM set_aside").toArray();
         const random = [...crypto.getRandomValues(new Uint8Array(96))].map((b) => b.toString(16).padStart(2, "0")).join("");
         const [salt, blindSalt, lineSalt] = [0, 64, 128].map((i) => random.slice(i, i + 64)) as [string, string, string];
-        const rows: { id: number; row: string; leaf: string }[] = [];
+        const rows: { id: number; row: string; leaf: string; gone: number }[] = [];
+        const withheld: { id: number; copy: number; row: string; leaf: string }[] = [];
         const numbered = new Map<string, { version: number; call: string; n: number }>();
-        for (const { id, at, sender, record } of calls) {
-          const copy = scoreFor(index, { at, record });
+        const rowOf = async ({ sender, record }: (typeof calls)[number], copy: NoteScore | null) => {
           // The copy's version (decision 118); a copy kept before versions is version 0; a
           // call no copy grades takes the version in force when it was made.
           const version = copy ? (copy.version ?? 0) : inForce(versions, record.t * 1000).id;
           const row = gradingRow(publicPart(this.operatorNumber(record.call, version, numbered), version, record, copy), await blind(blindSalt, record, copy, sender));
-          rows.push({ id, row, leaf: await rowLeaf(version, row) });
+          return { row, leaf: await rowLeaf(version, row) };
+        };
+        for (const c of calls) {
+          const copy = scoreFor(index, c);
+          const before = removals.filter((r) => r.call === c.record.call && r.at < c.at);
+          const note = copy && before.length ? notes.find((n) => n.note.scores.includes(copy))! : null;
+          // A removal between the copy and the call: the call can stand while its copy does not.
+          // Any older copy is set aside too, so without this one the call has none.
+          const between = note !== null && before.some((r) => r.at >= note.at);
+          rows.push({ id: c.id, ...(await rowOf(c, between ? null : copy)), gone: c.aside });
+          if (between) withheld.push({ id: c.id, copy: note.id, ...(await rowOf(c, copy)) });
         }
         const lines = sql.exec<{ line: string }>("SELECT line FROM chain_lines WHERE hour IS NULL").toArray();
         const name = hourName(hour);
-        const rowsPart = await part(salt, rows.length ? await digest(rows.map((r) => r.leaf)) : none);
+        const rowsPart = await part(salt, rows.length ? await digest([...rows, ...withheld].map((r) => r.leaf)) : none);
         const linesPart = await part(lineSalt, lines.length ? await digest(await Promise.all(lines.map((l) => sha256(l.line)))) : none);
         const c = await commitment(name, rowsPart, linesPart);
         const hash = await link(prev, name, c);
         this.ctx.storage.transactionSync(() => {
           for (const o of numbered.values()) sql.exec("INSERT INTO chain_operators (version, call, n) VALUES (?, ?, ?)", String(o.version), o.call, o.n);
           sql.exec("INSERT INTO fingerprints (hour, salt, blind, line_salt, commitment, hash) VALUES (?, ?, ?, ?, ?, ?)", hour, salt, blindSalt, lineSalt, c, hash);
-          for (const r of rows) sql.exec("INSERT INTO chain_rows (hour, id, leaf, row) VALUES (?, ?, ?, ?)", hour, r.id, r.leaf, r.row);
+          for (const r of rows) sql.exec("INSERT INTO chain_rows (hour, id, leaf, row, gone) VALUES (?, ?, ?, ?, ?)", hour, r.id, r.leaf, r.row, r.gone);
+          for (const r of withheld) sql.exec("INSERT INTO chain_withheld (hour, id, copy, leaf, row) VALUES (?, ?, ?, ?, ?)", hour, r.id, r.copy, r.leaf, r.row);
           sql.exec("UPDATE chain_lines SET hour = ? WHERE hour IS NULL", hour);
+          // After the hour's own lines: a line about a row is committed later than the row.
+          for (const r of [...rows.filter((x) => x.gone), ...withheld]) sql.exec("INSERT INTO chain_lines (hour, line) VALUES (NULL, ?)", removalLine(name, r.leaf));
         });
         prev = hash;
       }
@@ -791,23 +815,31 @@ export class Outcomes extends DurableObject<Env> {
   }
 
   /**
-   * Decision 118: a removal (or undo) of `call`'s rows already hashed is a line for each,
-   * committed in the next hour hashed; one that cancels a line not yet committed deletes
-   * that line instead. A record sent again since its removal has moved to a later hour, so
-   * an undo leaves its old row removed.
+   * Decision 118: after a removal or an undo of `call`, which of its hashed rows stand: a call
+   * set aside has none; one whose copy is back since it was hashed without it, the row with the
+   * copy; any other its first. Each row this changes is a line, committed in the next hour
+   * hashed; one that cancels a line not yet committed deletes that line instead. A record sent
+   * again since its removal has moved to a later hour, so its old rows stay removed.
    */
-  private markChainRows(call: string, undo: boolean) {
+  private settleChainRows(call: string) {
     const sql = this.ctx.storage.sql;
-    const hit = sql.exec<{ hour: number; id: number; leaf: string }>(
-      `SELECT c.hour, c.id, c.leaf FROM chain_rows c JOIN outcome_rows o ON o.id = c.id
-       WHERE o.record ->> 'call' = ? AND c.gone = ? AND o.at >= c.hour AND o.at < c.hour + ?`,
-      call, undo ? 1 : 0, HOUR_MS).toArray();
-    for (const r of hit) {
+    const settle = (table: "chain_rows" | "chain_withheld", r: { hour: number; id: number }, leaf: string, was: number, gone: number) => {
+      if (was === gone) return;
       const name = hourName(r.hour);
-      if (sql.exec("DELETE FROM chain_lines WHERE hour IS NULL AND line = ? RETURNING id", removalLine(name, r.leaf, !undo)).toArray().length === 0) {
-        sql.exec("INSERT INTO chain_lines (hour, line) VALUES (NULL, ?)", removalLine(name, r.leaf, undo));
+      if (sql.exec("DELETE FROM chain_lines WHERE hour IS NULL AND line = ? RETURNING id", removalLine(name, leaf, gone === 1)).toArray().length === 0) {
+        sql.exec("INSERT INTO chain_lines (hour, line) VALUES (NULL, ?)", removalLine(name, leaf, gone === 0));
       }
-      sql.exec("UPDATE chain_rows SET gone = ? WHERE hour = ? AND id = ?", undo ? 0 : 1, r.hour, r.id);
+      sql.exec(`UPDATE ${table} SET gone = ? WHERE hour = ? AND id = ?`, gone, r.hour, r.id);
+    };
+    const hashed = sql.exec<{ hour: number; id: number; leaf: string; gone: number; aside: number; withheld: string | null; withheldGone: number; back: number }>(
+      `SELECT c.hour, c.id, c.leaf, c.gone, ${SET_ASIDE.outcome_rows} AS aside, w.leaf AS withheld, w.gone AS withheldGone,
+         EXISTS (SELECT 1 FROM score_rows WHERE id = w.copy AND NOT ${SET_ASIDE.score_rows}) AS back
+       FROM chain_rows c JOIN outcome_rows ON outcome_rows.id = c.id LEFT JOIN chain_withheld w ON w.hour = c.hour AND w.id = c.id
+       WHERE outcome_rows.record ->> 'call' = ? AND outcome_rows.at >= c.hour AND outcome_rows.at < c.hour + ?`,
+      call, HOUR_MS).toArray();
+    for (const r of hashed) {
+      settle("chain_rows", r, r.leaf, r.gone, r.aside || r.back ? 1 : 0);
+      if (r.withheld !== null) settle("chain_withheld", r, r.withheld, r.withheldGone, !r.aside && r.back ? 0 : 1);
     }
   }
 
@@ -828,11 +860,14 @@ export class Outcomes extends DurableObject<Env> {
       throw new Error(`the chain does not reach ${hourName(until)} yet: read after this hour's alarm`);
     }
     if (to > until + HOUR_MS) throw new Error(`the chain does not reach ${hourName(to - HOUR_MS)} yet: read after the alarm of ${hourName(to + HOUR_MS)}`);
+    // A removal or undo since the alarm: its rows have changed and its line is in no hour yet, so the read could not be verified.
+    const pending = sql.exec<{ line: string }>("SELECT line FROM chain_lines WHERE hour IS NULL").toArray().map((l) => Date.parse((JSON.parse(l.line) as { hour: string }).hour));
+    if (pending.some((h) => h >= from && h < to)) throw new Error("a removal or undo of the read's rows is not yet in the chain: read after the next alarm");
     const hours = sql.exec<{ hour: number; salt: string; line_salt: string }>(
       "SELECT hour, salt, line_salt FROM fingerprints WHERE hour >= ? AND hour <= ? ORDER BY hour", from, until).toArray();
     const graded = [], after = [];
     for (const h of hours) {
-      const rows = sql.exec<{ leaf: string; row: string | null; gone: number }>("SELECT leaf, row, gone FROM chain_rows WHERE hour = ?", h.hour).toArray();
+      const rows = sql.exec<{ leaf: string; row: string | null; gone: number }>("SELECT leaf, row, gone FROM chain_rows WHERE hour = ? UNION ALL SELECT leaf, row, gone FROM chain_withheld WHERE hour = ?", h.hour, h.hour).toArray();
       const lines = sql.exec<{ line: string }>("SELECT line FROM chain_lines WHERE hour = ? ORDER BY line", h.hour).toArray().map((l) => l.line);
       if (h.hour < to) {
         const shown: string[] = [], others: { version: number; row: string }[] = [];
@@ -920,10 +955,14 @@ export class Outcomes extends DurableObject<Env> {
     }
     if (due) sql.exec("DELETE FROM called_rows WHERE id NOT IN (SELECT id FROM outcome_rows)");
     // Decision 118: a row deleted, or sent again into a later hour, keeps only its leaf.
-    sql.exec(
-      `UPDATE chain_rows SET row = NULL WHERE gone = 1 AND row IS NOT NULL AND NOT EXISTS (
-         SELECT 1 FROM outcome_rows o WHERE o.id = chain_rows.id AND o.at >= chain_rows.hour AND o.at < chain_rows.hour + ?)`,
-      HOUR_MS);
+    for (const t of ["chain_rows", "chain_withheld"]) {
+      sql.exec(
+        `UPDATE ${t} SET row = NULL WHERE gone = 1 AND row IS NOT NULL AND NOT EXISTS (
+           SELECT 1 FROM outcome_rows o WHERE o.id = ${t}.id AND o.at >= ${t}.hour AND o.at < ${t}.hour + ?)`,
+        HOUR_MS);
+    }
+    // And the row hashed with a copy that is deleted.
+    sql.exec("UPDATE chain_withheld SET row = NULL WHERE gone = 1 AND row IS NOT NULL AND NOT EXISTS (SELECT 1 FROM score_rows s WHERE s.id = chain_withheld.copy)");
     if (sql.exec("DELETE FROM set_aside WHERE at < ? RETURNING call", cut).toArray().length > 0) this.forgetOperators();
     // The records deleted, out of the counts at once, so that no request finds them "filling".
     if (due) this.tryRedo();
@@ -968,7 +1007,7 @@ export class Outcomes extends DurableObject<Env> {
     const counted = this.countedOf(forms);
     for (const f of forms) {
       this.ctx.storage.sql.exec("INSERT OR IGNORE INTO set_aside (call, at) VALUES (?, ?)", f, now);
-      this.markChainRows(f, false);
+      this.settleChainRows(f);
     }
     this.ctx.storage.sql.exec("INSERT OR IGNORE INTO cards_withheld (call, at) VALUES (?, ?)", call, now);
     this.tryRedo();
@@ -983,8 +1022,8 @@ export class Outcomes extends DurableObject<Env> {
     const back = this.setAsideCounts(forms);
     const counted = this.countedOf(forms);
     for (const f of forms) {
-      this.markChainRows(f, true);
       this.ctx.storage.sql.exec("DELETE FROM set_aside WHERE call = ?", f);
+      this.settleChainRows(f);
       this.ctx.storage.sql.exec("DELETE FROM cards_withheld WHERE call = ?", f);
     }
     this.tryRedo();
@@ -1348,9 +1387,10 @@ export class Outcomes extends DurableObject<Env> {
    * each cut to the stations those calls went to, as the hourly sweep cuts kept copies.
    * A copy is matched only to a call by the same callsign, band and mode made within
    * WINDOW_S after it, and only by the station called, so the matching finds exactly what
-   * it would in the whole list, while what is read stays small.
+   * it would in the whole list, while what is read stays small. `asideToo` reads those set
+   * aside as well, for the chain alone.
    */
-  private notesFor(calls: { record: CallOutcome }[]): StoredNote[] {
+  private notesFor(calls: { record: CallOutcome }[], asideToo = false): StoredNote[] {
     const sql = this.ctx.storage.sql;
     const byKey = new Map<string, { ms: number; dx: string }[]>();
     for (const { record: r } of calls) {
@@ -1371,7 +1411,7 @@ export class Outcomes extends DurableObject<Env> {
       const heads = sql
         .exec<{ id: number; at: number; key: string }>(
           `SELECT id, at, (note ->> 'call') || ' ' || (note ->> 'band') || ' ' || (note ->> 'mode') AS key FROM score_rows
-           WHERE at >= ? AND (at > ? OR id > ?) AND at <= ? AND NOT ${SET_ASIDE.score_rows} ORDER BY at, id LIMIT ?`,
+           WHERE at >= ? AND (at > ? OR id > ?) AND at <= ? ${asideToo ? "" : `AND NOT ${SET_ASIDE.score_rows}`} ORDER BY at, id LIMIT ?`,
           at, at, id, last, this.copiesPerPage)
         .toArray();
       for (const h of heads) {

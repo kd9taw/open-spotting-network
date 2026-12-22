@@ -329,12 +329,14 @@ describe("the hourly fingerprint chain", () => {
     await expect(verifyRead({ ...read, graded: [{ ...h, rows: h.rows.slice(1), gone: [leaf] }] }, hours)).rejects.toThrow(/no removal/);
   });
 
-  it("leaves out records set aside by a removal before the hour was hashed", async () => {
+  it("hashes records set aside by a removal before the hour was hashed as removed, so that an undo can restore them", async () => {
     await called("W9XYZ", "K1ABC");
     await outcomes.setAside("W9XYZ");
-    await alarmsUntil(START + 2 * HOUR + 60_000);
+    await alarmsUntil(START + 3 * HOUR + 60_000);
     const { read } = await verified(START, START + HOUR);
-    expect(read.graded[0]).toMatchObject({ rows: [], gone: [], lines: [] });
+    const leaf = (db.prepare("SELECT leaf FROM chain_rows").get() as { leaf: string }).leaf;
+    expect(read.graded[0]).toMatchObject({ rows: [], others: [], gone: [leaf], lines: [] });
+    expect(read.after[0]!.lines).toEqual([canonicalJson({ hour: hourName(START), removed: leaf })]);
   });
 
   it("keeps a read verifiable after a removal of an hashed hour, without showing the removed row", async () => {

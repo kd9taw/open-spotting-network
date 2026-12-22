@@ -13,7 +13,10 @@
 //           hashed before 2026-12-07's change hashed {copy, record} alone; no version's
 //           rows did.)
 // A line is canonical {hour, removed: leaf} or {hour, restored: leaf}: a removal or undo
-// (decision 75) of a row of an hour already hashed, committed in a later hour.
+// (decision 75) of a row of an hour already hashed, committed in a later hour. A call set
+// aside when its hour is hashed has its row in the hour all the same, removed by a line of a
+// later hour, so that an undo can restore it. A call that stands while a removal made before it
+// came holds its copy back has two rows in the hour: without the copy, and with it, removed so.
 // For the hour starting at `hour` (written as 2027-01-15T08:00:00Z):
 //   leaf       = SHA-256(version + "\n" + SHA-256(row)), `version` being the row's
 //                pub.version, or SHA-256(line). A read shows a row of another version

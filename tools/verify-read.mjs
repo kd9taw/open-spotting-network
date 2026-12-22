@@ -8,7 +8,8 @@
 // The read file: {v: 1, version, from, to, until, at, graded: [...], after: [...]}, where
 // each graded hour is {hour, salt, rows, others, gone, line_salt, lines} (rows and lines as
 // the exact strings hashed, others as {version, row: SHA-256 of the row} for each row of
-// another version, which the read does not open, gone as the leaves of rows removed since;
+// another version, which the read does not open, gone as the leaves of rows removed since or
+// set aside by a removal when hashed;
 // a row's leaf is SHA-256(version + "\n" + SHA-256(row))) and each later hour is
 // {hour, rows_part, line_salt, lines}, which shows its lines without its rows. The graded
 // hours are exactly from to the hour before `to`, the later ones exactly `to` to `until`,
