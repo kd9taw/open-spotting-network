@@ -3,7 +3,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { GENESIS, blind, canonicalJson, commitment, digest, gradingRow, hourName, link, midnightLine, part, publicPart, removalLine, rowLeaf, sha256 } from "./fingerprints";
 import { CAP, MIN_ATTEMPTS, MIN_USERS, UNFOLLOWED_KEPT_MS, WINDOW_S, base, countCalls, matchCalls, noteIndex, scoreFor, type NoteScore, type StoredNote } from "./gate0";
-import { Intake, SCORES_KEPT_MS, SCORE_USED_MS, canonical, checkOutcome, markerFor, parseContact, type AddResult, type CallOutcome, type Estimate, type IntakeRows, type Refusal, type ScoreRequest, type Outcome, type ScoreNote, type Station } from "./intake";
+import { Intake, SCORES_KEPT_MS, SCORE_USED_MS, canonical, markerFor, parseContact, type AddResult, type CallOutcome, type Estimate, type IntakeRows, type Refusal, type ScoreRequest, type Outcome, type ScoreNote, type Station } from "./intake";
 import { FLOOR as STATS_FLOOR, atLeastFloor, monday, recordStats, todayStats, weekOperators } from "./stats";
 import { timingRecord } from "./timing";
 import { keepCardsWithheld } from "./cards";

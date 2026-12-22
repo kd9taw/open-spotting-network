@@ -212,9 +212,9 @@ describe("the read verifier", () => {
     expect(run()).toMatch(/336 graded hour/);
     expect(run()).toMatch(/1 midnight\(s\) counted/);
     // One scored call shown, one row removed since: what the count rests on is said.
-    expect(run()).toMatch(/3000 calls from 150 operators; scored calls shown 1 from 1; rows removed since hashed 1\n    2999 call\(s\) and 149 operator\(s\) rest on removed rows; 1 of the 1 /);
+    expect(run()).toMatch(/3000 calls from 150 operators; scored calls shown 1 from 1; rows removed since hashed 1\n    2999 call\(s\) and 149 operator\(s\) can rest only on removed rows: of the 1, 1 were removed /);
     expect(run()).toMatch(/own hour: none/);
-    expect(run()).toMatch(new RegExp(`48 hours before the read: \\n  ${name(300)}: 1 row\\(s\\) removed, 0 put back`));
+    expect(run()).toMatch(new RegExp(`to the pull, rows of any version:\\n  ${name(300)}: 1 row\\(s\\) removed, 0 put back\\n`));
     writeFileSync(join(dir, "read.json"), JSON.stringify({ ...read, graded: [{ ...(read.graded[0] as object), rows: [] }, ...read.graded.slice(1)] }));
     expect(run).toThrow();
   });

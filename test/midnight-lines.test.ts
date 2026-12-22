@@ -23,7 +23,7 @@ const { CURVES } = await import("../src/score-curves");
 // @ts-expect-error: a plain Node script, without types.
 const { verifyRead, publishable } = await import("../tools/verify-read.mjs");
 // @ts-expect-error: a plain Node script, without types.
-const { countsSaid } = await import("../tools/midnight-lines.mjs");
+const { changesSaid, countsSaid } = await import("../tools/midnight-lines.mjs");
 // @ts-expect-error: a plain Node script, without types.
 const { gradeVersion } = await import("../tools/grade-version.mjs");
 
@@ -322,7 +322,7 @@ describe("the review's cheats: a false line is refused, or what it rests on is p
     const { checked, g } = await graded();
     expect(checked.counts).toMatchObject([{ calls: 12, operators: 6, shown: { calls: 6, operators: 3 }, gone: 10, goneBefore: 10 }]);
     for (const counts of [checked.counts, g.midnights]) {
-      expect(countsSaid(counts).join("\n")).toMatch(/12 calls from 6 operators; .*6 from 3.*\n.*6 call\(s\) and 3 operator\(s\) rest on removed rows.*10 of the 10 .*before the midnight/);
+      expect(countsSaid(counts).join("\n")).toMatch(/12 calls from 6 operators; .*6 from 3.*\n.*6 call\(s\) and 3 operator\(s\) can rest only on removed rows: of the 10, 10 were removed in the chain before the midnight/);
     }
   });
 
@@ -330,7 +330,7 @@ describe("the review's cheats: a false line is refused, or what it rests on is p
     expect((await falseShort(removed("Q0FF", M14 + 20 * MIN)))[1]).toBe("ok");
     const { checked, g } = await graded();
     for (const counts of [checked.counts, g.midnights]) {
-      expect(countsSaid(counts, SIZE).join("\n")).toMatch(/2027-02-06T00:00:00Z: 10 calls from 5 operators; .*\n    not met, but it could have been with rows removed since: 2 of the 2 were removed after it/);
+      expect(countsSaid(counts, SIZE).join("\n")).toMatch(/2027-02-06T00:00:00Z: 10 calls from 5 operators; .*\n    below the size, but it may have been met: what is left gives up to 10 calls from 5 operators, and the 2 removed row\(s\) could add/);
     }
   });
 
@@ -346,6 +346,68 @@ describe("the review's cheats: a false line is refused, or what it rests on is p
     }
     // And the grader's own count shows which operators it allowed for.
     expect(countsSaid(g.midnights).join("\n")).toMatch(/10 calls from 5 operators; .*by the export 10 to 12 from 5 to 6/);
+  });
+});
+
+describe("the second review's false lines: each is said in words", { timeout: T }, () => {
+  /** What the check of the published read says, and what the verdict says. */
+  const said = async () => {
+    const { read, checked, g } = await graded();
+    return { check: countsSaid(checked.counts, SIZE).join("\n"), verdict: countsSaid(g.midnights, SIZE).join("\n"), changes: changesSaid(read).join("\n") };
+  };
+  const BELOW = /T00:00:00Z: 10 calls from 5 operators; .*\n    below the size, but it may have been met: what is left gives up to 12 calls from 6 operators, and the 0 removed row\(s\) could add/;
+
+  it("A: a sixth operator first calling at 23:10 left out, the read a day later", async () => {
+    queue.push(...BASE().slice(0, 10), ...calls("Q0FF", 2, M14 - 50 * MIN, 3 * MIN), ...MORE());
+    await until(M14 + 30 * MIN);
+    expect(countLines()).toMatchObject([{ calls: 12, operators: 6 }]);
+    falsify(M14, { calls: 10, operators: 5 });
+    await until(M15 + 3 * HOUR);
+    const { check, verdict, changes } = await said();
+    expect(check).toMatch(BELOW);
+    expect(verdict).toMatch(BELOW);
+    expect(changes).toMatch(/: none$/);
+  });
+
+  it("B: an operator removed at 00:00:30, left out, and put back after the read three days later", async () => {
+    queue.push(...BASE(), ...calls("Q1DD", 2, M16 + 5 * HOUR), removed("Q0FF", M14 + 30_000), undone("Q0FF", M16 + DAY + 4 * HOUR));
+    await until(M14 + 30 * MIN);
+    expect(countLines()).toMatchObject([{ calls: 12, operators: 6 }]);
+    falsify(M14, { calls: 10, operators: 5 });
+    await until(M16 + DAY + 9 * HOUR);
+    expect(await readAt()).toBe(hourName(M16 + DAY));
+    const { check, verdict, changes } = await said();
+    expect(check).toMatch(BELOW);
+    expect(verdict).toMatch(BELOW);
+    expect(changes.split("\n").slice(1)).toEqual([
+      `  ${hourName(M14 - 2 * HOUR)}: 2 row(s) removed, 0 put back`,
+      `  ${hourName(M16 + DAY + 2 * HOUR)}: 0 row(s) removed, 2 put back`,
+    ]);
+  });
+
+  it("C: a new operator's call with two results counted, the read early", async () => {
+    let r: Rec;
+    queue.push(...BASE().slice(0, 10), ...calls("Q0FF", 1, M14 - 50 * MIN), ...MORE(),
+      { at: M14 - 40 * MIN, run: async () => { await score("Q0FF"); await send((r = record("Q0FF", "Q1DX", { logged: false }))); await send({ ...r, ok: false }); } });
+    await until(M14 + 30 * MIN);
+    expect(countLines()).toMatchObject([{ calls: 11, operators: 6 }]);
+    falsify(M14, { calls: 12, operators: 6 });
+    await until(M14 + 3 * HOUR);
+    const { check, verdict } = await said();
+    expect(verdict).toMatch(/12 calls from 6 operators; .*; the grader's own count 11 from 6\n    meets the size, but it may not have been met: .* as few as 10 calls from 5 operators/);
+    // The read alone cannot tell two records of one call from two calls: it says so.
+    expect(check).toMatch(/^the count .*two records of one call.*\n.*scored calls shown 13 from 6/);
+  });
+
+  it("an honest read with nothing to remark has no remark", async () => {
+    queue.push(...BASE().slice(0, 10), ...MORE());
+    await until(M15 + 3 * HOUR);
+    const { check, verdict, changes } = await said();
+    for (const text of [check, verdict]) {
+      expect(text).toMatch(/10 calls from 5 operators.*\n.*12 calls from 6 operators/);
+      expect(text).not.toMatch(/\n    /);
+    }
+    expect(changes).toMatch(/: none$/);
   });
 });
 
@@ -575,7 +637,7 @@ describe("one line a midnight, written with the look and in the chain before the
     await graded();
   });
 
-  it("lists the removals and undos of the 48 hours before the read, as rows and hours, and no earlier one", async () => {
+  it("lists the removals and undos from two days before the 14th midnight, as rows and hours, and no earlier one", async () => {
     queue.push(...BASE(), removed("Q0AA", M14 - 4 * DAY), undone("Q0AA", M14 - 3 * DAY), removed("Q0BB", M14 - 19.5 * HOUR), undone("Q0BB", M14 - 2.5 * HOUR));
     await until(M14 + 3 * HOUR);
     const { checked } = await graded();

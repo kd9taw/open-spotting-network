@@ -78,7 +78,7 @@ import { Worker } from "node:worker_threads";
 import { canonicalJson, hourName, publicPart } from "../src/fingerprints.ts";
 import { CAP, attemptKey, base, countCalls, noteIndex, scoreFor } from "../src/gate0.ts";
 import { predictP } from "./fit-version.mjs";
-import { FLOOR, SIZE, midnightLines, countsSaid } from "./midnight-lines.mjs";
+import { FLOOR, SIZE, midnightLines, changesSaid, countsSaid } from "./midnight-lines.mjs";
 
 export { SIZE };
 
@@ -240,7 +240,7 @@ export function checkRead(read, versions, doc, size = SIZE) {
  * undo left no line. A row removed long before the midnight is let count too, since a chain that
  * stood still hides when it was removed: what a count rests on is given back, not judged. `opOf` is
  * gradedCalls': the read's number of each operator. Returns the lines, each with its `recount`,
- * the lowest and the highest without the removed rows.
+ * the lowest and the highest without the removed rows, and the export's own count (`own`).
  */
 export function checkMidnights(read, lines, { outcomes, notes }, opOf) {
   const { version } = read, start = Date.parse(read.from);
@@ -275,8 +275,9 @@ export function checkMidnights(read, lines, { outcomes, notes }, opOf) {
     // And a call held twice with two results, neither counted, if one record was sent again since:
     // removed first, it left its old row removed, and the other now counts alone.
     if (gone) for (const o of sorted) if (o.at >= m) late.add(attemptKey(o.record));
-    const low = new Map(), high = new Map([...twice].filter(([user]) => either(user)).map(([user, keys]) => [user, keys.length]));
+    const own = new Map(), low = new Map(), high = new Map([...twice].filter(([user]) => either(user)).map(([user, keys]) => [user, keys.length]));
     for (const { user, key } of countCalls(since, notes, start / 1000, undefined, version).attempts) {
+      own.set(user, (own.get(user) ?? 0) + 1);
       high.set(user, (high.get(user) ?? 0) + 1);
       if (!either(user) && !late.has(key)) low.set(user, (low.get(user) ?? 0) + 1);
     }
@@ -285,7 +286,7 @@ export function checkMidnights(read, lines, { outcomes, notes }, opOf) {
     if (line.calls < calls(low) || line.calls > calls(high) + gone || most < low.size || fewest > high.size + gone) {
       throw new Error(`the count line for the midnight ${line.midnight}, ${line.calls} calls from ${line.operators ?? `under ${FLOOR}`} operators, cannot be right: by the export, ${calls(low)} to ${calls(high) + gone} calls from ${low.size} to ${high.size + gone} operators`);
     }
-    return { ...line, recount: { low: { calls: calls(low), operators: low.size }, high: { calls: calls(high), operators: high.size } } };
+    return { ...line, recount: { low: { calls: calls(low), operators: low.size }, high: { calls: calls(high), operators: high.size }, own: { calls: calls(own), operators: own.size } } };
   });
 }
 
@@ -632,7 +633,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(`version ${read.version}: the read's hours from ${read.from} to ${read.to} (the chain until ${read.until}, read at ${read.at}); params sha256 ${sha256(canonicalJson(doc))}, the announced hash`);
     if (gradedFile) writeFileSync(gradedFile, r.graded.map((h) => `${h}\n`).join(""));
     console.log(`version ${r.version}: ${r.counted} counted calls (the size is tested on these), ${r.calls} graded after the marker cap, from ${r.operators} operators over ${r.days} days; ${r.unscored} without a score (coverage ${pct(r.coverage)}); ${r.capped} past an operator's first 100; ${r.markerCapped} past a marker's 100 in a day`);
-    for (const l of countsSaid(r.midnights)) console.log(l);
+    for (const l of [...countsSaid(r.midnights), ...changesSaid(read)]) console.log(l);
     if (r.calls < SIZE.calls || r.operators < SIZE.operators) console.log(`  after the marker cap the graded calls are under ${SIZE.calls} from ${SIZE.operators}: graded all the same, the size being tested before the cap (D2)`);
     for (const m of r.manyMarkers) console.log(`  operator ${m.op} graded from ${m.markers} markers on ${m.day}`);
     const differ = Object.entries(r.disagree);
