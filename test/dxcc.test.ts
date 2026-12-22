@@ -3,7 +3,7 @@
 // made up (Q0 prefix).
 import { readFileSync } from "node:fs";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DxModel, FieldDoc, Hour } from "../src/dxcc";
 
 vi.mock("cloudflare:workers", () => ({
@@ -823,10 +823,10 @@ describe("the hourly rebuild: earlier hours made in one run of their own, taken 
     : k === "dxcc/last.json" ? (JSON.parse(v) as { keys: number[] }).keys.includes(gone)
     : k === "dxcc/next/JO.json" ? !!row(JSON.parse(v) as FieldDoc, "20m", 230)
     : false).map(([k]) => k);
-  /** A bucket that awaits `then` once, just before its `n`th call; `calls` counts them. */
-  const pausing = (b: B, n: number, then: () => Promise<unknown>) => {
+  /** A bucket that awaits `then` once, just before its `n`th call, or before that and every later one; `calls` counts them. */
+  const pausing = (b: B, n: number, then: () => Promise<unknown>, onward = false) => {
     let i = 0;
-    const step = async () => { if (i++ === n) await then(); };
+    const step = async () => { const k = i++; if (k === n || (onward && k > n)) await then(); };
     return {
       calls: () => i,
       bucket: {
@@ -969,7 +969,7 @@ describe("the hourly rebuild: earlier hours made in one run of their own, taken 
     expect(r.made).toEqual([]);
     expect(stateOf(undone.bucket).hours).toEqual(before);
     for (let n = 0; n < undone.calls() - asked; n++) {
-      const b = copy(start), p = pausing(b, n, async () => { throw new Error("killed"); });
+      const b = copy(start), p = pausing(b, n, async () => { throw new Error("killed"); }, true);
       await expect(run(END + 2 * Q + 7 * MIN, tiny(), fakeBridge(rows), p.bucket)).rejects.toThrow("killed");
       b.held.set(WITHHELD_KEY, removalsList(["Q0RD"]));
       for (let k = 3; k <= 8; k++) {
@@ -1092,7 +1092,7 @@ describe("the hourly rebuild: earlier hours made in one run of their own, taken 
     await run(END + Q + 7 * MIN, tiny(), fakeBridge(rows), whole.bucket);
     for (let n = 0; n < whole.calls(); n++) {
       const b = copy(start);
-      const p = pausing(b, n, async () => { throw new Error("killed"); });
+      const p = pausing(b, n, async () => { throw new Error("killed"); }, true);
       await expect(run(END + Q + 7 * MIN, tiny(), fakeBridge(rows), p.bucket)).rejects.toThrow("killed");
       const capture = counting(rows);
       await run(END + 2 * Q + 7 * MIN, tiny(), capture, b);
@@ -1451,5 +1451,215 @@ describe("R2's internal error (10001)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("a storage fault: R2 refuses puts with its internal error (10001)", () => {
+  type B = ReturnType<typeof fakeBucket>;
+  const MIN = 60_000;
+  const c = K(EN, "20m", 291);
+  const rows = hours(END - 6 * H, END + 4 * H);
+  const at = (k: number) => END + k * Q + 7 * MIN;
+  const go = (b: B, k: number, capture: Parameters<typeof X.refreshDxcc>[1]["capture"] = fakeBridge(rows)) => run(at(k), tiny(), capture, b);
+  const copy = (b: B) => { const x = fakeBucket(); x.held.clear(); for (const [k, v] of b.held) x.held.set(k, v); return x; };
+  /** A server that ran all along to just before END's run, which grades the hour before. */
+  const ready = async () => {
+    const b = fakeBucket();
+    storeHours(b, heldHours(END - H).map((e) => hourWith(e, [[c, 1]])));
+    for (let k = -4; k < 0; k++) await go(b, k);
+    return b;
+  };
+  const served = (b: B) => Object.fromEntries([...b.held].filter(([k]) => k.startsWith("dxcc/next")).sort());
+  const index = (b: B) => JSON.parse(b.held.get("dxcc/next.json")!) as { asOf: number; fields: string[]; missing?: string[] };
+  const state = (b: B) => JSON.parse(b.held.get("dxcc/state.json")!) as { hours: number[] };
+  const ask = (b: B, field: string, now: number) => X.dxccNext(new URL(`https://x/v0/dxcc/next?field=${field}`), { bucket: b, cache: fakeCache() as never, now });
+  /** Without the live grade: which hours are graded depends on the runs that failed. */
+  const sameHours = (b: B, want: B) => {
+    expect(state(b)).toEqual(state(want));
+    const hs = (x: B) => [...x.held].filter(([k]) => k.startsWith("dxcc/h/")).sort();
+    expect(hs(b)).toEqual(hs(want));
+  };
+  let logged: ReturnType<typeof vi.spyOn>, start: B, faultyPuts: typeof import("./r2-flaky").faultyPuts, through: typeof import("./r2-flaky").throughRetries;
+  beforeEach(async () => {
+    ({ faultyPuts, throughRetries: through } = await import("./r2-flaky"));
+    start = await ready();
+    vi.useFakeTimers({ now: END + 7 * MIN, toFake: ["Date", "setTimeout"] });
+    logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    logged.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ["the kept quarters", (k: string) => k.startsWith("dxcc/q/")],
+    ["the hourly files", (k: string) => k.startsWith("dxcc/h/")],
+    ["the last chances and the grade", (k: string) => /^dxcc\/(last|grade)/.test(k)],
+    ["all of these", (k: string) => /^dxcc\/([qh]|grade)\/|last/.test(k)],
+  ])("for an hour on %s: the figures are those of no fault, byte for byte, and after it all fills in", async (_, fails) => {
+    const want = copy(start), b = copy(start), f = faultyPuts(b, fails);
+    for (let k = 0; k < 4; k++) {
+      await go(want, k);
+      const capture = counting(rows);
+      await through(go(b, k, capture));
+      expect(capture.quarters.length).toBeLessThanOrEqual(X.QUARTERS_PER_RUN);
+      expect(served(b), `run ${k}`).toEqual(served(want));
+    }
+    f.on = false;
+    // With neither the hour nor its quarters kept, the next clock hour's run cannot make both hours
+    // from the capture: its chances are null, never others, until the hour after.
+    const noChance = (s: Record<string, string>) => Object.entries(s).map(([k, v]) => [k, (JSON.parse(v) as Partial<FieldDoc>).rows?.map((r) => [...r.slice(0, 3), ...r.slice(4)]) ?? v]);
+    for (let k = 4; k < 9; k++) {
+      await go(want, k);
+      await go(b, k);
+      expect(noChance(served(b)), `run ${k}`).toEqual(noChance(served(want)));
+    }
+    expect(served(b)).toEqual(served(want));
+    sameHours(b, want);
+  });
+
+  it("one field's document refused: the others are served, that field says so, and the hour's next run writes it", async () => {
+    const want = copy(start), b = copy(start), f = faultyPuts(b, (k) => k === "dxcc/next/JO.json");
+    await go(want, 0);
+    await through(go(b, 0));
+    expect(index(b)).toEqual({ ...index(want), missing: ["JO"] });
+    const now = END + 9 * MIN;
+    expect(await (await ask(b, "EN", now)).text()).toBe(await (await ask(want, "EN", now)).text());
+    const jo = await ask(b, "JO", now);
+    expect(jo.status).toBe(503);
+    expect(((await jo.json()) as { why: string }).why).toBe(X.TEXT.rebuilding);
+    f.on = false;
+    await go(want, 1);
+    await go(b, 1);
+    expect(served(b)).toEqual(served(want));
+    // Written, the hour is not written again.
+    const after = f.tries.length;
+    await go(b, 2);
+    expect(f.tries.slice(after).filter((k) => k.startsWith("dxcc/next"))).toEqual([]);
+  });
+
+  it("the index refused: the run fails with its hour on record, and the next writes it with no quarter read again", async () => {
+    const want = copy(start), b = copy(start), f = faultyPuts(b, (k) => k === "dxcc/next.json");
+    await go(want, 0);
+    await expect(through(go(b, 0))).rejects.toThrow("(10001)");
+    expect(state(b)).toEqual(state(want));
+    f.on = false;
+    const capture = counting(rows);
+    await go(b, 1, capture);
+    expect(capture.quarters).toEqual([END + Q]);
+    expect(served(b)).toEqual(served(want));
+  });
+
+  it("the record of held hours refused: the figures are out, the rebuild's hours stay for the next run", async () => {
+    const want = copy(start), b = copy(start);
+    b.held.set(`dxcc/b/${END - 26 * H}.json`, JSON.stringify({ v: 1, rm: [], hour: D.hourToJson(hourWith(END - 26 * H, [[c, 1]])) }));
+    want.held.set(`dxcc/b/${END - 26 * H}.json`, b.held.get(`dxcc/b/${END - 26 * H}.json`)!);
+    const f = faultyPuts(b, (k) => k === "dxcc/state.json");
+    await go(want, 0);
+    await expect(through(go(b, 0))).rejects.toThrow("(10001)");
+    expect(served(b)).toEqual(served(want));
+    expect(b.held.has(`dxcc/b/${END - 26 * H}.json`)).toBe(true);
+    f.on = false;
+    await go(want, 1);
+    await go(b, 1);
+    sameHours(b, want);
+    expect(b.held.has(`dxcc/b/${END - 26 * H}.json`)).toBe(false);
+  });
+
+  it("an hour the rebuild made that cannot be taken in: counted in the figures, not on record, and left for the next run", async () => {
+    const e = END - 12 * H, key = `dxcc/b/${e}.json`;
+    const s = JSON.parse(start.held.get("dxcc/state.json")!) as { hours: number[] };
+    start.held.set("dxcc/state.json", JSON.stringify({ ...s, hours: s.hours.filter((h) => h !== e) }));
+    start.held.set(key, JSON.stringify({ v: 1, rm: [], hour: JSON.parse(start.held.get(`dxcc/h/${e}.json`)!) }));
+    start.held.delete(`dxcc/h/${e}.json`);
+    const want = copy(start), b = copy(start), f = faultyPuts(b, (k) => k === `dxcc/h/${e}.json`);
+    await go(want, 0);
+    await through(go(b, 0));
+    expect(served(b)).toEqual(served(want));
+    expect(state(b).hours).not.toContain(e);
+    expect(b.held.has(key)).toBe(true);
+    f.on = false;
+    await go(want, 1);
+    await go(b, 1);
+    sameHours(b, want);
+    expect(b.held.has(key)).toBe(false);
+  });
+
+  it("by chance for an hour: every reply is a whole document dated by its hour, and the next clock hour is as with no fault", async () => {
+    for (let seed = 1; seed <= 12; seed++) {
+      let s = seed;
+      const chance = () => (s = (s * 48271) % 2147483647) / 2147483647;
+      const want = copy(start), b = copy(start), f = faultyPuts(b, () => chance() < 0.5);
+      const docs = new Map([...want.held]), before = copy(start);
+      for (let k = 0; k < 4; k++) {
+        await go(want, k);
+        await through(go(b, k).catch((e: Error) => expect(e.message).toContain("(10001)")));
+        for (const f of ["EN", "JO"]) {
+          const got = b.held.get(`dxcc/next/${f}.json`);
+          expect([docs.get(`dxcc/next/${f}.json`), want.held.get(`dxcc/next/${f}.json`)], `seed ${seed} run ${k}`).toContain(got);
+          const r = await ask(b, f, at(k) + MIN);
+          const now = at(k) + MIN;
+          if (r.status === 200) expect([await (await ask(before, f, now)).text(), await (await ask(want, f, now)).text()]).toContain(await r.text());
+        }
+      }
+      f.on = false;
+      for (let k = 4; k < 9; k++) {
+        await go(want, k);
+        await go(b, k);
+      }
+      expect(served(b), `seed ${seed}`).toEqual(served(want));
+      sameHours(b, want);
+    }
+  }, 60_000);
+
+  it("on every put: the run makes few tries and waits seconds, leaves what was served, and one run after it the figures are there", async () => {
+    const want = copy(start), b = copy(start), before = served(b), f = faultyPuts(b, () => true);
+    const waits = vi.spyOn(globalThis, "setTimeout");
+    await expect(through(go(b, 0))).rejects.toThrow("(10001)");
+    expect(f.tries.length).toBeLessThan(60);
+    expect(waits.mock.calls.reduce((ms, [, w]) => ms + (w ?? 0), 0)).toBeLessThan(30_000);
+    waits.mockRestore();
+    expect(served(b)).toEqual(before);
+    f.on = false;
+    await go(want, 0);
+    await go(b, 1);
+    expect(served(b)).toEqual(served(want));
+  });
+
+  it("the removals list unreadable: the run still counts nothing and puts nothing", async () => {
+    const b = copy(start), f = faultyPuts(b, () => false);
+    b.held.delete(WITHHELD_KEY);
+    await expect(go(b, 0)).rejects.toThrow(/removals/);
+    expect(f.tries).toEqual([]);
+  });
+
+  it("a removal whose record cannot be stored: the run stops before it counts, and no figure holds the station after", async () => {
+    const b = copy(start), f = faultyPuts(b, (k) => k === "dxcc/state.json");
+    b.held.set(WITHHELD_KEY, removalsList(["Q0RD"], 1));
+    const capture = counting(rows);
+    await expect(through(go(b, 0, capture))).rejects.toThrow("(10001)");
+    expect(capture.quarters).toEqual([]);
+    expect(served(b)).toEqual({});
+    f.on = false;
+    await go(b, 1);
+    expect(index(b).asOf).toBe(END / 1000);
+    expect(row(fieldDoc("JO", b), "20m", 230)).toBeUndefined();
+  });
+
+  it("the rebuild: an hour that cannot be stored is left out and the others made; with every put refused it stops after three", async () => {
+    const b = fakeBucket(), want = fakeBucket();
+    const rebuild = (x: B, capture: Parameters<typeof X.rebuildDxcc>[1]["capture"] = fakeBridge(rows)) => X.rebuildDxcc(END + 12 * MIN, { bucket: x, capture });
+    const all = (await rebuild(want)).made;
+    expect(all.length).toBeGreaterThan(4);
+    const f = faultyPuts(b, (k) => k === `dxcc/b/${all[0]}.json`);
+    expect((await through(rebuild(b))).made).toEqual(all.slice(1));
+    f.on = false;
+    expect((await rebuild(b)).made).toEqual([all[0]]);
+    expect([...b.held].sort()).toEqual([...want.held].sort());
+    const down = fakeBucket();
+    faultyPuts(down, () => true);
+    const capture = counting(rows);
+    expect((await through(rebuild(down, capture))).made).toEqual([]);
+    expect(capture.quarters).toHaveLength(12);
   });
 });

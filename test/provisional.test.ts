@@ -415,6 +415,23 @@ describe("fix 1: the provisional figures never stop or delay bands/now", () => {
     await expect(cron(spots)).rejects.toThrow("the bucket refused");
     expect(bandsFiles(archive)).toEqual(await bandsAlone(spots));
   });
+  it("the state refused by R2's internal error: the figures are stored all the same, the run says it failed, and the next counts the quarter again", async () => {
+    const { faultyPuts, throughRetries } = await import("./r2-flaky");
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      const spots = quarter("Q9NEW", 12);
+      const f = faultyPuts(bucket, (k) => k === P.STATE_KEY);
+      await expect(throughRetries(cron(spots))).rejects.toThrow("(10001)");
+      const figures = bucket.held.get(P.PROVISIONAL_KEY);
+      expect(JSON.parse(figures as string).stations.Q9NEW).toBeDefined();
+      f.on = false;
+      await cron(spots);
+      expect(bucket.held.has(P.STATE_KEY)).toBe(true);
+      expect(bucket.held.get(P.PROVISIONAL_KEY)).toBe(figures);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("bands/now.json is stored before the provisional figures read anything", async () => {
     const order: string[] = [];
     const [get, put] = [bucket.get.bind(bucket), archive.put.bind(archive)];

@@ -37,7 +37,7 @@
 // of a million copies takes a few MB. Private: the chain is as tamper-evident as the owner's last
 // pull of it (tools/fetch-capture.mjs), nothing more; it is not decision 118's outside copy.
 import { GENESIS, link, sha256 } from "./fingerprints";
-import { putOnceMore } from "./r2-retry";
+import { putOnceMore, putThrice } from "./r2-retry";
 
 export const ISSUED = "issued/v1/";
 /** In key order: the manifest takes them in this order. */
@@ -93,7 +93,7 @@ export async function keepIssued(bucket: PutBucket, kind: IssuedKind, name: stri
   const key = `${ISSUED}${kind}/${dayName(Date.now())}/${name}.${extension(kind)}.gz`;
   try {
     const body = await gzip(text), hash = await sha256(text);
-    await putOnceMore(() => bucket.put(key, body, { customMetadata: { sha256: hash } }));
+    await putThrice(() => bucket.put(key, body, { customMetadata: { sha256: hash } }));
   } catch (e) {
     console.error(`issued: keeping ${kind} ${name} failed:`, e instanceof Error ? e.message : String(e));
   }

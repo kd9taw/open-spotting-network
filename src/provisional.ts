@@ -23,6 +23,7 @@ import type { SpotLike } from "./bands";
 import { quarterRows, type Capture } from "./bands-now";
 import { PROVISIONAL_RECEIVERS, TEXT, frozenKey } from "./card-shape";
 import { offsetOf, readFrozen, stationOf, type Frozen } from "./frozen";
+import { putThrice } from "./r2-retry";
 import { station } from "./stats";
 import { BANDS, CALL, MODES, gridCode, type SpotRow } from "./station-model";
 
@@ -435,13 +436,23 @@ export class Provisional {
     return { v: 1, asOf: Math.floor(this.state.through / 1000), stations };
   }
 
-  /** Stores the sums and open hours for the next run, and the figures for the cards. */
+  /**
+   * Stores the sums and open hours for the next run, and the figures for the cards. The figures
+   * are whole without the state: should only that fail, the next run counts these quarters again.
+   */
   async save(): Promise<void> {
     if (!this.state.through) return;
     // Counts only: never a callsign.
     if (this.dropped) console.log(JSON.stringify({ msg: "provisional-limit", dropped: this.dropped, ...this.held, peakReports: this.peakReports }));
     for (const [mode, m] of Object.entries(this.state.modes)) m.open = Object.fromEntries([...(this.hours.get(mode) ?? [])].map(([h, o]) => [h, hourOut(o)]));
-    await this.bucket.put(STATE_KEY, JSON.stringify(this.state));
-    await this.bucket.put(PROVISIONAL_KEY, JSON.stringify(this.doc()));
+    const failed = await this.store(STATE_KEY, this.state).then(() => null, (reason: unknown) => ({ reason }));
+    await this.store(PROVISIONAL_KEY, this.doc());
+    if (failed) throw failed.reason;
+  }
+
+  /** A function of its own so the state's text, over 20 MB at most, is let go before the figures are made. */
+  private async store(key: string, value: unknown): Promise<void> {
+    const text = JSON.stringify(value);
+    await putThrice(() => this.bucket.put(key, text));
   }
 }

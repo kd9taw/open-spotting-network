@@ -6,7 +6,10 @@
 // from the capture's older rows, within a budget of quarters. So a catch-up does not delay the
 // figures, save for the one hour that completes a chance (neededFirst); meanwhile they say what
 // is held (`next` null until the hours a chance needs are there, `days` the earlier days counted
-// so far). A run stopped at any step leaves what it stored, and the next goes on from there.
+// so far). A run stopped at any step leaves what it stored, and the next goes on from there. A
+// quarter or an hour that cannot be stored is logged and used all the same, and left for a later run
+// to make again; a field's document that cannot be is named in the index, and the hour's next run
+// writes the hour again.
 //
 // When many hours are missing (a removal, a cold start, an outage) those runs alone take hours, so a
 // rebuild on a trigger of its own, once an hour, makes every hour the next clock hour's figures read
@@ -51,7 +54,7 @@ import {
 import entityList from "./dxcc-entities.json";
 import { ATTRIBUTION } from "./intake";
 import { keepIssued } from "./issued";
-import { putOnceMore } from "./r2-retry";
+import { attempt, putEach, putOnceMore, putThrice } from "./r2-retry";
 
 /** The trigger: 7 minutes after each quarter hour, when the quarter's capture rows are all stored. */
 export const DXCC_CRON = "7,22,37,52 * * * *";
@@ -140,6 +143,8 @@ interface NextIndex {
   modes: string[];
   nextWhy: string | null;
   fields: string[];
+  /** Of those, the ones whose document this run could not store; absent for none. */
+  missing?: string[];
 }
 interface Grade {
   v: 1;
@@ -151,8 +156,17 @@ interface Bucket extends ReadBucket {
   delete(keys: string | string[]): Promise<void>;
   list(o: { prefix: string; limit: number; cursor?: string }): Promise<{ objects: { key: string }[]; truncated: boolean; cursor?: string }>;
 }
+/** Hours a rebuild makes and cannot store before it stops. */
+const HOURS_GIVEN_UP = 3;
 /** R2's most keys a list or delete takes. */
 const PAGE = 1000;
+
+/** What a run may still read of the capture, what it has read, and the last quarter it could not store. */
+interface Budget {
+  left: number;
+  read: number;
+  unsaved?: DxQuarterJson;
+}
 
 interface Deps {
   bucket: Bucket;
@@ -215,7 +229,7 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
   if (d.model.features.join() !== INPUTS.join()) throw new Error("dxcc: the model's features are not this code's");
   const now = Math.floor(at / QUARTER_MS) * QUARTER_MS;
   const withheld = await removals(d.bucket);
-  const budget = { left: QUARTERS_PER_RUN, read: 0 };
+  const budget: Budget = { left: QUARTERS_PER_RUN, read: 0 };
   let state = (await readJson<State>(d.bucket, STATE_KEY)) ?? { v: 1, hours: [], known: [] };
   // A station removed since the held hours were made: they are all made again without it.
   const rm = [...withheld].sort((a, b) => a - b);
@@ -227,7 +241,7 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
   // again, nor, when a removal was undone, leave a list naming a station it counted.
   if (rm.join() !== (state.rm ?? []).join()) {
     state.rm = rm;
-    await putOnceMore(() => d.bucket.put(STATE_KEY, JSON.stringify(state)));
+    await putThrice(() => d.bucket.put(STATE_KEY, JSON.stringify(state)));
   }
   const held = new Set(state.hours);
   const known = new Map<number, number>();
@@ -238,8 +252,11 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
   const end = Math.floor(now / HOUR_MS) * HOUR_MS;
   const wanted = new Set([...inputHours(end), ...usualHours(end)]);
   const madeNow: number[] = [];
-  const keep = async (h: Hour) => {
-    await putOnceMore(() => d.bucket.put(hKey(h.end), JSON.stringify(hourToJson(h))));
+  // Hours this run counts and could not store, and how to read each: never on record as held.
+  const loose = new Map<number, () => Promise<Hour | undefined>>();
+  const keep = async (h: Hour, again: () => Promise<Hour | undefined> = async () => h) => {
+    const text = JSON.stringify(hourToJson(h));
+    if (!(await attempt(`dxcc: storing ${hKey(h.end)}`, putOnceMore(() => d.bucket.put(hKey(h.end), text))))) loose.set(h.end, again);
     held.add(h.end);
     updateKnown(known, h);
     madeNow.push(h.end);
@@ -248,7 +265,7 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
   const built = (await d.bucket.list({ prefix: BUILT, limit: PAGE })).objects.map((o) => o.key);
   for (const key of built) {
     const b = await readJson<Built>(d.bucket, key);
-    if (b && !held.has(b.hour.end) && madeWithout(b.rm, withheld)) await keep(hourFromJson(b.hour));
+    if (b && !held.has(b.hour.end) && madeWithout(b.rm, withheld)) await keep(hourFromJson(b.hour), async () => hourFromJsonOrUndefined((await readJson<Built>(d.bucket, key))?.hour ?? null));
   }
   /** Makes and stores the hour ending at `e` unless it is held; false when the budget does not reach it. */
   const make = async (e: number): Promise<boolean> => {
@@ -260,15 +277,21 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
   };
 
   let asOf: number | null = null, chances = 0;
+  // Figures that cannot be given fail the run only once what it made is on record.
+  let failed: { reason: unknown } | null = null;
   if (await make(end)) {
     const index = await readJson<NextIndex>(d.bucket, NEXT_KEY);
-    if (!index || index.asOf < end / 1000) {
+    if (!index || index.asOf < end / 1000 || index.missing) {
       for (const e of neededFirst(end, held, budget.left)) await make(e);
-      ({ asOf, chances } = await hourly(d, end, held, known));
+      try {
+        ({ asOf, chances } = await hourly(d, end, held, loose, known));
+      } catch (reason) {
+        failed = { reason };
+      }
     }
   }
   // Earlier hours only in a run that gives no figures: the trees and every field are work enough.
-  if (asOf === null) {
+  if (asOf === null && !failed) {
     const oldest = (await d.capture.captureList(0, 1))[0]?.at ?? Infinity;
     for (const e of wanted) {
       // The capture starts too late in this hour for it to be a measure (hourMaker's rule): an
@@ -285,8 +308,11 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
   }
   // Before the sweeps: a quarter, or an hour the rebuild made, goes only once the hour is on record as held.
   knownKeys(known, end); // drops what is past the known hours
-  await putOnceMore(() => d.bucket.put(STATE_KEY, JSON.stringify({ v: 1, hours: [...held].sort((a, b) => a - b), known: [...known].flat(), ...(rm.length ? { rm } : {}) } satisfies State)));
-  if (built.length) await d.bucket.delete(built);
+  for (const e of loose.keys()) held.delete(e);
+  const text = JSON.stringify({ v: 1, hours: [...held].sort((a, b) => a - b), known: [...known].flat(), ...(rm.length ? { rm } : {}) } satisfies State);
+  await putThrice(() => d.bucket.put(STATE_KEY, text));
+  const taken = built.filter((k) => !loose.has(Number(k.slice(BUILT.length, -".json".length))));
+  if (taken.length) await d.bucket.delete(taken);
   // A quarter is kept 2 hours, then until its hour is made: swept on every run, oldest first,
   // one listing, so a quarter whose hour was made during an outage, or is no longer read, goes too.
   const quarters = await d.bucket.list({ prefix: "dxcc/q/", limit: PAGE });
@@ -296,6 +322,7 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
     return q <= now - QUARTERS_KEPT_MS && (held.has(e) || !wanted.has(e));
   });
   if (old.length) await d.bucket.delete(old);
+  if (failed) throw failed.reason;
   return { quarters: budget.read, made: madeNow, asOf, chances };
 }
 
@@ -303,6 +330,7 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
  * The rebuild: every hour the figures of the next clock hour read, ended by now, that is not held and
  * that the capture can make a measure, those a chance needs first, one at a time. None is counted until
  * a quarter's run takes it in. It reads no stored quarter: one may have been tallied before a removal.
+ * An hour that cannot be stored is left to the next rebuild; HOURS_GIVEN_UP of them end this one.
  */
 export async function rebuildDxcc(at: number, d: Omit<Deps, "model" | "reduced">): Promise<{ made: number[] }> {
   const end = Math.floor(at / HOUR_MS) * HOUR_MS;
@@ -315,6 +343,7 @@ export async function rebuildDxcc(at: number, d: Omit<Deps, "model" | "reduced">
     if (b && madeWithout(b.rm, withheld)) held.add(b.hour.end);
   }
   const made: number[] = [];
+  let failed = 0;
   for (const e of new Set([...inputHours(end + HOUR_MS), ...usualHours(end + HOUR_MS)])) {
     if (e > end || held.has(e)) continue;
     // Asked again for each hour: the capture's oldest rows go while this runs.
@@ -323,8 +352,8 @@ export async function rebuildDxcc(at: number, d: Omit<Deps, "model" | "reduced">
     const maker = hourMaker(e, withheld);
     for (let k = 0; k < 4; k++) maker.add(await tally(d.capture, e - k * QUARTER_MS, withheld));
     const built = JSON.stringify({ v: 1, rm: [...withheld], hour: hourToJson(maker.done()) } satisfies Built);
-    await putOnceMore(() => d.bucket.put(`${BUILT}${e}.json`, built));
-    made.push(e);
+    if (await attempt(`dxcc: storing ${BUILT}${e}.json`, putOnceMore(() => d.bucket.put(`${BUILT}${e}.json`, built)))) made.push(e);
+    else if (++failed === HOURS_GIVEN_UP) break;
   }
   return { made };
 }
@@ -337,7 +366,8 @@ async function tally(capture: Capture, end: number, withheld: ReadonlySet<number
 }
 
 /** The stored quarter ending at `end`, or tallied from the capture and stored while the budget lasts. */
-async function quarter(d: Deps, end: number, withheld: ReadonlySet<number>, budget: { left: number; read: number }): Promise<DxQuarterJson | undefined> {
+async function quarter(d: Deps, end: number, withheld: ReadonlySet<number>, budget: Budget): Promise<DxQuarterJson | undefined> {
+  if (budget.unsaved?.end === end) return budget.unsaved;
   const kept = await readJson<DxQuarterJson>(d.bucket, qKey(end));
   if (kept) return kept;
   if (budget.left <= 0) return undefined;
@@ -345,18 +375,21 @@ async function quarter(d: Deps, end: number, withheld: ReadonlySet<number>, budg
   budget.read++;
   // Kept even with no row: a hole stays a hole, and is not read again.
   const j = await tally(d.capture, end, withheld);
-  await putOnceMore(() => d.bucket.put(qKey(end), JSON.stringify(j)));
+  const text = JSON.stringify(j);
+  // Not stored, it is held for this run's own hour: one quarter at most.
+  if (!(await attempt(`dxcc: storing ${qKey(end)}`, putOnceMore(() => d.bucket.put(qKey(end), text))))) budget.unsaved = j;
   return j;
 }
 
 /** The hour ending at `end` from its four quarters, one at a time; undefined when the budget does not reach them. */
-async function makeHour(d: Deps, end: number, withheld: ReadonlySet<number>, budget: { left: number; read: number }): Promise<Hour | undefined> {
+async function makeHour(d: Deps, end: number, withheld: ReadonlySet<number>, budget: Budget): Promise<Hour | undefined> {
   const maker = hourMaker(end, withheld);
   for (let k = 0; k < 4; k++) {
     const q = await quarter(d, end - k * QUARTER_MS, withheld, budget);
     if (!q) return undefined;
     maker.add(q);
   }
+  delete budget.unsaved;
   return maker.done();
 }
 
@@ -373,9 +406,9 @@ function neededFirst(end: number, held: ReadonlySet<number>, left: number): numb
 }
 
 /** The hourly step: figures for the hour after `end`, the last hour graded, every field's document. */
-async function hourly(d: Deps, end: number, held: Set<number>, known: Map<number, number>): Promise<{ asOf: number; chances: number }> {
+async function hourly(d: Deps, end: number, held: Set<number>, loose: ReadonlyMap<number, () => Promise<Hour | undefined>>, known: Map<number, number>): Promise<{ asOf: number; chances: number }> {
   const keys = knownKeys(known, end);
-  const read = async (e: number) => (held.has(e) ? hourFromJsonOrUndefined(await readJson<HourJson>(d.bucket, hKey(e))) : undefined);
+  const read = async (e: number) => loose.get(e)?.() ?? (held.has(e) ? hourFromJsonOrUndefined(await readJson<HourJson>(d.bucket, hKey(e))) : undefined);
   const fields = d.model.fields ? new Set(d.model.fields.map(fieldIndex)) : null;
   const t = await buildTable(keys, read, end, { fields });
   const NF = INPUTS.length;
@@ -390,39 +423,48 @@ async function hourly(d: Deps, end: number, held: Set<number>, known: Map<number
 
   // The live grade: the chances given for the hour that has just ended, against its tally.
   const last = await readJson<Last>(d.bucket, LAST_KEY);
+  // A day's grade that could not be stored: this run's edge still counts it.
+  const unsaved = new Map<string, Grade>();
   if (last && last.asOf === (end - HOUR_MS) / 1000 && t.measured) {
     const day = utcDay(end - HOUR_MS);
     const g = (await readJson<Grade>(d.bucket, gradeKey(day))) ?? { v: 1, cuts: {} };
     const at = new Map(t.keys.map((k, i) => [k, i]));
     const before = g.cuts[last.cut]?.hours.length ?? 0;
     g.cuts[last.cut] = addGrade(g.cuts[last.cut], end, last, (k) => t.heard[at.get(k) ?? -1] === 1);
-    if (g.cuts[last.cut]!.hours.length !== before) await putOnceMore(() => d.bucket.put(gradeKey(day), JSON.stringify(g)));
+    if (g.cuts[last.cut]!.hours.length !== before && !(await attempt(`dxcc: storing ${gradeKey(day)}`, putThrice(() => d.bucket.put(gradeKey(day), JSON.stringify(g)))))) unsaved.set(day, g);
   }
   // Withheld by itself when the stored live edge of the last 7 days is at or under zero. With no
   // grade yet for this model's cut (a new model, the first hours) the edge is null and next is
   // given: the model passed its held-out check before it shipped, and grading starts next hour.
   const sums: (GradeSums | undefined)[] = [];
-  for (let k = 0; k < GRADE_DAYS; k++) sums.push((await readJson<Grade>(d.bucket, gradeKey(utcDay(end - k * DAY_MS)))) ?.cuts[d.model.cut]);
+  for (let k = 0; k < GRADE_DAYS; k++) {
+    const day = utcDay(end - k * DAY_MS);
+    sums.push((unsaved.get(day) ?? (await readJson<Grade>(d.bucket, gradeKey(day))))?.cuts[d.model.cut]);
+  }
   const live = edgeOf(sums);
   const nextWhy = live.edge !== null && live.edge <= 0 ? TEXT.nextWithheld : null;
 
   const r4 = (x: number) => Math.round(x * 10_000) / 10_000;
   // The grade is the full forecast's alone: a reduced hour stores no chance for it.
   const graded = <T>(list: T[]) => (t.reduced ? [] : list);
-  await putOnceMore(() => d.bucket.put(LAST_KEY, JSON.stringify({
+  const lastText = JSON.stringify({
     v: 1, asOf: end / 1000, cut: d.model.cut, keys: graded([...t.rows].map((i) => t.keys[i]!)), p: graded([...p].map(r4)), b: graded([...b].map(r4)),
-  } satisfies Last)));
+  } satisfies Last);
+  // Not stored, the next hour is not graded: `asOf` says whose chances the stored ones are.
+  await attempt(`dxcc: storing ${LAST_KEY}`, putThrice(() => d.bucket.put(LAST_KEY, lastText)));
 
   const docs = fieldDocs(t, nextWhy || !model ? null : p, { cut: d.model.cut, modes: d.model.modes, nextWhy });
   const texts = new Map<string, string>();
-  for (const [f, doc] of docs) {
-    const text = JSON.stringify(doc);
-    texts.set(fieldCode(f), text);
-    await putOnceMore(() => d.bucket.put(fieldKey(fieldCode(f)), text));
-  }
-  const index: NextIndex = { v: 1, asOf: end / 1000, measured: t.measured, cut: d.model.cut, modes: d.model.modes, nextWhy, fields: [...docs.keys()].map(fieldCode).sort() };
+  for (const [f, doc] of docs) texts.set(fieldCode(f), JSON.stringify(doc));
+  // One field that cannot be stored costs the others nothing: the index names it, the route says its
+  // figures are still being written (its document is of an earlier hour), and the hour's next run
+  // writes the hour again. With none stored the index stays as it was.
+  const { failed, error } = await putEach([...texts.keys()], (f) => d.bucket.put(fieldKey(f), texts.get(f)!));
+  if (failed.length && failed.length === texts.size) throw error;
+  if (failed.length) console.error(`dxcc: ${failed.length} of ${texts.size} field documents not stored:`, error instanceof Error ? error.message : String(error));
+  const index: NextIndex = { v: 1, asOf: end / 1000, measured: t.measured, cut: d.model.cut, modes: d.model.modes, nextWhy, fields: [...docs.keys()].map(fieldCode).sort(), ...(failed.length ? { missing: failed } : {}) };
   const indexText = JSON.stringify(index);
-  await putOnceMore(() => d.bucket.put(NEXT_KEY, indexText));
+  await putThrice(() => d.bucket.put(NEXT_KEY, indexText));
   // The hour's figures as issued (src/issued.ts): the index, then each field's document in its
   // order, each line the text stored. Never throws.
   await keepIssued(d.bucket, "dxcc-next", String(index.asOf), [indexText, ...index.fields.map((f) => texts.get(f)!)].map((l) => `${l}\n`).join(""));
