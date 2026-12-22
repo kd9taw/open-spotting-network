@@ -21,6 +21,9 @@
 //! On 2026-12-13 the owner approved naming the main switch in the "Station details" sentence
 //! on what is sent: "When you save while "Take part in OSN" and "Send contact outcomes"
 //! are on, they are also sent", in the fixture and the window.
+//! On 2026-12-21 the owner approved "for up to eight days" in place of "for eight days", on how
+//! long the server keeps its copy of a score reply: a copy no call followed is to go after about
+//! two days (decision 235). In the fixture, the window and the first-run screen.
 
 /// On the first-run screen only: it has no side bar, and nothing has been sent yet
 /// (the owner, 2026-12-05 and 2026-12-06). The notice's pointer to "What is sent" becomes
@@ -406,7 +409,7 @@ fn the_window_states_the_seven_points_of_the_guide_and_no_longer_says_no_signal_
     let window = texts(WINDOW, &["p", "small", "li", "h1"]).join("\n");
     let points: [(&str, &[&str]); 7] = [
         ("1. a record per station called twice, and what it holds", &["Each time you call a station at least twice", "with your callsign on it", "when you first called, the band and mode, your four-character locator, the station you called", "how strongly your radio last decoded it", "how many times you transmitted", "whether a contact was made"]),
-        ("2. once a minute: the callsigns decoded, each with its dB, kept eight days", &["the callsigns your radio is decoding with how strongly it hears each", "each with how strongly your radio heard it (its signal report in dB)", "with those signal reports, for eight days, then only the part for a station you called", "as long as that call's record"]),
+        ("2. once a minute: the callsigns decoded, each with its dB, kept up to eight days", &["the callsigns your radio is decoding with how strongly it hears each", "each with how strongly your radio heard it (its signal report in dB)", "with those signal reports, for up to eight days, then only the part for a station you called", "as long as that call's record"]),
         ("3. the internet address", &["The server sees your internet address, as any server does."]),
         ("4. not sent", &["No audio and no logbook are sent."]),
         ("5. how to stop", &["Stop sending", "Send contact outcomes", "Show scores", "in the side bar"]),
@@ -429,7 +432,7 @@ fn the_first_run_screen_states_the_seven_points_of_the_guide() {
     let screen = texts(first_run(), &["h1", "li"]).join("\n");
     let points: [(&str, &[&str]); 7] = [
         ("1. a record per station called twice, and what it holds", &["Each time you call a station at least twice", "with your callsign on it", "when you first called, the band and mode, your four-character locator, the station you called", "how strongly your radio last decoded it", "how many times you transmitted", "whether a contact was made"]),
-        ("2. once a minute: the callsigns decoded, each with its dB, kept eight days", &["the callsigns your radio is decoding with how strongly it hears each", "with those signal reports, for eight days, then only the part for a station you called", "as long as that call's record"]),
+        ("2. once a minute: the callsigns decoded, each with its dB, kept up to eight days", &["the callsigns your radio is decoding with how strongly it hears each", "with those signal reports, for up to eight days, then only the part for a station you called", "as long as that call's record"]),
         ("3. the internet address", &["The server sees your internet address, as any server does."]),
         ("4. not sent", &["No audio and no logbook are sent."]),
         ("5. how to stop", &[r#"turn off "Take part in OSN" under "What is sent", in the side bar of the main window."#]),
