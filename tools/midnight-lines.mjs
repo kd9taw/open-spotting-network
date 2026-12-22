@@ -13,8 +13,6 @@ const LATEST_DAYS = 56;
 /** Fewer operators than this are written as null: src/stats.ts FLOOR. */
 export const FLOOR = 5;
 const name = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
-/** Why an honest line can have a remark: said with it, since it accuses no one. */
-const WHY = "an honest count can look like this, after a removal, an undo or a repeated record, or with an operator new that day";
 const isCount = (n) => Number.isInteger(n) && n >= 0;
 
 /**
@@ -61,8 +59,10 @@ export function midnightLines(read, size = SIZE) {
 /**
  * Adds to each line what the read shows of its midnight, for countsSaid: `shown`, the scored calls of
  * the version stored before it that still stand (at most 100 an operator) and their operators,
- * which no count without a removal can pass; `gone`, the rows removed since they were hashed; and
- * `goneBefore`, those whose removal the chain held before the hour two before the midnight. On time,
+ * which no count without a removal can pass. Among them can be calls that never count (`init` "cq",
+ * an old program): a published row holds neither field, so they cannot be left out here. `gone`, the
+ * rows shown as removed; and `goneBefore`, those whose removal the chain held before the hour two
+ * before the midnight. On time,
  * those were out at the midnight and are not in its count; they can be only if they were removed
  * while the chain stood still past the midnight, which the read cannot show.
  */
@@ -102,32 +102,42 @@ export function changesOf(read) {
 export function changesSaid(read) {
   const changes = changesOf(read);
   return [
-    `removals and undos committed in the chain from two days before the 14th midnight to the pull, rows of any version:${changes.length ? "" : " none"}`,
+    `removals and undos committed in the chain from two days before the 14th midnight to the pull, rows of any version${changes.length ? ". An hour here is a place in the chain, not the time of the act: that usually came one to two hours after the hour began, so an act just after a midnight can stand under 22:00 the day before:" : ": none"}`,
     ...changes.map((c) => `  ${c.hour}: ${c.removed} row(s) removed, ${c.restored} put back`),
   ];
 }
 
 /**
  * The count lines (midnightLines, or grade-version's with `recount`) in words: what each count rests
- * on, whether one below `size` may have been met or, by the recount, one that meets it may not have
- * been, and those late. An honest line can have any of these remarks.
+ * on, whether one below `size` could have been met or, by the recount, one that meets it may not have
+ * been, and those late. An honest line can have any of these remarks but one: a count above what the
+ * read's rows can give, which the verdict refuses and the public check only says.
  */
 export function countsSaid(lines, size = SIZE) {
   const late = lines.filter((l) => l.late > 0);
+  const met = (c, o) => c >= size.calls && o >= size.operators;
   return [
-    "the count at each midnight from the 14th day, beside what the read shows of it (records: two records of one call show as two, and count once, or not at all if they disagree):",
+    `the count at each midnight from the 14th day, beside the scored calls the read shows as received before it (at most ${CAP} an operator). Those can include calls that never count, such as an answer to the operator's CQ, a call from an old program, or two records of one call that disagree; the read alone cannot tell them apart:`,
     ...lines.flatMap((l) => {
-      const r = l.recount, most = r?.high ?? l.shown;
-      const met = (c, o) => c >= size.calls && o >= size.operators;
-      const calls = Math.max(0, l.calls - most.calls), operators = Math.max(0, (l.operators ?? 0) - most.operators);
-      return [
-        `  ${l.midnight}: ${l.calls} calls from ${l.operators ?? `under ${FLOOR}`} operators; scored calls shown ${l.shown.calls} from ${l.shown.operators}; rows removed since hashed ${l.gone}${r ? `; by the export ${r.low.calls} to ${r.high.calls} from ${r.low.operators} to ${r.high.operators}, removed rows aside; the grader's own count ${r.own.calls} from ${r.own.operators}` : ""}`,
-        ...(calls || operators ? [`    ${calls} call(s) and ${operators} operator(s) can rest only on removed rows: of the ${l.gone}, ${l.goneBefore} were removed in the chain before the midnight, and those count only if the chain stood still over it`] : []),
-        ...(!met(l.calls, l.operators ?? 0) && met(most.calls + l.gone, most.operators + l.gone) ? [`    below the size, but it may have been met: what is left gives up to ${most.calls} calls from ${most.operators} operators${l.gone ? `, and the ${l.gone} removed row(s) could add to that` : ""}; ${WHY}`] : []),
-        ...(r && met(l.calls, l.operators ?? 0) && !met(r.low.calls, r.low.operators) ? [`    meets the size, but it may not have been met: what is left could give as few as ${r.low.calls} calls from ${r.low.operators} operators; ${WHY}`] : []),
-      ];
+      const r = l.recount, most = r?.high ?? l.shown, after = l.gone - l.goneBefore;
+      const calls = Math.max(0, l.calls - most.calls), operators = Math.max(0, (l.operators ?? 0) - most.operators), rows = Math.max(calls, operators);
+      const said = [`  ${l.midnight}: ${l.calls} calls from ${l.operators ?? `under ${FLOOR}`} operators; scored calls shown ${l.shown.calls} from ${l.shown.operators}; removed rows ${l.gone}${l.gone ? ` (removal in the chain well before the midnight ${l.goneBefore}, around it or after ${after})` : ""}${r ? `; by the export ${r.low.calls} to ${r.high.calls} from ${r.low.operators} to ${r.high.operators}, removed rows aside; the grader's own count ${r.own.calls} from ${r.own.operators}` : ""}`];
+      if (rows > l.gone) {
+        said.push(`    the read does not support this count: with every removed row it gives at most ${most.calls + l.gone} calls from ${most.operators + l.gone} operators. This check does not refuse the line for that`);
+      } else if (rows) {
+        said.push(`    at least ${calls} call(s) and ${operators} operator(s) of this count can come only from removed rows, ${rows > after ? `${rows - after} or more of them with the removal in the chain well before the midnight: those can count only if the chain was running behind then` : "as when they were removed after the midnight"}`);
+      }
+      // A row removed well before the midnight was out at it, unless the chain was behind: no reason to think the size was met.
+      if (!met(l.calls, l.operators ?? 0) && met(most.calls + after, most.operators + after)) {
+        const rest = `the ${after} row(s) with the removal in the chain around the midnight or after`;
+        said.push(`    below the size, but ${r ? `by the export it could have been met: up to ${most.calls} calls from ${most.operators} operators${after ? `, and ${rest}` : ""}` : `it could be met if all the shown calls counted${after ? ` and so did ${rest}` : ""}, which the read cannot tell`}. An honest line can look like this: a call may have been removed before the midnight, even if it is shown now, or have two records that disagree${r && !after ? "" : ", or be of a kind that never counts"}`);
+      }
+      if (r && met(l.calls, l.operators ?? 0) && !met(r.low.calls, r.low.operators)) {
+        said.push(`    meets the size, but the export can vouch for only ${r.low.calls} calls from ${r.low.operators} operators. An honest line can look like this: the other calls may since have been removed, put back or sent again, or be from an operator new shortly before the midnight`);
+      }
+      return said;
     }),
-    `count lines committed after their midnight's own hour: ${late.length || "none"}`,
+    `count lines late in the chain (one on time is in the hour before its midnight): ${late.length || "none"}`,
     ...late.map((l) => `  ${l.midnight}: ${l.late} hour(s) late, in hour ${l.hour}`),
   ];
 }

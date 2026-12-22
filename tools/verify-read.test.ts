@@ -66,11 +66,11 @@ describe("the count lines of a read", () => {
     const got = await check({ 14: [short], 15: [few], 16: [met] }, 16);
     expect(got).toMatchObject({ hours: 384, rows: 0, removed: 0, midnights: 3, changes: [] });
     expect(got.counts.map((l) => l.late)).toEqual([0, 0, 0]);
-    expect(countsSaid(got.counts).at(-1)).toMatch(/own hour: none$/);
+    expect(countsSaid(got.counts).at(-1)).toMatch(/count lines late in the chain .*: none$/);
     // A late one, after missed alarms, is still that midnight's, and is listed.
     const late = await check({ 14: [short], 16: [few, met] }, 16);
     expect(late.midnights).toBe(3);
-    expect(countsSaid(late.counts).slice(-2)).toEqual([expect.stringMatching(/own hour: 1$/), `  ${name(15 * 24)}: 24 hour(s) late, in hour ${name(16 * 24 - 1)}`]);
+    expect(countsSaid(late.counts).slice(-2)).toEqual([expect.stringMatching(/count lines late in the chain .*: 1$/), `  ${name(15 * 24)}: 24 hour(s) late, in hour ${name(16 * 24 - 1)}`]);
   });
 
   it("refuses a missing, doubled, stray, early or malformed line", async () => {
@@ -211,10 +211,10 @@ describe("the read verifier", () => {
     const run = () => execFileSync(process.execPath, ["tools/verify-read.mjs", join(dir, "read.json"), join(dir, "v0.jsonl")], { encoding: "utf8" });
     expect(run()).toMatch(/336 graded hour/);
     expect(run()).toMatch(/1 midnight\(s\) counted/);
-    // One scored call shown, one row removed since: what the count rests on is said.
-    expect(run()).toMatch(/3000 calls from 150 operators; scored calls shown 1 from 1; rows removed since hashed 1\n    2999 call\(s\) and 149 operator\(s\) can rest only on removed rows: of the 1, 1 were removed /);
-    expect(run()).toMatch(/own hour: none/);
-    expect(run()).toMatch(new RegExp(`to the pull, rows of any version:\\n  ${name(300)}: 1 row\\(s\\) removed, 0 put back\\n`));
+    // One scored call shown, one row removed: accepted, and said to be more than the read supports.
+    expect(run()).toMatch(/3000 calls from 150 operators; scored calls shown 1 from 1; removed rows 1 .*\n    the read does not support this count: with every removed row it gives at most 2 calls from 2 operators\. This check does not refuse the line for that\n/);
+    expect(run()).toMatch(/before its midnight\): none/);
+    expect(run()).toMatch(new RegExp(`to the pull, rows of any version\\. An hour here .*:\\n  ${name(300)}: 1 row\\(s\\) removed, 0 put back\\n`));
     writeFileSync(join(dir, "read.json"), JSON.stringify({ ...read, graded: [{ ...(read.graded[0] as object), rows: [] }, ...read.graded.slice(1)] }));
     expect(run).toThrow();
   });

@@ -322,7 +322,7 @@ describe("the review's cheats: a false line is refused, or what it rests on is p
     const { checked, g } = await graded();
     expect(checked.counts).toMatchObject([{ calls: 12, operators: 6, shown: { calls: 6, operators: 3 }, gone: 10, goneBefore: 10 }]);
     for (const counts of [checked.counts, g.midnights]) {
-      expect(countsSaid(counts).join("\n")).toMatch(/12 calls from 6 operators; .*6 from 3.*\n.*6 call\(s\) and 3 operator\(s\) can rest only on removed rows: of the 10, 10 were removed in the chain before the midnight/);
+      expect(countsSaid(counts).join("\n")).toMatch(/12 calls from 6 operators; .*6 from 3; removed rows 10 \(removal in the chain well before the midnight 10, around it or after 0\).*\n    at least 6 call\(s\) and 3 operator\(s\) of this count can come only from removed rows, 6 or more of them with the removal .* well before the midnight: those can count only if the chain was running behind then/);
     }
   });
 
@@ -330,7 +330,7 @@ describe("the review's cheats: a false line is refused, or what it rests on is p
     expect((await falseShort(removed("Q0FF", M14 + 20 * MIN)))[1]).toBe("ok");
     const { checked, g } = await graded();
     for (const counts of [checked.counts, g.midnights]) {
-      expect(countsSaid(counts, SIZE).join("\n")).toMatch(/2027-02-06T00:00:00Z: 10 calls from 5 operators; .*\n    below the size, but it may have been met: what is left gives up to 10 calls from 5 operators, and the 2 removed row\(s\) could add/);
+      expect(countsSaid(counts, SIZE).join("\n")).toMatch(/2027-02-06T00:00:00Z: 10 calls from 5 operators; .*removed rows 2 .*, around it or after 2\).*\n    below the size, but .*could .*met.* the 2 row\(s\) with the removal in the chain around the midnight or after/);
     }
   });
 
@@ -342,7 +342,7 @@ describe("the review's cheats: a false line is refused, or what it rests on is p
     const { checked, g } = await graded();
     for (const counts of [checked.counts, g.midnights]) {
       expect(counts.map((l: { late: number }) => l.late)).toEqual([6, 0]);
-      expect(countsSaid(counts).join("\n")).toMatch(/committed after their midnight's own hour: 1\n  2027-02-06T00:00:00Z: 6 hour\(s\) late, in hour 2027-02-06T05:00:00Z/);
+      expect(countsSaid(counts).join("\n")).toMatch(/in the hour before its midnight\): 1\n  2027-02-06T00:00:00Z: 6 hour\(s\) late, in hour 2027-02-06T05:00:00Z/);
     }
     // And the grader's own count shows which operators it allowed for.
     expect(countsSaid(g.midnights).join("\n")).toMatch(/10 calls from 5 operators; .*by the export 10 to 12 from 5 to 6/);
@@ -355,7 +355,8 @@ describe("the second review's false lines: each is said in words", { timeout: T 
     const { read, checked, g } = await graded();
     return { check: countsSaid(checked.counts, SIZE).join("\n"), verdict: countsSaid(g.midnights, SIZE).join("\n"), changes: changesSaid(read).join("\n") };
   };
-  const BELOW = /T00:00:00Z: 10 calls from 5 operators; .*\n    below the size, but it may have been met: what is left gives up to 12 calls from 6 operators; an honest count can look like this/;
+  const BELOW = /T00:00:00Z: 10 calls from 5 operators; .*\n    below the size, but it could be met if all the shown calls counted, which the read cannot tell\. An honest line can look like this: .* or be of a kind that never counts\n/;
+  const BELOW_EXPORT = /T00:00:00Z: 10 calls from 5 operators; .*\n    below the size, but by the export it could have been met: up to 12 calls from 6 operators\. An honest line can look like this: .*, or have two records that disagree\n/;
 
   it("A: a sixth operator first calling at 23:10 left out, the read a day later", async () => {
     queue.push(...BASE().slice(0, 10), ...calls("Q0FF", 2, M14 - 50 * MIN, 3 * MIN), ...MORE());
@@ -365,7 +366,7 @@ describe("the second review's false lines: each is said in words", { timeout: T 
     await until(M15 + 3 * HOUR);
     const { check, verdict, changes } = await said();
     expect(check).toMatch(BELOW);
-    expect(verdict).toMatch(BELOW);
+    expect(verdict).toMatch(BELOW_EXPORT);
     expect(changes).toMatch(/: none$/);
   });
 
@@ -378,7 +379,9 @@ describe("the second review's false lines: each is said in words", { timeout: T 
     expect(await readAt()).toBe(hourName(M16 + DAY));
     const { check, verdict, changes } = await said();
     expect(check).toMatch(BELOW);
-    expect(verdict).toMatch(BELOW);
+    expect(verdict).toMatch(BELOW_EXPORT);
+    // Removed at 00:00:30, and listed under 22:00 the day before: the heading says what an hour means.
+    expect(changes).toMatch(/An hour here is a place in the chain, not the time of the act/);
     expect(changes.split("\n").slice(1)).toEqual([
       `  ${hourName(M14 - 2 * HOUR)}: 2 row(s) removed, 0 put back`,
       `  ${hourName(M16 + DAY + 2 * HOUR)}: 0 row(s) removed, 2 put back`,
@@ -394,9 +397,34 @@ describe("the second review's false lines: each is said in words", { timeout: T 
     falsify(M14, { calls: 12, operators: 6 });
     await until(M14 + 3 * HOUR);
     const { check, verdict } = await said();
-    expect(verdict).toMatch(/12 calls from 6 operators; .*; the grader's own count 11 from 6\n    meets the size, but it may not have been met: .* as few as 10 calls from 5 operators/);
+    expect(verdict).toMatch(/12 calls from 6 operators; .*; the grader's own count 11 from 6\n    meets the size, but the export can vouch for only 10 calls from 5 operators\. An honest line can look like this/);
     // The read alone cannot tell two records of one call from two calls: it says so.
     expect(check).toMatch(/^the count .*two records of one call.*\n.*scored calls shown 13 from 6/);
+  });
+
+  it("a sixth operator whose calls never count: the check says so, and the verdict has no remark", async () => {
+    for (const x of [{ init: "cq" }, { app: "osn-companion/0.2.1" }]) {
+      await fresh();
+      queue = [...BASE().slice(0, 10), ...MORE(), ...[0, 1].map((i) => ({ at: M14 - 14 * HOUR + i * 7 * MIN, run: async () => { await score("Q0FF"); await send(record("Q0FF", "Q1DX", x)); } }))];
+      await until(M15 + 3 * HOUR);
+      expect(countLines()).toMatchObject([{ calls: 10, operators: 5 }, { calls: 12, operators: 6 }]);
+      const { check, verdict } = await said();
+      // The published row holds neither who called first nor the program.
+      expect(check).toMatch(/^the count .*calls that never count, .*the read alone cannot tell them apart:\n.*scored calls shown 12 from 6; removed rows 0\n/);
+      expect(check).toMatch(BELOW);
+      expect(verdict).not.toMatch(/\n    /);
+    }
+  });
+
+  it("an operator removed on day 3 gives no remark at the 14th midnight, and one removed after it does", async () => {
+    queue.push(...BASE(), ...MORE(), removed("Q0AA", S1 + 3 * DAY), removed("Q1DD", M15 + 20 * MIN));
+    await until(M15 + 3 * HOUR);
+    expect(countLines()).toMatchObject([{ calls: 10, operators: 5 }, { calls: 12, operators: 6 }]);
+    const { check, verdict } = await said();
+    for (const text of [check, verdict]) {
+      expect(text).toMatch(/2027-02-06T00:00:00Z: .*removed rows 2 \(removal in the chain well before the midnight 2, around it or after 0\).*\n  2027-02-07T00:00:00Z: .*removed rows 4 \(.*midnight 2, around it or after 2\)/);
+      expect(text).toMatch(/\n    at least 2 call\(s\) and 1 operator\(s\) of this count can come only from removed rows, as when they were removed after the midnight\n/);
+    }
   });
 
   it("an honest read with nothing to remark has no remark", async () => {
