@@ -1658,6 +1658,83 @@ describe("a storage fault: R2 refuses puts with its internal error (10001)", () 
     expect(served(b)).toEqual(served(want));
   });
 
+  describe("the live grade through refusals: every hour whose chances were stored is graded, once", () => {
+    const grades = (b: B) => [...b.held].filter(([k]) => k.startsWith("dxcc/grade/")).sort();
+    const sums = (b: B, day = "2026-12-10") => (JSON.parse(b.held.get(`dxcc/grade/${day}.json`) ?? "null") as { cuts: Record<string, { hours: number[]; cells: number }> } | null)?.cuts[tiny().cut];
+    const isGrade = (k: string) => k.startsWith("dxcc/grade/"), isLast = (k: string) => k === "dxcc/last.json";
+    /** The clock hours' runs, `n` of them from END's, against a twin with no fault. */
+    const hourly = async (b: B, want: B, from: number, n: number) => {
+      for (let i = from; i < from + n; i++) {
+        await go(want, 4 * i);
+        await through(go(b, 4 * i));
+        expect(served(b), `hour ${i}`).toEqual(served(want));
+      }
+    };
+
+    it.each([1, 2, 3])("the grade refused for %i hours: the next hour's run stores them all, as with no fault", async (n) => {
+      const want = copy(start), b = copy(start), f = faultyPuts(b, isGrade);
+      await hourly(b, want, 0, n);
+      expect(grades(b)).toEqual(grades(start));
+      f.on = false;
+      await hourly(b, want, n, 1);
+      expect(sums(want)!.hours).toContain(END / 1000);
+      expect(grades(b)).toEqual(grades(want));
+      // Written, it is owed no more.
+      expect(b.held.get("dxcc/last.json")).toBe(want.held.get("dxcc/last.json"));
+    });
+
+    it("the grade and the last chances refused in one run: the hour is graded by the next; only the chances never stored go ungraded", async () => {
+      const want = copy(start), b = copy(start), f = faultyPuts(b, (k) => isGrade(k) || isLast(k));
+      await hourly(b, want, 0, 1);
+      f.on = false;
+      await hourly(b, want, 1, 1);
+      expect(sums(b)!.hours).toEqual(sums(want)!.hours.filter((h) => h !== (END + H) / 1000));
+      expect(sums(b)!.hours).toContain(END / 1000);
+      await hourly(b, want, 2, 1);
+      expect(sums(b)!.hours).toContain((END + 2 * H) / 1000);
+    });
+
+    it("a grade owed, then stored by a run whose own last chances are refused: neither counted twice nor put back to less", async () => {
+      const want = copy(start), b = copy(start);
+      let fails = isGrade;
+      const f = faultyPuts(b, (k) => fails(k));
+      await hourly(b, want, 0, 1);
+      fails = isLast;
+      await hourly(b, want, 1, 1);
+      expect(grades(b)).toEqual(grades(want));
+      f.on = false;
+      const before = grades(b);
+      await hourly(b, want, 2, 1);
+      expect(grades(b)).toEqual(before);
+      await hourly(b, want, 3, 1);
+      expect(sums(b)!.hours).toEqual(sums(want)!.hours.filter((h) => h !== (END + 2 * H) / 1000));
+    });
+
+    it("a grade owed over midnight goes to its own day", async () => {
+      const night = Date.UTC(2026, 11, 11), b = fakeBucket(), hour = (e: number) => hourWith(e, [[c, 1]]);
+      storeHours(b, heldHours(night - H).map(hour));
+      const capture = fakeBridge(hours(night - 2 * H, night + 2 * H));
+      const f = faultyPuts(b, isGrade);
+      await through(run(night - H + 7 * MIN, tiny(), capture, b));
+      await through(run(night + 7 * MIN, tiny(), capture, b));
+      f.on = false;
+      await run(night + H + 7 * MIN, tiny(), capture, b);
+      expect(sums(b)!.hours).toEqual([night / 1000]);
+      expect(sums(b, "2026-12-11")!.hours).toEqual([(night + H) / 1000]);
+    });
+
+    it("a grade still owed counts in the edge that withholds the forecast", async () => {
+      const b = copy(start), last = JSON.parse(b.held.get("dxcc/last.json")!) as object;
+      const bad = { v: 1, cuts: { [tiny().cut]: { hours: [1, 2, 3], cells: 100, heard: 10, model: 9, base: 5, bins: [] } } };
+      b.held.set("dxcc/last.json", JSON.stringify({ ...last, owed: { "2026-12-09": bad } }));
+      faultyPuts(b, isGrade);
+      for (const k of [0, 4]) {
+        await through(go(b, k));
+        expect(fieldDoc("EN", b)!.nextWhy, `run ${k}`).toBe(X.TEXT.nextWithheld);
+      }
+    });
+  });
+
   it("the removals list unreadable: the run still counts nothing and puts nothing", async () => {
     const b = copy(start), f = faultyPuts(b, () => false);
     b.held.delete(WITHHELD_KEY);

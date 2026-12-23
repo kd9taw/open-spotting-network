@@ -133,6 +133,8 @@ interface Last {
   keys: number[];
   p: number[];
   b: number[];
+  /** The days' grades that could not be stored, by day, for the next hour's run to store; absent for none. */
+  owed?: Record<string, Grade>;
 }
 /** Written last each hour: the hour's own figures, and the fields with a document. */
 interface NextIndex {
@@ -150,6 +152,7 @@ interface Grade {
   v: 1;
   cuts: Record<string, GradeSums>;
 }
+const hoursGraded = (g: Grade | null): number => Object.values(g?.cuts ?? {}).reduce((n, s) => n + s.hours.length, 0);
 
 /** The bucket as R2 serves it: the cron also lists and deletes many keys at once. */
 interface Bucket extends ReadBucket {
@@ -424,25 +427,32 @@ async function hourly(d: Deps, end: number, held: Set<number>, loose: ReadonlyMa
     b[w] = baselineChance(model, x);
   }
 
-  // The live grade: the chances given for the hour that has just ended, against its tally.
+  // The live grade: the last chances stored, against the tally of the hour they were given for: the
+  // one that has just ended, or an earlier one when no run since could store its own.
   const last = await readJson<Last>(d.bucket, LAST_KEY);
-  // A day's grade that could not be stored: this run's edge still counts it.
-  const unsaved = new Map<string, Grade>();
-  if (last && last.asOf === (end - HOUR_MS) / 1000 && t.measured) {
-    const day = utcDay(end - HOUR_MS);
-    const g = (await readJson<Grade>(d.bucket, gradeKey(day))) ?? { v: 1, cuts: {} };
+  // The days' grades not yet stored: this run's edge counts them, and what it cannot store either
+  // goes with its own chances to the next. One owed is the stored one with hours added, or, once
+  // stored, the other way about: the one with more hours is the whole.
+  const owed = new Map<string, Grade>();
+  for (const [day, g] of Object.entries(last?.owed ?? {})) if (hoursGraded(g) > hoursGraded(await readJson<Grade>(d.bucket, gradeKey(day)))) owed.set(day, g);
+  const ended = last ? last.asOf * 1000 + HOUR_MS : Infinity;
+  const tallied = ended === end ? t : ended < end ? await read(ended) : undefined;
+  if (last && tallied?.measured) {
+    const day = utcDay(ended - HOUR_MS);
+    const g = owed.get(day) ?? (await readJson<Grade>(d.bucket, gradeKey(day))) ?? { v: 1, cuts: {} };
     const at = new Map(t.keys.map((k, i) => [k, i]));
-    const before = g.cuts[last.cut]?.hours.length ?? 0;
-    g.cuts[last.cut] = addGrade(g.cuts[last.cut], end, last, (k) => t.heard[at.get(k) ?? -1] === 1);
-    if (g.cuts[last.cut]!.hours.length !== before && !(await attempt(`dxcc: storing ${gradeKey(day)}`, putThrice(() => d.bucket.put(gradeKey(day), JSON.stringify(g)))))) unsaved.set(day, g);
+    const before = hoursGraded(g);
+    g.cuts[last.cut] = addGrade(g.cuts[last.cut], ended, last, (k) => ("n" in tallied ? (tallied.n.get(k) ?? 0) > 0 : t.heard[at.get(k) ?? -1] === 1));
+    if (hoursGraded(g) !== before) owed.set(day, g);
   }
+  for (const [day, g] of owed) if (await attempt(`dxcc: storing ${gradeKey(day)}`, putThrice(() => d.bucket.put(gradeKey(day), JSON.stringify(g))))) owed.delete(day);
   // Withheld by itself when the stored live edge of the last 7 days is at or under zero. With no
   // grade yet for this model's cut (a new model, the first hours) the edge is null and next is
   // given: the model passed its held-out check before it shipped, and grading starts next hour.
   const sums: (GradeSums | undefined)[] = [];
   for (let k = 0; k < GRADE_DAYS; k++) {
     const day = utcDay(end - k * DAY_MS);
-    sums.push((unsaved.get(day) ?? (await readJson<Grade>(d.bucket, gradeKey(day))))?.cuts[d.model.cut]);
+    sums.push((owed.get(day) ?? (await readJson<Grade>(d.bucket, gradeKey(day))))?.cuts[d.model.cut]);
   }
   const live = edgeOf(sums);
   const nextWhy = live.edge !== null && live.edge <= 0 ? TEXT.nextWithheld : null;
@@ -451,9 +461,10 @@ async function hourly(d: Deps, end: number, held: Set<number>, loose: ReadonlyMa
   // The grade is the full forecast's alone: a reduced hour stores no chance for it.
   const graded = <T>(list: T[]) => (t.reduced ? [] : list);
   const lastText = JSON.stringify({
-    v: 1, asOf: end / 1000, cut: d.model.cut, keys: graded([...t.rows].map((i) => t.keys[i]!)), p: graded([...p].map(r4)), b: graded([...b].map(r4)),
+    v: 1, asOf: end / 1000, cut: d.model.cut, keys: graded([...t.rows].map((i) => t.keys[i]!)), p: graded([...p].map(r4)), b: graded([...b].map(r4)), ...(owed.size ? { owed: Object.fromEntries(owed) } : {}),
   } satisfies Last);
-  // Not stored, the next hour is not graded: `asOf` says whose chances the stored ones are.
+  // Not stored, the next hour is not graded: `asOf` says whose chances the stored ones are, and with
+  // them a later run makes again the grade this one could not store.
   await attempt(`dxcc: storing ${LAST_KEY}`, putThrice(() => d.bucket.put(LAST_KEY, lastText)));
 
   const docs = fieldDocs(t, nextWhy || !model ? null : p, { cut: d.model.cut, modes: d.model.modes, nextWhy });
