@@ -441,6 +441,8 @@ describe("a step", () => {
 });
 
 describe("a midnight's count is not put off to the next hour", () => {
+  const LEFT = "reads: version 1's count at 2027-02-06T00:00:00Z: the hour's work did not finish in 3 tries, left to the next hour";
+
   for (const [how, gone, before] of [["the process is lost", true, 0], ["the alarm fails", false, 0], ["the process is lost", true, 2], ["the alarm fails", false, 2]] as const) {
     it(`where ${how} after any query of the ${before ? "alarm of a later step" : "midnight's alarm"}`, { timeout: 120_000 }, async () => {
       await evening(60);
@@ -480,8 +482,22 @@ describe("a midnight's count is not put off to the next hour", () => {
     }
     expect(Date.now() - from).toBeLessThan(HOUR);
     expect(work).toHaveBeenCalledTimes(3);
+    // Logged once, though the requests go on asking for an alarm each minute.
+    expect(log.mock.calls.filter((c: unknown[]) => String(c[0]).startsWith("reads:"))).toEqual([[LEFT]]);
     restart();
     await finish();
+  });
+
+  it("where the hour's work is cut off three times once the chain has reached the midnight, the count is made, and none is logged as left", async () => {
+    await evening(60);
+    const chain = outcomes.chainHours.bind(outcomes);
+    const work = vi.fn(async () => { await chain(); throw new Error("cut off"); });
+    outcomes.chainHours = work;
+    expect(await finish()).toBeLessThan(10 * MIN);
+    await request(() => outcomes.undoSetAside("Q0AZ"));
+    await nextAlarm();
+    expect(work).toHaveBeenCalledTimes(3);
+    expect(log.mock.calls.filter((c: unknown[]) => String(c[0]).startsWith("reads:"))).toEqual([]);
   });
 });
 
@@ -500,8 +516,8 @@ describe("while a midnight waits", () => {
     while (Date.now() < M14 + 30 * MIN) {
       if (alarmAt !== null && alarmAt <= Date.now()) await runAlarm();
       await request(async () => {
-        expect(outcomes.undoSetAside("Q0AZ")).toEqual({ error: { status: 409, why: "a midnight's count for the running score version is not written yet: undo after this hour's alarm" } });
-        expect(outcomes.withdraw(1)).toEqual({ error: { status: 409, why: "version 1: a midnight's count is not written yet: withdraw after this hour's alarm" } });
+        expect(outcomes.undoSetAside("Q0AZ")).toEqual({ error: { status: 409, why: "a midnight's count for the running score version is not written yet: try again in a few minutes" } });
+        expect(outcomes.withdraw(1)).toEqual({ error: { status: 409, why: "version 1: a midnight's count is not written yet: try again in a few minutes" } });
         expect(await outcomes.readVersion(1)).toEqual({ error: { status: 409, why: "version 1: the read's conditions have not been met at any midnight yet" } });
       });
       if (Date.now() % MIN === 0) {

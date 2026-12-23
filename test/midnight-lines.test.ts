@@ -757,7 +757,7 @@ describe("alarms missed: each count is as at its midnight", { timeout: T }, () =
     queue.push(...BASE(), ...MORE(), removed("Q0FF", M14 - 2 * HOUR));
     await until(M14 + 4 * HOUR);
     const r = await call("/v0/removal", { method: "DELETE", body: { call: "Q0FF" } });
-    expect([r.status, ((await r.json()) as { why: string }).why]).toEqual([409, expect.stringMatching(/undo after this hour's alarm/)]);
+    expect([r.status, ((await r.json()) as { why: string }).why]).toEqual([409, "a midnight's count for the running score version is not written yet: try again in a few minutes"]);
     expect((await all<{ id: number; record: Rec }>("/v0/outcomes")).some((o) => o.record.call === "Q0FF")).toBe(false);
     await remove("Q0EE"); // since the midnight: still counted at it
     expect((await all<{ id: number; record: Rec }>("/v0/outcomes")).some((o) => o.record.call === "Q0EE")).toBe(false);

@@ -21,9 +21,9 @@
 // version's read size at one UTC midnight, the counted calls and the operators who made them, both
 // null under five operators, as GET /v0/stats hides them.
 // From the 14th midnight after a version's start to its read there is one for each,
-// and the read is at the first that meets the size. It is written when the server looks at that
-// midnight, at the hourly alarm after it, and committed in the hour before the midnight, or in a
-// later one after missed alarms.
+// and the read is at the first that meets the size. It is written once the server has counted that
+// midnight, in small steps in the minutes after the hourly alarm that follows it, and committed in
+// the hour before the midnight, or in a later one after missed alarms.
 // For the hour starting at `hour` (written as 2027-01-15T08:00:00Z):
 //   leaf       = SHA-256(version + "\n" + SHA-256(row)), `version` being the row's
 //                pub.version, or SHA-256(line). A read shows a row of another version

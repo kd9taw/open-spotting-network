@@ -357,7 +357,9 @@ export class Outcomes extends DurableObject<Env> {
     if (!this.hourDue(hour, info?.isRetry === true)) { // an alarm for a step
       // The next hour's is set, and written (sync), first, so a step cut off neither loses it nor is tried again as the hour's work.
       await this.ctx.storage.setAlarm(this.afterCutOff(hour + HOUR_MS));
+      const left = this.leftToNextHour(hour);
       await this.ctx.storage.sync();
+      if (left) console.error(left);
       return this.step(hour + HOUR_MS);
     }
     const waits = await this.beginHour(hour);
@@ -393,6 +395,17 @@ export class Outcomes extends DurableObject<Env> {
     const begun = sql.exec<{ tries: number; done: number }>("SELECT tries, done FROM read_hour WHERE hour = ?", hour).toArray()[0];
     if (begun) return !begun.done && begun.tries < HOUR_TRIES;
     return isRetry || sql.exec("SELECT 1 FROM stats_build WHERE hour = ?", hour).toArray().length === 0;
+  }
+
+  /**
+   * What to log, once an hour, where `hour`'s work was cut off HOUR_TRIES times and so a midnight waits
+   * for the next hour's: `tries` is put one past them, written with the alarm's own sync. Else undefined.
+   */
+  private leftToNextHour(hour: number): string | undefined {
+    const v = this.versions().find((x) => this.midnightDue(x.id) !== null);
+    if (!v || this.countDue()) return;
+    if (this.ctx.storage.sql.exec("UPDATE read_hour SET tries = tries + 1 WHERE hour = ? AND done = 0 AND tries = ? RETURNING tries", hour, HOUR_TRIES).toArray().length === 0) return;
+    return `reads: version ${v.id}'s count at ${hourName(this.midnightDue(v.id)!)}: the hour's work did not finish in ${HOUR_TRIES} tries, left to the next hour`;
   }
 
   /** The alarm to set before a step, should it be cut off before it sets its own: `next`, the next hour's, or a minute on where a midnight's count is due. */
@@ -873,7 +886,7 @@ export class Outcomes extends DurableObject<Env> {
     if (!v) return { error: { status: 404, why: "version: no such version" } };
     if (v.read !== null || v.undecided !== null) return { error: { status: 409, why: `version ${v.id}: already read` } };
     if (v.withdrawn !== null) return { error: { status: 409, why: `version ${v.id}: already withdrawn` } };
-    if (this.midnightDue(v.id) !== null) return { error: { status: 409, why: `version ${v.id}: a midnight's count is not written yet: withdraw after this hour's alarm` } };
+    if (this.midnightDue(v.id) !== null) return { error: { status: 409, why: `version ${v.id}: a midnight's count is not written yet: try again in a few minutes` } };
     this.ctx.storage.sql.exec("UPDATE score_versions SET withdrawn = ? WHERE id = ?", Date.now(), v.id);
     return { value: this.listVersions().versions.find((x) => x.version === v.id) };
   }
@@ -1244,7 +1257,7 @@ export class Outcomes extends DurableObject<Env> {
   undoSetAside(call: string) {
     this.wakeForCount();
     if (this.midnightWaits()) {
-      return { error: { status: 409 as const, why: "a midnight's count for the running score version is not written yet: undo after this hour's alarm" } };
+      return { error: { status: 409 as const, why: "a midnight's count for the running score version is not written yet: try again in a few minutes" } };
     }
     const forms = this.formsOf(call);
     const back = this.setAsideCounts(forms);
