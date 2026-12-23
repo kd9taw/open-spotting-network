@@ -1,4 +1,4 @@
-// GET /v0/stats's midnight figures (statsStep) and a version's read size (versionSize) at scale: read
+// GET /v0/stats's midnight figures (statsStep) and a version's read size (countStep) at scale: read
 // from the call rows a page at a time, never all at once, and the same figures as the
 // whole-table computation they replace. That computation is kept below, as it was on
 // 2026-12-09, as the reference the paged one is compared with on generated data.
@@ -349,7 +349,7 @@ describe("the midnight figures: built a step at a time, the same figures", () =>
   }
 });
 
-describe("versionSize: read a page at a time, the same size at every midnight", () => {
+describe("a version's count at a midnight: a page at a time, the same size at every midnight", () => {
   for (const [seed, page] of [[5, PAGE], [6, 211]] as const) {
     it(`seed ${seed}, pages of ${page}`, () => {
       const busiest = generate(seed, 300);
@@ -360,11 +360,16 @@ describe("versionSize: read a page at a time, the same size at every midnight", 
       const met: boolean[] = [];
       for (let m = START + 12 * DAY; m <= START + 21 * DAY; m += DAY) {
         const want = oldSize(v, m);
-        watching = true;
-        returned = [];
-        expect(outcomes.versionSize(v, m)).toEqual(want);
-        watching = false;
-        if (returned.length) expect(Math.max(...returned)).toBeLessThanOrEqual(Math.max(page, busiest));
+        db.prepare("INSERT INTO read_build (one, version, midnight, after, retry) VALUES (1, 1, ?, ?, 0)").all(m, START / 1000 - 1);
+        while (db.prepare("SELECT 1 FROM read_build").get()) {
+          watching = true;
+          returned = [];
+          outcomes.countStep(v, m);
+          watching = false;
+          expect(returned.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(page + busiest + 2);
+        }
+        const { line } = db.prepare("SELECT line FROM chain_lines ORDER BY id DESC LIMIT 1").get() as { line: string };
+        expect(JSON.parse(line)).toEqual({ ...want, midnight: new Date(m).toISOString().replace(".000", ""), version: 1 });
         met.push(want.calls >= MIN_ATTEMPTS && want.operators >= MIN_USERS);
       }
       // The size is crossed within the run, so counts on both sides of it are compared.
@@ -655,7 +660,7 @@ describe("the midnight figures in steps, over alarms", () => {
     expect(JSON.stringify(storedFigures())).toBe(wanted());
   }, 60_000);
 
-  for (const [where, method, attempts] of [["after the next alarm is set", "checkReads", 1], ["before it", "dropSetAside", 7]] as const) {
+  for (const [where, method, attempts] of [["after the next alarm is set", "tryIndexCalled", 1], ["before it", "dropSetAside", 7]] as const) {
     it(`an hour's work cut off ${where} is not done again by visitors: the figures are built, and the chain skips no hour`, async () => {
       vi.setSystemTime(START + 22 * DAY - HOUR);
       generate(19, 40);
@@ -774,12 +779,12 @@ describe("the midnight figures in steps, over alarms", () => {
     vi.setSystemTime(START + 22 * DAY - HOUR);
     await outcomes.alarm();
     await finish();
-    const chain = vi.spyOn(outcomes, "chainHours"), reads = vi.spyOn(outcomes, "checkReads");
+    const chain = vi.spyOn(outcomes, "chainHours");
     expect(alarmAt).toBe(START + 22 * DAY);
     await nextAlarm(); // midnight: the hour's work, and the first step of the new day's figures
     expect(alarmAt).toBe(START + 22 * DAY + 1000);
     expect(await finish()).toBeGreaterThan(5);
-    expect([chain.mock.calls.length, reads.mock.calls.length]).toEqual([1, 1]);
+    expect(chain).toHaveBeenCalledTimes(1);
     expect(alarmAt).toBe(START + 22 * DAY + HOUR);
     expect(JSON.stringify(storedFigures())).toBe(wanted());
     // A build that runs past the hour: the hour's work comes on time, and the build goes on.
@@ -1085,6 +1090,11 @@ describe("the midnight figures in steps, over alarms", () => {
     expect(outcomes.undoSetAside("Q5AB")).toMatchObject({ error: { status: 409 } });
     expect(served()).toBe(before);
     await outcomes.alarm();
+    for (let k = 0; k < 500 && db.prepare("SELECT 1 FROM read_build").get(); k++) {
+      expect(outcomes.undoSetAside("Q5AB")).toMatchObject({ error: { status: 409 } });
+      expect(served()).toBe(before);
+      await nextAlarm();
+    }
     expect(db.prepare("SELECT checked FROM score_versions").get()).toEqual({ checked: START + 22 * DAY });
     expect(state()).toBeDefined();
     expect(served()).toBe(before);
@@ -1109,6 +1119,11 @@ describe("the midnight figures in steps, over alarms", () => {
     vi.setSystemTime(START + 22 * DAY);
     await outcomes.alarm();
     expect(db.prepare("SELECT * FROM set_aside WHERE call = 'Q2AB'").all()).toEqual([]);
+    for (let k = 0; k < 500 && db.prepare("SELECT 1 FROM read_build").get(); k++) {
+      expect(served()).toBe(before);
+      await nextAlarm();
+    }
+    await nextAlarm(); // the figures' first step
     for (let k = 0; k < 5; k++) {
       expect(state()).toBeTruthy();
       expect(served()).toBe(before);

@@ -42,7 +42,7 @@ const HELD_RETRY_S = 300;
  * what the object holds stays this size however many rows are stored.
  */
 const CALLS_PER_PAGE = 2000;
-/** Score copies looked at at once by notesFor, and in one step of the midnight figures (statsStep). */
+/** Score copies looked at at once by notesFor, and in one step of the midnight figures (statsStep) or of a midnight's count (countStep). */
 const COPIES_PER_PAGE = 5000;
 /** The most characters of a build's state in one row: callsigns, bands and modes are ASCII, so far under the 2 MB one value may hold. */
 const STATS_STATE_CHARS = 500_000;
@@ -50,6 +50,10 @@ const STATS_STATE_CHARS = 500_000;
 const STATS_STEP_MS = 1000;
 /** The wait before a request that finds the figures unfinished has a step tried again, should none be due sooner. */
 const STATS_RETRY_MS = 60_000;
+/** The wait before a step of a midnight's count (checkReads) that failed or was cut off is tried again, whoever asks. */
+const READ_RETRY_MS = 60_000;
+/** The times one hour's work is begun while a midnight waits for its count, should it be cut off (beginHour). */
+const HOUR_TRIES = 3;
 const FINGERPRINTS_PER_REPLY = 500;
 /** Records put in the index by called station and in the running counts in one step, and steps in one alarm. */
 const CALLED_STEP = 1000;
@@ -246,6 +250,15 @@ export class Outcomes extends DurableObject<Env> {
     // midnight it did not.
     sql.exec(`CREATE TABLE IF NOT EXISTS score_versions (id INTEGER PRIMARY KEY, hash TEXT NOT NULL, params TEXT NOT NULL, start INTEGER NOT NULL,
       announced INTEGER NOT NULL, withdrawn INTEGER, read INTEGER, undecided INTEGER, checked INTEGER)`);
+    // A midnight's count while it is being made, a step at a time (checkReads): the version and the
+    // midnight, `after` the call time (s) counted up to, and `retry` (ms), before which no step is tried
+    // again after one that did not finish (0: the last one did). At most one row. `read_counts` holds
+    // the attempts seen by operator, and goes with the last step. Neither is given or logged.
+    sql.exec("CREATE TABLE IF NOT EXISTS read_build (one INTEGER PRIMARY KEY, version INTEGER, midnight INTEGER, after INTEGER, retry INTEGER)");
+    sql.exec("CREATE TABLE IF NOT EXISTS read_counts (call TEXT PRIMARY KEY, n INTEGER)");
+    // The last UTC hour (ms) whose own work was begun while a midnight waited, the times it was, and
+    // whether it was done (beginHour). Apart from stats_build's `hour`, which goes with the figures.
+    sql.exec("CREATE TABLE IF NOT EXISTS read_hour (one INTEGER PRIMARY KEY, hour INTEGER, tries INTEGER, done INTEGER)");
     // The paged reads of every call (callPages) go by the call's time, and the copies a page
     // of calls can be matched to by theirs (notesFor), each a range of an index, not a scan.
     sql.exec("CREATE INDEX IF NOT EXISTS outcome_rows_t ON outcome_rows (record ->> 't')");
@@ -341,31 +354,55 @@ export class Outcomes extends DurableObject<Env> {
 
   async alarm(info?: AlarmInvocationInfo): Promise<void> {
     const hour = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
-    // This hour's work was begun, and the runtime is not trying it again: an alarm for a step.
-    if (!info?.isRetry && this.ctx.storage.sql.exec("SELECT 1 FROM stats_build WHERE hour = ?", hour).toArray().length > 0) {
+    if (!this.hourDue(hour, info?.isRetry === true)) { // an alarm for a step
       // The next hour's is set, and written (sync), first, so a step cut off neither loses it nor is tried again as the hour's work.
-      await this.ctx.storage.setAlarm(hour + HOUR_MS);
+      await this.ctx.storage.setAlarm(this.afterCutOff(hour + HOUR_MS));
       await this.ctx.storage.sync();
-      return this.stepStats();
+      return this.step(hour + HOUR_MS);
     }
-    await this.beginHour(hour);
+    const waits = await this.beginHour(hour);
     this.dropBandChanges();
     this.dropUnfollowed();
     this.dropSetAside();
     this.ctx.storage.sql.exec("DELETE FROM program_days WHERE day < ?", utcDay(Date.now() - PROGRAM_DAYS_KEPT * DAY_MS));
     const next = this.intake.sweep();
     this.cutKeptScores();
-    await this.ctx.storage.setAlarm(next);
+    if (!waits) await this.ctx.storage.setAlarm(next);
     // Built on the hour whether or not anyone asks, so no hour or week is missing for want of a visitor.
     this.today();
     this.weeks();
     // Last, so that a fault in the chain cannot cost anything above.
     await this.chainHours();
-    this.checkReads();
-    // The day's figures, begun here at the first alarm after midnight; the rest of their steps
-    // have alarms of their own.
-    await this.stepStats();
+    if (waits) {
+      this.ctx.storage.sql.exec("UPDATE read_hour SET done = 1");
+      await this.ctx.storage.setAlarm(this.afterCutOff(next));
+    }
+    // A midnight's count and the day's figures, begun here at the first alarm after midnight; the
+    // rest of their steps have alarms of their own.
+    await this.step(next);
     this.tryIndexCalled(this.calledSteps);
+  }
+
+  /**
+   * Whether an alarm in `hour` is for the hour's own work, not for a step alone: that work was not
+   * begun, or (`isRetry`) the runtime tries it again. Where it was begun with a midnight waiting for
+   * its count, it is due again until done, HOUR_TRIES times in all, whatever cut it off.
+   */
+  private hourDue(hour: number, isRetry: boolean): boolean {
+    const sql = this.ctx.storage.sql;
+    const begun = sql.exec<{ tries: number; done: number }>("SELECT tries, done FROM read_hour WHERE hour = ?", hour).toArray()[0];
+    if (begun) return !begun.done && begun.tries < HOUR_TRIES;
+    return isRetry || sql.exec("SELECT 1 FROM stats_build WHERE hour = ?", hour).toArray().length === 0;
+  }
+
+  /** The alarm to set before a step, should it be cut off before it sets its own: `next`, the next hour's, or a minute on where a midnight's count is due. */
+  private afterCutOff(next: number): number {
+    return this.countDue() ? Math.min(Date.now() + READ_RETRY_MS, next) : next;
+  }
+
+  /** One step, of a midnight's count where one is due, else of the midnight figures. `next` is the next hour's alarm. */
+  private async step(next: number) {
+    if (!(await this.checkReads(next))) await this.stepStats();
   }
 
   /**
@@ -374,15 +411,30 @@ export class Outcomes extends DurableObject<Env> {
    * steps alone, and do not begin it again each minute. What it did not get to is done by the
    * runtime's own retry, if the next alarm was not yet set, or by the next hour's work: the chain
    * goes on from its last hour. Written (sync) at once, or a cut-off would lose the note too.
+   *
+   * Where a midnight waits for its count, which holds up undos and records sent again, that work is
+   * not left to the next hour: an alarm a minute on is set and written with the note, so that work
+   * cut off anywhere, by a lost process too, is tried again (hourDue). True then, and the next hour's
+   * alarm is to be set once the work is done.
    */
-  private async beginHour(hour: number) {
+  private async beginHour(hour: number): Promise<boolean> {
+    const sql = this.ctx.storage.sql;
     try {
-      if (this.midnightStats()) return;
-      this.beginStats();
-      this.ctx.storage.sql.exec("UPDATE stats_build SET hour = ?", hour);
-      await this.ctx.storage.sync();
+      const waits = this.midnightWaits();
+      if (!waits) this.clearCount(); // as a rule none: code without the steps made the count of one half made
+      if (waits || !this.midnightStats()) {
+        if (!this.midnightStats()) this.beginStats();
+        if (waits) {
+          sql.exec(`INSERT INTO read_hour (one, hour, tries, done) VALUES (1, ?, 1, 0)
+            ON CONFLICT (one) DO UPDATE SET tries = iif(hour = excluded.hour, tries + 1, 1), hour = excluded.hour, done = 0`, hour);
+          await this.ctx.storage.setAlarm(Math.min(Date.now() + READ_RETRY_MS, hour + HOUR_MS));
+        } else sql.exec("UPDATE stats_build SET hour = ?", hour);
+        await this.ctx.storage.sync();
+      }
+      return waits;
     } catch (e) {
       console.error("stats: the hour's work was not noted as begun:", e instanceof Error ? e.message : String(e));
+      return false;
     }
   }
 
@@ -601,21 +653,86 @@ export class Outcomes extends DurableObject<Env> {
    * at only once the chain holds the hour two before it, which is hashed after it: every
    * removal made before the midnight then has its lines in the chain or in the next hour, so
    * the grader can tell whose calls the count may have been without.
+   *
+   * The count is made a step at a time, each in an alarm of its own, never in a request, so that
+   * it costs the same however long the version has run. This does the next step, if one may be
+   * tried now, and sets the alarm after it (`next`, the hour's, when nothing is left); false if
+   * none was, or it failed. A step that fails or is cut off counts nothing and is tried again a minute
+   * later, each time with an error logged, and the midnight figures' steps go on meanwhile.
+   *
+   * The rows a midnight's count reads stand still until it is written. New records and copies are
+   * of after the midnight; records already held wait (holdForMidnight); an undo and a withdrawal
+   * are refused; a removal made since does not count, and at the end of its 30 days the count is
+   * begun again (dropSetAside); and a call held keeps every copy it can be matched to, whole for the
+   * station called (`followed`, in the sweeps). test/reads-steps.test.ts lists every write to them.
    */
-  private checkReads() {
-    const sql = this.ctx.storage.sql;
-    const hashed = sql.exec<{ hour: number | null }>("SELECT MAX(hour) AS hour FROM fingerprints").one().hour;
-    for (const v of this.versions()) {
-      for (let m = this.midnightDue(v.id); m !== null && hashed !== null && m - 2 * HOUR_MS <= hashed; m = this.midnightDue(v.id)) {
-        const midnight = m, size = this.versionSize(v, midnight), shown = size.operators >= STATS_FLOOR;
-        this.ctx.storage.transactionSync(() => {
-          sql.exec("INSERT INTO chain_lines (hour, line) VALUES (NULL, ?)", midnightLine(v.id, hourName(midnight), shown ? size.calls : null, shown ? size.operators : null));
-          if (size.calls >= this.readSize.calls && size.operators >= this.readSize.operators) sql.exec("UPDATE score_versions SET read = ? WHERE id = ?", midnight, v.id);
-          else if (midnight === v.start + READ_BY_MS) sql.exec("UPDATE score_versions SET undecided = ? WHERE id = ?", midnight, v.id);
-          sql.exec("UPDATE score_versions SET checked = ? WHERE id = ?", midnight, v.id);
+  private async checkReads(next: number): Promise<boolean> {
+    const storage = this.ctx.storage, sql = storage.sql;
+    const due = this.countDue();
+    if (!due) return false;
+    const { v, midnight } = due, name = `reads: version ${v.id}'s count at ${hourName(midnight)}`;
+    try {
+      const row = () => sql.exec<{ retry: number }>("SELECT retry FROM read_build WHERE version = ? AND midnight = ?", v.id, midnight).toArray()[0];
+      if (!row()) {
+        storage.transactionSync(() => {
+          this.clearCount();
+          sql.exec("INSERT INTO read_build (one, version, midnight, after, retry) VALUES (1, ?, ?, ?, 0)", v.id, midnight, v.start / 1000 - 1);
         });
       }
+      const { retry } = row()!, now = Date.now();
+      // Written (sync) before any step, so that one cut off leaves the alarm and the wait, and the figures' steps the time between.
+      await storage.setAlarm(Math.min(retry > now ? retry : now + (this.midnightStats() ? READ_RETRY_MS : STATS_STEP_MS), next));
+      if (retry <= now) sql.exec("UPDATE read_build SET retry = ?", now + READ_RETRY_MS);
+      await storage.sync();
+      if (retry > now) return false;
+      if (retry) console.error(`${name}: the step before did not finish, trying again`);
+      storage.transactionSync(() => this.countStep(v, midnight));
+      await storage.setAlarm(this.countDue() || !this.midnightStats() ? Date.now() + STATS_STEP_MS : next);
+      return true;
+    } catch (e) {
+      console.error(`${name}: a step failed, tried again in a minute:`, e instanceof Error ? e.message : String(e));
+      return false;
     }
+  }
+
+  /** The version and midnight whose count is to be made now: the first waiting that the chain has reached (checkReads). */
+  private countDue(): { v: Version; midnight: number } | undefined {
+    const hashed = this.ctx.storage.sql.exec<{ hour: number | null }>("SELECT MAX(hour) AS hour FROM fingerprints").one().hour;
+    for (const v of this.versions()) {
+      const midnight = this.midnightDue(v.id);
+      if (midnight !== null && hashed !== null && midnight - 2 * HOUR_MS <= hashed) return { v, midnight };
+    }
+  }
+
+  /**
+   * One step of the count of version `v`'s calls before `midnight`, as they stood then: the next
+   * calls by time, at most a page of them and of the copies made meanwhile (statsStepEnd), added to
+   * the attempts of each operator. The calls of one second are in one step, so each is matched as it
+   * would be among them all (callPages), and only the number of an operator's attempts is wanted, so
+   * the steps come to countVersion's `counted`. The last step writes what was found and clears the
+   * count. Called in a transaction, so a step cut off is done again whole.
+   */
+  private countStep(v: Version, midnight: number) {
+    const sql = this.ctx.storage.sql;
+    const { after } = sql.exec<{ after: number }>("SELECT after FROM read_build").one(), end = midnight / 1000 - 1;
+    const to = Math.min(end, this.statsStepEnd(after) ?? end);
+    const seen = new Map<string, number>();
+    for (const page of this.callPages(midnight, "at < ? AND (record ->> 't') <= ? AND (record ->> 't') > ?", midnight, to, after)) {
+      for (const { user } of this.countVersion(v, page, midnight).attempts) seen.set(user, (seen.get(user) ?? 0) + 1);
+    }
+    for (const [call, n] of seen) sql.exec("INSERT INTO read_counts (call, n) VALUES (?, ?) ON CONFLICT (call) DO UPDATE SET n = n + excluded.n", call, n);
+    if (to < end) return void sql.exec("UPDATE read_build SET after = ?, retry = 0", to);
+    const size = sql.exec<Size>("SELECT IFNULL(SUM(MIN(n, ?)), 0) AS calls, COUNT(*) AS operators FROM read_counts", CAP).one(), shown = size.operators >= STATS_FLOOR;
+    sql.exec("INSERT INTO chain_lines (hour, line) VALUES (NULL, ?)", midnightLine(v.id, hourName(midnight), shown ? size.calls : null, shown ? size.operators : null));
+    if (size.calls >= this.readSize.calls && size.operators >= this.readSize.operators) sql.exec("UPDATE score_versions SET read = ? WHERE id = ?", midnight, v.id);
+    else if (midnight === v.start + READ_BY_MS) sql.exec("UPDATE score_versions SET undecided = ? WHERE id = ?", midnight, v.id);
+    sql.exec("UPDATE score_versions SET checked = ? WHERE id = ?", midnight, v.id);
+    this.clearCount();
+  }
+
+  /** Forgets the count under way, if any: it is begun again where its midnight still waits. */
+  private clearCount() {
+    for (const t of ["read_build", "read_counts"]) this.ctx.storage.sql.exec(`DELETE FROM ${t}`);
   }
 
   /** The first midnight already passed at which version `id` could be read and that is not yet looked at, or null. */
@@ -640,7 +757,7 @@ export class Outcomes extends DurableObject<Env> {
    * 01:00), a record of that hour would leave no row there. Until then a batch with any record already
    * held waits whole, nothing of it stored. Whether that record is set aside, or when it was stored,
    * which a removal can change, makes no difference, so that the answer does not tell a sender that a
-   * callsign was removed. The look is tried first.
+   * callsign was removed. The look is the alarm's (checkReads), never made here.
    *
    * The intake's checks and limits come before any record is looked for. Batches are counted for this
    * apart (tryOutcomes), so that waiting uses up nothing of what a client may send afterwards.
@@ -657,21 +774,13 @@ export class Outcomes extends DurableObject<Env> {
     // Over the limit, some records were not looked for, so none is taken: each is to be sent again.
     if (error?.status === 429) return { accepted: 0, refused: (records as unknown[]).map((_, i) => ({ i, why: error.why })), error };
     if (!held) return null; // the intake refuses what is no list, or too long
-    this.checkReads();
-    if (!open()) return null;
+    this.wakeForCount();
     return { accepted: 0, refused: [], error: { status: 503, why: "busy: the server is making its count of the midnight before; send this batch again in a few minutes", retryAfter: HELD_RETRY_S } };
   }
 
-  /**
-   * The size of version `v`'s counted calls before midnight `m`, as they stood then: as many
-   * as countVersion's `counted` holds, and its operators. Read a page at a time.
-   */
-  private versionSize(v: Version, m: number): Size {
-    const size = { calls: 0, operators: 0 }, perUser = new Map<string, number>();
-    for (const page of this.callPages(m, "at < ? AND (record ->> 't') < ? AND (record ->> 't') >= ?", m, m / 1000, v.start / 1000)) {
-      addCounted(size, perUser, this.countVersion(v, page, m).attempts);
-    }
-    return size;
+  /** Where a midnight waits for its count, has the alarm come within a minute, should none be due sooner. */
+  private wakeForCount() {
+    if (this.midnightWaits()) this.wakeWithin(READ_RETRY_MS);
   }
 
   /**
@@ -754,12 +863,12 @@ export class Outcomes extends DurableObject<Env> {
 
   /**
    * Withdraws a version before its read (decision 118: a fail). Before its start it never
-   * starts; while it runs, scores are version 0's, hidden, until the next one starts. A
-   * midnight already passed is looked at first, so a version whose read has come is read,
-   * not withdrawn; while one cannot be looked at yet (checkReads), it is refused.
+   * starts; while it runs, scores are version 0's, hidden, until the next one starts. While a
+   * midnight already passed waits for its count (checkReads), it is refused, so a version whose
+   * read has come is read, not withdrawn.
    */
   withdraw(id: unknown): { error?: OwnerRefusal; value?: Listed } {
-    this.checkReads();
+    this.wakeForCount();
     const v = this.versions().find((x) => x.id === id);
     if (!v) return { error: { status: 404, why: "version: no such version" } };
     if (v.read !== null || v.undecided !== null) return { error: { status: 409, why: `version ${v.id}: already read` } };
@@ -780,7 +889,7 @@ export class Outcomes extends DurableObject<Env> {
    */
   async readVersion(id: unknown): Promise<{ error?: OwnerRefusal; value?: Awaited<ReturnType<Outcomes["readOut"]>> & { owner_only: { blind_salts: Record<string, string> } } }> {
     if (id === 0) return { error: { status: 409, why: "version 0 is never graded and never read" } };
-    this.checkReads();
+    this.wakeForCount();
     const v = this.versions().find((x) => x.id === id);
     if (!v) return { error: { status: 404, why: "version: no such version" } };
     if (v.withdrawn !== null) return { error: { status: 409, why: `version ${v.id}: withdrawn, a fail; it has no read` } };
@@ -1054,6 +1163,9 @@ export class Outcomes extends DurableObject<Env> {
     const cut = Date.now() - SET_ASIDE_KEPT_MS, standing = this.asideNow();
     // Looked up first: the deletes read every row held, and most hours no request is due.
     const due = sql.exec("SELECT 1 FROM set_aside WHERE at < ? LIMIT 1", cut).toArray().length > 0;
+    // A midnight that has waited so long for its count counts the records of a removal made since it:
+    // the count half made is begun again without them, so that it is of one state of the rows, and names none of them.
+    if (due && sql.exec("SELECT 1 FROM read_build WHERE midnight <= (SELECT MAX(at) FROM set_aside WHERE at < ?)", cut).toArray().length > 0) this.clearCount();
     for (const table of due ? TABLES : []) {
       sql.exec(`DELETE FROM ${table} WHERE EXISTS (SELECT 1 FROM set_aside s WHERE s.call = ${CALL[table]} AND ${table}.at <= s.at AND s.at < ?)`, cut);
     }
@@ -1126,11 +1238,11 @@ export class Outcomes extends DurableObject<Env> {
 
   /**
    * Undoes a set-aside not yet deleted, for a request made by mistake, in every form. Returns what
-   * came back. Refused while a midnight of a running version waits for its count (checkReads), a
-   * minute a day unless alarms are missed: the calls were out at that midnight, and would be counted.
+   * came back. Refused while a midnight of a running version waits for its count (checkReads), some
+   * minutes a day unless alarms are missed: the calls were out at that midnight, and would be counted.
    */
   undoSetAside(call: string) {
-    this.checkReads();
+    this.wakeForCount();
     if (this.midnightWaits()) {
       return { error: { status: 409 as const, why: "a midnight's count for the running score version is not written yet: undo after this hour's alarm" } };
     }
@@ -1465,8 +1577,8 @@ export class Outcomes extends DurableObject<Env> {
    */
   private askForStats(): MidnightStats | undefined {
     const underWay = this.ctx.storage.sql.exec("SELECT 1 FROM stats_build WHERE build = ?", this.statsBuild()).toArray().length > 0;
-    if (underWay) this.wakeForStats(STATS_RETRY_MS);
-    else if (this.tryStatsStep("request")) this.wakeForStats(STATS_STEP_MS);
+    if (underWay) this.wakeWithin(STATS_RETRY_MS);
+    else if (this.tryStatsStep("request")) this.wakeWithin(STATS_STEP_MS);
     return this.midnightStats();
   }
 
@@ -1483,15 +1595,15 @@ export class Outcomes extends DurableObject<Env> {
     } catch (e) {
       console.error(`stats: the figures were not dropped at the ${by}:`, e instanceof Error ? e.message : String(e));
     }
-    if (this.tryStatsStep(by)) this.wakeForStats(STATS_STEP_MS);
+    if (this.tryStatsStep(by)) this.wakeWithin(STATS_STEP_MS);
   }
 
   /** Has the alarm come within `ms`; one due sooner is left as it is, so asking again never puts it off. */
-  private wakeForStats(ms: number) {
+  private wakeWithin(ms: number) {
     const at = Date.now() + ms, storage = this.ctx.storage;
     storage.getAlarm()
       .then((due) => (due === null || due > at ? storage.setAlarm(at) : undefined))
-      .catch((e) => console.error("stats: no alarm set, the hourly one goes on:", e instanceof Error ? e.message : String(e)));
+      .catch((e) => console.error("no alarm set, the hourly one goes on:", e instanceof Error ? e.message : String(e)));
   }
 
   /**

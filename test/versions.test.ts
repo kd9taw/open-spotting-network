@@ -70,11 +70,20 @@ function fresh(contact = "") {
       throw e;
     }
   };
+  let alarmAt = Infinity;
   const ctx = {
-    storage: { sql, transactionSync, sync: async () => {}, getAlarm: async () => null, setAlarm: async () => {} },
+    storage: { sql, transactionSync, sync: async () => {}, getAlarm: async () => null, setAlarm: async (t: number) => void (alarmAt = t) },
     blockConcurrencyWhile: <T>(f: () => Promise<T>) => f(),
   };
   outcomes = new Outcomes(ctx as never, { CONTACT_CURVE: contact } as never);
+  // An hourly alarm with the steps after it, of a midnight's count and of the figures, all at its time.
+  const alarm = outcomes.alarm.bind(outcomes);
+  outcomes.alarm = async () => {
+    do {
+      alarmAt = Infinity;
+      await alarm();
+    } while (alarmAt <= Date.now() + 1000);
+  };
   // caches.default, holding nothing, so every stats request is built afresh.
   (globalThis as { caches?: unknown }).caches = { default: { match: async () => undefined, put: async () => {} } };
   asked = [];
@@ -456,7 +465,6 @@ describe("promises 5 and 6: the read", { timeout: 240_000 }, () => {
     at(S1 + 14 * DAY + 2 * HOUR);
     await outcomes.alarm();
     expect((await listed()).versions[0]!.read).toBeNull();
-    await outcomes.alarm(); // the figures' second step
     const stats = (await (await call("/v0/stats", { auth: false })).json()) as { gate: { calls: number; operators: number } };
     expect([stats.gate.calls, stats.gate.operators]).toEqual([2999, 150]);
   });
@@ -470,7 +478,7 @@ describe("promises 5 and 6: the read", { timeout: 240_000 }, () => {
     expect((await listed()).versions[0]!.read).toBeNull();
     expect((await readRoute(1)).status).toBe(409);
     at(S1 + 56 * DAY + 2 * HOUR);
-    for (let i = 0; i <= 42; i++) await outcomes.alarm(); // one is the figures' second step; each other catches the chain a day up, and looks at that midnight
+    await alarmsUntil(Date.now() + 42 * HOUR); // each catches the chain a day up, and looks at that midnight
     expect((await listed()).versions[0]!.undecided).toBe(hourName(S1 + 56 * DAY));
     const r = await readRoute(1);
     expect(r.status).toBe(409);
@@ -512,7 +520,7 @@ describe("promises 5 and 6: the read", { timeout: 240_000 }, () => {
     at(S1 + 15 * DAY + 5 * HOUR);
     await busyDay(1, 1);
     at(S1 + 16 * DAY + 2 * HOUR);
-    for (let i = 0; i <= 2; i++) await outcomes.alarm(); // one is the figures' second step; each other catches the chain a day up, and looks at that midnight
+    await alarmsUntil(Date.now() + 2 * HOUR); // each catches the chain a day up, and looks at that midnight
     expect((await listed()).versions[0]!.read).toBe(hourName(S1 + 16 * DAY));
   });
 

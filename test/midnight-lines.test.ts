@@ -83,11 +83,21 @@ async function fresh(announced = true) {
       throw e;
     }
   };
+  let alarmAt = Infinity;
   const ctx = {
-    storage: { sql, transactionSync, sync: async () => {}, getAlarm: async () => null, setAlarm: async () => {} },
+    storage: { sql, transactionSync, sync: async () => {}, getAlarm: async () => null, setAlarm: async (t: number) => void (alarmAt = t) },
     blockConcurrencyWhile: <R>(f: () => Promise<R>) => f(),
   };
   outcomes = new Outcomes(ctx as never, { CONTACT_CURVE: "", ARCHIVE: { put: async () => {} } } as never);
+  // An hourly alarm with the steps after it, of a midnight's count and of the figures, all at its time.
+  const alarm = outcomes.alarm.bind(outcomes);
+  outcomes.alarm = async () => {
+    do {
+      alarmAt = Infinity;
+      await alarm();
+    } while (alarmAt <= Date.now() + 1000 && !spread);
+    if (alarmAt <= Date.now() + 1000) queue.push({ at: alarmAt, run: () => outcomes.alarm() });
+  };
   (outcomes as unknown as { readSize: object }).readSize = { calls: SIZE.calls, operators: SIZE.operators };
   env = {
     OUTCOMES: { getByName: () => outcomes },
@@ -153,13 +163,16 @@ type Event = { at: number; run: () => unknown; /** After the alarm of the same t
 /** Events in time order, with an alarm a minute past every hour but those `skip` misses; and one a day, which catches its 24 hours up, before day 13. */
 let queue: Event[] = [];
 let skip: (t: number) => boolean = () => false;
+/** While on, each step has its own time, a second after the one before, with the events due between them. */
+let spread = false;
 beforeEach(() => {
   queue = [];
   skip = () => false;
+  spread = false;
 });
 async function until(end: number) {
   const run = async (due: (e: Event) => boolean) => {
-    for (let e; (e = queue.find(due)); ) {
+    for (let e; (e = queue.filter(due).sort((a, b) => a.at - b.at)[0]); ) {
       queue.splice(queue.indexOf(e), 1);
       at(Math.max(e.at, Date.now()));
       await e.run();
@@ -349,9 +362,9 @@ describe("the review's cheats: a false line is refused, or what it rests on is p
   });
 
   it("a look held back six hours, with a removal meanwhile, is listed as late", async () => {
-    const o = outcomes as unknown as { checkReads: () => void }, look = o.checkReads;
-    queue.push(...BASE(), ...MORE(), { at: M14 - MIN, run: () => { o.checkReads = () => {}; } }, removed("Q0FF", M14 + 4 * HOUR),
-      { at: M14 + 6 * HOUR + 2 * MIN, run: () => { o.checkReads = look; look.call(outcomes); falsify(M14, { calls: 10, operators: 5 }); } }, undone("Q0FF", M14 + 8 * HOUR));
+    const o = outcomes as unknown as { checkReads: (next: number) => Promise<boolean> }, look = o.checkReads;
+    queue.push(...BASE(), ...MORE(), { at: M14 - MIN, run: () => { o.checkReads = async () => false; } }, removed("Q0FF", M14 + 4 * HOUR),
+      { at: M14 + 6 * HOUR + 2 * MIN, run: async () => { o.checkReads = look; await look.call(outcomes, M14 + 7 * HOUR); falsify(M14, { calls: 10, operators: 5 }); } }, undone("Q0FF", M14 + 8 * HOUR));
     await until(M15 + 3 * HOUR);
     const { checked, g } = await graded();
     for (const counts of [checked.counts, g.midnights]) {
@@ -619,12 +632,16 @@ describe("a record sent again while a midnight waits for its count is held back"
     expect(await looked(async () => expect((await post([JSON.parse(heldOf("Q0FF")[0]!.record) as Rec])).status).toBe(429))).toBe(0);
   });
 
-  it("looks first where it can, and then takes the batch", async () => {
+  it("makes no count itself, and takes the batch once the alarm has", async () => {
     skip = (t) => t > M14 - 5 * HOUR;
     queue.push(...BASE(), removed("Q0FF", M14 + 10_000));
     await until(M14 + 4 * HOUR);
     await (outcomes as unknown as { chainHours: () => Promise<void> }).chainHours(); // and the alarm ends there
-    expect((await post(heldOf("Q0FF").map((r) => JSON.parse(r.record) as Rec))).status).toBe(200);
+    const batch = heldOf("Q0FF").map((r) => JSON.parse(r.record) as Rec);
+    expect((await post(batch)).status).toBe(503);
+    expect(countLines()).toEqual([]);
+    await outcomes.alarm();
+    expect((await post(batch)).status).toBe(200);
     expect(countLines()).toMatchObject([{ calls: 12, operators: 6 }]);
   });
 
@@ -659,7 +676,10 @@ describe("one line a midnight, written with the look and in the chain before the
     await until(M14 - MIN);
     db.prepare("CREATE TRIGGER fault BEFORE UPDATE OF checked ON score_versions BEGIN SELECT RAISE(ABORT, 'a fault'); END").all();
     at(M14 + MIN);
-    await expect(outcomes.alarm()).rejects.toThrow(/a fault/);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await outcomes.alarm();
+    expect(log.mock.calls).toEqual([["reads: version 1's count at 2027-02-06T00:00:00Z: a step failed, tried again in a minute:", "a fault"]]);
+    log.mockRestore();
     expect([countLines(), await readAt()]).toEqual([[], null]);
     db.prepare("DROP TRIGGER fault").all();
     await until(M14 + 5 * HOUR);
@@ -900,6 +920,9 @@ describe("random stories on an honest server", { timeout: 24 * HOUR }, () => {
     const rnd = rng(seed), some = (n: number) => Math.floor(rnd() * n);
     await fresh();
     queue = [];
+    // The count in steps of a few calls and copies, with what comes meanwhile.
+    spread = rnd() < 0.8;
+    Object.assign(outcomes, { callsPerPage: 1 + some(5), copiesPerPage: 1 + some(5) });
     // Answered 503 while a midnight waits for its look: the client keeps the batch and sends it again.
     const sendAgain = (of: () => Rec): Event["run"] => async () => {
       const r = of(), got = await outcomes.addOutcomes([r], ipOf(r.call));
