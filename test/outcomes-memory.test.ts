@@ -1007,4 +1007,118 @@ describe("the midnight figures in steps, over alarms", () => {
     expect(served()).toBe(before);
     expect(state()).toBeUndefined();
   }, 60_000);
+
+  it("the end of a removal's 30 days renames no figures counted for other removals than those standing", async () => {
+    await evening(25);
+    // Its 30 days end between 23:00 and midnight.
+    db.prepare("INSERT INTO set_aside (call, at) VALUES ('Q2AB', ?)").all(START - 8 * DAY - 0.5 * HOUR);
+    outcomes.restartStats("removal");
+    await new Promise((r) => setTimeout(r, 0));
+    await finish();
+    expect(served()).toBe(wanted());
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    refuse = /^DELETE FROM stats_midnight/; // at the removal, and at every step after it
+    outcomes.setAside("Q9AB");
+    vi.setSystemTime(START + 22 * DAY);
+    await outcomes.alarm();
+    expect(db.prepare("SELECT * FROM set_aside WHERE call = 'Q2AB'").all()).toEqual([]);
+    expect(storedRows()).toEqual([{ midnight: START + 21 * DAY }]);
+    expect(served()).toBeUndefined();
+    refuse = null;
+    for (; state() !== undefined; await nextAlarm()) expect(served()).toBeUndefined();
+    expect(served()).toBe(wanted());
+  }, 60_000);
+
+  it("after a second removal of a callsign whose delete of the stored figures fails, they are not given", async () => {
+    await evening(26);
+    // Removed at 06:00; its call of 12:00, sent since, counts at the midnight.
+    db.prepare("INSERT INTO set_aside (call, at) VALUES ('Q3NEW', ?)").all(START + 21 * DAY + 6 * HOUR);
+    vi.setSystemTime(START + 22 * DAY);
+    await outcomes.alarm();
+    await finish();
+    const old = served();
+    expect(old).toBe(wanted());
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    refuse = /^DELETE FROM stats_midnight/;
+    outcomes.setAside("Q3NEW");
+    refuse = null;
+    expect(storedRows()).toEqual([{ midnight: START + 22 * DAY }]);
+    expect(served()).toBeUndefined();
+    await new Promise((r) => setTimeout(r, 0));
+    for (; state() !== undefined; await nextAlarm()) expect(served()).toBeUndefined();
+    expect(served()).toBe(wanted());
+    expect(served()).not.toBe(old);
+  }, 60_000);
+
+  it("a step cut off is not tried again as the hour's work: the next hour's alarm is written before it", async () => {
+    await evening(27);
+    await nextAlarm(); // midnight: the hour's work and the first step
+    expect(state()).toBeDefined();
+    vi.setSystemTime(alarmAt!);
+    alarmAt = null;
+    vi.spyOn(outcomes, "stepStats").mockRejectedValue(new Error("cut off"));
+    run("SAVEPOINT turn");
+    uncommitted = { alarmAt };
+    await expect(outcomes.alarm()).rejects.toThrow("cut off");
+    const kept = uncommitted;
+    uncommitted = null;
+    run("ROLLBACK TO turn; RELEASE turn");
+    // With an alarm set the runtime does not try this one again.
+    alarmAt = kept.alarmAt;
+    expect(alarmAt).toBe(START + 22 * DAY + HOUR);
+    restart();
+    small();
+    const work = vi.spyOn(outcomes, "chainHours");
+    outcomes.stats();
+    await new Promise((r) => setTimeout(r, 0));
+    await finish();
+    expect(work).not.toHaveBeenCalled();
+    expect(served()).toBe(wanted());
+  }, 60_000);
+
+  // Where the undo's wait for a midnight's count, the end of the 30 days and the figures of the midnight before meet.
+  it("an undo refused while a version's midnight waits for its count leaves the midnight before's figures given; made after it, it drops them", async () => {
+    announce();
+    const before = await evening(28);
+    expect(served()).toBe(before);
+    vi.setSystemTime(START + 22 * DAY + 5000); // the midnight's alarm not yet run
+    expect(outcomes.undoSetAside("Q5AB")).toMatchObject({ error: { status: 409 } });
+    expect(served()).toBe(before);
+    await outcomes.alarm();
+    expect(db.prepare("SELECT checked FROM score_versions").get()).toEqual({ checked: START + 22 * DAY });
+    expect(state()).toBeDefined();
+    expect(served()).toBe(before);
+    expect(outcomes.undoSetAside("Q5AB")).not.toHaveProperty("error");
+    expect(storedRows()).toEqual([]);
+    await new Promise((r) => setTimeout(r, 0));
+    for (; state() !== undefined; await nextAlarm()) expect(served()).toBeUndefined();
+    expect(served()).toBe(wanted());
+    expect(JSON.parse(served()!).gate).not.toEqual(JSON.parse(before).gate);
+  }, 60_000);
+
+  it("a removal's 30 days that end at a midnight's alarm: the midnight before's figures are given on, the hour's work runs once, and an undo of another removal drops them", async () => {
+    announce();
+    await evening(29);
+    db.prepare("INSERT INTO set_aside (call, at) VALUES ('Q2AB', ?)").all(START - 8 * DAY - 0.5 * HOUR);
+    outcomes.restartStats("removal");
+    await new Promise((r) => setTimeout(r, 0));
+    await finish();
+    const before = served();
+    expect(before).toBe(wanted());
+    const work = vi.spyOn(outcomes, "chainHours");
+    vi.setSystemTime(START + 22 * DAY);
+    await outcomes.alarm();
+    expect(db.prepare("SELECT * FROM set_aside WHERE call = 'Q2AB'").all()).toEqual([]);
+    for (let k = 0; k < 5; k++) {
+      expect(state()).toBeTruthy();
+      expect(served()).toBe(before);
+      await nextAlarm();
+    }
+    expect(work).toHaveBeenCalledTimes(1);
+    outcomes.undoSetAside("Q5AB");
+    expect(storedRows()).toEqual([]);
+    await new Promise((r) => setTimeout(r, 0));
+    for (; state() !== undefined; await nextAlarm()) expect(served()).toBeUndefined();
+    expect(served()).toBe(wanted());
+  }, 60_000);
 });
