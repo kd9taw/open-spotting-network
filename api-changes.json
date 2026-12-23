@@ -459,20 +459,27 @@
       "effective": "2026-12-20", "sunset": null, "surface": "sha256:070b54a4f09ab453e4e7cf1b4e12b866d55bc5694ddec3ec656d90a2a1e60adf"
     },
     {
-      "rev": 66, "date": "2026-12-22", "kind": "notice",
+      "rev": 66, "date": "2026-12-23", "kind": "changed", "applies": ["GET /v0/stats"],
+      "title": "While a new midnight's figures are being counted, GET /v0/stats gives the previous day's",
+      "what": "For the few minutes after midnight UTC while the new figures are being counted, records and gate were null. They now give the previous day's figures; the last entry of records.byDay names their day. Both sections are null while their figures are counted again after a removal, as they were. schema/v0/stats-reply.schema.json and examples/v0/README.md say both. After the undo of a removal, and when the server holds no figures of the previous day, they are null too, as before. today, operatorsByWeek and phase do not change. The shape of the reply does not change. The server does this from its next deploy.",
+      "do": "Nothing.",
+      "effective": "2026-12-23", "sunset": null, "surface": "sha256:e6e57b5ccf3b808422c53168105744d159b259e4479101da855e0212848786e8"
+    },
+    {
+      "rev": 67, "date": "2026-12-23", "kind": "notice",
       "applies": ["POST /v0/outcome"],
       "title": "A contact record that arrives about two days or more after its call does not count in the test",
       "what": "A contact record that reaches the server about two days or more after its call is stored but paired with no score copy, so it does not count in the test. The server does this from its next deploy.",
       "do": "Send records soon after the call.",
-      "effective": null, "sunset": null, "surface": "sha256:070b54a4f09ab453e4e7cf1b4e12b866d55bc5694ddec3ec656d90a2a1e60adf"
+      "effective": null, "sunset": null, "surface": "sha256:e6e57b5ccf3b808422c53168105744d159b259e4479101da855e0212848786e8"
     },
     {
-      "rev": 67, "date": "2026-12-22", "kind": "changed",
+      "rev": 68, "date": "2026-12-23", "kind": "changed",
       "applies": ["POST /v0/outcome"],
       "title": "POST /v0/outcome can answer 503 while the server makes a midnight's count",
       "what": "503 when the batch repeats a record already held while the server makes a midnight's count: nothing of it was taken; send it again after Retry-After. The server does this from its next deploy.",
       "do": "Keep the whole batch; try again at the next upload.",
-      "effective": null, "sunset": null, "surface": "sha256:23a4207d8c92573c20273e984a0d201b969aaa14928891427174fab73afd7174"
+      "effective": null, "sunset": null, "surface": "sha256:72072c5763efa460b06aa94e5e6a5eabd439f7a261b7de2d3169110611ee96ef"
     }
   ]
 }

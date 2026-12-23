@@ -103,7 +103,9 @@ page: counts only, never a callsign, locator or single record.
 
 - The record and gate figures are as of the end of the previous UTC day: only calls made,
   and records stored, before midnight UTC count, so they change once a day. `byDay` is the
-  30 completed days ending yesterday.
+  30 completed days ending yesterday. For the few minutes after midnight UTC while the new
+  figures are being counted, the previous day's figures are given; the last entry of
+  `byDay` names their day.
 - A figure on outcome records broken down by day, band or mode is `0` when there are no
   records and `null` unless at least `floor` operators made it. When that hides only one
   figure in a list, the smallest shown one is hidden too, so the total cannot give the
@@ -124,7 +126,8 @@ page: counts only, never a callsign, locator or single record.
   was not recorded, and `connectedMinutes` says how much of the hour the server was
   connected to the feed.
 - The reply is kept for five minutes, so asking more often gets the same figures. A
-  section is `null` when the part of the server that keeps it could not answer.
+  section is `null` when the part of the server that keeps it could not answer. A section
+  is also `null` while its figures are counted again after a removal.
 - Known limit: the floor counts operators, not their shares, so a figure from 5 operators
   may still be mostly one operator's.
 

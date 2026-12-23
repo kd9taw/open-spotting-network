@@ -1067,4 +1067,32 @@ describe("GET /v0/stats: serving", () => {
     expect(reply.feed).toBeNull();
     expect(reply.attribution).toBe(scoreExample.attribution);
   });
+
+  it("a midnight's reply with the figures of the midnight before is kept no longer than any other, and the new ones follow", async () => {
+    vi.setSystemTime(Date.UTC(2027, 0, 14, 8));
+    await calls(ops(6));
+    vi.setSystemTime(Date.UTC(2027, 0, 15, 8));
+    const { today: _, operatorsByWeek: __, ...before } = (await stats()).records;
+    expect(before).toMatchObject({ calls: 6, contacts: 6 });
+    await calls(ops(7, "W"));
+    // Midnight, and the build's first step.
+    vi.setSystemTime(Date.UTC(2027, 0, 16));
+    (outcomes as unknown as { callsPerPage: number }).callsPerPage = 1;
+    await outcomes.alarm();
+    later(1000);
+    const during = await stats();
+    expect(valid(schema, during)).toBe(true);
+    expect(during.records).toMatchObject({ ...before, today: { asOf: Date.UTC(2027, 0, 16) / 1000 } });
+    expect(during.asOf).toBe(nowS());
+    expect(during.records.byDay.at(-1).day).toBe("2027-01-14");
+    for (let k = 0; k < 20; k++) await outcomes.alarm();
+    // The object gives the new ones as soon as it has them; the edge once its five minutes are over.
+    expect((outcomes.stats() as any).records).toMatchObject({ calls: 13 });
+    later(5 * MINUTE - 1);
+    expect((await stats()).records.calls).toBe(6);
+    later(1);
+    const after = await stats();
+    expect(after.records).toMatchObject({ calls: 13 });
+    expect(after.records.byDay.at(-1)).toEqual({ day: "2027-01-15", calls: 7, contacts: 7 });
+  });
 });
