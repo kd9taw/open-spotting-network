@@ -1739,6 +1739,32 @@ describe("a storage fault: R2 refuses puts with its internal error (10001)", () 
       expect(sums(b, "2026-12-11")!.hours).toEqual([(night + H) / 1000]);
     });
 
+    it("an hour graded late is graded against its own tally, not that of the hour since", async () => {
+      // 20 m is heard up to END and silent in the hour after it.
+      const capture = fakeBridge(hours(END - 6 * H, END + 2 * H, (e) => hourSpots().filter((s) => e <= END || s.band !== "20m")));
+      const want = copy(start), b = copy(start), f = faultyPuts(b, (k) => isGrade(k) || isLast(k));
+      await go(want, 0, capture);
+      await through(go(b, 0, capture));
+      expect(grades(b)).toEqual(grades(start));
+      f.on = false;
+      await go(b, 4, capture);
+      expect(sums(b)!.hours).toContain(END / 1000);
+      expect(grades(b)).toEqual(grades(want));
+    });
+
+    it("the last hour of a day, graded late after midnight, goes to its own day", async () => {
+      const night = Date.UTC(2026, 11, 11), b = fakeBucket();
+      storeHours(b, heldHours(night - H).map((e) => hourWith(e, [[c, 1]])));
+      const capture = fakeBridge(hours(night - 2 * H, night + 2 * H));
+      await run(night - H + 7 * MIN, tiny(), capture, b);
+      const f = faultyPuts(b, (k) => isGrade(k) || isLast(k));
+      await through(run(night + 7 * MIN, tiny(), capture, b));
+      f.on = false;
+      await run(night + H + 7 * MIN, tiny(), capture, b);
+      expect(sums(b)!.hours).toEqual([night / 1000]);
+      expect(sums(b, "2026-12-11")).toBeUndefined();
+    });
+
     it("a grade still owed counts in the edge that withholds the forecast", async () => {
       const b = copy(start), last = JSON.parse(b.held.get("dxcc/last.json")!) as object;
       const bad = { v: 1, cuts: { [tiny().cut]: { hours: [1, 2, 3], cells: 100, heard: 10, model: 9, base: 5, bins: [] } } };
