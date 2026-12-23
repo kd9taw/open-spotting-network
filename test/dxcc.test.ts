@@ -16,6 +16,7 @@ vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sock
 const D = await import("../src/dxcc");
 const X = await import("../src/dxcc-next");
 const B = await import("../src/bands");
+const { PUTS_DEADLINE_MS } = await import("../src/r2-retry");
 const { default: worker } = await import("../src/index");
 const { ATTRIBUTION, PUBLIC } = await import("../src/intake");
 const { WITHHELD_KEY } = await import("../src/card-shape");
@@ -1538,6 +1539,36 @@ describe("a storage fault: R2 refuses puts with its internal error (10001)", () 
     expect(f.tries.slice(after).filter((k) => k.startsWith("dxcc/next"))).toEqual([]);
   });
 
+  it("a field's document whose put never answers: the run ends by itself and names it, and the next run writes it before the others", async () => {
+    const want = copy(start), b = copy(start);
+    await go(want, 0);
+    let hung = "JO", reached = () => {};
+    const tried: string[] = [], put = b.put;
+    b.put = async (key: string, value: string) => {
+      if (key.startsWith("dxcc/next/")) tried.push(key.slice(10, 12));
+      return key === `dxcc/next/${hung}.json` ? new Promise<never>(reached) : put(key, value);
+    };
+    /** The run, which must end by itself within 6 minutes of the put that never answers; else the test times out. */
+    const ends = async (k: number) => {
+      const stuck = new Promise<void>((r) => (reached = r)), work = go(b, k);
+      await stuck;
+      await vi.advanceTimersByTimeAsync(6 * MIN);
+      await work;
+    };
+    await ends(0);
+    expect(index(b)).toEqual({ ...index(want), missing: ["JO"] });
+    expect(state(b)).toEqual(state(want));
+    // Storage still slow, and stuck on the other field now: JO's turn comes first, so it is written.
+    hung = "EN";
+    tried.length = 0;
+    await ends(1);
+    expect(tried).toEqual(["JO", "EN"]);
+    for (const f of ["EN", "JO"]) expect(b.held.get(`dxcc/next/${f}.json`)).toBe(want.held.get(`dxcc/next/${f}.json`));
+    hung = "";
+    await go(b, 2);
+    expect(served(b)).toEqual(served(want));
+  });
+
   it("the index refused: the run fails with its hour on record, and the next writes it with no quarter read again", async () => {
     const want = copy(start), b = copy(start), f = faultyPuts(b, (k) => k === "dxcc/next.json");
     await go(want, 0);
@@ -1617,13 +1648,107 @@ describe("a storage fault: R2 refuses puts with its internal error (10001)", () 
     const waits = vi.spyOn(globalThis, "setTimeout");
     await expect(through(go(b, 0))).rejects.toThrow("(10001)");
     expect(f.tries.length).toBeLessThan(60);
-    expect(waits.mock.calls.reduce((ms, [, w]) => ms + (w ?? 0), 0)).toBeLessThan(30_000);
+    // putEach's deadline is a timer it clears, not a wait.
+    expect(waits.mock.calls.reduce((ms, [, w]) => ms + (w === PUTS_DEADLINE_MS ? 0 : w ?? 0), 0)).toBeLessThan(30_000);
     waits.mockRestore();
     expect(served(b)).toEqual(before);
     f.on = false;
     await go(want, 0);
     await go(b, 1);
     expect(served(b)).toEqual(served(want));
+  });
+
+  describe("the live grade through refusals: every hour whose chances were stored is graded, once", () => {
+    const grades = (b: B) => [...b.held].filter(([k]) => k.startsWith("dxcc/grade/")).sort();
+    const sums = (b: B, day = "2026-12-10") => (JSON.parse(b.held.get(`dxcc/grade/${day}.json`) ?? "null") as { cuts: Record<string, { hours: number[]; cells: number }> } | null)?.cuts[tiny().cut];
+    const isGrade = (k: string) => k.startsWith("dxcc/grade/"), isLast = (k: string) => k === "dxcc/last.json";
+    /** The clock hours' runs, `n` of them from END's, against a twin with no fault. */
+    const hourly = async (b: B, want: B, from: number, n: number) => {
+      for (let i = from; i < from + n; i++) {
+        await go(want, 4 * i);
+        await through(go(b, 4 * i));
+        expect(served(b), `hour ${i}`).toEqual(served(want));
+      }
+    };
+
+    it.each([1, 2, 3])("the grade refused for %i hours: the next hour's run stores them all, as with no fault", async (n) => {
+      const want = copy(start), b = copy(start), f = faultyPuts(b, isGrade);
+      await hourly(b, want, 0, n);
+      expect(grades(b)).toEqual(grades(start));
+      f.on = false;
+      await hourly(b, want, n, 1);
+      expect(sums(want)!.hours).toContain(END / 1000);
+      expect(grades(b)).toEqual(grades(want));
+      // Written, it is owed no more.
+      expect(b.held.get("dxcc/last.json")).toBe(want.held.get("dxcc/last.json"));
+    });
+
+    it("the grade and the last chances refused in one run: the hour is graded by the next; only the chances never stored go ungraded", async () => {
+      const want = copy(start), b = copy(start), f = faultyPuts(b, (k) => isGrade(k) || isLast(k));
+      await hourly(b, want, 0, 1);
+      f.on = false;
+      await hourly(b, want, 1, 1);
+      expect(sums(b)!.hours).toEqual(sums(want)!.hours.filter((h) => h !== (END + H) / 1000));
+      expect(sums(b)!.hours).toContain(END / 1000);
+      await hourly(b, want, 2, 1);
+      expect(sums(b)!.hours).toContain((END + 2 * H) / 1000);
+    });
+
+    it("a grade owed, then stored by a run whose own last chances are refused: neither counted twice nor put back to less", async () => {
+      const want = copy(start), b = copy(start);
+      let fails = isGrade;
+      const f = faultyPuts(b, (k) => fails(k));
+      await hourly(b, want, 0, 1);
+      fails = isLast;
+      await hourly(b, want, 1, 1);
+      expect(grades(b)).toEqual(grades(want));
+      f.on = false;
+      const before = grades(b);
+      await hourly(b, want, 2, 1);
+      expect(grades(b)).toEqual(before);
+      await hourly(b, want, 3, 1);
+      expect(sums(b)!.hours).toEqual(sums(want)!.hours.filter((h) => h !== (END + 2 * H) / 1000));
+    });
+
+    it("a grade owed, since stored with a later hour that no run can read again: the day keeps both hours", async () => {
+      const want = copy(start), b = copy(start);
+      let fails = isGrade;
+      const f = faultyPuts(b, (k) => fails(k));
+      await hourly(b, want, 0, 1);
+      // This run grades its hour from memory: neither it, its quarters nor the last chances are kept.
+      fails = (k) => isLast(k) || /^dxcc\/[qh]\//.test(k);
+      await hourly(b, want, 1, 1);
+      f.on = false;
+      const before = grades(b);
+      expect(before).toEqual(grades(want));
+      await go(b, 8);
+      expect(b.held.has(`dxcc/h/${END + H}.json`)).toBe(false);
+      expect(grades(b)).toEqual(before);
+    });
+
+    it("a grade owed over midnight goes to its own day", async () => {
+      const night = Date.UTC(2026, 11, 11), b = fakeBucket(), hour = (e: number) => hourWith(e, [[c, 1]]);
+      storeHours(b, heldHours(night - H).map(hour));
+      const capture = fakeBridge(hours(night - 2 * H, night + 2 * H));
+      const f = faultyPuts(b, isGrade);
+      await through(run(night - H + 7 * MIN, tiny(), capture, b));
+      await through(run(night + 7 * MIN, tiny(), capture, b));
+      f.on = false;
+      await run(night + H + 7 * MIN, tiny(), capture, b);
+      expect(sums(b)!.hours).toEqual([night / 1000]);
+      expect(sums(b, "2026-12-11")!.hours).toEqual([(night + H) / 1000]);
+    });
+
+    it("a grade still owed counts in the edge that withholds the forecast", async () => {
+      const b = copy(start), last = JSON.parse(b.held.get("dxcc/last.json")!) as object;
+      const bad = { v: 1, cuts: { [tiny().cut]: { hours: [1, 2, 3], cells: 100, heard: 10, model: 9, base: 5, bins: [] } } };
+      b.held.set("dxcc/last.json", JSON.stringify({ ...last, owed: { "2026-12-09": bad } }));
+      faultyPuts(b, isGrade);
+      for (const k of [0, 4]) {
+        await through(go(b, k));
+        expect(fieldDoc("EN", b)!.nextWhy, `run ${k}`).toBe(X.TEXT.nextWithheld);
+      }
+    });
   });
 
   it("the removals list unreadable: the run still counts nothing and puts nothing", async () => {

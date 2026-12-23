@@ -168,7 +168,7 @@ export function reachDoc(now: number, window: Window, yesterday: Window | undefi
 }
 
 /**
- * The cron's step, after bands/now.json is stored: the inputs as reach/in/<asOf>.json, and as
+ * The cron's step, after bands/now.json is stored or could not be: the inputs as reach/in/<asOf>.json, and as
  * reach/now.json unless a later run's is already there; the inputs that have aged past
  * INPUTS_KEPT_MS go. `counts` is an Error when counting failed: thrown here, after bands.
  */

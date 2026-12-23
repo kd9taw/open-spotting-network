@@ -13,6 +13,12 @@ export const R2_RETRY_MS = 1_000;
 export const R2_WAITS_MS = [R2_RETRY_MS, 4_000];
 /** Puts in a row that fail before putEach stops trying: the bucket is down, not failing now and then. */
 export const PUTS_GIVEN_UP = 20;
+/**
+ * The longest putEach takes, a put that never answers included: a third of the 15 minutes at which
+ * a cron run is cut off (https://developers.cloudflare.com/workers/platform/limits/, read
+ * 2026-12-22), so the run ends by itself and says what is missing.
+ */
+export const PUTS_DEADLINE_MS = 5 * 60_000;
 
 const passing = (e: unknown) => e instanceof Error && e.message.endsWith("(10001)");
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -44,26 +50,35 @@ export const attempt = (what: string, work: Promise<unknown>): Promise<boolean> 
 /**
  * Many puts, each by itself: all are tried once, then those refused with the passing error again
  * after each of R2_WAITS_MS, so the waits are the run's and not each put's. Answers the keys not
- * stored, sorted, and the last error. PUTS_GIVEN_UP failures in a row end it.
+ * stored, sorted, and the last error. PUTS_GIVEN_UP failures in a row end it, and so does
+ * PUTS_DEADLINE_MS: the put then under way counts as not stored, though it may still land.
  */
 export async function putEach(keys: string[], put: (key: string) => Promise<unknown>): Promise<{ failed: string[]; error: unknown }> {
   const lost: string[] = [];
   let left = keys, error: unknown;
-  for (let pass = 0; left.length && pass <= R2_WAITS_MS.length; pass++) {
-    if (pass) await wait(R2_WAITS_MS[pass - 1]!);
-    const again: string[] = [];
-    let row = 0;
-    for (const [i, key] of left.entries()) {
-      try {
-        await put(key);
-        row = 0;
-      } catch (e) {
-        error = e;
-        (passing(e) ? again : lost).push(key);
-        if (++row === PUTS_GIVEN_UP) return { failed: [...lost, ...again, ...left.slice(i + 1)].sort(), error };
+  const late = new Error(`puts not all done in ${PUTS_DEADLINE_MS / 1000} s`);
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const deadline = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(late), PUTS_DEADLINE_MS)));
+  deadline.catch(() => {}); // it may pass during a wait, when nothing races it
+  try {
+    for (let pass = 0; left.length && pass <= R2_WAITS_MS.length; pass++) {
+      if (pass) await wait(R2_WAITS_MS[pass - 1]!);
+      const again: string[] = [];
+      let row = 0;
+      for (const [i, key] of left.entries()) {
+        try {
+          await Promise.race([put(key), deadline]);
+          row = 0;
+        } catch (e) {
+          error = e;
+          (passing(e) ? again : lost).push(key);
+          if (e === late || ++row === PUTS_GIVEN_UP) return { failed: [...lost, ...again, ...left.slice(i + 1)].sort(), error };
+        }
       }
+      left = again;
     }
-    left = again;
+    return { failed: [...lost, ...left].sort(), error };
+  } finally {
+    clearTimeout(timer);
   }
-  return { failed: [...lost, ...left].sort(), error };
 }
