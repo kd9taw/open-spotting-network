@@ -190,7 +190,7 @@ describe("GET /v0/stats: a build that fails", () => {
   const storedRows = () => (db.prepare("SELECT COUNT(*) AS n FROM stats_midnight").get() as { n: number }).n;
   beforeEach(() => void vi.spyOn(console, "error").mockImplementation(() => {}));
 
-  it("does not fail a removal or an undo: it stands, nothing stale is kept, and the next request builds and shows it", async () => {
+  it("does not fail a removal or an undo: it stands, nothing stale is kept, and the alarm the next request asks for builds it", async () => {
     history(5);
     await outcomes.alarm();
     expect(outcomes.stats().records.calls).toBe(15);
@@ -203,7 +203,11 @@ describe("GET /v0/stats: a build that fails", () => {
     expect(db.prepare("SELECT call FROM set_aside").all()).toEqual([{ call: "Q0AB" }]);
     // The pre-removal figures are not kept for the rest of the day.
     expect(storedRows()).toBe(0);
-    at(Date.now() + HELD);
+    // The next request does not try again itself: it has an alarm come within a minute.
+    expect(outcomes.stats().records).toBeNull();
+    expect(builds).toHaveBeenCalledTimes(1);
+    at(Date.now() + MINUTE);
+    await outcomes.alarm();
     const removed = outcomes.stats();
     expect(builds).toHaveBeenCalledTimes(2);
     expect(removed.records.calls).toBeNull();
@@ -212,12 +216,13 @@ describe("GET /v0/stats: a build that fails", () => {
     expect(outcomes.undoSetAside("Q0AB")).toEqual({ outcomes: 3, stations: 1, scores: 3, counted: 3 });
     expect(db.prepare("SELECT call FROM set_aside").all()).toEqual([]);
     expect(storedRows()).toBe(0);
-    at(Date.now() + HELD);
+    at(Date.now() + MINUTE);
+    await outcomes.alarm();
     expect(outcomes.stats().records.calls).toBe(15);
     expect(builds).toHaveBeenCalledTimes(4);
   });
 
-  it("does not fail the alarm: the rest of it stands, and the next request builds", async () => {
+  it("does not fail the alarm: the rest of it stands, and the alarm the next request asks for builds", async () => {
     history();
     fail();
     await expect(outcomes.alarm()).resolves.toBeUndefined();
@@ -228,7 +233,10 @@ describe("GET /v0/stats: a build that fails", () => {
     expect(db.prepare("SELECT COUNT(*) AS n FROM stats_today").get()).toEqual({ n: 1 });
     expect(db.prepare("SELECT COUNT(*) AS n FROM stats_weeks").get()).toEqual({ n: 1 });
     expect((db.prepare("SELECT COUNT(*) AS n FROM fingerprints").get() as { n: number }).n).toBeGreaterThan(0);
-    outcomes.stats();
+    expect(outcomes.stats().records).toBeNull();
+    expect(builds).toHaveBeenCalledTimes(1);
+    at(Date.now() + MINUTE);
+    await outcomes.alarm();
     expect(builds).toHaveBeenCalledTimes(2);
     expect(storedRows()).toBe(1);
   });

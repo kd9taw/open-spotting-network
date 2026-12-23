@@ -601,7 +601,7 @@ describe("the midnight figures in steps, over alarms", () => {
     await finish();
     expect(JSON.stringify(storedFigures())).toBe(wanted());
     expect(storedFigures().records.calls).toBeGreaterThan(without);
-    // Even when the step at the removal fails, nothing half built is kept.
+    // Even when the step at the removal fails, nothing half built is kept: a build with nothing counted.
     run("DELETE FROM stats_midnight");
     await outcomes.alarm();
     for (let k = 0; k < 5; k++) await nextAlarm();
@@ -609,7 +609,7 @@ describe("the midnight figures in steps, over alarms", () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const step = vi.spyOn(outcomes, "statsStep").mockImplementation(() => { throw new Error("no"); });
     outcomes.setAside("Q12AB");
-    expect([state(), storedFigures()]).toEqual([undefined, undefined]);
+    expect([state(), storedFigures()]).toEqual([null, undefined]);
     expect(db.prepare("SELECT * FROM stats_build_state").all()).toEqual([]);
     step.mockRestore();
     log.mockRestore();
@@ -621,6 +621,32 @@ describe("the midnight figures in steps, over alarms", () => {
     await outcomes.alarm();
     for (let k = 0; k < 5; k++) await nextAlarm();
     aside("Q9AB");
+    await finish();
+    expect(JSON.stringify(storedFigures())).toBe(wanted());
+  }, 60_000);
+
+  it("a build whose first step fails is tried again at most once a minute, however many requests come", async () => {
+    generate(18, 40);
+    small();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const step = vi.spyOn(outcomes, "statsStep").mockImplementation(() => { throw new Error("no"); });
+    const minutes = async (n: number) => {
+      for (const end = Date.now() + n * 60_000; Date.now() < end; vi.setSystemTime(Date.now() + 2000)) {
+        if (alarmAt !== null && alarmAt <= Date.now()) await nextAlarm();
+        expect(outcomes.stats()).toMatchObject({ records: null, gate: null });
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    };
+    await minutes(10);
+    expect(step.mock.calls.length).toBeGreaterThan(1);
+    expect(step.mock.calls.length).toBeLessThanOrEqual(11);
+    // The same after a removal whose own step fails.
+    step.mockClear();
+    outcomes.setAside("Q9AB");
+    await minutes(10);
+    expect(step.mock.calls.length).toBeLessThanOrEqual(12);
+    step.mockRestore();
+    log.mockRestore();
     await finish();
     expect(JSON.stringify(storedFigures())).toBe(wanted());
   }, 60_000);
