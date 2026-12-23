@@ -209,8 +209,8 @@ export class Outcomes extends DurableObject<Env> {
     sql.exec("CREATE TABLE IF NOT EXISTS stats_midnight (midnight INTEGER PRIMARY KEY, reply TEXT)");
     // Those sections while they are being built, a step at a time (statsStep): `build` is what they
     // are built for, `after` the call time (s) counted up to, and `hour` the last UTC hour (in ms)
-    // whose hourly alarm has run, so that an alarm between two hours does a step alone. At most one
-    // row. `state` held the counts so far until 2026-12-23 and is left empty.
+    // whose own work was begun (beginHour), so that an alarm between two hours does a step alone. At
+    // most one row. `state` held the counts so far until 2026-12-23 and is left empty.
     sql.exec("CREATE TABLE IF NOT EXISTS stats_build (one INTEGER PRIMARY KEY, build TEXT, after INTEGER, state TEXT, hour INTEGER)");
     // The counts so far, one JSON text cut into pieces in order, since it grows with the operators and
     // one value holds 2 MB at most. They name operators and go with the last step or a removal.
@@ -333,13 +333,16 @@ export class Outcomes extends DurableObject<Env> {
     });
   }
 
-  async alarm(): Promise<void> {
+  async alarm(info?: AlarmInvocationInfo): Promise<void> {
     const hour = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
-    if (this.ctx.storage.sql.exec("SELECT 1 FROM stats_build WHERE hour = ?", hour).toArray().length > 0) {
-      // This hour's work is done: an alarm for a step. The next hour's is set first, so a step cut off cannot lose it.
+    // This hour's work was begun, and the runtime is not trying it again: an alarm for a step.
+    if (!info?.isRetry && this.ctx.storage.sql.exec("SELECT 1 FROM stats_build WHERE hour = ?", hour).toArray().length > 0) {
+      // The next hour's is set, and written (sync), first, so a step cut off neither loses it nor is tried again as the hour's work.
       await this.ctx.storage.setAlarm(hour + HOUR_MS);
-      return this.stepStats(hour);
+      await this.ctx.storage.sync();
+      return this.stepStats();
     }
+    await this.beginHour(hour);
     this.dropBandChanges();
     this.dropUnfollowed();
     this.dropSetAside();
@@ -355,13 +358,31 @@ export class Outcomes extends DurableObject<Env> {
     this.checkReads();
     // The day's figures, begun here at the first alarm after midnight; the rest of their steps
     // have alarms of their own.
-    await this.stepStats(hour);
+    await this.stepStats();
     this.tryIndexCalled(this.calledSteps);
   }
 
-  /** A step of the midnight figures, where they are not finished, and an alarm for the next one. `hour`'s own work is done. */
-  private async stepStats(hour: number) {
-    if (this.midnightStats() || !this.tryStatsStep("alarm", hour)) return;
+  /**
+   * Where the midnight figures are not finished, notes that `hour`'s own work is begun, before any
+   * of it: should it be cut off, the alarms requests ask for while the figures are being built do
+   * steps alone, and do not begin it again each minute. What it did not get to is done by the
+   * runtime's own retry, if the next alarm was not yet set, or by the next hour's work: the chain
+   * goes on from its last hour. Written (sync) at once, or a cut-off would lose the note too.
+   */
+  private async beginHour(hour: number) {
+    try {
+      if (this.midnightStats()) return;
+      this.beginStats();
+      this.ctx.storage.sql.exec("UPDATE stats_build SET hour = ?", hour);
+      await this.ctx.storage.sync();
+    } catch (e) {
+      console.error("stats: the hour's work was not noted as begun:", e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  /** A step of the midnight figures, where they are not finished, and an alarm for the next one. */
+  private async stepStats() {
+    if (this.midnightStats() || !this.tryStatsStep("alarm")) return;
     await this.ctx.storage.setAlarm(Date.now() + STATS_STEP_MS);
   }
 
@@ -1464,7 +1485,7 @@ export class Outcomes extends DurableObject<Env> {
 
   /**
    * The build for now, its row made where there is none, with nothing counted yet: any row for
-   * another build, and its counts, go; the hour whose work is done stays. Returns the call time (s)
+   * another build, and its counts, go; the hour whose work was begun stays. Returns the call time (s)
    * counted up to.
    */
   private beginStats(): number {
@@ -1483,10 +1504,10 @@ export class Outcomes extends DurableObject<Env> {
    * its row is there even when the first step fails, so that requests find it under way and wait a
    * minute (askForStats), not each try a step.
    */
-  private tryStatsStep(by: string, hour: number | null = null): boolean {
+  private tryStatsStep(by: string): boolean {
     try {
       this.beginStats();
-      return this.ctx.storage.transactionSync(() => this.statsStep(hour));
+      return this.ctx.storage.transactionSync(() => this.statsStep());
     } catch (e) {
       console.error(`stats: a step at the ${by} failed, a request or the next hour tries again:`, e instanceof Error ? e.message : String(e));
       return false;
@@ -1504,7 +1525,7 @@ export class Outcomes extends DurableObject<Env> {
    * and cannot be watched for when someone was on the air, and no record sent meanwhile changes what
    * the steps read. The gate's figures come from the Gate 0 analysis's own counting.
    */
-  private statsStep(hour: number | null): boolean {
+  private statsStep(): boolean {
     const sql = this.ctx.storage.sql;
     const midnight = Math.floor(Date.now() / DAY_MS) * DAY_MS, end = midnight / 1000 - 1;
     const after = this.beginStats(), from = this.statsState();
@@ -1530,7 +1551,7 @@ export class Outcomes extends DurableObject<Env> {
       const state: StatsState = { records: records.state(), gate, perUser: [...perUser], paired: { calls: paired.calls, operators: [...paired.operators] } };
       const text = JSON.stringify(state);
       for (let i = 0; i < text.length; i += STATS_STATE_CHARS) sql.exec("INSERT INTO stats_build_state (n, text) VALUES (?, ?)", i, text.slice(i, i + STATS_STATE_CHARS));
-      sql.exec("UPDATE stats_build SET after = ?, hour = IFNULL(?, hour)", to, hour);
+      sql.exec("UPDATE stats_build SET after = ?", to);
       return true;
     }
     const described = sql

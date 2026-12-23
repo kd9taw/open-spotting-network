@@ -51,7 +51,7 @@ const ctx = () => ({
   storage: {
     sql: sqlOn(db),
     transactionSync: <T>(f: () => T) => f(),
-    getAlarm: async () => alarmAt,
+    sync: async () => {}, getAlarm: async () => alarmAt,
     setAlarm: async (t: number) => void (alarmAt = t),
     deleteAlarm: async () => void (alarmAt = null),
   },
@@ -78,7 +78,7 @@ beforeEach(() => {
   };
   env = { HEARD_ON: "on", ARCHIVE: bucket, QUERY_TOKEN: "owner-token" };
   const odb = new DatabaseSync(":memory:");
-  const outcomes = new Outcomes({ storage: { sql: sqlOn(odb), transactionSync: <T>(f: () => T) => f(), getAlarm: async () => null, setAlarm: async () => {} }, blockConcurrencyWhile: (f: () => Promise<void>) => f() } as never, env as never);
+  const outcomes = new Outcomes({ storage: { sql: sqlOn(odb), transactionSync: <T>(f: () => T) => f(), sync: async () => {}, getAlarm: async () => null, setAlarm: async () => {} }, blockConcurrencyWhile: (f: () => Promise<void>) => f() } as never, env as never);
   // One object plays both of the class's instances, "heard" (live) and "history".
   env.OUTCOMES = { getByName: () => outcomes };
   env.HEARD = { getByName: () => heard };
