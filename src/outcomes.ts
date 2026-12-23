@@ -4,7 +4,7 @@ import { DurableObject } from "cloudflare:workers";
 import { GENESIS, blind, canonicalJson, commitment, digest, gradingRow, hourName, link, midnightLine, part, publicPart, removalLine, rowLeaf, sha256 } from "./fingerprints";
 import { CAP, MIN_ATTEMPTS, MIN_USERS, UNFOLLOWED_KEPT_MS, WINDOW_S, base, countCalls, matchCalls, noteIndex, scoreFor, type NoteScore, type StoredNote } from "./gate0";
 import { Intake, SCORES_KEPT_MS, SCORE_USED_MS, canonical, markerFor, parseContact, type AddResult, type CallOutcome, type Estimate, type IntakeRows, type Refusal, type ScoreRequest, type Outcome, type ScoreNote, type Station } from "./intake";
-import { FLOOR as STATS_FLOOR, atLeastFloor, monday, recordStats, todayStats, weekOperators } from "./stats";
+import { FLOOR as STATS_FLOOR, atLeastFloor, monday, recordStats, todayStats, weekOperators, type RecordState } from "./stats";
 import { timingRecord } from "./timing";
 import { keepCardsWithheld } from "./cards";
 import { exportPage } from "./export-page";
@@ -42,8 +42,12 @@ const HELD_RETRY_S = 300;
  * what the object holds stays this size however many rows are stored.
  */
 const CALLS_PER_PAGE = 2000;
-/** Score copies looked at at once by notesFor: a page of calls can span days of copies. */
+/** Score copies looked at at once by notesFor, and in one step of the midnight figures (statsStep). */
 const COPIES_PER_PAGE = 5000;
+/** The wait before the next step of the midnight figures, in which other requests are answered. */
+const STATS_STEP_MS = 1000;
+/** The wait before a request that finds the figures unfinished has a step tried again, should none be due sooner. */
+const STATS_RETRY_MS = 60_000;
 const FINGERPRINTS_PER_REPLY = 500;
 /** Records put in the index by called station and in the running counts in one step, and steps in one alarm. */
 const CALLED_STEP = 1000;
@@ -201,6 +205,11 @@ export class Outcomes extends DurableObject<Env> {
     // The records and gate sections of GET /v0/stats as of a UTC midnight (in ms), the latest
     // only: they count nothing after it, so they are built once a day and again at a removal.
     sql.exec("CREATE TABLE IF NOT EXISTS stats_midnight (midnight INTEGER PRIMARY KEY, reply TEXT)");
+    // Those sections while they are being built, a step at a time (statsStep): `build` is what they
+    // are built for, `after` the call time (s) counted up to, `state` the counts so far, which name
+    // operators and go with the last step or a removal, and `hour` the last UTC hour (in ms) whose
+    // hourly alarm has run, so that an alarm between two hours does a step alone. At most one row.
+    sql.exec("CREATE TABLE IF NOT EXISTS stats_build (one INTEGER PRIMARY KEY, build TEXT, after INTEGER, state TEXT, hour INTEGER)");
     // Decision 118: the hash chain, one line per UTC hour (`hour` in ms), as src/fingerprints.ts
     // says. No route gives `salt` or `line_salt` before the version's read. `blind` is given
     // only to the owner, by the owner-only read of a version and for its graded hours alone
@@ -320,6 +329,12 @@ export class Outcomes extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    const hour = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
+    if (this.ctx.storage.sql.exec("SELECT 1 FROM stats_build WHERE hour = ?", hour).toArray().length > 0) {
+      // This hour's work is done: an alarm for a step. The next hour's is set first, so a step cut off cannot lose it.
+      await this.ctx.storage.setAlarm(hour + HOUR_MS);
+      return this.stepStats(hour);
+    }
     this.dropBandChanges();
     this.dropUnfollowed();
     this.dropSetAside();
@@ -333,10 +348,16 @@ export class Outcomes extends DurableObject<Env> {
     // Last, so that a fault in the chain cannot cost anything above.
     await this.chainHours();
     this.checkReads();
-    // The day's figures, built here at the first alarm after midnight so no request waits for
-    // them. A failed build is not retried with the whole alarm: the next request builds.
-    this.tryStoreStats("alarm", () => this.midnightStats());
+    // The day's figures, begun here at the first alarm after midnight; the rest of their steps
+    // have alarms of their own.
+    await this.stepStats(hour);
     this.tryIndexCalled(this.calledSteps);
+  }
+
+  /** A step of the midnight figures, where they are not finished, and an alarm for the next one. `hour`'s own work is done. */
+  private async stepStats(hour: number) {
+    if (this.midnightStats() || !this.tryStatsStep("alarm", hour)) return;
+    await this.ctx.storage.setAlarm(Date.now() + STATS_STEP_MS);
   }
 
   /**
@@ -1062,7 +1083,7 @@ export class Outcomes extends DurableObject<Env> {
     }
     this.ctx.storage.sql.exec("INSERT OR IGNORE INTO cards_withheld (call, at) VALUES (?, ?)", call, now);
     this.tryRedo();
-    this.tryStoreStats("removal", () => this.storeStats());
+    this.restartStats("removal");
     // `counted`: the call records taken out of the running counts (decision 226), which keep none set aside.
     return { ...this.setAsideCounts(forms), counted: counted - this.countedOf(forms) };
   }
@@ -1086,7 +1107,7 @@ export class Outcomes extends DurableObject<Env> {
       this.ctx.storage.sql.exec("DELETE FROM cards_withheld WHERE call = ?", f);
     }
     this.tryRedo();
-    this.tryStoreStats("undo", () => this.storeStats());
+    this.restartStats("undo");
     // `counted`: the call records put back in the running counts.
     return { ...back, counted: this.countedOf(forms) - counted };
   }
@@ -1296,22 +1317,30 @@ export class Outcomes extends DurableObject<Env> {
     return { asOf: Math.floor(now / 1000), floor: FLOOR, note: "Program names are stated by the sender and are not verified.", programs };
   }
 
-  private figures?: { at: number; reply: ReturnType<Outcomes["buildStats"]> };
+  private figures?: { at: number; reply: MidnightStats };
 
   /**
    * The records and gate sections of GET /v0/stats, taken from storage at most once in five
-   * minutes, with today's figures as of the start of the current UTC hour.
+   * minutes, with today's figures as of the start of the current UTC hour. Both are null while
+   * the midnight's are being built: a request does one step at most, the first.
    */
   stats() {
     const at = Date.now();
-    if (!this.figures || at - this.figures.at >= PROGRAMS_HELD_MS) this.figures = { at, reply: { asOf: Math.floor(at / 1000), ...this.midnightStats(at) } };
-    const { asOf, records, gate } = this.figures.reply;
-    const weeks = this.weeks();
+    if (!this.figures || at - this.figures.at >= PROGRAMS_HELD_MS) {
+      const reply = this.midnightStats() ?? this.askForStats();
+      this.figures = reply && { at, reply };
+    }
     // "testing" once the version in force has a contact step; version 0's is the setting's.
     const now = inForce(this.versions(), Date.now());
     const phase = now.params || this.contact ? "testing" : "learning";
+    const held = this.figures;
     // The operators figure is the midnight count, as calls and contacts are (decision 152).
-    return { asOf, records: { ...records, operatorsByWeek: weeks, today: this.today() }, gate, phase };
+    return {
+      asOf: held && Math.floor(held.at / 1000),
+      records: held ? { ...held.reply.records, operatorsByWeek: this.weeks(), today: this.today() } : null,
+      gate: held ? held.reply.gate : null,
+      phase,
+    };
   }
 
   /**
@@ -1374,60 +1403,90 @@ export class Outcomes extends DurableObject<Env> {
     sql.exec("INSERT OR IGNORE INTO stats_today (hour, reply) VALUES (?, ?)", hour, JSON.stringify(reply));
   }
 
-  /**
-   * The stored records and gate sections for the midnight before `now`. They change only at
-   * a midnight or a removal, so they are built only when none is stored for that midnight
-   * (the first alarm or request after it, or a fresh deploy); a removal or undo builds again.
-   */
-  private midnightStats(now = Date.now()): Omit<ReturnType<Outcomes["buildStats"]>, "asOf"> {
+  /** The stored records and gate sections for the midnight before now, or undefined until they are built. */
+  private midnightStats(): MidnightStats | undefined {
     const stored = this.ctx.storage.sql
-      .exec<{ reply: string }>("SELECT reply FROM stats_midnight WHERE midnight = ?", Math.floor(now / DAY_MS) * DAY_MS)
+      .exec<{ reply: string }>("SELECT reply FROM stats_midnight WHERE midnight = ?", Math.floor(Date.now() / DAY_MS) * DAY_MS)
       .toArray()[0];
-    return stored ? JSON.parse(stored.reply) : this.storeStats(now);
+    return stored && JSON.parse(stored.reply);
   }
 
   /**
-   * Builds the records and gate sections as of the midnight before `now` and stores them in
-   * place of any before. Those are deleted first, so a build that fails leaves nothing
-   * stale: the next request or alarm builds.
+   * For a request that finds no figures stored for the midnight: begins their build where none is
+   * under way (the first step may finish it), and leaves the rest to the alarm.
    */
-  private storeStats(now = Date.now()) {
-    const sql = this.ctx.storage.sql;
-    sql.exec("DELETE FROM stats_midnight");
-    const { asOf, ...figures } = this.buildStats(now);
-    sql.exec("INSERT INTO stats_midnight (midnight, reply) VALUES (?, ?)", Math.floor(now / DAY_MS) * DAY_MS, JSON.stringify(figures));
-    return figures;
+  private askForStats(): MidnightStats | undefined {
+    const underWay = this.ctx.storage.sql.exec("SELECT 1 FROM stats_build WHERE build = ?", this.statsBuild()).toArray().length > 0;
+    if (underWay) this.wakeForStats(STATS_RETRY_MS);
+    else if (this.tryStatsStep("request")) this.wakeForStats(STATS_STEP_MS);
+    return this.midnightStats();
   }
 
-  /** Runs a build of the stored figures for `by`, a removal, an undo or the alarm, which stands if the build fails. */
-  private tryStoreStats(by: string, build: () => unknown) {
+  /**
+   * After a removal or an undo (`by`), which stands whatever happens here: the figures stored, held
+   * or half built are dropped, and built again from the start.
+   */
+  private restartStats(by: string) {
+    this.figures = undefined;
     try {
-      build();
+      this.ctx.storage.sql.exec("DELETE FROM stats_midnight");
+      this.ctx.storage.sql.exec("DELETE FROM stats_build");
     } catch (e) {
-      console.error(`stats: the build at the ${by} failed, the next request builds:`, e instanceof Error ? e.message : String(e));
+      console.error(`stats: the figures were not dropped at the ${by}:`, e instanceof Error ? e.message : String(e));
+    }
+    if (this.tryStatsStep(by)) this.wakeForStats(STATS_STEP_MS);
+  }
+
+  /** Has the alarm come within `ms`; one due sooner is left as it is, so asking again never puts it off. */
+  private wakeForStats(ms: number) {
+    const at = Date.now() + ms, storage = this.ctx.storage;
+    storage.getAlarm()
+      .then((due) => (due === null || due > at ? storage.setAlarm(at) : undefined))
+      .catch((e) => console.error("stats: no alarm set, the hourly one goes on:", e instanceof Error ? e.message : String(e)));
+  }
+
+  /**
+   * What the midnight figures are being built for: the midnight and the removals standing. A build
+   * begun for anything else (before a removal made by code without these steps, too) is begun again.
+   */
+  private statsBuild(): string {
+    const aside = this.ctx.storage.sql.exec<{ call: string; at: number }>("SELECT call, at FROM set_aside ORDER BY call, at").toArray();
+    return JSON.stringify([Math.floor(Date.now() / DAY_MS) * DAY_MS, ...aside.map((r) => [r.call, r.at])]);
+  }
+
+  /** statsStep for `by`. A fault leaves the build where it was, to the next hour's alarm or a request. */
+  private tryStatsStep(by: string, hour: number | null = null): boolean {
+    try {
+      return this.ctx.storage.transactionSync(() => this.statsStep(hour));
+    } catch (e) {
+      console.error(`stats: a step at the ${by} failed, a request or the next hour tries again:`, e instanceof Error ? e.message : String(e));
+      return false;
     }
   }
 
   /**
-   * The call records not set aside, a page at a time, one read of the station callsigns,
-   * and the score copies each page's calls can be matched to. The gate's figures come from
-   * the Gate 0 analysis's own counting. Only calls made, and records stored, before the
-   * current UTC midnight count, so the figures move once a day and cannot be watched for
-   * when someone was on the air.
+   * One step of the records and gate sections as of the midnight before now: the next calls by
+   * time, at most a page of them and of the score copies made meanwhile (more only where one
+   * second's calls, or the copies they can be matched to, are more), so that a step costs the same
+   * however many are stored. The last step stores the figures. Called in a transaction, so a step
+   * cut off is done again whole. True while there are more.
+   *
+   * Only calls made, and records stored, before the midnight count, so the figures move once a day
+   * and cannot be watched for when someone was on the air, and no record sent meanwhile changes what
+   * the steps read. The gate's figures come from the Gate 0 analysis's own counting.
    */
-  private buildStats(now = Date.now()) {
+  private statsStep(hour: number | null): boolean {
     const sql = this.ctx.storage.sql;
-    const midnight = Math.floor(now / DAY_MS) * DAY_MS;
-    const described = sql
-      .exec<{ call: string }>(`SELECT DISTINCT record ->> 'call' AS call FROM station_rows WHERE at < ? AND NOT ${SET_ASIDE.station_rows}`, midnight)
-      .toArray()
-      .map((r) => r.call);
+    const build = this.statsBuild(), midnight = Math.floor(Date.now() / DAY_MS) * DAY_MS, end = midnight / 1000 - 1;
+    const row = sql.exec<{ build: string; after: number; state: string; hour: number | null }>("SELECT build, after, state, hour FROM stats_build").toArray()[0];
+    const from = row?.build === build ? { after: row.after, ...(JSON.parse(row.state) as StatsState) } : undefined;
+    const records = recordStats(midnight, from?.records);
+    const gate = from?.gate ?? { calls: 0, operators: 0 }, perUser = new Map(from?.perUser);
+    const paired = { calls: from?.paired.calls ?? 0, operators: new Set(from?.paired.operators) };
+    const after = from?.after ?? -1, to = Math.min(end, this.statsStepEnd(after) ?? end);
     // Decision 118: once a version is in force, the count is of its calls alone, as its read counts them.
     const running = this.versions().find((v) => v.id === inForce(this.versions(), midnight).id);
-    const records = recordStats();
-    const gate = { calls: 0, operators: 0 }, perUser = new Map<string, number>();
-    const paired = { calls: 0, operators: new Set<string>() };
-    for (const page of this.callPages(undefined, "at < ? AND (record ->> 't') < ?", midnight, midnight / 1000)) {
+    for (const page of this.callPages(undefined, "at < ? AND (record ->> 't') <= ? AND (record ->> 't') > ?", midnight, to, after)) {
       const notes = this.notesFor(page);
       for (const o of page) records.add(o.record);
       addCounted(gate, perUser, (running ? this.countVersion(running, page) : countCalls(page, notes, undefined, undefined, 0)).attempts);
@@ -1437,12 +1496,35 @@ export class Outcomes extends DurableObject<Env> {
         paired.operators.add(base(m.record.call));
       }
     }
-    return {
-      asOf: Math.floor(now / 1000),
-      records: records.figures(described, paired, midnight),
+    sql.exec("DELETE FROM stats_midnight");
+    if (to < end) {
+      const state: StatsState = { records: records.state(), gate, perUser: [...perUser], paired: { calls: paired.calls, operators: [...paired.operators] } };
+      sql.exec("INSERT OR REPLACE INTO stats_build (one, build, after, state, hour) VALUES (1, ?, ?, ?, ?)", build, to, JSON.stringify(state), hour ?? row?.hour ?? null);
+      return true;
+    }
+    const described = sql
+      .exec<{ call: string }>(`SELECT DISTINCT record ->> 'call' AS call FROM station_rows WHERE at < ? AND NOT ${SET_ASIDE.station_rows}`, midnight)
+      .toArray()
+      .map((r) => r.call);
+    const figures: MidnightStats = {
+      records: records.figures(described, paired),
       // Under the floor the count of calls is close to one person's own.
       gate: { callsNeeded: MIN_ATTEMPTS, operatorsNeeded: MIN_USERS, calls: gate.operators >= STATS_FLOOR ? gate.calls : null, operators: atLeastFloor(gate.operators) },
     };
+    sql.exec("INSERT INTO stats_midnight (midnight, reply) VALUES (?, ?)", midnight, JSON.stringify(figures));
+    sql.exec("DELETE FROM stats_build");
+    return false;
+  }
+
+  /** The last call time (s) of the step of the midnight figures after `after`, or undefined when what is left fits in one. */
+  private statsStepEnd(after: number): number | undefined {
+    const sql = this.ctx.storage.sql;
+    const call = (skip: number) =>
+      sql.exec<{ t: number }>("SELECT record ->> 't' AS t FROM outcome_rows WHERE record ->> 't' > ? ORDER BY record ->> 't' LIMIT 1 OFFSET ?", after, skip).toArray()[0]?.t;
+    const first = call(0);
+    if (first === undefined) return undefined;
+    const copy = sql.exec<{ at: number }>("SELECT at FROM score_rows WHERE at >= ? ORDER BY at LIMIT 1 OFFSET ?", (first - WINDOW_S) * 1000, this.copiesPerPage - 1).toArray()[0]?.at;
+    return Math.min(call(this.callsPerPage - 1) ?? Infinity, copy === undefined ? Infinity : Math.max(first, Math.floor(copy / 1000)));
   }
 
   /**
@@ -1454,23 +1536,29 @@ export class Outcomes extends DurableObject<Env> {
    * aside: the chain leaves out none, and a version's size those set aside before its midnight.
    */
   private notesFor(calls: { record: CallOutcome }[], standing = `AND NOT ${SET_ASIDE.score_rows}`): StoredNote[] {
-    const sql = this.ctx.storage.sql;
     const byKey = new Map<string, { ms: number; dx: string }[]>();
     for (const { record: r } of calls) {
       const key = `${r.call} ${r.band} ${r.mode}`;
       (byKey.get(key) ?? byKey.set(key, []).get(key)!).push({ ms: r.t * 1000, dx: base(r.dx) });
     }
     // Only a copy made within WINDOW_S before one of the calls can be matched (not Math.min(...): `calls` may be long).
-    if (byKey.size === 0) return [];
-    let first = Infinity, last = -Infinity;
-    for (const list of byKey.values()) {
-      list.sort((a, b) => a.ms - b.ms);
-      first = Math.min(first, list[0]!.ms);
-      last = Math.max(last, list.at(-1)!.ms);
+    for (const list of byKey.values()) list.sort((a, b) => a.ms - b.ms);
+    // The times read are the calls' windows, joined where they meet, so that one call sent days
+    // late does not have every copy made since read.
+    const windows: { from: number; last: number }[] = [];
+    for (const ms of calls.map((c) => c.record.t * 1000).sort((a, b) => a - b)) {
+      const open = windows.at(-1);
+      if (open && ms - WINDOW_S * 1000 <= open.last) open.last = ms;
+      else windows.push({ from: ms - WINDOW_S * 1000, last: ms });
     }
-    // Read by time in slices of COPIES_PER_PAGE, since the calls' span may hold many copies.
+    return windows.flatMap((w) => this.notesIn(w.from, w.last, byKey, standing));
+  }
+
+  /** notesFor's copies made from `from` to `last` (ms), read in slices of COPIES_PER_PAGE, since there may be many. */
+  private notesIn(from: number, last: number, byKey: Map<string, { ms: number; dx: string }[]>, standing: string): StoredNote[] {
+    const sql = this.ctx.storage.sql;
     const notes: StoredNote[] = [];
-    for (let at = first - WINDOW_S * 1000, id = -1; ;) {
+    for (let at = from, id = -1; ;) {
       const heads = sql
         .exec<{ id: number; at: number; key: string }>(
           `SELECT id, at, (note ->> 'call') || ' ' || (note ->> 'band') || ' ' || (note ->> 'mode') AS key FROM score_rows
@@ -1599,6 +1687,14 @@ export class Outcomes extends DurableObject<Env> {
       .map((r) => ({ day: r.day, program: r.program, version: r.version, test: r.test === 1, accepted: r.accepted, repeats: r.repeats, refused: r.refused }));
   }
 }
+
+/** The sections of GET /v0/stats that change only at a midnight or a removal, as stored. */
+type MidnightStats = {
+  records: ReturnType<ReturnType<typeof recordStats>["figures"]>;
+  gate: { callsNeeded: number; operatorsNeeded: number; calls: number | null; operators: number | null };
+};
+/** What the steps of a build have counted so far (statsStep). */
+type StatsState = { records: RecordState; gate: Size; perUser: [string, number][]; paired: { calls: number; operators: string[] } };
 
 /** A call row as countCalls takes it. */
 type StoredCall = { id: number; at: number; from: string; record: CallOutcome };
