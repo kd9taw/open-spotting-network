@@ -37,11 +37,15 @@ let ran: { query: string; bindings: unknown[] }[];
 /** The alarm set, and after how many more queries the object is lost, as at a reset (never, when null). */
 let alarmAt: number | null;
 let resetIn: number | null;
+/** What a Durable Object's SQLite takes in one value, and the most characters the object gave it in one. */
+const VALUE_MAX = 2_000_000;
+let largest: number;
 
 function fresh() {
   db = new DatabaseSync(":memory:");
   alarmAt = null;
   resetIn = null;
+  largest = 0;
   restart();
 }
 
@@ -52,6 +56,10 @@ function restart() {
   const sql = {
     exec(query: string, ...bindings: unknown[]) {
       if (resetIn !== null && resetIn-- <= 0) throw new Error("reset");
+      for (const b of bindings) if (typeof b === "string") {
+        largest = Math.max(largest, b.length);
+        if (b.length > VALUE_MAX) throw new Error("string or blob too big: SQLITE_TOOBIG");
+      }
       const rows = db.prepare(query).all(...(bindings as never[])) as Record<string, unknown>[];
       ran.push({ query, bindings });
       const read = query.split("FROM")[0]!;
@@ -414,7 +422,8 @@ describe("notesFor: the copies a page can be matched to are read in slices", () 
 describe("the midnight figures in steps, over alarms", () => {
   const HOUR = 3_600_000;
   const aside = (call: string) => db.prepare("INSERT INTO set_aside (call, at) VALUES (?, ?)").all(call, Date.now());
-  const state = () => (db.prepare("SELECT state FROM stats_build").get() as { state: string } | undefined)?.state;
+  /** The counts so far of the build under way, put together; undefined when there is none. */
+  const state = () => (db.prepare("SELECT (SELECT group_concat(text, '') FROM (SELECT text FROM stats_build_state ORDER BY n)) AS state FROM stats_build").get() as { state: string } | undefined)?.state;
   /** Runs the alarm set, at its time. */
   const nextAlarm = async () => {
     vi.setSystemTime(Math.max(Date.now(), alarmAt!));
@@ -514,13 +523,13 @@ describe("the midnight figures in steps, over alarms", () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     for (let n = 0; state() !== undefined; n++) {
       expect(n).toBeLessThan(500);
-      const before = db.prepare("SELECT after, state FROM stats_build").get();
+      const before = [db.prepare("SELECT after FROM stats_build").get(), state()];
       if (n % 2) resetIn = 3 + Math.floor(rnd() * 40);
       log.mockClear();
       outcomes.tryStatsStep("alarm");
       if (log.mock.calls.length) {
         resets++;
-        expect(db.prepare("SELECT after, state FROM stats_build").get()).toEqual(before);
+        expect([db.prepare("SELECT after FROM stats_build").get(), state()]).toEqual(before);
         expect(storedFigures()).toBeUndefined();
       }
       resetIn = null;
@@ -532,11 +541,12 @@ describe("the midnight figures in steps, over alarms", () => {
     // Cut off after each query of the last step, the one that stores the figures, in turn.
     outcomes.restartStats("removal");
     let last: unknown;
-    while (state() !== undefined) (last = db.prepare("SELECT * FROM stats_build").get(), outcomes.statsStep(null));
+    while (state() !== undefined) (last = { ...(db.prepare("SELECT * FROM stats_build").get() as object), state: state() }, outcomes.statsStep(null));
     const row = last as { build: string; after: number; state: string };
     for (let cut = 0; ; cut++) {
-      run("DELETE FROM stats_midnight; DELETE FROM stats_build");
-      db.prepare("INSERT INTO stats_build (one, build, after, state) VALUES (1, ?, ?, ?)").all(row.build, row.after, row.state);
+      run("DELETE FROM stats_midnight; DELETE FROM stats_build; DELETE FROM stats_build_state");
+      db.prepare("INSERT INTO stats_build (one, build, after) VALUES (1, ?, ?)").all(row.build, row.after);
+      db.prepare("INSERT INTO stats_build_state (n, text) VALUES (0, ?)").all(row.state);
       log.mockClear();
       resetIn = cut;
       outcomes.tryStatsStep("alarm");
@@ -576,6 +586,7 @@ describe("the midnight figures in steps, over alarms", () => {
     outcomes.figures = { at: Date.now(), reply: { records: { calls: 1 }, gate: {} } }; // a reply held from before the midnight
     outcomes.setAside("Q9AB");
     expect(state()).not.toContain('"Q9AB"');
+    expect(JSON.stringify(db.prepare("SELECT * FROM stats_build_state").all())).not.toContain("Q9AB");
     expect(outcomes.stats()).toMatchObject({ records: null, gate: null });
     await new Promise((r) => setTimeout(r, 0));
     expect(alarmAt! - Date.now()).toBeLessThanOrEqual(1000);
@@ -599,6 +610,7 @@ describe("the midnight figures in steps, over alarms", () => {
     const step = vi.spyOn(outcomes, "statsStep").mockImplementation(() => { throw new Error("no"); });
     outcomes.setAside("Q12AB");
     expect([state(), storedFigures()]).toEqual([undefined, undefined]);
+    expect(db.prepare("SELECT * FROM stats_build_state").all()).toEqual([]);
     step.mockRestore();
     log.mockRestore();
     expect(outcomes.stats()).toMatchObject({ records: null });
@@ -609,6 +621,45 @@ describe("the midnight figures in steps, over alarms", () => {
     await outcomes.alarm();
     for (let k = 0; k < 5; k++) await nextAlarm();
     aside("Q9AB");
+    await finish();
+    expect(JSON.stringify(storedFigures())).toBe(wanted());
+  }, 60_000);
+
+  it("a build's state past the 2 MB one value may hold is kept in pieces, and goes with the last step", () => {
+    // 30,000 made-up callsigns, two calls each on other days and bands, each with its copy.
+    const startS = START / 1000;
+    run(`INSERT INTO outcome_rows (at, sender, record) WITH RECURSIVE i(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM i WHERE n < 59999)
+      SELECT (${startS} + 20 * n) * 1000 + 5000, 'm' || (n % 9), json_object('v', 1, 'kind', 'call', 'call', 'Q' || (10000 + n % 30000) || 'MADEUP', 'app', 'osn-companion/0.2.3', 't', ${startS} + 20 * n,
+        'band', iif(n < 30000, '20m', '40m'), 'mode', 'FT8', 'me', 'EN52', 'dx', 'QA1XYZ', 'snr', -10, 'snrAge', 30, 'ntx', 3, 'init', 'me', 'p', NULL, 'shown', NULL, 'ok', json('true'), 'logged', json('true')) FROM i`);
+    run(`INSERT INTO score_rows (at, note) SELECT (record ->> 't') * 1000 - 9000, json_object('call', record ->> 'call', 'band', record ->> 'band', 'mode', 'FT8', 'scores',
+        json_array(json_object('call', 'QA1XYZ', 'p', 0.4, 'show', json('true'), 'version', 0))) FROM outcome_rows`);
+    let most = 0, steps = 0;
+    for (let more = true; more; steps++) {
+      more = outcomes.statsStep(null);
+      most = Math.max(most, state()?.length ?? 0);
+    }
+    expect(most).toBeGreaterThan(VALUE_MAX);
+    expect(largest).toBeLessThan(VALUE_MAX / 2);
+    expect(steps).toBeGreaterThan(20);
+    expect(JSON.stringify(storedFigures())).toBe(wanted());
+    expect(storedFigures().records.operators).toBe(30000);
+    expect(db.prepare("SELECT * FROM stats_build_state").all()).toEqual([]);
+  }, 60_000);
+
+  it("a build begun by the code that kept its state in one value is begun again, and its state goes", async () => {
+    generate(17, 40);
+    small();
+    // As that code left it half way: its own name for the build, the state beside it, this hour's work done.
+    const midnight = START + 21 * DAY, asides = db.prepare("SELECT call, at FROM set_aside ORDER BY call, at").all() as { call: string; at: number }[];
+    const theirs = JSON.stringify([midnight, ...asides.map((a) => [a.call, a.at])]);
+    db.prepare("INSERT INTO stats_build (one, build, after, state, hour) VALUES (1, ?, ?, ?, ?)").all(theirs, midnight / 1000 - 3 * 86400,
+      JSON.stringify({ records: { operators: ["Q1LEFT"], calls: 7, contacts: 7, firstDay: "2027-01-01", cells: [[], [], []] }, gate: { calls: 7, operators: 1 }, perUser: [["Q1LEFT", 7]], paired: { calls: 7, operators: ["Q1LEFT"] } }),
+      Math.floor(Date.now() / HOUR) * HOUR);
+    await outcomes.alarm();
+    const row = db.prepare("SELECT * FROM stats_build").get() as { build: string };
+    expect(JSON.stringify(row) + state()).not.toContain("Q1LEFT");
+    // Nor does that code, back after a rollback, take this build for one of its own.
+    expect(row.build).not.toBe(theirs);
     await finish();
     expect(JSON.stringify(storedFigures())).toBe(wanted());
   }, 60_000);

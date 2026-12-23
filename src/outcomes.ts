@@ -42,6 +42,8 @@ const CHAIN_HOURS_PER_ALARM = 24;
 const CALLS_PER_PAGE = 2000;
 /** Score copies looked at at once by notesFor, and in one step of the midnight figures (statsStep). */
 const COPIES_PER_PAGE = 5000;
+/** The most characters of a build's state in one row: callsigns, bands and modes are ASCII, so far under the 2 MB one value may hold. */
+const STATS_STATE_CHARS = 500_000;
 /** The wait before the next step of the midnight figures, in which other requests are answered. */
 const STATS_STEP_MS = 1000;
 /** The wait before a request that finds the figures unfinished has a step tried again, should none be due sooner. */
@@ -210,10 +212,13 @@ export class Outcomes extends DurableObject<Env> {
     // only: they count nothing after it, so they are built once a day and again at a removal.
     sql.exec("CREATE TABLE IF NOT EXISTS stats_midnight (midnight INTEGER PRIMARY KEY, reply TEXT)");
     // Those sections while they are being built, a step at a time (statsStep): `build` is what they
-    // are built for, `after` the call time (s) counted up to, `state` the counts so far, which name
-    // operators and go with the last step or a removal, and `hour` the last UTC hour (in ms) whose
-    // hourly alarm has run, so that an alarm between two hours does a step alone. At most one row.
+    // are built for, `after` the call time (s) counted up to, and `hour` the last UTC hour (in ms)
+    // whose hourly alarm has run, so that an alarm between two hours does a step alone. At most one
+    // row. `state` held the counts so far until 2026-12-23 and is left empty.
     sql.exec("CREATE TABLE IF NOT EXISTS stats_build (one INTEGER PRIMARY KEY, build TEXT, after INTEGER, state TEXT, hour INTEGER)");
+    // The counts so far, one JSON text cut into pieces in order, since it grows with the operators and
+    // one value holds 2 MB at most. They name operators and go with the last step or a removal.
+    sql.exec("CREATE TABLE IF NOT EXISTS stats_build_state (n INTEGER PRIMARY KEY, text TEXT)");
     // Decision 118: the hash chain, one line per UTC hour (`hour` in ms), as src/fingerprints.ts
     // says. No route gives `salt` or `line_salt` before the version's read. `blind` is given
     // only to the owner, by the owner-only read of a version and for its graded hours alone
@@ -1335,8 +1340,9 @@ export class Outcomes extends DurableObject<Env> {
   private restartStats(by: string) {
     this.figures = undefined;
     try {
-      this.ctx.storage.sql.exec("DELETE FROM stats_midnight");
-      this.ctx.storage.sql.exec("DELETE FROM stats_build");
+      this.ctx.storage.transactionSync(() => {
+        for (const t of ["stats_midnight", "stats_build", "stats_build_state"]) this.ctx.storage.sql.exec(`DELETE FROM ${t}`);
+      });
     } catch (e) {
       console.error(`stats: the figures were not dropped at the ${by}:`, e instanceof Error ? e.message : String(e));
     }
@@ -1354,10 +1360,12 @@ export class Outcomes extends DurableObject<Env> {
   /**
    * What the midnight figures are being built for: the midnight and the removals standing. A build
    * begun for anything else (before a removal made by code without these steps, too) is begun again.
+   * "pieces" is how the state is kept: a build of the code that kept it in one value, live from
+   * 2026-12-23, is not taken for one of these, nor one of these for its own after a rollback.
    */
   private statsBuild(): string {
     const aside = this.ctx.storage.sql.exec<{ call: string; at: number }>("SELECT call, at FROM set_aside ORDER BY call, at").toArray();
-    return JSON.stringify([Math.floor(Date.now() / DAY_MS) * DAY_MS, ...aside.map((r) => [r.call, r.at])]);
+    return JSON.stringify(["pieces", Math.floor(Date.now() / DAY_MS) * DAY_MS, ...aside.map((r) => [r.call, r.at])]);
   }
 
   /** statsStep for `by`. A fault leaves the build where it was, to the next hour's alarm or a request. */
@@ -1384,8 +1392,8 @@ export class Outcomes extends DurableObject<Env> {
   private statsStep(hour: number | null): boolean {
     const sql = this.ctx.storage.sql;
     const build = this.statsBuild(), midnight = Math.floor(Date.now() / DAY_MS) * DAY_MS, end = midnight / 1000 - 1;
-    const row = sql.exec<{ build: string; after: number; state: string; hour: number | null }>("SELECT build, after, state, hour FROM stats_build").toArray()[0];
-    const from = row?.build === build ? { after: row.after, ...(JSON.parse(row.state) as StatsState) } : undefined;
+    const row = sql.exec<{ build: string; after: number; hour: number | null }>("SELECT build, after, hour FROM stats_build").toArray()[0];
+    const from = row?.build === build ? { after: row.after, ...this.statsState() } : undefined;
     const records = recordStats(midnight, from?.records);
     const gate = from?.gate ?? { calls: 0, operators: 0 }, perUser = new Map(from?.perUser);
     const paired = { calls: from?.paired.calls ?? 0, operators: new Set(from?.paired.operators) };
@@ -1403,9 +1411,12 @@ export class Outcomes extends DurableObject<Env> {
       }
     }
     sql.exec("DELETE FROM stats_midnight");
+    sql.exec("DELETE FROM stats_build_state");
     if (to < end) {
       const state: StatsState = { records: records.state(), gate, perUser: [...perUser], paired: { calls: paired.calls, operators: [...paired.operators] } };
-      sql.exec("INSERT OR REPLACE INTO stats_build (one, build, after, state, hour) VALUES (1, ?, ?, ?, ?)", build, to, JSON.stringify(state), hour ?? row?.hour ?? null);
+      const text = JSON.stringify(state);
+      for (let i = 0; i < text.length; i += STATS_STATE_CHARS) sql.exec("INSERT INTO stats_build_state (n, text) VALUES (?, ?)", i, text.slice(i, i + STATS_STATE_CHARS));
+      sql.exec("INSERT OR REPLACE INTO stats_build (one, build, after, hour) VALUES (1, ?, ?, ?)", build, to, hour ?? row?.hour ?? null);
       return true;
     }
     const described = sql
@@ -1420,6 +1431,11 @@ export class Outcomes extends DurableObject<Env> {
     sql.exec("INSERT INTO stats_midnight (midnight, reply) VALUES (?, ?)", midnight, JSON.stringify(figures));
     sql.exec("DELETE FROM stats_build");
     return false;
+  }
+
+  /** The counts so far of the build under way, as its last step left them. */
+  private statsState(): StatsState {
+    return JSON.parse(this.ctx.storage.sql.exec<{ text: string }>("SELECT text FROM stats_build_state ORDER BY n").toArray().map((r) => r.text).join("")) as StatsState;
   }
 
   /** The last call time (s) of the step of the midnight figures after `after`, or undefined when what is left fits in one. */
