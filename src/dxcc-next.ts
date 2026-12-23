@@ -284,7 +284,7 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
     if (!index || index.asOf < end / 1000 || index.missing) {
       for (const e of neededFirst(end, held, budget.left)) await make(e);
       try {
-        ({ asOf, chances } = await hourly(d, end, held, loose, known));
+        ({ asOf, chances } = await hourly(d, end, held, loose, known, index?.asOf === end / 1000 ? index.missing : []));
       } catch (reason) {
         failed = { reason };
       }
@@ -405,8 +405,11 @@ function neededFirst(end: number, held: ReadonlySet<number>, left: number): numb
   return missing.length * 4 <= left && last24 >= MIN_24 ? missing : [];
 }
 
-/** The hourly step: figures for the hour after `end`, the last hour graded, every field's document. */
-async function hourly(d: Deps, end: number, held: Set<number>, loose: ReadonlyMap<number, () => Promise<Hour | undefined>>, known: Map<number, number>): Promise<{ asOf: number; chances: number }> {
+/**
+ * The hourly step: figures for the hour after `end`, the last hour graded, every field's document,
+ * those an earlier run of this hour left `unwritten` first, so that slow storage gets through them all.
+ */
+async function hourly(d: Deps, end: number, held: Set<number>, loose: ReadonlyMap<number, () => Promise<Hour | undefined>>, known: Map<number, number>, unwritten: string[] = []): Promise<{ asOf: number; chances: number }> {
   const keys = knownKeys(known, end);
   const read = async (e: number) => loose.get(e)?.() ?? (held.has(e) ? hourFromJsonOrUndefined(await readJson<HourJson>(d.bucket, hKey(e))) : undefined);
   const fields = d.model.fields ? new Set(d.model.fields.map(fieldIndex)) : null;
@@ -459,7 +462,7 @@ async function hourly(d: Deps, end: number, held: Set<number>, loose: ReadonlyMa
   // One field that cannot be stored costs the others nothing: the index names it, the route says its
   // figures are still being written (its document is of an earlier hour), and the hour's next run
   // writes the hour again. With none stored the index stays as it was.
-  const { failed, error } = await putEach([...texts.keys()], (f) => d.bucket.put(fieldKey(f), texts.get(f)!));
+  const { failed, error } = await putEach([...new Set([...unwritten.filter((f) => texts.has(f)), ...texts.keys()])], (f) => d.bucket.put(fieldKey(f), texts.get(f)!));
   if (failed.length && failed.length === texts.size) throw error;
   if (failed.length) console.error(`dxcc: ${failed.length} of ${texts.size} field documents not stored:`, error instanceof Error ? error.message : String(error));
   const index: NextIndex = { v: 1, asOf: end / 1000, measured: t.measured, cut: d.model.cut, modes: d.model.modes, nextWhy, fields: [...docs.keys()].map(fieldCode).sort(), ...(failed.length ? { missing: failed } : {}) };

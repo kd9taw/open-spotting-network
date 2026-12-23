@@ -16,6 +16,7 @@ vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sock
 const D = await import("../src/dxcc");
 const X = await import("../src/dxcc-next");
 const B = await import("../src/bands");
+const { PUTS_DEADLINE_MS } = await import("../src/r2-retry");
 const { default: worker } = await import("../src/index");
 const { ATTRIBUTION, PUBLIC } = await import("../src/intake");
 const { WITHHELD_KEY } = await import("../src/card-shape");
@@ -1538,6 +1539,36 @@ describe("a storage fault: R2 refuses puts with its internal error (10001)", () 
     expect(f.tries.slice(after).filter((k) => k.startsWith("dxcc/next"))).toEqual([]);
   });
 
+  it("a field's document whose put never answers: the run ends by itself and names it, and the next run writes it before the others", async () => {
+    const want = copy(start), b = copy(start);
+    await go(want, 0);
+    let hung = "JO", reached = () => {};
+    const tried: string[] = [], put = b.put;
+    b.put = async (key: string, value: string) => {
+      if (key.startsWith("dxcc/next/")) tried.push(key.slice(10, 12));
+      return key === `dxcc/next/${hung}.json` ? new Promise<never>(reached) : put(key, value);
+    };
+    /** The run, which must end by itself within 6 minutes of the put that never answers; else the test times out. */
+    const ends = async (k: number) => {
+      const stuck = new Promise<void>((r) => (reached = r)), work = go(b, k);
+      await stuck;
+      await vi.advanceTimersByTimeAsync(6 * MIN);
+      await work;
+    };
+    await ends(0);
+    expect(index(b)).toEqual({ ...index(want), missing: ["JO"] });
+    expect(state(b)).toEqual(state(want));
+    // Storage still slow, and stuck on the other field now: JO's turn comes first, so it is written.
+    hung = "EN";
+    tried.length = 0;
+    await ends(1);
+    expect(tried).toEqual(["JO", "EN"]);
+    for (const f of ["EN", "JO"]) expect(b.held.get(`dxcc/next/${f}.json`)).toBe(want.held.get(`dxcc/next/${f}.json`));
+    hung = "";
+    await go(b, 2);
+    expect(served(b)).toEqual(served(want));
+  });
+
   it("the index refused: the run fails with its hour on record, and the next writes it with no quarter read again", async () => {
     const want = copy(start), b = copy(start), f = faultyPuts(b, (k) => k === "dxcc/next.json");
     await go(want, 0);
@@ -1617,7 +1648,8 @@ describe("a storage fault: R2 refuses puts with its internal error (10001)", () 
     const waits = vi.spyOn(globalThis, "setTimeout");
     await expect(through(go(b, 0))).rejects.toThrow("(10001)");
     expect(f.tries.length).toBeLessThan(60);
-    expect(waits.mock.calls.reduce((ms, [, w]) => ms + (w ?? 0), 0)).toBeLessThan(30_000);
+    // putEach's deadline is a timer it clears, not a wait.
+    expect(waits.mock.calls.reduce((ms, [, w]) => ms + (w === PUTS_DEADLINE_MS ? 0 : w ?? 0), 0)).toBeLessThan(30_000);
     waits.mockRestore();
     expect(served(b)).toEqual(before);
     f.on = false;
