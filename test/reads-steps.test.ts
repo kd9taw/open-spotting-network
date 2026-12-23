@@ -548,6 +548,34 @@ describe("while a midnight waits", () => {
     await finish();
   });
 
+  it("the hour's sweeps, before the count and in the midst of it, take and cut copies, and none it needs", async () => {
+    fresh({ callsPerPage: 5, copiesPerPage: 10, unfollowedPerAlarm: 60 });
+    announce();
+    vi.setSystemTime(M14 - 2 * HOUR);
+    generate(rng(11), M14 - 2 * HOUR, 300);
+    restart();
+    await wait();
+    await until(M14 - HOUR);
+    const copies = () => all<{ n: number; cut: number }>("SELECT COUNT(*) AS n, SUM(note ->> 'cut' IS NOT NULL) AS cut FROM score_rows")[0]!;
+    // Copies as they were before any sweep, for the next ones to take and cut.
+    run("DELETE FROM score_rows");
+    generate(rng(11), M14 - 2 * HOUR, 300);
+    const want = oneGo(outcomes.versions()[0], M14);
+    vi.setSystemTime(M14);
+    const held = [copies()];
+    for (let k = 0; k < 5; k++) await nextAlarm();
+    held.push(copies());
+    vi.setSystemTime(M14 + HOUR);
+    await runAlarm();
+    held.push(copies());
+    expect(building()).toBeDefined();
+    expect(held[1]!.n).toBeLessThan(held[0]!.n);
+    expect(held[1]!.cut).toBeGreaterThan(0);
+    expect(held[2]!.n).toBeLessThan(held[1]!.n);
+    await finish();
+    expect(written()).toBe(want);
+  });
+
   it("a removal made since the midnight whose 30 days end in mid-count has it begun again without the records deleted", async () => {
     fresh({ callsPerPage: 5, copiesPerPage: 10 });
     announce();
