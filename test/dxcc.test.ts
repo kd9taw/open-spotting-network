@@ -1710,6 +1710,22 @@ describe("a storage fault: R2 refuses puts with its internal error (10001)", () 
       expect(sums(b)!.hours).toEqual(sums(want)!.hours.filter((h) => h !== (END + 2 * H) / 1000));
     });
 
+    it("a grade owed, since stored with a later hour that no run can read again: the day keeps both hours", async () => {
+      const want = copy(start), b = copy(start);
+      let fails = isGrade;
+      const f = faultyPuts(b, (k) => fails(k));
+      await hourly(b, want, 0, 1);
+      // This run grades its hour from memory: neither it, its quarters nor the last chances are kept.
+      fails = (k) => isLast(k) || /^dxcc\/[qh]\//.test(k);
+      await hourly(b, want, 1, 1);
+      f.on = false;
+      const before = grades(b);
+      expect(before).toEqual(grades(want));
+      await go(b, 8);
+      expect(b.held.has(`dxcc/h/${END + H}.json`)).toBe(false);
+      expect(grades(b)).toEqual(before);
+    });
+
     it("a grade owed over midnight goes to its own day", async () => {
       const night = Date.UTC(2026, 11, 11), b = fakeBucket(), hour = (e: number) => hourWith(e, [[c, 1]]);
       storeHours(b, heldHours(night - H).map(hour));
