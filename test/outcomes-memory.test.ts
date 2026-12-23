@@ -40,16 +40,28 @@ let resetIn: number | null;
 /** What a Durable Object's SQLite takes in one value, and the most characters the object gave it in one. */
 const VALUE_MAX = 2_000_000;
 let largest: number;
+/** While an alarm that may be cut off runs: the alarm set at its last commit. What came after is lost with it. */
+let uncommitted: { alarmAt: number | null } | null;
 
 function fresh() {
   db = new DatabaseSync(":memory:");
   alarmAt = null;
   resetIn = null;
   largest = 0;
+  uncommitted = null;
   restart();
 }
 
 const run = (queries: string) => queries.split(";").forEach((q) => db.prepare(q).all());
+
+/**
+ * What the runtime commits when the object waits for storage.sync() or for blockConcurrencyWhile, not
+ * when it only awaits setAlarm: seen in workerd 2026-12-01, by cutting an object off after each.
+ */
+function commit() {
+  if (uncommitted) run("RELEASE turn; SAVEPOINT turn");
+  if (uncommitted) uncommitted.alarmAt = alarmAt;
+}
 
 /** A new object over the same storage, with the runtime's transactions: what a cut-off one wrote is undone. */
 function restart() {
@@ -84,8 +96,8 @@ function restart() {
     }
   };
   const ctx = {
-    storage: { sql, transactionSync, getAlarm: async () => alarmAt, setAlarm: async (at: number) => void (alarmAt = at) },
-    blockConcurrencyWhile: (f: () => Promise<void>) => f(),
+    storage: { sql, transactionSync, getAlarm: async () => alarmAt, setAlarm: async (at: number) => void (alarmAt = at), sync: async () => commit() },
+    blockConcurrencyWhile: (f: () => Promise<void>) => (commit(), f()),
   };
   returned = [];
   copies = [];
@@ -287,7 +299,7 @@ function oldBuildStats() {
 
 /** The figures the object builds, a step after another, as buildStats gave them. */
 function built() {
-  for (let n = 0; outcomes.statsStep(null); n++) expect(n).toBeLessThan(2 * callRows() + 2);
+  for (let n = 0; outcomes.statsStep(); n++) expect(n).toBeLessThan(2 * callRows() + 2);
   return { asOf: Math.floor(Date.now() / 1000), ...storedFigures() };
 }
 const storedFigures = () => {
@@ -500,7 +512,7 @@ describe("the midnight figures in steps, over alarms", () => {
         ran = [];
         returned = [];
         copies = [];
-        more = outcomes.statsStep(null);
+        more = outcomes.statsStep();
         const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
         calls = Math.max(calls, sum(returned));
         // Every copy is read once by time, and again whole when a call can be matched to it.
@@ -541,7 +553,7 @@ describe("the midnight figures in steps, over alarms", () => {
     // Cut off after each query of the last step, the one that stores the figures, in turn.
     outcomes.restartStats("removal");
     let last: unknown;
-    while (state() !== undefined) (last = { ...(db.prepare("SELECT * FROM stats_build").get() as object), state: state() }, outcomes.statsStep(null));
+    while (state() !== undefined) (last = { ...(db.prepare("SELECT * FROM stats_build").get() as object), state: state() }, outcomes.statsStep());
     const row = last as { build: string; after: number; state: string };
     for (let cut = 0; ; cut++) {
       run("DELETE FROM stats_midnight; DELETE FROM stats_build; DELETE FROM stats_build_state");
@@ -651,6 +663,63 @@ describe("the midnight figures in steps, over alarms", () => {
     expect(JSON.stringify(storedFigures())).toBe(wanted());
   }, 60_000);
 
+  for (const [where, method, attempts] of [["after the next alarm is set", "checkReads", 1], ["before it", "dropSetAside", 7]] as const) {
+    it(`an hour's work cut off ${where} is not done again by visitors: the figures are built, and the chain skips no hour`, async () => {
+      vi.setSystemTime(START + 22 * DAY - HOUR);
+      generate(19, 40);
+      small();
+      await outcomes.alarm();
+      await finish();
+      expect(alarmAt).toBe(START + 22 * DAY);
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      let cutting = true;
+      const tried = new Map<number, number>();
+      // An alarm as the runtime runs it: cut off, it loses the object and what was not committed, and
+      // is tried again up to six times where it had not set another.
+      const runAlarm = async () => {
+        for (let retryCount = 0; retryCount <= 6; retryCount++) {
+          alarmAt = null;
+          const object = outcomes;
+          vi.spyOn(outcomes, method).mockImplementation(() => {
+            const hour = Math.floor(Date.now() / HOUR);
+            tried.set(hour, (tried.get(hour) ?? 0) + 1);
+            if (cutting) throw new Error("cut off");
+            return (Outcomes.prototype as any)[method].call(object);
+          });
+          run("SAVEPOINT turn");
+          uncommitted = { alarmAt };
+          const cut = await outcomes.alarm({ retryCount, isRetry: retryCount > 0 }).then(() => false, () => true);
+          const kept = uncommitted;
+          uncommitted = null;
+          run(cut ? "ROLLBACK TO turn; RELEASE turn" : "RELEASE turn");
+          if (!cut) return;
+          alarmAt = kept.alarmAt;
+          restart();
+          small();
+          if (alarmAt !== null) return;
+        }
+      };
+      const hours = async (n: number) => {
+        for (const end = Date.now() + n * HOUR; Date.now() < end; vi.setSystemTime(Date.now() + 10_000)) {
+          if (alarmAt !== null && alarmAt <= Date.now()) await runAlarm();
+          outcomes.stats();
+          await new Promise((r) => setTimeout(r, 0));
+        }
+      };
+      vi.setSystemTime(START + 22 * DAY);
+      await hours(1);
+      expect([...tried.values()]).toEqual([attempts]);
+      expect(JSON.stringify(storedFigures())).toBe(wanted());
+      await hours(2);
+      expect(Math.max(...tried.values())).toBe(attempts);
+      cutting = false;
+      await hours(2);
+      const chained = (db.prepare("SELECT hour FROM fingerprints ORDER BY hour").all() as { hour: number }[]).map((r) => r.hour);
+      expect(chained).toEqual(chained.map((_, k) => chained[0]! + k * HOUR));
+      expect(chained.at(-1)).toBe(START + 22 * DAY + 2 * HOUR); // the last alarm was at 04:00
+    }, 60_000);
+  }
+
   it("a build's state past the 2 MB one value may hold is kept in pieces, and goes with the last step", () => {
     // 30,000 made-up callsigns, two calls each on other days and bands, each with its copy.
     const startS = START / 1000;
@@ -661,7 +730,7 @@ describe("the midnight figures in steps, over alarms", () => {
         json_array(json_object('call', 'QA1XYZ', 'p', 0.4, 'show', json('true'), 'version', 0))) FROM outcome_rows`);
     let most = 0, steps = 0;
     for (let more = true; more; steps++) {
-      more = outcomes.statsStep(null);
+      more = outcomes.statsStep();
       most = Math.max(most, state()?.length ?? 0);
     }
     expect(most).toBeGreaterThan(VALUE_MAX);

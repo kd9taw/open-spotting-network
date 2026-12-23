@@ -69,7 +69,7 @@ function fresh(contact = "") {
     }
   };
   const ctx = {
-    storage: { sql, transactionSync, getAlarm: async () => null, setAlarm: async () => {} },
+    storage: { sql, transactionSync, sync: async () => {}, getAlarm: async () => null, setAlarm: async () => {} },
     blockConcurrencyWhile: <T>(f: () => Promise<T>) => f(),
   };
   outcomes = new Outcomes(ctx as never, { CONTACT_CURVE: contact } as never);

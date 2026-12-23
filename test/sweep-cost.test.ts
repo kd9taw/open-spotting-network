@@ -34,7 +34,7 @@ function open() {
     },
   };
   const ctx = {
-    storage: { sql, transactionSync: <T>(f: () => T) => f(), getAlarm: async () => NOW + HOUR, setAlarm: async () => {} },
+    storage: { sql, transactionSync: <T>(f: () => T) => f(), sync: async () => {}, getAlarm: async () => NOW + HOUR, setAlarm: async () => {} },
     blockConcurrencyWhile: (f: () => Promise<void>) => f(),
   };
   const outcomes = new Outcomes(ctx as never, {} as never);

@@ -46,7 +46,7 @@ function open() {
     },
   };
   const ctx = {
-    storage: { sql, transactionSync: <T>(f: () => T) => f(), getAlarm: async () => null, setAlarm: async () => {} },
+    storage: { sql, transactionSync: <T>(f: () => T) => f(), sync: async () => {}, getAlarm: async () => null, setAlarm: async () => {} },
     blockConcurrencyWhile: <T>(f: () => Promise<T>) => f(),
   };
   outcomes = new Outcomes(ctx as never, {} as never);

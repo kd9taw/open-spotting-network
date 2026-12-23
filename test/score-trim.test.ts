@@ -38,7 +38,7 @@ function open(fail?: RegExp) {
   };
   const set: number[] = [];
   const ctx = {
-    storage: { sql, transactionSync: <T>(f: () => T) => f(), getAlarm: async () => NOW + HOUR, setAlarm: async (t: number) => void set.push(t) },
+    storage: { sql, transactionSync: <T>(f: () => T) => f(), sync: async () => {}, getAlarm: async () => NOW + HOUR, setAlarm: async (t: number) => void set.push(t) },
     blockConcurrencyWhile: (f: () => Promise<void>) => f(),
   };
   const outcomes = new Outcomes(ctx as never, {} as never);

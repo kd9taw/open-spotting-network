@@ -48,7 +48,7 @@ function ctxOver(db: DatabaseSync) {
     },
   };
   return {
-    storage: { sql, transactionSync: <T>(f: () => T) => f(), getAlarm: async () => null, setAlarm: async () => {} },
+    storage: { sql, transactionSync: <T>(f: () => T) => f(), sync: async () => {}, getAlarm: async () => null, setAlarm: async () => {} },
     blockConcurrencyWhile: (f: () => Promise<void>) => f(),
   };
 }

@@ -62,7 +62,7 @@ beforeEach(() => {
     list: async () => ({ objects: [], truncated: false }),
   };
   const storage = (d: () => DatabaseSync) => ({
-    sql: sqlOn(d), transactionSync: <T>(f: () => T) => f(), getAlarm: async () => alarm, setAlarm: async (t: number) => void (alarm = t), deleteAlarm: async () => void (alarm = null),
+    sql: sqlOn(d), transactionSync: <T>(f: () => T) => f(), sync: async () => {}, getAlarm: async () => alarm, setAlarm: async (t: number) => void (alarm = t), deleteAlarm: async () => void (alarm = null),
   });
   outcomes = new Outcomes({ storage: storage(() => db), blockConcurrencyWhile: (f: () => Promise<void>) => f() } as never, { ARCHIVE: bucket } as never);
   env = {

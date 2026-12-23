@@ -43,7 +43,7 @@ beforeEach(() => {
     },
   };
   const ctx = {
-    storage: { sql, transactionSync: <T>(f: () => T) => f(), getAlarm: async () => null, setAlarm: async () => {} },
+    storage: { sql, transactionSync: <T>(f: () => T) => f(), sync: async () => {}, getAlarm: async () => null, setAlarm: async () => {} },
     blockConcurrencyWhile: (f: () => Promise<void>) => f(),
   };
   outcomes = new Outcomes(ctx as never, { ARCHIVE: { put: async () => {} } } as never);

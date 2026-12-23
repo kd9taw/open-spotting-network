@@ -34,7 +34,7 @@ function restart() {
     },
   };
   const ctx = {
-    storage: { sql, transactionSync: <T>(f: () => T) => f(), getAlarm: async () => 1, setAlarm: async () => {} },
+    storage: { sql, transactionSync: <T>(f: () => T) => f(), sync: async () => {}, getAlarm: async () => 1, setAlarm: async () => {} },
     blockConcurrencyWhile: (f: () => Promise<void>) => f(),
   };
   outcomes = new Outcomes(ctx as never, { CONTACT_CURVE: "" } as never);
@@ -73,7 +73,7 @@ function history(n = 8) {
 
 /** The reply from a fresh build, whatever is stored. */
 function builtAfresh() {
-  expect(outcomes.statsStep(null)).toBe(false);
+  expect(outcomes.statsStep()).toBe(false);
   const { records, gate } = outcomes.midnightStats(), asOf = Math.floor(Date.now() / 1000);
   builds.mockClear();
   const weeks = outcomes.weeks();
