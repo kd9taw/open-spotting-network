@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/stats-reply.schema.json",
   "title": "GET /v0/stats reply",
-  "description": "Network-wide figures for the network's progress page: counts and shares only, never a callsign, locator, address or individual record. Built at most once in five minutes. A section is null when the part of the server that keeps it could not answer.",
+  "description": "Network-wide figures for the network's progress page: counts and shares only, never a callsign, locator, address or individual record. Built at most once in five minutes. A section is null when the part of the server that keeps it could not answer. A section is also null while its figures are counted again after a removal.",
   "type": "object",
   "additionalProperties": false,
   "required": ["asOf", "floor", "feed", "records", "gate", "score", "attribution"],
@@ -87,7 +87,7 @@
       }
     },
     "records": {
-      "description": "Contact-outcome call records sent in by operators, the test callsign Q0TEST and removed records left out, except in figures stored earlier (operatorsByWeek and the entries of today.cumulative), which keep what they counted when stored. Operators are counted by base callsign. Except today and operatorsByWeek, as of the end of the previous UTC day: only calls made, and records and station descriptions stored, before the current UTC midnight count.",
+      "description": "Contact-outcome call records sent in by operators, the test callsign Q0TEST and removed records left out, except in figures stored earlier (operatorsByWeek and the entries of today.cumulative), which keep what they counted when stored. Operators are counted by base callsign. Except today and operatorsByWeek, as of the end of the previous UTC day: only calls made, and records and station descriptions stored, before the current UTC midnight count. For the few minutes after midnight UTC while the new figures are being counted, the previous day's figures are given; the last entry of byDay names their day.",
       "type": ["object", "null"],
       "additionalProperties": false,
       "required": ["operators", "operatorsByWeek", "today", "calls", "contacts", "withScore", "stations", "firstDay", "byDay", "byBand", "byMode"],

@@ -457,6 +457,13 @@
       "what": "GET /v0/bands/now, GET /v0/reach and GET /v0/dxcc/next already took an hour as not measured when the server's capture of the feed had a hole in it. They now also do when any 5 minutes of the hour held fewer than 5,000 spots, all bands, FT8 and FT4 together, counted as the server's feed bridge counts the rows it stores. That happened on 17 December from 18:00 to 19:45 UTC, when the feed came back nearly silent: those hours were read as bands closed and nothing heard. From 5 to 19 December a normal day's quietest 5 minutes held 36,000 to 63,000 spots. In such an hour open is null (bands/now), chance and receivers are null (reach), and measured is false with no entities (dxcc/next), as after a hole. For the two hours after it, next is null on bands/now and dxcc/next, as after a hole. A day later it is yesterday's hour, and the forecasts that read it are given with reduced, true, as rev 63 describes. The schemas' descriptions of open, chance, receivers and measured say so. Every other reply is as before. The server does this from its next deploy.",
       "do": "Nothing.",
       "effective": "2026-12-20", "sunset": null, "surface": "sha256:070b54a4f09ab453e4e7cf1b4e12b866d55bc5694ddec3ec656d90a2a1e60adf"
+    },
+    {
+      "rev": 66, "date": "2026-12-23", "kind": "changed", "applies": ["GET /v0/stats"],
+      "title": "While a new midnight's figures are being counted, GET /v0/stats gives the previous day's",
+      "what": "For the few minutes after midnight UTC while the new figures are being counted, records and gate were null. They now give the previous day's figures; the last entry of records.byDay names their day. Both sections are null while their figures are counted again after a removal, as they were. schema/v0/stats-reply.schema.json and examples/v0/README.md say both. After the undo of a removal, and when the server holds no figures of the previous day, they are null too, as before. today, operatorsByWeek and phase do not change. The shape of the reply does not change. The server does this from its next deploy.",
+      "do": "Nothing.",
+      "effective": null, "sunset": null, "surface": "sha256:e6e57b5ccf3b808422c53168105744d159b259e4479101da855e0212848786e8"
     }
   ]
 }

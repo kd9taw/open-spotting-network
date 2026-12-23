@@ -209,7 +209,8 @@ export class Outcomes extends DurableObject<Env> {
     // The operators figure as of each Monday 00:00 UTC (in ms), stored once and never changed.
     sql.exec("CREATE TABLE IF NOT EXISTS stats_weeks (week INTEGER PRIMARY KEY, operators INTEGER)");
     // The records and gate sections of GET /v0/stats as of a UTC midnight (in ms), the latest
-    // only: they count nothing after it, so they are built once a day and again at a removal.
+    // only: they count nothing after it, so they are built once a day and again at a removal. After a
+    // midnight the row before it stays, and is given, until the new one is built (previousStats).
     sql.exec("CREATE TABLE IF NOT EXISTS stats_midnight (midnight INTEGER PRIMARY KEY, reply TEXT)");
     // Those sections while they are being built, a step at a time (statsStep): `build` is what they
     // are built for, `after` the call time (s) counted up to, and `hour` the last UTC hour (in ms)
@@ -1253,8 +1254,9 @@ export class Outcomes extends DurableObject<Env> {
 
   /**
    * The records and gate sections of GET /v0/stats, taken from storage at most once in five
-   * minutes, with today's figures as of the start of the current UTC hour. Both are null while
-   * the midnight's are being built: a request does one step at most, the first.
+   * minutes, with today's figures as of the start of the current UTC hour. While the midnight's
+   * are being built, those of the midnight before are given, or null after a removal: a request
+   * does one step at most, the first.
    */
   stats() {
     const at = Date.now();
@@ -1265,7 +1267,7 @@ export class Outcomes extends DurableObject<Env> {
     // "testing" once the version in force has a contact step; version 0's is the setting's.
     const now = inForce(this.versions(), Date.now());
     const phase = now.params || this.contact ? "testing" : "learning";
-    const held = this.figures;
+    const held = this.figures ?? this.previousStats();
     // The operators figure is the midnight count, as calls and contacts are (decision 152).
     return {
       asOf: held && Math.floor(held.at / 1000),
@@ -1335,12 +1337,22 @@ export class Outcomes extends DurableObject<Env> {
     sql.exec("INSERT OR IGNORE INTO stats_today (hour, reply) VALUES (?, ?)", hour, JSON.stringify(reply));
   }
 
-  /** The stored records and gate sections for the midnight before now, or undefined until they are built. */
-  private midnightStats(): MidnightStats | undefined {
+  /** The stored records and gate sections for the midnight before now, or that `daysAgo` earlier; undefined where none are stored. */
+  private midnightStats(daysAgo = 0): MidnightStats | undefined {
     const stored = this.ctx.storage.sql
-      .exec<{ reply: string }>("SELECT reply FROM stats_midnight WHERE midnight = ?", Math.floor(Date.now() / DAY_MS) * DAY_MS)
+      .exec<{ reply: string }>("SELECT reply FROM stats_midnight WHERE midnight = ?", (Math.floor(Date.now() / DAY_MS) - daysAgo) * DAY_MS)
       .toArray()[0];
     return stored && JSON.parse(stored.reply);
+  }
+
+  /**
+   * The figures of the midnight before the last, to give while the last one's are being built. A
+   * removal or an undo deletes them (restartStats), so none counted before it are given. Not held
+   * in `figures`, so that the new ones are given as soon as they are built.
+   */
+  private previousStats(): { at: number; reply: MidnightStats } | undefined {
+    const reply = this.midnightStats(1);
+    return reply && { at: Date.now(), reply };
   }
 
   /**
@@ -1424,8 +1436,8 @@ export class Outcomes extends DurableObject<Env> {
    * One step of the records and gate sections as of the midnight before now: the next calls by
    * time, at most a page of them and of the score copies made meanwhile (more only where one
    * second's calls, or the copies they can be matched to, are more), so that a step costs the same
-   * however many are stored. The last step stores the figures. Called in a transaction, so a step
-   * cut off is done again whole. True while there are more.
+   * however many are stored. The last step stores the figures, in place of any before them. Called
+   * in a transaction, so a step cut off is done again whole. True while there are more.
    *
    * Only calls made, and records stored, before the midnight count, so the figures move once a day
    * and cannot be watched for when someone was on the air, and no record sent meanwhile changes what
@@ -1451,7 +1463,6 @@ export class Outcomes extends DurableObject<Env> {
         paired.operators.add(base(m.record.call));
       }
     }
-    sql.exec("DELETE FROM stats_midnight");
     sql.exec("DELETE FROM stats_build_state");
     if (to < end) {
       const state: StatsState = { records: records.state(), gate, perUser: [...perUser], paired: { calls: paired.calls, operators: [...paired.operators] } };
@@ -1469,6 +1480,7 @@ export class Outcomes extends DurableObject<Env> {
       // Under the floor the count of calls is close to one person's own.
       gate: { callsNeeded: MIN_ATTEMPTS, operatorsNeeded: MIN_USERS, calls: gate.operators >= STATS_FLOOR ? gate.calls : null, operators: atLeastFloor(gate.operators) },
     };
+    sql.exec("DELETE FROM stats_midnight");
     sql.exec("INSERT INTO stats_midnight (midnight, reply) VALUES (?, ?)", midnight, JSON.stringify(figures));
     sql.exec("DELETE FROM stats_build");
     return false;
