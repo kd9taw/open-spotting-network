@@ -212,6 +212,11 @@ export class Outcomes extends DurableObject<Env> {
     // only: they count nothing after it, so they are built once a day and again at a removal. After a
     // midnight the row before it stays, and is given, until the new one is built (previousStats).
     sql.exec("CREATE TABLE IF NOT EXISTS stats_midnight (midnight INTEGER PRIMARY KEY, reply TEXT)");
+    // `aside` is the removals standing when a row was counted (asideNow): a row for any others is not
+    // given, should a removal or an undo have failed to delete it. A row without one is of the code
+    // before 2026-12-23, which deleted it at each: found here, before this object takes any, it is of now.
+    if (!sql.exec<{ name: string }>("PRAGMA table_info(stats_midnight)").toArray().some((c) => c.name === "aside")) sql.exec("ALTER TABLE stats_midnight ADD COLUMN aside TEXT");
+    sql.exec("UPDATE stats_midnight SET aside = ? WHERE aside IS NULL", this.asideNow());
     // Those sections while they are being built, a step at a time (statsStep): `build` is what they
     // are built for, `after` the call time (s) counted up to, and `hour` the last UTC hour (in ms)
     // whose own work was begun (beginHour), so that an alarm between two hours does a step alone. At
@@ -968,7 +973,7 @@ export class Outcomes extends DurableObject<Env> {
   /** Deletes what has been set aside for 30 days, and the requests that set it aside. */
   private dropSetAside() {
     const sql = this.ctx.storage.sql;
-    const cut = Date.now() - SET_ASIDE_KEPT_MS;
+    const cut = Date.now() - SET_ASIDE_KEPT_MS, standing = this.asideNow();
     // Looked up first: the deletes read every row held, and most hours no request is due.
     const due = sql.exec("SELECT 1 FROM set_aside WHERE at < ? LIMIT 1", cut).toArray().length > 0;
     for (const table of due ? TABLES : []) {
@@ -980,7 +985,11 @@ export class Outcomes extends DurableObject<Env> {
       `UPDATE chain_rows SET row = NULL WHERE gone = 1 AND row IS NOT NULL AND NOT EXISTS (
          SELECT 1 FROM outcome_rows o WHERE o.id = chain_rows.id AND o.at >= chain_rows.hour AND o.at < chain_rows.hour + ?)`,
       HOUR_MS);
-    if (sql.exec("DELETE FROM set_aside WHERE at < ? RETURNING call", cut).toArray().length > 0) this.forgetOperators();
+    if (sql.exec("DELETE FROM set_aside WHERE at < ? RETURNING call", cut).toArray().length > 0) {
+      this.forgetOperators();
+      // The midnight figures left those records out already, so they stay.
+      sql.exec("UPDATE stats_midnight SET aside = ? WHERE aside = ?", this.asideNow(), standing);
+    }
     // The records deleted, out of the counts at once, so that no request finds them "filling".
     if (due) this.tryRedo();
   }
@@ -1337,18 +1346,19 @@ export class Outcomes extends DurableObject<Env> {
     sql.exec("INSERT OR IGNORE INTO stats_today (hour, reply) VALUES (?, ?)", hour, JSON.stringify(reply));
   }
 
-  /** The stored records and gate sections for the midnight before now, or that `daysAgo` earlier; undefined where none are stored. */
+  /** The stored records and gate sections for the midnight before now, or that `daysAgo` earlier; undefined where none are stored for the removals standing. */
   private midnightStats(daysAgo = 0): MidnightStats | undefined {
     const stored = this.ctx.storage.sql
-      .exec<{ reply: string }>("SELECT reply FROM stats_midnight WHERE midnight = ?", (Math.floor(Date.now() / DAY_MS) - daysAgo) * DAY_MS)
+      .exec<{ reply: string }>("SELECT reply FROM stats_midnight WHERE midnight = ? AND aside = ?", (Math.floor(Date.now() / DAY_MS) - daysAgo) * DAY_MS, this.asideNow())
       .toArray()[0];
     return stored && JSON.parse(stored.reply);
   }
 
   /**
    * The figures of the midnight before the last, to give while the last one's are being built. A
-   * removal or an undo deletes them (restartStats), so none counted before it are given. Not held
-   * in `figures`, so that the new ones are given as soon as they are built.
+   * removal or an undo deletes them (restartStats), and midnightStats gives none counted for other
+   * removals than those standing, so none counted before it are given. Not held in `figures`, so
+   * that the new ones are given as soon as they are built.
    */
   private previousStats(): { at: number; reply: MidnightStats } | undefined {
     const reply = this.midnightStats(1);
@@ -1397,8 +1407,12 @@ export class Outcomes extends DurableObject<Env> {
    * 2026-12-23, is not taken for one of these, nor one of these for its own after a rollback.
    */
   private statsBuild(): string {
-    const aside = this.ctx.storage.sql.exec<{ call: string; at: number }>("SELECT call, at FROM set_aside ORDER BY call, at").toArray();
-    return JSON.stringify(["pieces", Math.floor(Date.now() / DAY_MS) * DAY_MS, ...aside.map((r) => [r.call, r.at])]);
+    return JSON.stringify(["pieces", Math.floor(Date.now() / DAY_MS) * DAY_MS, this.asideNow()]);
+  }
+
+  /** The removals standing, as one text. */
+  private asideNow(): string {
+    return JSON.stringify(this.ctx.storage.sql.exec<{ call: string; at: number }>("SELECT call, at FROM set_aside ORDER BY call, at").toArray().map((r) => [r.call, r.at]));
   }
 
   /**
@@ -1481,7 +1495,7 @@ export class Outcomes extends DurableObject<Env> {
       gate: { callsNeeded: MIN_ATTEMPTS, operatorsNeeded: MIN_USERS, calls: gate.operators >= STATS_FLOOR ? gate.calls : null, operators: atLeastFloor(gate.operators) },
     };
     sql.exec("DELETE FROM stats_midnight");
-    sql.exec("INSERT INTO stats_midnight (midnight, reply) VALUES (?, ?)", midnight, JSON.stringify(figures));
+    sql.exec("INSERT INTO stats_midnight (midnight, reply, aside) VALUES (?, ?, ?)", midnight, JSON.stringify(figures), this.asideNow());
     sql.exec("DELETE FROM stats_build");
     return false;
   }

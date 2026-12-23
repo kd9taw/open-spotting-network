@@ -37,6 +37,8 @@ let ran: { query: string; bindings: unknown[] }[];
 /** The alarm set, and after how many more queries the object is lost, as at a reset (never, when null). */
 let alarmAt: number | null;
 let resetIn: number | null;
+/** While set, each query it matches fails and the object lives on. */
+let refuse: RegExp | null;
 /** What a Durable Object's SQLite takes in one value, and the most characters the object gave it in one. */
 const VALUE_MAX = 2_000_000;
 let largest: number;
@@ -47,6 +49,7 @@ function fresh() {
   db = new DatabaseSync(":memory:");
   alarmAt = null;
   resetIn = null;
+  refuse = null;
   largest = 0;
   uncommitted = null;
   restart();
@@ -68,6 +71,7 @@ function restart() {
   const sql = {
     exec(query: string, ...bindings: unknown[]) {
       if (resetIn !== null && resetIn-- <= 0) throw new Error("reset");
+      if (refuse?.test(query)) throw new Error("refused");
       for (const b of bindings) if (typeof b === "string") {
         largest = Math.max(largest, b.length);
         if (b.length > VALUE_MAX) throw new Error("string or blob too big: SQLITE_TOOBIG");
@@ -936,5 +940,83 @@ describe("the midnight figures in steps, over alarms", () => {
       for (; state() !== undefined; await nextAlarm()) expect(served()).toBe(since);
       expect(served()).toBe(wanted());
     }, 60_000);
+
+    it(`after ${what} whose delete of the stored figures fails, they are not given either`, async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      // The delete failing once, or at every try until past the next midnight.
+      for (const once of [true, false]) {
+        fresh();
+        const old = await evening(22);
+        expect(served()).toBe(old);
+        refuse = /^DELETE FROM stats_midnight/;
+        change();
+        if (once) refuse = null;
+        expect(storedRows()).toEqual([{ midnight: START + 21 * DAY }]);
+        expect(served()).toBeUndefined();
+        restart();
+        small();
+        for (let k = 0; k < 40; k++) {
+          expect([undefined, wanted()]).toContain(served());
+          await new Promise((r) => setTimeout(r, 0));
+          if (alarmAt! < START + 22 * DAY) await nextAlarm();
+        }
+        expect(served()).toBe(once ? wanted() : undefined);
+        const since = once ? wanted() : undefined;
+        expect(since).not.toBe(old);
+        vi.setSystemTime(START + 22 * DAY);
+        await outcomes.alarm();
+        expect(state()).toBeDefined();
+        expect(served()).toBe(since);
+        restart();
+        small();
+        expect(served()).toBe(since);
+        refuse = null;
+        for (; state() !== undefined; await nextAlarm()) expect(served()).toBe(since);
+        expect(served()).toBe(wanted());
+        expect(storedRows()).toEqual([{ midnight: START + 22 * DAY }]);
+      }
+    }, 60_000);
   }
+
+  it("figures stored by version 17a4550, which did not say for which removals, are given until a removal", async () => {
+    const theirs = await evening(23);
+    // The table as that code made it; the object is then this code's first.
+    run(`ALTER TABLE stats_midnight RENAME TO now; CREATE TABLE stats_midnight (midnight INTEGER PRIMARY KEY, reply TEXT);
+      INSERT INTO stats_midnight SELECT midnight, reply FROM now; DROP TABLE now`);
+    restart();
+    small();
+    const step = vi.spyOn(outcomes, "statsStep");
+    expect(served()).toBe(theirs);
+    expect(step).not.toHaveBeenCalled();
+    await nextAlarm(); // midnight
+    expect(served()).toBe(theirs);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    refuse = /^DELETE FROM stats_midnight/;
+    outcomes.setAside("Q9AB");
+    refuse = null;
+    expect(served()).toBeUndefined();
+    restart();
+    small();
+    for (; state() !== undefined; await nextAlarm()) expect(served()).toBeUndefined();
+    expect(served()).toBe(wanted());
+  }, 60_000);
+
+  it("the end of a removal's 30 days, its records deleted, leaves the figures as they are", async () => {
+    vi.setSystemTime(START + 21 * DAY + 9 * HOUR);
+    generate(24, 40);
+    small();
+    db.prepare("INSERT INTO set_aside (call, at) VALUES ('Q2AB', ?)").all(START - 9 * DAY + 9.5 * HOUR);
+    await outcomes.alarm();
+    await finish();
+    const before = served();
+    expect(before).toBe(wanted());
+    const standing = () => (db.prepare("SELECT COUNT(*) AS n FROM set_aside").get() as { n: number }).n;
+    const n = standing();
+    await nextAlarm(); // 10:00
+    expect(standing()).toBe(n - 1);
+    expect(state()).toBeUndefined();
+    outcomes.figures = undefined;
+    expect(served()).toBe(before);
+    expect(state()).toBeUndefined();
+  }, 60_000);
 });

@@ -463,7 +463,7 @@
       "title": "While a new midnight's figures are being counted, GET /v0/stats gives the previous day's",
       "what": "For the few minutes after midnight UTC while the new figures are being counted, records and gate were null. They now give the previous day's figures; the last entry of records.byDay names their day. Both sections are null while their figures are counted again after a removal, as they were. schema/v0/stats-reply.schema.json and examples/v0/README.md say both. After the undo of a removal, and when the server holds no figures of the previous day, they are null too, as before. today, operatorsByWeek and phase do not change. The shape of the reply does not change. The server does this from its next deploy.",
       "do": "Nothing.",
-      "effective": null, "sunset": null, "surface": "sha256:e6e57b5ccf3b808422c53168105744d159b259e4479101da855e0212848786e8"
+      "effective": "2026-12-23", "sunset": null, "surface": "sha256:e6e57b5ccf3b808422c53168105744d159b259e4479101da855e0212848786e8"
     }
   ]
 }
