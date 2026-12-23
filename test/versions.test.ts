@@ -454,6 +454,7 @@ describe("promises 5 and 6: the read", { timeout: 240_000 }, () => {
     at(S1 + 14 * DAY + 2 * HOUR);
     await outcomes.alarm();
     expect((await listed()).versions[0]!.read).toBeNull();
+    await outcomes.alarm(); // the figures' second step
     const stats = (await (await call("/v0/stats", { auth: false })).json()) as { gate: { calls: number; operators: number } };
     expect([stats.gate.calls, stats.gate.operators]).toEqual([2999, 150]);
   });

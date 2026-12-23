@@ -1010,6 +1010,20 @@ describe("GET /v0/stats: serving", () => {
     expect(t.score.state).toBe("learning");
   });
 
+  it("gives null for the records and gate while the midnight's figures are being built, does not keep that reply, and gives them once built", async () => {
+    await calls(ops(5));
+    nextDay();
+    (outcomes as any).callsPerPage = 1;
+    const s = await stats();
+    expect([s.records, s.gate]).toEqual([null, null]);
+    expect(s.feed).not.toBeNull();
+    expect(valid(schema, s)).toBe(true);
+    for (let i = 0; i < 6; i++) await outcomes.alarm();
+    const t = await stats();
+    expect(t.records).toMatchObject({ operators: 5, calls: 5 });
+    expect(t.gate).not.toBeNull();
+  });
+
   it("carries the CORS header, and an owner-only route still has none", async () => {
     const r = await send("GET", "/v0/stats", undefined, { origin: "https://example.org" });
     expect(r.headers.get("access-control-allow-origin")).toBe("*");

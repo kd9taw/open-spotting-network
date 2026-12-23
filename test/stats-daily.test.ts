@@ -1,7 +1,7 @@
 // GET /v0/stats's records and gate sections cover only what came before the current UTC
 // midnight, so they are built once a day (by the first alarm after midnight, or the first
 // request if it comes sooner) and again at a removal or undo, stored, and served from
-// storage: no request waits for a build of every call record while one is stored.
+// storage. A build goes in steps (test/outcomes-memory.test.ts); with the few records here, one.
 
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,7 +25,7 @@ let db: DatabaseSync;
 let outcomes: any;
 let builds: ReturnType<typeof vi.fn>;
 
-/** A new object over the same storage, as after a restart, counting its full builds. */
+/** A new object over the same storage, as after a restart, counting its builds, each one step here. */
 function restart() {
   const sql = {
     exec(query: string, ...bindings: unknown[]) {
@@ -38,7 +38,7 @@ function restart() {
     blockConcurrencyWhile: (f: () => Promise<void>) => f(),
   };
   outcomes = new Outcomes(ctx as never, { CONTACT_CURVE: "" } as never);
-  builds = vi.spyOn(outcomes, "buildStats") as never;
+  builds = vi.spyOn(outcomes, "statsStep") as never;
 }
 
 beforeEach(() => {
@@ -71,9 +71,10 @@ function history(n = 8) {
   }
 }
 
-/** The reply as stats() built it before this change: a fresh build behind the five-minute hold. */
+/** The reply from a fresh build, whatever is stored. */
 function builtAfresh() {
-  const { asOf, records, gate } = outcomes.buildStats();
+  expect(outcomes.statsStep(null)).toBe(false);
+  const { records, gate } = outcomes.midnightStats(), asOf = Math.floor(Date.now() / 1000);
   builds.mockClear();
   const weeks = outcomes.weeks();
   return { asOf, records: { ...records, operatorsByWeek: weeks, today: outcomes.today() }, gate, phase: "learning" };
@@ -158,7 +159,7 @@ describe("GET /v0/stats: built once a UTC day and at a removal, served from stor
     expect(after.asOf).toBe(Math.floor(Date.now() / 1000));
   });
 
-  it("builds again at a removal and at its undo; each shows once the hold runs out, as before", async () => {
+  it("builds again at a removal and at its undo; each shows at once, not after the hold", async () => {
     history(5);
     await outcomes.alarm();
     const before = outcomes.stats();
@@ -168,9 +169,6 @@ describe("GET /v0/stats: built once a UTC day and at a removal, served from stor
     at(Date.now() + MINUTE);
     outcomes.setAside("Q0AB");
     expect(builds).toHaveBeenCalledTimes(1);
-    // Within the hold the reply is the one held, as it was before this change.
-    expect(outcomes.stats()).toEqual(before);
-    at(Date.now() + HELD);
     const removed = outcomes.stats();
     expect(builds).toHaveBeenCalledTimes(1);
     expect(removed.records.calls).toBeNull();
@@ -182,7 +180,6 @@ describe("GET /v0/stats: built once a UTC day and at a removal, served from stor
     expect(builds).not.toHaveBeenCalled();
     outcomes.undoSetAside("Q0AB");
     expect(builds).toHaveBeenCalledTimes(1);
-    at(Date.now() + HELD);
     const back = outcomes.stats();
     expect({ ...back, asOf: 0 }).toEqual({ ...before, asOf: 0 });
   });

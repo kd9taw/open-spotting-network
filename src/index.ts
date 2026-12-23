@@ -425,14 +425,14 @@ async function stats(env: Env, url: URL): Promise<Response> {
       floor: FLOOR,
       feed: feed ? feedFigures : null,
       records: held?.records ?? null,
-      gate: held ? { ...held.gate, phase } : null,
+      gate: held?.gate ? { ...held.gate, phase } : null,
       score: { state: phase, bandsScored: [...SCORED_BANDS], modesScored: [...SCORED_MODES] },
       attribution: ATTRIBUTION,
     },
     { headers: { "cache-control": "public, max-age=300" } },
   );
   // A reply missing a section is not kept, so the next request tries again.
-  if (feed && held) await caches.default.put(key, reply.clone());
+  if (feed && held?.records) await caches.default.put(key, reply.clone());
   return reply;
 }
 

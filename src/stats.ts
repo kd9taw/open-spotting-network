@@ -28,19 +28,29 @@ export interface Cell {
   who: Set<string>;
 }
 
+type SavedCell = [string, { calls: number; contacts: number; who: string[] }];
+/** What recordStats has counted so far, as JSON can hold it: `cells` by day, band and mode. */
+export type RecordState = { operators: string[]; calls: number; contacts: number; firstDay: string | null; cells: [SavedCell[], SavedCell[], SavedCell[]] };
+
 /**
  * Network-wide figures on call records, Q0TEST left out, taken one record at a time so the
  * records need not be held together. `described` is the callsigns with a station
  * description; `paired` the number of calls the Gate 0 matching paired with a score copy,
  * and the base callsigns that made them. `midnight` is the start of the current UTC day:
- * byDay is the 30 days before it.
+ * byDay is the 30 days before it. `from` is an earlier state(), to go on from: the days before
+ * the 30 share one cell, so its size does not grow with the days.
  */
-export function recordStats() {
-  const operators = new Set<string>();
-  const byDay = new Map<string, Cell>(), byBand = new Map<string, Cell>(), byMode = new Map<string, Cell>();
-  let calls = 0, contacts = 0;
-  let firstDay: string | null = null;
+export function recordStats(midnight: number, from?: RecordState) {
+  const operators = new Set(from?.operators);
+  const [byDay, byBand, byMode] = ([0, 1, 2] as const).map((i) => new Map(from?.cells[i].map(([k, c]) => [k, { ...c, who: new Set(c.who) }]))) as [Map<string, Cell>, Map<string, Cell>, Map<string, Cell>];
+  let calls = from?.calls ?? 0, contacts = from?.contacts ?? 0;
+  let firstDay = from?.firstDay ?? null;
+  const days = Array.from({ length: DAYS }, (_, i) => utcDay(midnight - (DAYS - i) * DAY_MS));
   return {
+    state(): RecordState {
+      const [d, b, m] = [byDay, byBand, byMode].map((cells) => [...cells].map(([k, c]): SavedCell => [k, { ...c, who: [...c.who] }]));
+      return { operators: [...operators], calls, contacts, firstDay, cells: [d!, b!, m!] };
+    },
     add(r: CallOutcome) {
       const who = base(r.call), day = utcDay(r.t * 1000);
       if (who === "Q0TEST") return;
@@ -48,14 +58,14 @@ export function recordStats() {
       calls++;
       contacts += +r.ok;
       if (firstDay === null || day < firstDay) firstDay = day;
-      for (const [cells, key] of [[byDay, day], [byBand, bandName(r.band)], [byMode, r.mode]] as const) {
+      for (const [cells, key] of [[byDay, day < days[0]! ? "earlier" : day], [byBand, bandName(r.band)], [byMode, r.mode]] as const) {
         const c = cells.get(key) ?? cells.set(key, { calls: 0, contacts: 0, who: new Set() }).get(key)!;
         c.calls++;
         c.contacts += +r.ok;
         c.who.add(who);
       }
     },
-    figures(described: string[], paired: { calls: number; operators: Set<string> }, midnight: number) {
+    figures(described: string[], paired: { calls: number; operators: Set<string> }) {
       // With fewer than FLOOR operators the totals are close to one person's own record.
       const enough = operators.size >= FLOOR;
       return {
@@ -66,7 +76,7 @@ export function recordStats() {
         withScore: enough && (paired.calls === 0 || paired.operators.size >= FLOOR) ? paired.calls : null,
         stations: atLeastFloor(new Set(described.map(base).filter((c) => c !== "Q0TEST")).size),
         firstDay: enough ? firstDay : null,
-        byDay: breakdown(Array.from({ length: DAYS }, (_, i) => utcDay(midnight - (DAYS - i) * DAY_MS)), byDay, "day"),
+        byDay: breakdown(days, byDay, "day"),
         byBand: breakdown([...byBand.keys()].sort((a, b) => bandOrder(a) - bandOrder(b)), byBand, "band"),
         byMode: breakdown(MODES, byMode, "mode"),
       };
