@@ -48,6 +48,8 @@ function trial(o: { users: number; per: number; seed: number; score: (z: number,
   }
   return { outcomes, notes };
 }
+/** For the tests that analyse a whole trial, a third of a second to 2.5 s of work on an idle machine: a busy one takes many times that. */
+const LONG = { timeout: 60_000 };
 const sigmoid = (z: number) => 1 / (1 + Math.exp(-z));
 /**
  * The size before decision 151 (1,000 counted attempts from 25 operators), so that the
@@ -93,7 +95,7 @@ describe("the base callsign", () => {
 });
 
 describe("the verdict", () => {
-  it("passes a score that knows more than the operator's ears", () => {
+  it("passes a score that knows more than the operator's ears", LONG, () => {
     const { outcomes, notes } = trial({ users: 30, per: 40, seed: 3, score: (z, g) => sigmoid(z + g() * 0.3) });
     const r = analyse(outcomes, notes, { size: SMALL });
     expect(r.gate.attempts).toBe(1200);
@@ -105,7 +107,7 @@ describe("the verdict", () => {
     expect(r.verdict).toBe("pass");
   });
 
-  it("fails a score that is noise", () => {
+  it("fails a score that is noise", LONG, () => {
     const { outcomes, notes } = trial({ users: 30, per: 40, seed: 5, score: (_z, g) => sigmoid(g()) });
     const r = analyse(outcomes, notes, { size: SMALL });
     expect(r.gate.skill).toBeLessThan(0);
@@ -113,7 +115,7 @@ describe("the verdict", () => {
     expect(r.verdict).toBe("fail");
   });
 
-  it("judges the bar at 6%: an edge of 5.5% with a sure lower bound fails", () => {
+  it("judges the bar at 6%: an edge of 5.5% with a sure lower bound fails", LONG, () => {
     const r = byGain(Array(25).fill(0.25 * 0.055));
     expect(r.gate.skill).toBeCloseTo(0.055, 9);
     expect(r.gate.lower).toBeGreaterThan(0);
@@ -122,7 +124,7 @@ describe("the verdict", () => {
     expect(r.reasons).toContain("the score is 5.5% better than the baseline; at least 6.0% is needed");
   });
 
-  it("judges the 6% bar once, on every operator: with one removed only the lower bound must stay above zero (decision 29, 2026-12-07)", () => {
+  it("judges the 6% bar once, on every operator: with one removed only the lower bound must stay above zero (decision 29, 2026-12-07)", LONG, () => {
     // One operator has a perfect score, 24 a faint 4% edge each: 7.8% on every operator, and
     // 4.0% with the perfect one removed, under the bar but a gain still sure.
     const r = byGain([0.25, ...Array(24).fill(0.0099)]);
@@ -134,7 +136,7 @@ describe("the verdict", () => {
     expect(r.verdict).toBe("pass");
   });
 
-  it("fails when one user carries the result, through leave-one-out", () => {
+  it("fails when one user carries the result, through leave-one-out", LONG, () => {
     // One operator gains 0.2 in Brier; the other 24 gain 0.0113 on average, half of them
     // 0.038 more and half 0.038 less. With all, the gain is sure; without the one, it is not.
     const r = byGain([0.2, ...Array.from({ length: 24 }, (_, k) => 0.0113 + (k % 2 ? 0.038 : -0.038))]);
@@ -228,7 +230,7 @@ describe("which records count", () => {
   });
 
   // Decision 116: one operator is one base callsign, whatever suffix or prefix they send.
-  it("counts Q1ABC, Q1ABC/P and VE3/Q1ABC as one user", () => {
+  it("counts Q1ABC, Q1ABC/P and VE3/Q1ABC as one user", LONG, () => {
     const { outcomes, notes } = trial({ users: 30, per: 40, seed: 3, score: (z, g) => sigmoid(z + g() * 0.3) });
     const rename: Record<string, string> = { Q1ABC: "Q0ABC/P", Q2ABC: "VE3/Q0ABC" };
     for (const s of outcomes) s.record = { ...s.record, call: rename[s.record.call] ?? s.record.call };
@@ -240,7 +242,7 @@ describe("which records count", () => {
     expect(r.capped).toBe(20);
   });
 
-  it(`says too few when ${25} callsigns are only 24 operators`, () => {
+  it(`says too few when ${25} callsigns are only 24 operators`, LONG, () => {
     const { outcomes, notes } = trial({ users: 25, per: 50, seed: 3, score: (z, g) => sigmoid(z + g() * 0.3) });
     for (const s of outcomes) if (s.record.call === "Q1ABC") s.record = { ...s.record, call: "Q0ABC/P" };
     for (const n of notes) if (n.note.call === "Q1ABC") n.note = { ...n.note, call: "Q0ABC/P" };
@@ -249,7 +251,7 @@ describe("which records count", () => {
     expect(r.verdict).toBe("too few");
   });
 
-  it("leaves out an operator's every form together, in leave-one-out", () => {
+  it("leaves out an operator's every form together, in leave-one-out", LONG, () => {
     // As "fails when one user carries the result", with the strong user's calls split over two forms.
     const gains = [0.2, 0.2, ...Array.from({ length: 24 }, (_, k) => 0.0113 + (k % 2 ? 0.038 : -0.038))];
     const r = byGain(gains, (u) => (u === 1 ? "Q0ABC/P" : `Q${u}ABC`));
@@ -310,7 +312,7 @@ describe("the marker cap (decision 118, built 2026-12-07)", () => {
     expect(d.graded.every((x) => x.t < DAY0 + 50 * 60)).toBe(true);
   });
 
-  it("tests the size on the count before the marker cap, and judges the calls left after it", () => {
+  it("tests the size on the count before the marker cap, and judges the calls left after it", LONG, () => {
     // 25 operators, 1,000 calls; three share a marker: 120 calls through it, 100 graded.
     const a = day(25, 40, (u) => (u < 3 ? "club" : `m${u}`));
     const r = analyse(a.outcomes, a.notes, { size: SMALL });
@@ -320,7 +322,7 @@ describe("the marker cap (decision 118, built 2026-12-07)", () => {
     expect(r.capped).toBe(0);
   });
 
-  it("works the information figures out on the graded calls, after the marker cap", () => {
+  it("works the information figures out on the graded calls, after the marker cap", LONG, () => {
     const a = day(25, 40, (u) => (u < 3 ? "club" : `m${u}`));
     const all = new Set(a.outcomes.map((s) => attemptKey(s.record as CallOutcome)));
     const r = analyse(a.outcomes, a.notes, { confirmed: all });
@@ -365,7 +367,7 @@ describe("the server's copy of the score", () => {
     expect(r.gate.attempts).toBe(0);
   });
 
-  it("does not pass when the model gave no score for more than 20% of attempts", () => {
+  it("does not pass when the model gave no score for more than 20% of attempts", LONG, () => {
     const { outcomes, notes } = trial({ users: 30, per: 50, seed: 3, score: (z, g) => sigmoid(z + g() * 0.3) });
     // A null score for one call in four of each user's.
     notes.forEach((n, i) => { if (i % 4 === 0) n.note.scores[0]!.p = null; });
@@ -501,7 +503,7 @@ describe("the init rule each record was made under", () => {
     expect(initRule(undefined)).toBe("unknown");
   });
 
-  it("gives identical readings when every record is made under the new rule", () => {
+  it("gives identical readings when every record is made under the new rule", LONG, () => {
     const { outcomes, notes } = trial({ users: 30, per: 40, seed: 3, score: good });
     const r = analyse(outcomes, notes, { size: SMALL });
     expect(r.rules).toEqual({ first: 0, latest5: 1200, unknown: 0 });
@@ -510,7 +512,7 @@ describe("the init rule each record was made under", () => {
     expect(r.verdict).toBe("pass");
   });
 
-  it("counts no jimmynext call: listing a program (decision 207) does not change which calls Gate 0 grades", () => {
+  it("counts no jimmynext call: listing a program (decision 207) does not change which calls Gate 0 grades", LONG, () => {
     const { outcomes, notes } = trial({ users: 30, per: 40, seed: 3, score: good });
     const r = analyse(withApp(outcomes, () => "jimmynext/2.0.95"), notes, { size: SMALL });
     expect(r.rules).toEqual({ first: 0, latest5: 0, unknown: 1200 });
@@ -518,7 +520,7 @@ describe("the init rule each record was made under", () => {
   });
 
   // Owner, 2026-12-06: "Only certain records".
-  it("is too few when only old-rule records would make it pass", () => {
+  it("is too few when only old-rule records would make it pass", LONG, () => {
     const { outcomes, notes } = trial({ users: 30, per: 40, seed: 3, score: good });
     // Six of thirty operators run Nexus 1.26.0; without their records 24 remain.
     const r = analyse(withApp(outcomes, (s) => (/^Q[0-5]ABC$/.test(s.record.call) ? "nexus/1.26.0" : "osn-companion/0.2.3")), notes, { size: SMALL });
@@ -587,7 +589,7 @@ describe("the init rule each record was made under", () => {
     expect(r.readings.uncertainCounted.gate.attempts).toBe(3);
   });
 
-  it("never counts unknown-rule records toward the verdict", () => {
+  it("never counts unknown-rule records toward the verdict", LONG, () => {
     const { outcomes, notes } = trial({ users: 30, per: 40, seed: 3, score: good });
     const apps = ["wsjt-x/2.7.0", "junk", "osn-companion/0.2.3"];
     const r = analyse(withApp(outcomes, (s) => (/^Q[0-5]ABC$/.test(s.record.call) ? apps[+s.record.call[1]! % 2]! : apps[2]!)), notes, { size: SMALL });
@@ -619,7 +621,7 @@ describe("a call received about two days late or more has no copy", () => {
     }
   });
 
-  it("is neither a missing score nor a place in the operator's 100, so it lowers no coverage", () => {
+  it("is neither a missing score nor a place in the operator's 100, so it lowers no coverage", LONG, () => {
     const { outcomes, notes } = trial({ users: 30, per: 40, seed: 3, score: (z) => sigmoid(z) });
     const onTime = analyse(outcomes, notes, { size: SMALL });
     // Every operator also sends 100 earlier calls, three days late, half of them with a copy that gave no score.

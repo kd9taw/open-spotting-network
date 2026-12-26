@@ -14,6 +14,9 @@ vi.mock("cloudflare:workers", () => ({
 }));
 vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sockets in tests"); } }));
 
+// The one part of Node's process this file uses: the project has no @types/node.
+declare const process: { cpuUsage(since?: { user: number; system: number }): { user: number; system: number } };
+
 const C = await import("../src/cards");
 const N = await import("../src/bands-now");
 const P = await import("../src/provisional");
@@ -351,9 +354,10 @@ describe("promise 6: the added CPU per cron run stays under its budget", () => {
   // Budget: the provisional figures add at most 1.25 times what the bands run spends on the
   // same quarter. They run after it and read the quarter from the capture again (fix 1: nothing
   // of theirs may delay bands/now), so most of what they add is that second read: on this
-  // test's quarter 0.80-0.86 of the bands run (it was 0.47 when they shared its read).
-  // A ratio of the best of three runs each, so a slower or busier machine slows both alike.
-  it("a quarter of 400,000 spots and a week's frozen offsets: added time at most 1.25 times the bands run's own", async () => {
+  // test's quarter 0.61-0.88 of the bands run's CPU time.
+  // CPU time, every thread's, not time on the clock: a run that waits for a processor on a busy
+  // machine spends none. A ratio of the best of three runs each, so a slower machine slows both alike.
+  it("a quarter of 400,000 spots and a week's frozen offsets: added CPU time at most 1.25 times the bands run's own", async () => {
     let seed = 17;
     const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
     const L = "ABCDEFGHIJKLMNOPQR";
@@ -378,11 +382,12 @@ describe("promise 6: the added CPU per cron run stays under its budget", () => {
     const time = async (withIt: boolean) => {
       const b = fakeBucket(), cards = fakeBucket();
       if (withIt) for (const mode of ["FT8", "FT4"]) cards.held.set(C.frozenKey(mode), P.frozenText(frozen({ mode, calls, offsets, middle })));
-      const t0 = performance.now();
+      const t0 = process.cpuUsage();
       await N.refreshBands(END + Q + 1_000, { bucket: b, capture: fakeBridge(rows), model });
       // After the bands run, reading the quarter's capture again.
       if (withIt) await P.runProvisional(cards, fakeBridge(rows), END + Q + 1_000);
-      return performance.now() - t0;
+      const { user, system } = process.cpuUsage(t0);
+      return (user + system) / 1000;
     };
     const base: number[] = [], withIt: number[] = [];
     for (let rep = 0; rep < 3; rep++) base.push(await time(false)), withIt.push(await time(true));
