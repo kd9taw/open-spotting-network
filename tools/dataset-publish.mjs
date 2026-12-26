@@ -10,16 +10,17 @@
 // buckets' keys (each must be 404), sends each file, reads each back from the bucket and then from
 // the public address, prints the lock rule the owner adds by hand for this version's folder, and
 // stops. --resume sends what a stopped run left out.
-// --finish reads every file back again, tries the lock by sending SHA256SUMS once more, the same
-// bytes, which a locked bucket refuses, and only then replaces index.json, which no lock covers.
+// --finish reads every file back again, tries the lock by sending CHANGES.md and SHA256SUMS once
+// more, the same bytes, which a locked bucket refuses, and only then replaces index.json, which no
+// lock covers. A single rule that covers both files covers the whole folder.
 //
 // Nothing else is ever written over, and nothing is deleted. If a file in the bucket is bad, the
 // owner deletes the version's folder, not yet locked nor in the index, and it is sent again. For a
 // withdrawal the owner lifts the lock and deletes the files first; the version's entry and
 // checksums stay in the index.
 //
-// --test is the rehearsal on the real bucket: a folder marked as a rehearsal goes to test/v<n>/,
-// with an index of its own, test/index.json.
+// --test is the rehearsal on the real bucket, which is public: a made-up folder, of a month of 2099
+// and marked as a rehearsal, goes to test/v<n>/, with an index of its own, test/index.json.
 //
 // The key, for that bucket alone, is read from DATASET_R2_ENDPOINT, DATASET_R2_ACCESS_KEY_ID and
 // DATASET_R2_SECRET_ACCESS_KEY, and never printed. A dry run without them does not look at the bucket.
@@ -110,6 +111,7 @@ function readVersion(dir, test) {
   const { month, version, base, rehearsal } = manifest;
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || !(Number.isInteger(version) && version > 0)) throw new Error("manifest.json must give the month as YYYY-MM, and a version from 1");
   if (base !== `${BASE}${month}/v${version}/`) throw new Error(`manifest.json gives the address ${base}, not ${BASE}${month}/v${version}/`);
+  if (test && !month.startsWith("2099-")) throw new Error("--test takes only a made-up month, of 2099: what it sends is public");
   return { manifest, files, where: test ? TEST : REAL, at: test ? `test/v${version}/` : `${month}/v${version}/`, rehearsal: !!rehearsal };
 }
 const mustMatch = (rehearsal, test) => {
@@ -117,13 +119,14 @@ const mustMatch = (rehearsal, test) => {
   if (test && !rehearsal) throw new Error("--test takes only a folder marked as a rehearsal");
 };
 const needsKey = () => new Error("this needs DATASET_R2_ENDPOINT, DATASET_R2_ACCESS_KEY_ID and DATASET_R2_SECRET_ACCESS_KEY");
-const badFile = (key, at) => new Error(`${key} in the bucket is missing, or not what this folder holds. This version is not in ${INDEX}. This program writes over nothing and deletes nothing: the owner is to delete the folder ${at} in the dashboard (lifting its lock, if it has one), purge its addresses, and start again with --publish`);
+const badFile = (key, at) => new Error(`${key} in the bucket is not what this folder holds. This version is not in ${INDEX}. This program writes over nothing and deletes nothing: the owner is to delete the folder ${at} in the dashboard (lifting its lock, if it has one), purge its addresses, and start again with --publish`);
 
 /** Reads every file back, from the bucket first and then as a reader gets it. */
 async function readBack(store, web, at, files, log) {
   for (const f of files) {
     const got = await store.get(at + f.name);
-    if (!got || sha256(got) !== f.sha256) throw badFile(at + f.name, at);
+    if (!got) throw new Error(`${at}${f.name} is not in the bucket: send what is left out with --publish --resume`);
+    if (sha256(got) !== f.sha256) throw badFile(at + f.name, at);
   }
   for (const f of files) {
     const url = BASE + at + f.name, r = await web(url);
@@ -180,14 +183,19 @@ export async function finish(dir, { store, fetch: web = fetch, now = Date.now(),
   if (stray) throw badFile(stray, at);
   await readBack(store, web, at, files, log);
 
-  const refused = await store.put(at + sums.name, sums.body, headersOf(sums.name)).then(() => null, (e) => e);
-  if (!refused) throw new Error(`${at} is not locked: the bucket took ${sums.name} again (the same bytes). ${where.index} was not changed. Add the rule --publish printed, prefix ${at}, and run --finish again`);
-  if (refused.status !== 409 || refused.code !== "ObjectLockedByBucketPolicy") throw new Error(`the lock on ${at} could not be tried: ${refused.message} ${refused.code ?? ""}. ${where.index} was not changed`);
+  for (const name of ["CHANGES.md", "SHA256SUMS"]) {
+    const f = files.find((x) => x.name === name);
+    if (!f) throw new Error(`this folder has no ${name}, which the lock is tried with`);
+    const refused = await store.put(at + name, f.body, headersOf(name)).then(() => null, (e) => e);
+    if (!refused) throw new Error(`${at} is not locked: the bucket took ${name} again (the same bytes). ${where.index} was not changed. Add the rule --publish printed, prefix ${at}, and run --finish again`);
+    if (refused.status !== 409 || refused.code !== "ObjectLockedByBucketPolicy") throw new Error(`the lock on ${at} could not be tried: ${refused.message} ${refused.code ?? ""}. ${where.index} was not changed`);
+  }
   log(`${at} is locked`);
 
   await putIndex(store, where.index, next);
   log(`published ${BASE}${at} . SHA-256 of SHA256SUMS: ${sums.sha256}`);
-  if (!test) log(`Today: commit ${dir}.repo/datasets/${at}SHA256SUMS to the public code repository as datasets/${at}SHA256SUMS . The README links to it, and the link is dead until then.`);
+  if (!test) log(`Look over the bucket's lock rules now: there should be one rule for each version published, its prefix the version's folder with the final slash. A wider one would lock a later version before it is checked, and this program cannot see it.
+Today: commit ${dir}.repo/datasets/${at}SHA256SUMS to the public code repository as datasets/${at}SHA256SUMS . The README links to it, and the link is dead until then.`);
 }
 
 /** Marks a version withdrawn, once its files are gone, and leaves WITHDRAWN.txt at its address. */

@@ -24,7 +24,7 @@ function folder(month: string, version: number, extra: object = {}) {
     month, label: month === "2026-12" ? "from 5 December" : "", from: `${month}-05T00:00:00Z`, to: "2027-01-01T00:00:00Z", version, base: `${BASE}${month}/v${version}/`,
     files: [{ name, table: "coverage", rule: 1, rows: 1, bytes: table.length, sha256: sha(table) }], ...extra,
   };
-  const files: Record<string, Buffer | string> = { "README.md": "read me\n", "manifest.json": JSON.stringify(manifest), [name]: table };
+  const files: Record<string, Buffer | string> = { "CHANGES.md": "The first version.\n", "README.md": "read me\n", "manifest.json": JSON.stringify(manifest), [name]: table };
   for (const [f, body] of Object.entries(files)) writeFileSync(join(dir, f), body);
   writeFileSync(join(dir, "SHA256SUMS"), Object.keys(files).sort().map((f) => `${sha(files[f]!)}  ${f}\n`).join(""));
   return dir;
@@ -68,7 +68,7 @@ function ownerDeletes(prefix: string) {
   rules = rules.filter((r) => r !== prefix);
   for (const k of [...held.keys()]) if (k.startsWith(prefix)) held.delete(k);
 }
-const FILES = ["2026-12/v1/README.md", "2026-12/v1/coverage_2026-12.csv", "2026-12/v1/manifest.json", "2026-12/v1/SHA256SUMS"];
+const FILES = ["2026-12/v1/CHANGES.md", "2026-12/v1/README.md", "2026-12/v1/coverage_2026-12.csv", "2026-12/v1/manifest.json", "2026-12/v1/SHA256SUMS"];
 
 describe("--publish", () => {
   it("is a dry run unless told: writes nothing, with or without a store, and says what it would send", async () => {
@@ -83,7 +83,7 @@ describe("--publish", () => {
   it("sends the files, reads them back, prints the exact lock rule, and leaves the index alone", async () => {
     await publish(folder("2026-12", 1), go);
     expect(puts.map((p) => p.key)).toEqual(FILES);
-    expect(puts[1]!.headers).toEqual({ "content-type": "text/csv; charset=utf-8", "cache-control": "public, max-age=31536000, immutable" });
+    expect(puts[2]!.headers).toEqual({ "content-type": "text/csv; charset=utf-8", "cache-control": "public, max-age=31536000, immutable" });
     const last = said.at(-1)!;
     expect(last).toMatch(/osn-open-data/);
     expect(last).toMatch(/prefix +2026-12\/v1\/\n/);
@@ -95,7 +95,7 @@ describe("--publish", () => {
 
   it("refuses a version folder that already holds anything; --resume adds what is missing", async () => {
     const dir = folder("2026-12", 1);
-    held.set("2026-12/v1/README.md", readFileSync(join(dir, "README.md")));
+    held.set("2026-12/v1/CHANGES.md", readFileSync(join(dir, "CHANGES.md")));
     await expect(publish(dir, go)).rejects.toThrow(/already holds/);
     expect(puts).toEqual([]);
     await publish(dir, { ...go, resume: true });
@@ -172,17 +172,18 @@ describe("--finish", () => {
       }],
     });
     expect(said.at(-1)).toMatch(/commit[^]*datasets\/2026-12\/v1\/SHA256SUMS/);
+    expect(said.at(-1)).toMatch(/look over[^]*lock rules[^]*one rule for each/i);
   });
 
   it("refuses without a lock, and with one on another prefix", async () => {
     const dir = folder("2026-12", 1);
     await publish(dir, go);
-    for (const wrong of [[], ["2026-12/v2/"], ["2026-12/v1/README"], ["2027-01/"]]) {
+    for (const wrong of [[], ["2026-12/v2/"], ["2026-12/v1/README"], ["2026-12/v1/SHA"], ["2026-12/v1/C"], ["2027-01/"]]) {
       rules = wrong;
       await expect(finish(dir, at), String(wrong)).rejects.toThrow(/not locked/);
     }
     expect(held.has("index.json")).toBe(false);
-    expect(puts.at(-1)).toEqual({ key: "2026-12/v1/SHA256SUMS", headers: puts[3]!.headers }); // the try: the same bytes and headers
+    expect(puts.at(-1)).toEqual({ key: "2026-12/v1/CHANGES.md", headers: puts[0]!.headers }); // the try: the same bytes and headers
   });
 
   it("does not take another refusal for the lock", async () => {
@@ -197,12 +198,16 @@ describe("--finish", () => {
 
   it("needs every file there and right, in the bucket and at the public address", async () => {
     const dir = folder("2026-12", 1);
-    await expect(finish(dir, at)).rejects.toThrow(/README.md/);
-    await publish(dir, go);
+    held.set("2026-12/v1/CHANGES.md", readFileSync(join(dir, "CHANGES.md")));
+    // Half sent: the rest is to be sent, nothing is to be deleted.
+    const half = await finish(dir, at).catch((e: Error) => e.message);
+    expect(half).toMatch(/README.md is not in the bucket[^]*--publish --resume/);
+    expect(half).not.toMatch(/delete/);
+    await publish(dir, { ...go, resume: true });
     rules = ["2026-12/v1/"];
     const right = held.get("2026-12/v1/coverage_2026-12.csv")!;
     held.set("2026-12/v1/coverage_2026-12.csv", Buffer.from("damaged"));
-    await expect(finish(dir, at)).rejects.toThrow(/coverage_2026-12.csv/);
+    await expect(finish(dir, at)).rejects.toThrow(/coverage_2026-12.csv[^]*delete/);
     held.set("2026-12/v1/coverage_2026-12.csv", right);
     held.set("2026-12/v1/notes.txt", Buffer.from("x"));
     await expect(finish(dir, at)).rejects.toThrow(/notes.txt/);
@@ -238,11 +243,20 @@ describe("--finish", () => {
 });
 
 describe("a rehearsal on the real bucket (--test)", () => {
+  it("refuses real data, marked as a rehearsal or not, even in a dry run", async () => {
+    for (const dir of [folder("2026-12", 1, { rehearsal: true }), folder("2026-12", 1)]) {
+      await expect(publish(dir, { ...at, test: true })).rejects.toThrow(/2099/);
+      await expect(publish(dir, { ...go, test: true })).rejects.toThrow(/2099/);
+      await expect(finish(dir, { ...at, test: true })).rejects.toThrow(/2099/);
+    }
+    expect(puts).toEqual([]);
+  });
+
   it("goes under test/ with an index of its own, and takes only a folder marked as a rehearsal", async () => {
     await whole(folder("2026-12", 1));
     const real = held.get("index.json")!, dir = folder("2099-01", 1, { rehearsal: true });
     puts = [];
-    await expect(publish(folder("2027-01", 1), { ...go, test: true })).rejects.toThrow(/rehearsal/);
+    await expect(publish(folder("2099-01", 1), { ...go, test: true })).rejects.toThrow(/rehearsal/);
     await publish(dir, { ...go, test: true });
     expect(said.at(-1)).toMatch(/prefix +test\/v1\/\n/);
     await expect(finish(dir, { ...at, test: true })).rejects.toThrow(/not locked/);
