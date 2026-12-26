@@ -208,7 +208,7 @@ station is on the list. Otherwise make no request.
   server keeps its own copy of the reply, with the signal reports and the `app` sent, for up to
   eight days, to check records against. After that it keeps only the entry for a station the operator
   called, with its signal report and the `app`, for as long as that call's record. Each copy
-  also holds what version 1 of the score is being tested on: for each station, figures worked out
+  also holds what version 1 of the score was tested on: for each station, figures worked out
   from recent PSK Reporter spots, and how many calls other operators made to it and how many ended
   in a contact, with nobody named. After eight days it keeps these only for a station the operator
   called.
@@ -1056,9 +1056,9 @@ may be the operator's or somebody else's.
 
 - OSN's server stores nothing about who asked: no record, no count and no marker of the address.
 - Cloudflare, which hosts the server, keeps each request in its logs for up to seven days: the address
-  asked for with the callsign in it, the internet address it came from, the program's `User-Agent`, and
-  the rough place Cloudflare works out from the internet address (country, region, city, postal code).
-  Whoever runs the server can read those logs.
+  asked for with the callsign in it, the internet address it came from, the program's `User-Agent`, the
+  name of the network and the rough place Cloudflare works out from the internet address, including the
+  country, region, city, postal code, approximate coordinates and time zone. Whoever runs the server can read those logs.
 - The reply is kept at Cloudflare's edge under the callsign and band asked for, without the asker, for
   up to an hour, or 5 minutes for a station with no daily card.
 
