@@ -96,11 +96,12 @@ function tableFile(dir, table, period, gz) {
       rows += lines.length;
       if (!into.write(lines.join("\n") + "\n")) await once(into, "drain");
     },
-    async close() {
+    /** `from`: the table's own start, ms; null for a table with no row. */
+    async close(from) {
       into.end();
       await once(file, "close");
       const data = readFileSync(join(dir, name));
-      return { name, table, rule: RULE[table], rows, bytes: data.length, sha256: sha256(data) };
+      return { name, table, rule: RULE[table], from: from === null ? null : iso(from), rows, bytes: data.length, sha256: sha256(data) };
     },
   };
 }
@@ -132,14 +133,11 @@ export function coverageHour(start, rows) {
 
 const captureTimes = (dir) => readdirSync(dir).filter((f) => /^\d+\.gz$/.test(f)).map((f) => Number(f.slice(0, -3))).sort((a, b) => a - b);
 
-/** The day's capture rows: [stored ms, reports], counting lines only. */
+/** The day's capture rows: [stored ms, reports]. The bridge ends a file without a newline, so lines are counted, not newlines. */
 function captureRows(day, dir) {
   const start = dayStart(day);
   return captureTimes(dir).filter((at) => at >= start && at < start + DAY_MS).map((at) => {
-    const data = gunzipSync(readFileSync(join(dir, `${at}.gz`)));
-    let n = 0;
-    for (let i = data.indexOf(10); i >= 0; i = data.indexOf(10, i + 1)) n++;
-    return [at, n];
+    return [at, gunzipSync(readFileSync(join(dir, `${at}.gz`))).toString().split("\n").filter(Boolean).length];
   });
 }
 
@@ -369,14 +367,20 @@ export async function buildMonth(month, out, { capture, bucket, spacewx, days: s
     const reliable = file("reliability", true), table = counted.lines();
     await reliable.add(table);
 
-    const forecast = file("forecast_bands", true), score = { n: 0, open: 0, next: 0, now: 0, usual: 0 };
+    const forecast = file("forecast_bands", true), score = { n: 0, open: 0, next: 0, now: 0, usual: 0, opened: 0, unlisted: 0 };
     const docs = new Map(); // the last hour's, each read once
     const doc = (t) => {
       if (!docs.has(t)) docs.set(t, issued.has(t) ? JSON.parse(gunzipSync(readFileSync(issued.get(t))).toString()) : undefined);
       return docs.get(t);
     };
     for (const t of issues) {
-      await forecast.add(forecastLines(doc(t), doc(t + 3600), score));
+      const now = doc(t), later = doc(t + 3600);
+      await forecast.add(forecastLines(now, later, score));
+      if (later?.measured) {
+        const listed = new Set(now.cells.map((c) => c[0])), opened = later.cells.filter((c) => c[1]);
+        score.opened += opened.length;
+        score.unlisted += opened.filter((c) => !listed.has(c[0])).length;
+      }
       for (const k of docs.keys()) if (k <= t) docs.delete(k);
     }
     const space = spaceWeather(swx.snapshots, from, end), weather = file("spacewx", false);
@@ -385,7 +389,9 @@ export async function buildMonth(month, out, { capture, bucket, spacewx, days: s
 
     // 4. What goes with them.
     const files = [];
-    for (const t of [hourly, ledger, reliable, forecast, coverage, weather]) files.push(await t.close());
+    const readings = [...space.kp, ...space.xray].map(([t]) => t);
+    const starts = [from, from, from, issues.length ? issues[0] * 1000 : null, from, readings.length ? Math.min(...readings) : null];
+    for (const [i, t] of [hourly, ledger, reliable, forecast, coverage, weather].entries()) files.push(await t.close(starts[i]));
     const base = `${BASE}${month}/v${version}/`;
     const manifest = { month, label, from: iso(from), to: iso(end), version, base, ...(through && { rehearsal: true }), files };
     const put = (name, text) => writeFileSync(join(work, name), text);
@@ -447,8 +453,10 @@ function readme({ month, label, from, end, version, base, files, reports, inCell
     : "No forecast this month can be scored.";
   const fill = {
     TITLE: `${month}${label && ` (${label})`}, version ${version}${rehearsal ? " (REHEARSAL, not for publication)" : ""}`,
-    PERIOD: `${iso(from)} to ${iso(end)}, ${days} days`, MONTH: month, VERSION: version, BASE: base, SHARE: pct(inCells, reports), GAPS: gaps.map((g) => `- ${g}`).join("\n"), Q1: q1, Q2: q2, Q3: q3,
-    ...Object.fromEntries(files.map((f) => [`ROWS_${f.table}`, n(f.rows)])),
+    PERIOD: `${iso(from)} to ${iso(end)}, ${days} days`, MONTH: month, VERSION: version, BASE: base, SHARE: pct(inCells, reports), GAPS: gaps.map((g) => `- ${g}`).join("\n"),
+    FORECASTS_FROM: issues.length ? `The first forecast here was issued on ${at(issues[0] * 1000)}.` : "None was kept this month.",
+    UNLISTED: score.opened ? `This month ${pct(score.unlisted, score.opened)} of the pairs open in a later hour had no row in the forecast issued before it.` : "", Q1: q1, Q2: q2, Q3: q3,
+    ...Object.fromEntries(files.flatMap((f) => [[`ROWS_${f.table}`, n(f.rows)], [`FROM_${f.table}`, f.from?.slice(0, 16).replace("T", " ") ?? "-"]])),
   };
   return readFileSync(new URL("dataset/README.template.md", import.meta.url), "utf8").replace(/\{\{(\w+)\}\}/g, (_, k) => {
     if (!(k in fill)) throw new Error(`README.template.md asks for ${k}, which is not known`);

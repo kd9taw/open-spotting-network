@@ -1,11 +1,13 @@
 // The monthly open dataset's build (tools/dataset-month.mjs, decision 246). The capture and the
 // forecasts are made up, with Q-prefixed calls; the one real fixture holds times and counts only.
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { afterAll, describe, expect, it } from "vitest";
+import { NOW_BANDS, cellOf, fieldIndex } from "../src/bands";
 import { buildDay, buildMonth, checkRow, coverageHour, forecastLines, readDay, reliability, spaceWeather, wilson90 } from "./dataset-month.mjs";
 
 const HOUR = 3_600_000;
@@ -123,18 +125,23 @@ const MONTH = "2026-12";
 const FROM = Date.parse("2026-12-30T00:00:00Z"), END = Date.parse("2027-01-01T00:00:00Z");
 const spots = (h: number, mode: string) => Array.from({ length: 25 }, (_, i) => JSON.stringify({
   band: "20m", mode, snrDb: -10, rxTime: h / 1000 + 60, senderCall: `Q0${i % 5}S`, senderGrid: "EN52", receiverCall: `Q1${Math.floor(i / 5)}R`, receiverGrid: "JO31",
-})).join("\n") + "\n";
+})).join("\n");
+/** A capture file as the bridge stores it (src/feed-bridge.ts): a report a line, and no newline after the last. */
+const stored = (h: number, mode: string, times: number) => gzipSync(Array.from({ length: times }, () => spots(h, mode)).join("\n"));
+/** The kept forecasts: 20 m, EN to JO, open in the quarter hours of 12Z and 19Z only. */
+const OPEN_CELL = cellOf(NOW_BANDS.indexOf("20m"), fieldIndex("EN"), fieldIndex("JO"));
+const openAt = (ms: number) => [12, 19].includes(new Date(ms).getUTCHours());
 function inputs(name: string, mode = "FT8") {
   const root = join(work, name), dir = (d: string) => (mkdirSync(join(root, d), { recursive: true }), join(root, d));
   const capture = dir("capture");
-  const put = (at: number, text: string) => writeFileSync(join(capture, `${at}.gz`), gzipSync(text));
+  const put = (at: number, gz: Buffer) => writeFileSync(join(capture, `${at}.gz`), gz);
   for (let t = FROM; t < END; t += HOUR) {
-    for (let m = 4; m < 60; m += 4) put(t + m * 60_000, spots(t, mode).repeat(new Date(t).getUTCHours() === 12 ? 220 : 1));
+    for (let m = 4; m < 60; m += 4) put(t + m * 60_000, stored(t, mode, new Date(t).getUTCHours() === 12 ? 220 : 1));
   }
-  put(END + 11 * 60_000, "");
+  put(END + 11 * 60_000, stored(END, mode, 1));
   for (let t = FROM; t <= END + HOUR; t += HOUR / 4) {
     const day = new Date(t).toISOString().slice(0, 10);
-    writeFileSync(join(dir(`bucket/issued/v1/bands/${day}`), `${t / 1000}.json.gz`), gzipSync(JSON.stringify(doc(t / 1000, [[0, true, 0.75, 1, 2]]))));
+    writeFileSync(join(dir(`bucket/issued/v1/bands/${day}`), `${t / 1000}.json.gz`), gzipSync(JSON.stringify(doc(t / 1000, [[OPEN_CELL, openAt(t), 0.75, 1, 2]]))));
   }
   for (let t = FROM; t <= END + 12 * HOUR; t += HOUR) {
     const iso = new Date(t + 17 * 60_000).toISOString();
@@ -181,18 +188,49 @@ describe("a month's version folder", () => {
     expect(m.files.map((f: { table: string }) => f.table)).toEqual(["hourly", "ledger", "reliability", "forecast_bands", "coverage", "spacewx"]);
     for (const f of m.files) {
       const raw = readFileSync(join(a, f.name));
+      expect(f.from).toBe("2026-12-30T00:00:00Z");
       expect([f.bytes, f.sha256, f.rows]).toEqual([raw.length, sha(raw), text(a, f.name).trim().split("\n").length - 1]);
     }
   });
 
   it("holds the days end to end, under one header", () => {
-    expect(text(a, "coverage_2026-12.csv").trim().split("\n").length).toBe(49);
+    const coverage = text(a, "coverage_2026-12.csv").trim().split("\n");
+    expect(coverage.length).toBe(49);
+    // Every report counts, the last of a file too: 14 files of 5,500, and 14 of 25.
+    expect([coverage[13], coverage[14]].map((l) => l!.split(",")[4])).toEqual(["77000", "350"]);
     const hourly = text(a, "hourly_2026-12.csv.gz").trim().split("\n");
     expect(hourly.filter((l) => l.startsWith("v,"))).toHaveLength(1);
     expect(hourly.filter((l) => l.includes(",EN,JO,"))).toHaveLength(48);
     expect(text(a, "reliability_2026-12.csv.gz").split("\n")[1]).toMatch(/^1,2026-12,20m,FT8,EN,JO,12,2,2,/);
-    expect(text(a, "forecast_bands_2026-12.csv.gz").trim().split("\n")).toHaveLength(1 + 192);
+    const forecasts = text(a, "forecast_bands_2026-12.csv.gz").trim().split("\n").slice(1).map((l) => l.split(","));
+    expect(forecasts).toHaveLength(192);
+    // What the forecast issued 60 minutes later said, not one between.
+    for (const r of forecasts) expect(r[10], r[1]).toBe(openAt((Number(r[1]) + 3600) * 1000) ? "1" : "0");
     expect(readFileSync(join(a, "README.md"), "utf8")).not.toMatch(/\{\{|DRAFT|undefined|NaN/);
+  });
+
+  it("passes the independent check, which fails on a wrong value", async () => {
+    const check = (dir: string) => new Promise<{ code: number; out: string }>((done) => {
+      execFile("python3", ["-I", "tools/dataset-check.py", dir, "--capture", src.capture, "--bucket", src.bucket, "--spacewx", src.spacewx, "--days", "2026-12-31", "--jobs", "1"],
+        (e, stdout, stderr) => done({ code: e ? Number(e.code ?? 1) : 0, out: stdout + stderr }));
+    });
+    const good = await check(a);
+    expect(good.out).not.toMatch(/FAIL|Traceback/);
+    expect(good.out).toContain("7c 2026-12-31 open at 19:30Z: 1 cells");
+    expect(good.code).toBe(0);
+    const wrong = join(work, "out-wrong");
+    cpSync(a, wrong, { recursive: true });
+    const file = join(wrong, "forecast_bands_2026-12.csv.gz");
+    // One outcome turned round: 18:15Z of the 30th, whose hour after was open.
+    const at = Date.parse("2026-12-30T18:15:00Z") / 1000;
+    writeFileSync(file, gzipSync(text(a, "forecast_bands_2026-12.csv.gz").replace(new RegExp(`^(1,${at},.*),1$`, "m"), "$1,0")));
+    const bad = await check(wrong);
+    expect(bad.out).toMatch(/FAIL {2}5a/);
+    expect(bad.code).toBe(1);
+  }, 120_000);
+
+  it("refuses kept forecasts that do not match a daily fingerprint", async () => {
+    await expect(buildMonth(MONTH, join(work, "out-f"), { ...src, ...quiet, chained: true })).rejects.toThrow(/fingerprint/);
   });
 
   it("refuses an output folder that exists, and stops on a value no table may hold", async () => {

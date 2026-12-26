@@ -6,9 +6,14 @@
 //
 // With --publish, in this order: the folder is checked against its SHA256SUMS; the public address
 // must answer 404 for the private buckets' keys; the version's address must hold nothing; each file
-// goes up and is read back over the public address; and last, index.json is replaced, the only file
-// that ever is: the bucket locks every version's folder (decision 248). --resume goes on after an
-// upload that stopped: files already there must be the same.
+// goes up and is read back over the public address; the lock on the version's folder (decision 248)
+// is asked for, which the owner sets by hand, and this waits until told it is done; and last,
+// index.json is replaced, the only file that ever is. A new bucket is given an index of no months
+// before its first file, so files without an index always mean that the index was lost.
+//
+// --resume goes on after a run that stopped: files already there must be the same. If they are
+// damaged, build the month as the next version: the index then lists the one left behind as
+// "abandoned". A version's number is the next above the index's and the bucket's folders'.
 // A withdrawal keeps the version's entry and checksums; this program deletes nothing, so the owner
 // lifts the lock and deletes the files first.
 //
@@ -18,6 +23,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { r2Store } from "./r2.mjs";
 
@@ -31,9 +37,10 @@ const FOREVER = "public, max-age=31536000, immutable";
 
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 const typeOf = (name) => TYPES[name.slice(name.lastIndexOf("."))] ?? "text/plain; charset=utf-8";
+const stamp = (now) => new Date(now).toISOString().replace(/\.\d+Z$/, "Z");
 const today = (now) => new Date(now).toISOString().slice(0, 10);
-const emptyIndex = () => ({
-  v: 1, updated: "", licence: "CC-BY-4.0",
+const emptyIndex = (now) => ({
+  v: 1, updated: stamp(now), licence: "CC-BY-4.0",
   credit: "Data from the Open Spotting Network (openspotting.org). Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE.",
   page: "https://openspotting.org/data", months: [],
 });
@@ -55,12 +62,19 @@ function readFolder(dir) {
   return { manifest, files: [...files, { name: "SHA256SUMS", body: sums, sha256: sha256(sums) }] };
 }
 
-/** The index with the manifest's version as its month's current one. */
-function withVersion(index, { month, label, from, to, version, base, files }, sums, note, now) {
+/**
+ * The index with the manifest's version as its month's current one. `folders`: the numbers of the
+ * month's folders in the bucket; one the index does not know was left behind by an upload.
+ */
+function withVersion(index, { month, label, from, to, version, base, files }, folders, sums, note, now) {
   const next = structuredClone(index);
   let m = next.months.find((x) => x.month === month);
   if (!m) next.months.push((m = { month, label, from, to, current: null, versions: [] }));
-  if (version !== m.versions.length + 1) throw new Error(`${month} has ${m.versions.length} versions in the index: the next is version ${m.versions.length + 1}, not ${version}`);
+  const left = folders.filter((n) => n !== version && !m.versions.some((v) => v.version === n));
+  const due = Math.max(0, ...left, ...m.versions.map((v) => v.version)) + 1;
+  if (version !== due) throw new Error(`the next of ${month} is version ${due}, not ${version}`);
+  for (const n of left) m.versions.push({ version: n, status: "abandoned", note: "Its upload was not finished. It was never published.", files: [] });
+  m.versions.sort((a, b) => a.version - b.version);
   const before = m.versions.find((v) => v.status === "current");
   if (before) {
     if (!note) throw new Error(`version ${before.version} is current: say with --note why it is replaced`);
@@ -71,14 +85,16 @@ function withVersion(index, { month, label, from, to, version, base, files }, su
   m.versions.push({ version, status: "current", published, base, sha256sums: sums, cite, note: "", files });
   Object.assign(m, { label, from, to, current: version });
   next.months.sort((a, b) => (a.month < b.month ? -1 : 1));
-  next.updated = new Date(now).toISOString().replace(/\.\d+Z$/, "Z");
+  next.updated = stamp(now);
   return next;
 }
 
-const readIndex = async (store) => {
-  const held = await store.get(INDEX);
-  return held ? JSON.parse(held.toString()) : emptyIndex();
-};
+/** The index, or null in a bucket that holds no version; and the keys of every version. */
+async function readBucket(store) {
+  const keys = (await store.list("20")).keys, held = await store.get(INDEX);
+  if (!held && keys.length) throw new Error(`${INDEX} is missing, and the bucket holds ${keys.length} files of versions: put the index back first`);
+  return { index: held && JSON.parse(held.toString()), keys };
+}
 async function putIndex(store, index) {
   const text = JSON.stringify(index, null, 2) + "\n";
   await store.put(INDEX, text, { "content-type": "application/json", "cache-control": "public, max-age=300" });
@@ -86,24 +102,27 @@ async function putIndex(store, index) {
 }
 
 /** Publishes `dir`, or with `really` false says what it would do. `store` may be absent then. */
-export async function publish(dir, { store, fetch: web = fetch, now = Date.now(), log = console.log, really, resume, note }) {
+export async function publish(dir, { store, fetch: web = fetch, now = Date.now(), log = console.log, confirm, really, resume, note }) {
   const { manifest, files } = readFolder(dir);
   const at = `${manifest.month}/v${manifest.version}/`;
   if (manifest.base !== BASE + at) throw new Error(`manifest.json gives the address ${manifest.base}, not ${BASE + at}`);
   if (manifest.rehearsal && really) throw new Error("this folder is a rehearsal: it is not for publication");
   const sums = files.at(-1).sha256;
 
-  let next, held = new Set();
+  let index, next, held = new Set();
   if (store) {
-    held = new Set((await store.list(at)).keys);
+    const bucket = await readBucket(store);
+    index = bucket.index;
+    held = new Set(bucket.keys.filter((k) => k.startsWith(at)));
     if (held.size && !resume) throw new Error(`${at} already holds ${held.size} file${held.size === 1 ? "" : "s"}: a published version is never changed (--resume goes on after an upload that stopped)`);
     const names = new Set(files.map((f) => at + f.name));
     for (const key of held) {
       if (!names.has(key)) throw new Error(`${key} is there and not in this folder`);
       const body = await store.get(key);
-      if (!body || sha256(body) !== files.find((f) => at + f.name === key).sha256) throw new Error(`${key} is there and differs from this folder's`);
+      if (!body || sha256(body) !== files.find((f) => at + f.name === key).sha256) throw new Error(`${key} is there and differs from this folder's: build the month as the next version`);
     }
-    next = withVersion(await readIndex(store), manifest, sums, note, now);
+    const folders = new Set(bucket.keys.filter((k) => k.startsWith(`${manifest.month}/v`)).map((k) => Number(/\/v(\d+)\//.exec(k)[1])));
+    next = withVersion(index ?? emptyIndex(now), manifest, [...folders], sums, note, now);
   } else if (really) throw new Error("--publish needs DATASET_R2_ENDPOINT, DATASET_R2_ACCESS_KEY_ID and DATASET_R2_SECRET_ACCESS_KEY");
 
   for (const f of files) log(`${held.has(at + f.name) ? "there already" : really ? "sending" : "would send"}: ${at}${f.name}  ${f.body.length} bytes  ${typeOf(f.name)}`);
@@ -116,12 +135,15 @@ export async function publish(dir, { store, fetch: web = fetch, now = Date.now()
     const { status } = await web(BASE + key);
     if (status !== 404) throw new Error(`${BASE}${key} answers ${status}, not 404: is a private bucket public? Nothing was sent`);
   }
+  if (!index) await putIndex(store, emptyIndex(now));
   for (const f of files) if (!held.has(at + f.name)) await store.put(at + f.name, f.body, { "content-type": typeOf(f.name), "cache-control": FOREVER });
   for (const f of files) {
     const r = await web(BASE + at + f.name);
     if (!r.ok || sha256(Buffer.from(await r.arrayBuffer())) !== f.sha256) throw new Error(`${at}${f.name} read back over ${BASE} is not what was sent (HTTP ${r.status}): the index was not changed`);
     if (r.headers.get("cache-control") !== FOREVER) log(`note: ${f.name} is served with cache-control ${r.headers.get("cache-control")}`);
   }
+  const lock = `Every file is up and read back. Now add a lock rule to the bucket ${BUCKET}: prefix ${at} , kept indefinitely.`;
+  if (!(await confirm(lock))) throw new Error(`the lock on ${at} was not confirmed, so ${INDEX} was not changed: run again with --resume`);
   await putIndex(store, next);
   log(`published ${BASE}${at} . SHA-256 of SHA256SUMS: ${sums}`);
 }
@@ -130,11 +152,11 @@ export async function publish(dir, { store, fetch: web = fetch, now = Date.now()
 export async function withdraw({ store, now = Date.now(), log = console.log, really, month, version, reason }) {
   if (!reason) throw new Error("a withdrawal needs --reason");
   if (!store) throw new Error("a withdrawal reads the bucket, even in a dry run: its key is not set");
-  const index = await readIndex(store);
-  const m = index.months.find((x) => x.month === month), v = m?.versions.find((x) => x.version === version);
+  const { index, keys } = await readBucket(store);
+  const m = index?.months.find((x) => x.month === month), v = m?.versions.find((x) => x.version === version);
   if (!v) throw new Error(`the index has no version ${version} of ${month}`);
   const at = `${month}/v${version}/`, notice = `${at}WITHDRAWN.txt`, withdrawn = today(now);
-  const left = (await store.list(at)).keys.filter((k) => k !== notice);
+  const left = keys.filter((k) => k.startsWith(at) && k !== notice);
   log(`${month} version ${version} would be marked withdrawn on ${withdrawn}: ${reason}`);
   if (left.length) {
     const say = `still in the bucket, for the owner to delete first:\n${left.join("\n")}`;
@@ -143,14 +165,23 @@ export async function withdraw({ store, now = Date.now(), log = console.log, rea
   }
   if (!really) return;
   const text = `Version ${version} of the open dataset for ${month} was withdrawn on ${withdrawn}.\nReason: ${reason}\nIts checksums stay in ${BASE}${INDEX}.\n`;
-  // Once written, the notice is under the bucket's lock too: a run after a stopped one leaves it.
+  // The notice may be under a lock: a run after a stopped one leaves it as it is.
   if (!(await store.get(notice))) await store.put(notice, text, { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=300" });
   delete v.base;
   Object.assign(v, { status: "withdrawn", withdrawn, note: reason });
   if (m.current === version) m.current = null;
-  index.updated = new Date(now).toISOString().replace(/\.\d+Z$/, "Z");
+  index.updated = stamp(now);
   await putIndex(store, index);
   log("marked withdrawn; purge the address's cache in the dashboard");
+}
+
+/** True only when "locked" is typed. */
+async function askOwner(text) {
+  const ask = createInterface({ input: process.stdin, output: process.stdout });
+  const ended = new Promise((done) => ask.once("close", () => done(""))); // no one at the keyboard
+  const said = await Promise.race([ask.question(`${text}\nType "locked" when it is done: `), ended]);
+  ask.close();
+  return said.trim() === "locked";
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
@@ -163,5 +194,5 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const [, month, version] = /^(\d{4}-\d\d)\/v(\d+)$/.exec(o.withdraw ?? "") ?? [];
   if (o.withdraw ? !month : !dir) throw new Error("usage: at the top of the file");
   if (month) await withdraw({ store, month, version: Number(version), reason: o.reason, really: o.publish });
-  else await publish(dir, { store, really: o.publish, resume: o.resume, note: o.note });
+  else await publish(dir, { store, confirm: askOwner, really: o.publish, resume: o.resume, note: o.note });
 }

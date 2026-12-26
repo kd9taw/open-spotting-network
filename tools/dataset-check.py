@@ -30,7 +30,6 @@ AMATEUR = re.compile(r"^(?![0-9]{2})(?!.*[0-9]{6})[A-Z0-9]{1,3}[0-9][A-Z0-9]*[A-
 SUFFIX = re.compile(r"-[A-Z0-9]+(?=/|$)")
 FIELD = re.compile(r"^[A-Ra-r]{2}")
 LOC4 = re.compile(r"^[A-Ra-r]{2}[0-9]{2}")
-CALLS = re.compile(rb'"(?:senderCall|receiverCall)":"([^"]*)"')
 WORD = re.compile(r"[A-Za-z0-9/]*[A-Za-z][A-Za-z0-9/]*(?:-[A-Za-z0-9]+)*")
 # The README's credit and contact lines name the feed's operator, as its page asks, and the owner.
 ALLOWED = {"M0LTE", "KD9TAW"}
@@ -73,16 +72,18 @@ def side(m):
     return len(m) >= 5 and max(m.values()) <= 0.5 * sum(m.values())
 
 
-# ---- The whole month's capture: lines and callsigns. ----
+# ---- The whole month's capture: how many reports each row holds, read one by one, and callsigns. ----
 
 def skim(job):
     capture, names = job
     lines, calls = [], set()
     for name in names:
-        with gzip.open(f"{capture}/{name}", "rb") as f:
-            data = f.read()
-        lines.append((int(name[:-3]), data.count(b"\n")))
-        calls.update(CALLS.findall(data))
+        with gzip.open(f"{capture}/{name}", "rt", encoding="utf-8") as f:
+            reports = json.loads("[" + ",".join(l for l in f if l.strip()) + "]")
+        lines.append((int(name[:-3]), len(reports)))
+        for s in reports:
+            calls.add(s["senderCall"])
+            calls.add(s["receiverCall"])
     return lines, calls
 
 
@@ -203,6 +204,7 @@ def main():
     say("1a checksums", digest == sums, f"{len(held)} files, {len(sums)} listed")
     manifest = json.load(open(f"{a.folder}/manifest.json"))
     name = {f["table"]: f["name"] for f in manifest["files"]}
+    begins = {f["table"]: f["from"] and unix(f["from"]) for f in manifest["files"]}
     wrong = 0
     for f in manifest["files"]:
         with table(a.folder, f["name"]) as t:
@@ -294,7 +296,8 @@ def main():
             for k in [k for k in held if k <= t]:
                 del held[k]
         extra = sum(1 for _ in f)
-    say("5a forecasts", not diff and not extra, f"{n} rows from the kept forecasts, {diff} differ, {extra} more in the file")
+    first = min((t for t in issued if start <= t < end), default=None)
+    say("5a forecasts", not diff and not extra and begins["forecast_bands"] == first, f"{n} rows from the kept forecasts, {diff} differ, {extra} more in the file")
     kp, xray = {}, {}
     for d in sorted(d for d in os.listdir(a.spacewx) if re.fullmatch(r"\d{4}-\d\d-\d\d", d)):
         for f in sorted(os.listdir(f"{a.spacewx}/{d}")):
@@ -316,10 +319,10 @@ def main():
         peak[t // 3600 * 3600].append(flux)
     want = [(t, "kp", float(v)) for t, v in sorted(kp.items())] + [(t, "xray_long_peak", float(f"{max(v):.3e}")) for t, v in sorted(peak.items())]
     have = [(unix(r["time"]), r["quantity"], float(r["value"])) for r in rows_of(a.folder, name["spacewx"])]
-    say("5b space weather", want == have, f"{len(kp)} Kp and {len(peak)} X-ray hours from the snapshots, {len(have)} rows in the file")
+    say("5b space weather", want == have and begins["spacewx"] == min((t for t, _, _ in want), default=None), f"{len(kp)} Kp and {len(peak)} X-ray hours from the snapshots, {len(have)} rows in the file")
 
     # 6. No callsign, no finer locator.
-    calls = {c.decode().upper() for c in calls}
+    calls = {c.upper() for c in calls}
     calls |= {station(c) for c in calls}
     hits, locators, words = 0, 0, 0
     # Some stations sign as "FT8" or "NONE". A word a table must hold is no leak there: a band, a mode, a

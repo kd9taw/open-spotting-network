@@ -16,14 +16,14 @@ PSK Reporter. It holds no callsign, no locator finer than a field, and no single
 
 ## The files
 
-| File | One row is | Rows |
-| --- | --- | --- |
-| `hourly_{{MONTH}}.csv.gz` | one UTC hour, band, mode and pair of areas in which enough stations were heard | {{ROWS_hourly}} |
-| `ledger_{{MONTH}}.csv.gz` | one UTC hour, band, mode and pair of different areas that could be measured, marked open or not | {{ROWS_ledger}} |
-| `reliability_{{MONTH}}.csv.gz` | one band, mode, pair of areas and hour of the day: on how many days it was open, of how many measured | {{ROWS_reliability}} |
-| `forecast_bands_{{MONTH}}.csv.gz` | one forecast as issued: a time, band and pair of areas, the chance given that it would be open in the next hour, and whether it then was | {{ROWS_forecast_bands}} |
-| `coverage_{{MONTH}}.csv` | one UTC hour: whether our copy of the feed was complete | {{ROWS_coverage}} |
-| `spacewx_{{MONTH}}.csv` | one space weather reading from NOAA | {{ROWS_spacewx}} |
+| File | One row is | Starts (UTC) | Rows |
+| --- | --- | --- | --- |
+| `hourly_{{MONTH}}.csv.gz` | one UTC hour, band, mode and pair of areas in which enough stations were heard | {{FROM_hourly}} | {{ROWS_hourly}} |
+| `ledger_{{MONTH}}.csv.gz` | one UTC hour, band, mode and pair of different areas that could be measured, marked open or not | {{FROM_ledger}} | {{ROWS_ledger}} |
+| `reliability_{{MONTH}}.csv.gz` | one band, mode, pair of areas and hour of the day: on how many days it was open, of how many measured | {{FROM_reliability}} | {{ROWS_reliability}} |
+| `forecast_bands_{{MONTH}}.csv.gz` | one forecast as issued: a time, band and pair of areas, the chance given that it would be open in the next hour, and whether it then was | {{FROM_forecast_bands}} | {{ROWS_forecast_bands}} |
+| `coverage_{{MONTH}}.csv` | one UTC hour: whether our copy of the feed was complete | {{FROM_coverage}} | {{ROWS_coverage}} |
+| `spacewx_{{MONTH}}.csv` | one space weather reading from NOAA | {{FROM_spacewx}} | {{ROWS_spacewx}} |
 
 All are plain CSV with a header line; the larger ones are gzipped.
 
@@ -54,14 +54,19 @@ So a missing row means "too few stations to publish", never "nothing was heard".
 
 `v`, `hour`, `band`, `mode`, `from`, `to`, `open`.
 
-A row exists only where both ends were active in that hour: the sending area had 5 or more
-senders heard somewhere on that band and mode, and the receiving area had 5 or more receivers
-reporting something. `open` is 1 when the pair's own cell passed the rule above, else 0.
+A row exists only where both ends were active in that hour, on that band and mode: 5 or more
+stations of the sending area were heard in one single area (any one, their own included), and
+5 or more stations of the receiving area heard one single area. Five senders spread over
+several receiving areas do not count. `open` is 1 when the pair's own cell passed the rule above, else 0.
 Three states, and they are different:
 
 - `open` = 1: heard, by enough stations.
-- `open` = 0: both ends were on the air and the path did not pass. Measured, not open.
+- `open` = 0: both ends were active and the pair did not pass the rule. Measured, not open. It
+  can still have been heard by a few stations, or mostly by one: it does not mean "nothing heard".
 - no row: no measure. Never read this as closed.
+
+Before you count, drop the hours with `full` = 0 in `coverage`: there `open` = 0 may only mean that
+our copy of the feed was broken.
 
 Use the ledger, not `hourly`, to count how often a path was open: `hourly` holds only the open
 cells, so a count made from it reads too high.
@@ -76,13 +81,23 @@ means "at least about 79% of days".
 ### forecast_bands
 
 `v`, `issued`, `band`, `from`, `to`, `measured`, `open_now`, `next`, `usual_days`,
-`measured_days`, `then_open`.
+`measured_days`, `then_open`. {{FORECASTS_FROM}}
 
 Every 15 minutes the server issues, for FT8, per band and pair of areas: whether the pair was
 open in the 60 minutes ending at `issued` (`open_now`), the chance it will be open in the 60
 minutes after (`next`, 0 to 1), and on how many of the earlier days it was open in that hour
 (`usual_days` of `measured_days`). These are the figures exactly as issued; they are also
-fingerprinted daily. `then_open` is what the server itself said 60 minutes later about those
+fingerprinted daily. `measured` is 1 when our copy of the feed was whole for the 60 minutes ending
+at `issued`, by the rule `full` uses; when it is 0, `open_now` and `next` are empty. `next` alone is
+empty when an earlier hour the forecast needs is missing.
+
+The pairs with a row are a fixed list, those the forecast's model was fitted on, and any other pair
+open at `issued`. A pair without a row was not forecast. {{UNLISTED}}
+
+The chance is worked out from all the stations counted, also in pairs under the floor of 5, so a
+chance can hint at activity too small to be published; it names no station and gives no count.
+
+`then_open` is what the server itself said 60 minutes later about those
 60 minutes: 1, 0, or empty when that later hour was not a full measure. The windows here go
 by the time a report reached us and run to any quarter hour; `hourly` and `ledger` go by the
 time the receiver heard the signal and run on the clock hour. The two agree closely but not
