@@ -3,7 +3,7 @@
 // tools/fit-version.mjs prints it) and the "hears you" curves (`hearsYou`, as
 // src/score-curves.ts holds them), with the past-only baseline's numbers (`baseline`) and
 // the fit cut (`cut`, since 2026-12-07) under the same hash. It is announced by an
-// owner-only call at least seven days before its start, a 00:00 UTC, and is fixed from
+// owner-only call at least a day before its start, a 00:00 UTC, and is fixed from
 // then: its numbers are stored once, and its
 // hash is SHA-256 of their canonical JSON (src/fingerprints.ts). Every score before
 // version 1 starts, and while a withdrawn version would run, is version 0: today's
@@ -18,11 +18,12 @@ import type { Curves } from "./live-score";
 import { formWrong, type Form } from "./score-form";
 
 const DAY_MS = 86_400_000;
-export const NOTICE_MS = 7 * DAY_MS;
+/** An announcement is at least this long before the start: 24 hours (decision 242). */
+export const NOTICE_MS = DAY_MS;
 /** The read is at the latest this long after the start (decisions 13 and 118). */
 export const READ_BY_MS = 56 * DAY_MS;
-/** The read is at the earliest this long after the start: 14 full UTC days (decision 151). */
-export const READ_FROM_MS = 14 * DAY_MS;
+/** The read is at the earliest this long after the start: 3 full UTC days (decision 242). */
+export const READ_FROM_MS = 3 * DAY_MS;
 
 export interface VersionParams {
   /** Today's form, the contact step; or, from version 1 (decision 153), `form` in its place. */
@@ -132,6 +133,6 @@ export function refuseAnnouncement(list: Version[], id: number, start: number, n
   if (last && last.withdrawn === null && last.read === null && last.undecided === null) {
     return { status: 409, why: `version ${last.id} has not been read or withdrawn: the next is announced only after it` };
   }
-  if (start < now + NOTICE_MS) return { status: 409, why: "start: at least seven days after the announcement" };
+  if (start < now + NOTICE_MS) return { status: 409, why: "start: at least one day after the announcement" };
   return null;
 }

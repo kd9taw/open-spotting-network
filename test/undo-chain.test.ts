@@ -584,17 +584,17 @@ describe("the read's midnight and a removal undone since", { timeout: 240_000 },
     await remove("Q0AA");
     await alarmsUntil(S1 + 2 * DAY);
     await undo("Q0AA");
-    await alarmsUntil(S1 + 14 * DAY + 2 * HOUR + 2 * MIN);
-    expect((await listed()).versions[0]!.read).toBe(hourName(S1 + 14 * DAY));
+    await alarmsUntil(S1 + 3 * DAY + 2 * HOUR + 2 * MIN);
+    expect((await listed()).versions[0]!.read).toBe(hourName(S1 + 3 * DAY));
     expect(await grade()).toMatchObject({ counted: 3000, operators: 150 });
   });
 
   // Refused until each midnight's count was a line of the chain (test/midnight-lines.test.ts).
   it("grades a read put off a day by a removal in force at the midnight before and undone since", async () => {
     await size();
-    const midnight = S1 + 14 * DAY;
-    at(S1 + 13 * DAY);
-    for (let i = 0; i < 14; i++) await outcomes.alarm();
+    const midnight = S1 + 3 * DAY;
+    at(S1 + 2 * DAY);
+    for (let i = 0; i < 3; i++) await outcomes.alarm();
     await remove("Q0AA");
     await alarmsUntil(midnight + 5 * HOUR);
     expect((await listed()).versions[0]!.read).toBeNull(); // 149 operators by the server's count

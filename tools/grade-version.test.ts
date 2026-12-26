@@ -499,7 +499,7 @@ describe("grade-version: a version with a form (decision 153)", { timeout: 120_0
     const file = (name: string) => join(dir, `${name}.json`);
     const out = spawnSync(process.execPath, ["tools/grade-version.mjs", file("read"), file("doc"), "--outcomes", file("outcomes"), "--scores", file("scores"), "--versions", file("versions"), "--resamples", "200"], { encoding: "utf8", timeout: 60_000 });
     expect([out.status, out.stderr]).toEqual([0, ""]);
-    expect(out.stdout).toMatch(/version 1: 6000 counted calls/);
+    expect(out.stdout).toMatch(/version 1: 3000 counted calls/);
     expect(out.stdout).toMatch(/practice only: not a verdict \(no --chain\): (pass|fail)/);
     // A copy that does not come out again stops it.
     noteOf(w, 3).scores[0]!.p! += 1e-6;
@@ -794,9 +794,9 @@ describe("grade-version: the verdict", { timeout: 120_000 }, () => {
   });
 
   it("prints no verdict without --chain", () => {
-    // The command line grades at decision 151's size: 150 operators, read 14 days on.
+    // The command line grades at decision 151's size: 150 operators, 3,000 calls, 600 a day here.
     const w = world(exact(0.1, 150), { size: SIZE });
-    expect(w.readAt).toBe(START + 14 * DAY_MS);
+    expect(w.readAt).toBe(START + 5 * DAY_MS);
     const dir = mkdtempSync(join(tmpdir(), "grade-"));
     for (const [name, v] of Object.entries({ read: w.read, doc: DOC, outcomes: w.outcomes, scores: w.notes, versions: versionsOf(w) })) writeFileSync(join(dir, `${name}.json`), JSON.stringify(v));
     const files = [join(dir, "read.json"), join(dir, "doc.json"), "--outcomes", join(dir, "outcomes.json"), "--scores", join(dir, "scores.json"), "--resamples", "50"];
@@ -810,7 +810,7 @@ describe("grade-version: the verdict", { timeout: 120_000 }, () => {
   });
 });
 
-describe("decision 151's read: 14 full UTC days, 3,000 counted calls, 150 operators", { timeout: 120_000 }, () => {
+describe("decision 151's read, as decision 242 changed it: 3 full UTC days, 3,000 counted calls, 150 operators", { timeout: 120_000 }, () => {
   /** `ops` operators from K{from+1}OP, `each` calls apiece, all on the UTC day `day` after START. */
   function crowd(ops: number, each: number, day = 0, from = 0): Call[] {
     const calls: Call[] = [];
@@ -825,38 +825,38 @@ describe("decision 151's read: 14 full UTC days, 3,000 counted calls, 150 operat
   }
 
   it("is the server's size, and the grader's default", async () => {
-    expect(SIZE).toEqual({ calls: 3000, operators: 150, days: 14 });
+    expect(SIZE).toEqual({ calls: 3000, operators: 150, days: 3 });
     expect([MIN_ATTEMPTS, MIN_USERS, READ_FROM_MS]).toEqual([SIZE.calls, SIZE.operators, SIZE.days * DAY_MS]);
     expect(READ_BY_MS).toBe(56 * DAY_MS);
     // A world the old size reads at its first midnight: graded with no size given, it is refused.
-    const w = world(exact(0.1));
-    expect(w.readAt).toBe(START + 9 * DAY_MS);
-    await expect(gradeVersion(w.read, { doc: DOC, versions: versionsOf(w), outcomes: w.outcomes, notes: w.notes, resamples: 50 })).rejects.toThrow(/not at a midnight from 14/);
+    const w = world(crowd(30, 40));
+    expect(w.readAt).toBe(START + DAY_MS);
+    await expect(gradeVersion(w.read, { doc: DOC, versions: versionsOf(w), outcomes: w.outcomes, notes: w.notes, resamples: 50 })).rejects.toThrow(/not at a midnight from 3/);
   });
 
-  it("reads 150 operators' 3,000 calls of the first day at the 14th midnight, not before", () => {
+  it("reads 150 operators' 3,000 calls of the first day at the 3rd midnight, not before", () => {
     const calls = crowd(150, 20);
-    expect(world(calls, { size: SIZE }).readAt).toBe(START + 14 * DAY_MS);
-    // The size is met at every midnight from the first; the midnight before the read is 13 days on, so not "already met".
-    expect(check(calls, START + 14 * DAY_MS)).not.toThrow();
-    expect(check(calls, START + 13 * DAY_MS)).toThrow(/not at a midnight from 14/);
-    expect(check(calls, START + 15 * DAY_MS)).toThrow(/already met at the midnight/);
+    expect(world(calls, { size: SIZE }).readAt).toBe(START + 3 * DAY_MS);
+    // The size is met at every midnight from the first; the midnight before the read is 2 days on, so not "already met".
+    expect(check(calls, START + 3 * DAY_MS)).not.toThrow();
+    expect(check(calls, START + 2 * DAY_MS)).toThrow(/not at a midnight from 3/);
+    expect(check(calls, START + 4 * DAY_MS)).toThrow(/already met at the midnight/);
   });
 
-  it("does not read 2,999 calls at 14 days", () => {
+  it("does not read 2,999 calls at 3 days", () => {
     const calls = crowd(150, 20);
     calls.pop();
     expect(world(calls, { size: SIZE }).readAt).toBeNull();
-    expect(check(calls, START + 14 * DAY_MS)).toThrow(/not met at the read/);
+    expect(check(calls, START + 3 * DAY_MS)).toThrow(/not met at the read/);
   });
 
   it("does not read 149 operators, however many calls", () => {
     const calls = crowd(149, 30);
     expect(world(calls, { size: SIZE }).readAt).toBeNull();
-    expect(check(calls, START + 14 * DAY_MS)).toThrow(/not met at the read/);
+    expect(check(calls, START + 3 * DAY_MS)).toThrow(/not met at the read/);
   });
 
-  it("reads at the first midnight at which all hold, after the 14th", () => {
+  it("reads at the first midnight at which all hold, after the 3rd", () => {
     // 140 operators on day 0; the 10 more come on day 20.
     const calls = [...crowd(140, 20), ...crowd(10, 20, 20, 140)];
     expect(world(calls, { size: SIZE }).readAt).toBe(START + 21 * DAY_MS);
@@ -1033,15 +1033,17 @@ import(${JSON.stringify(REAL)});`);
       return { status: out.status, stdout: out.stdout, stderr: out.stderr };
     };
 
-    it("prints what it printed at 9af32ca, before the workers, and ends with 0", () => {
+    it("prints the counts, the figures and the verdict, and ends with 0", () => {
       expect(run("doc")).toEqual({ status: 0, stderr: "", stdout: `NOT CHECKED against the outside copy of the chain (no --chain): practice only
-version 1: the read's hours from 2027-01-15T00:00:00Z to 2027-01-29T00:00:00Z (the chain until 2027-01-29T00:00:00Z, read at 2027-01-29T00:00:00Z); params sha256 8cbcda75c5ae802925a0a24b0958dc9e1c954e7f51afe5336291914c750fb056, the announced hash
-version 1: 6000 counted calls (the size is tested on these), 6000 graded after the marker cap, from 150 operators over 10 days; 0 without a score (coverage 100.0%); 0 past an operator's first 100; 0 past a marker's 100 in a day
-the count at each midnight from the 14th day, beside the scored calls the read shows as received before it (at most 100 an operator). Those can include calls that never count, such as an answer to the operator's CQ, a call from an old program, or two records of one call that disagree; the read alone cannot tell them apart:
+version 1: the read's hours from 2027-01-15T00:00:00Z to 2027-01-20T00:00:00Z (the chain until 2027-01-20T00:00:00Z, read at 2027-01-20T00:00:00Z); params sha256 8cbcda75c5ae802925a0a24b0958dc9e1c954e7f51afe5336291914c750fb056, the announced hash
+version 1: 3000 counted calls (the size is tested on these), 3000 graded after the marker cap, from 150 operators over 5 days; 0 without a score (coverage 100.0%); 0 past an operator's first 100; 0 past a marker's 100 in a day
+the count at each midnight from the 3rd day, beside the scored calls the read shows as received before it (at most 100 an operator). Those can include calls that never count, such as an answer to the operator's CQ, a call from an old program, or two records of one call that disagree; the read alone cannot tell them apart:
   a remark that this check "cannot rule out" something can come after removals, and is not by itself a sign of a fault
-  2027-01-29T00:00:00Z: 6000 calls from 150 operators; scored calls shown 6000 from 150; removed rows 0; by the export 6000 to 6000 from 150 to 150, removed rows aside; the grader's own count 6000 from 150
+  2027-01-18T00:00:00Z: 1800 calls from 150 operators; scored calls shown 1800 from 150; removed rows 0; by the export 1800 to 1800 from 150 to 150, removed rows aside; the grader's own count 1800 from 150
+  2027-01-19T00:00:00Z: 2400 calls from 150 operators; scored calls shown 2400 from 150; removed rows 0; by the export 2400 to 2400 from 150 to 150, removed rows aside; the grader's own count 2400 from 150
+  2027-01-20T00:00:00Z: 3000 calls from 150 operators; scored calls shown 3000 from 150; removed rows 0; by the export 3000 to 3000 from 150 to 150, removed rows aside; the grader's own count 3000 from 150
 count lines late in the chain (one on time is in the hour before its midnight): none
-removals and undos committed in the chain from two days before the 14th midnight to the pull, rows of any version: none
+removals and undos committed in the chain from two days before the 3rd midnight to the pull, rows of any version: none
   today's baseline    contact rate: Brier 0.25000, score 0.22280, edge 10.9%; lower bound of the gain, operators redrawn 2.530e-2, days redrawn 2.720e-2
   past-only baseline  contact rate: Brier 0.25000, score 0.22280, edge 10.9%; lower bound of the gain, operators redrawn 2.530e-2, days redrawn 2.720e-2
   margin over the stricter (today's): 10.9%; bar 6.0%

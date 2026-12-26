@@ -1,5 +1,5 @@
 // The count lines of a version's read, for tools/verify-read.mjs and tools/grade-version.mjs. At
-// each midnight UTC from the 14th after the version's start the server writes what it counted into
+// each midnight UTC from the 3rd after the version's start the server writes what it counted into
 // the hourly chain, and the version is read at the first midnight whose line meets decision 151's
 // size. The line is {calls, midnight, operators, version} (src/fingerprints.ts midnightLine),
 // both counts null where fewer than FLOOR operators were counted.
@@ -7,8 +7,8 @@
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const CAP = 100; // src/gate0.ts
-/** The read's conditions (decision 151): src/gate0.ts MIN_ATTEMPTS and MIN_USERS, src/versions.ts READ_FROM_MS. */
-export const SIZE = { calls: 3000, operators: 150, days: 14 };
+/** The read's conditions (decision 151, its days by decision 242): src/gate0.ts MIN_ATTEMPTS and MIN_USERS, src/versions.ts READ_FROM_MS. */
+export const SIZE = { calls: 3000, operators: 150, days: 3 };
 /** The latest read, in days after the start: src/versions.ts READ_BY_MS. */
 const LATEST_DAYS = 56;
 /** With fewer operators than this a line gives neither count, both null: src/stats.ts FLOOR. */
@@ -19,7 +19,7 @@ const isCount = (n) => Number.isInteger(n) && n >= 0;
 export const countSaid = (l) => l.operators === null ? `fewer than ${FLOOR} operators were counted, so the count of their calls is not shown` : `${l.calls} calls from ${l.operators} operators`;
 
 /**
- * The lines of the read's version, one for each midnight from the 14th day to the read, oldest
+ * The lines of the read's version, one for each midnight from the 3rd day to the read, oldest
  * first, each with the hour it was committed in (`hour`), how many hours after its midnight's own
  * hour that is (`late`), and what the read shows of that midnight (beside). Throws unless there is
  * exactly one for each and none other, and the read is at the first that meets `size`. The lines
@@ -88,7 +88,7 @@ function beside(read, lines) {
 
 /**
  * The hours of the chain with removals or undos committed in them, and how many rows each took out or
- * put back, from two days before the 14th midnight to the newest hour the read holds: any of them can
+ * put back, from two days before the 3rd midnight to the newest hour the read holds: any of them can
  * have moved the read, and one made after it can explain a line before it.
  */
 export function changesOf(read) {
@@ -104,7 +104,7 @@ export function changesOf(read) {
 export function changesSaid(read) {
   const changes = changesOf(read);
   return [
-    `removals and undos committed in the chain from two days before the 14th midnight to the pull, rows of any version${changes.length ? ". An hour here is a place in the chain, not the time of the act: that usually came one to two hours after the hour began, so an act just after a midnight can stand under 22:00 the day before:" : ": none"}`,
+    `removals and undos committed in the chain from two days before the 3rd midnight to the pull, rows of any version${changes.length ? ". An hour here is a place in the chain, not the time of the act: that usually came one to two hours after the hour began, so an act just after a midnight can stand under 22:00 the day before:" : ": none"}`,
     ...changes.map((c) => `  ${c.hour}: ${c.removed} row(s) removed, ${c.restored} put back`),
   ];
 }
@@ -121,7 +121,7 @@ export function countsSaid(lines, size = SIZE) {
   const late = lines.filter((l) => l.late > 0);
   const met = (n) => n.operators !== null && n.calls >= size.calls && n.operators >= size.operators;
   return [
-    `the count at each midnight from the 14th day, beside the scored calls the read shows as received before it (at most ${CAP} an operator). Those can include calls that never count, such as an answer to the operator's CQ, a call from an old program, or two records of one call that disagree; the read alone cannot tell them apart:`,
+    `the count at each midnight from the 3rd day, beside the scored calls the read shows as received before it (at most ${CAP} an operator). Those can include calls that never count, such as an answer to the operator's CQ, a call from an old program, or two records of one call that disagree; the read alone cannot tell them apart:`,
     `  a remark that this check "cannot rule out" something can come after removals, and is not by itself a sign of a fault`,
     ...lines.flatMap((l) => {
       const r = l.recount, high = r?.high ?? l.shown, most = { calls: high.calls + l.gone, operators: high.operators + l.gone }, least = r?.low ?? l.shown;
