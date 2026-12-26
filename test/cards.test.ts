@@ -209,6 +209,25 @@ describe("promise 3: the three GETs answer per their schemas, with credit, CORS 
     for (const other of ['"1"', 'W/"1", "2"', `${AS_OF}`, `"${AS_OF}0"`]) expect(await status(other), other).toBe(200);
   });
 
+  // The three schemas say what an error carries: {"why"} with 400 and 503, plain text with 404 and 405.
+  it("answers its errors as the schemas say", async () => {
+    const plain = (r: Response) => !(r.headers.get("content-type") ?? "").includes("json");
+    const refused = await json("/v0/stations/Q1DX/card?band=20M");
+    expect([refused.r.status, refused.body]).toEqual([400, { why: expect.any(String) }]);
+    for (const [path, init, status] of [["/v0/stations/Q1DX/P/card", {}, 404], ["/v0/stations/Q1DX/card", { method: "POST" }, 405], ["/v0/cards/check", { method: "POST" }, 405]] as const) {
+      const r = await get(path, init);
+      expect([r.status, plain(r)], path).toEqual([status, true]);
+    }
+    bucket.held.clear();
+    for (const path of ["/v0/stations/Q1DX/card", "/v0/stations/Q1DX/at/Q2DX?band=20m&snr=-10", "/v0/cards/check"]) {
+      const { r, body } = await json(path);
+      expect([r.status, body], path).toEqual([503, { why: expect.any(String) }]);
+    }
+    expect(cardSchema.description).toContain("Errors are a 400 or 503 with {\"why\": ...}, or a 404 or 405 in plain text");
+    expect(atSchema.description).toContain("Errors are a 400 or 503 with {\"why\": ...}, or a 404 or 405 in plain text");
+    expect(checkSchema.description).toContain("Errors are a 503 with {\"why\": ...}, or a 405 in plain text");
+  });
+
   it("the expected report at the other station: the full line when both have a hearing figure", async () => {
     const { r, body } = await json("/v0/stations/Q1DX/at/Q2DX?band=20m&snr=-10");
     expect(r.status).toBe(200);

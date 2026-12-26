@@ -85,6 +85,12 @@ describe("api-changes.json", () => {
     expect(calls.filter((c) => !["Q0TEST", "Q1DX", "Q2DX"].includes(c))).toEqual([]);
   });
 
+  // The numbers are of a list that is not public, so they tell a reader nothing.
+  it("no published reference names a numbered decision", () => {
+    const files = [...jsonFiles("schema/v0"), ...jsonFiles("examples/v0"), "examples/v0/README.md", "api-changes.json", "INTEGRATING.md", "README.md", "llms.txt"];
+    for (const f of files) expect(readFileSync(f, "utf8").match(/\bdecisions?\s+\d+/gi) ?? [], f).toEqual([]);
+  });
+
   it("is up to date with the public surface", async () => {
     const now = await surface();
     const newest = changes.entries.at(-1)!;

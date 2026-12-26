@@ -147,20 +147,17 @@ describe("INTEGRATING.md", () => {
     expect(guide.replace(/\s+/g, " ")).toContain(`\`window\`: always ${HEARD_WINDOW_S / 60}`);
   });
 
-  // Task K: the reply shown has the example's bands, and best and highest as the server works them
-  // out (the example file's best is wrong for FN and JO, as the guide says).
-  it("shows a GET /v0/bands/now reply the server would give, and requests the route takes", async () => {
+  // Task K: the example is what the server makes of its own cells, best and highest included, and
+  // the reply shown is the example's, cut.
+  it("shows a GET /v0/bands/now reply cut from the example, which the server would give, and requests the route takes", async () => {
     const shown = block("regions") as unknown as typeof bandsExample;
     expect(valid(bandsSchema, shown)).toBe(true);
-    for (const r of shown.regions) {
-      const e = bandsExample.regions.find((x) => x.field === r.field)!;
-      expect({ out: r.out, in: r.in }).toEqual({ out: e.out, in: e.in });
-    }
+    expect(shown).toEqual({ ...bandsExample, regions: bandsExample.regions.filter((r) => r.field === "JO" || r.field === "QF"), attribution: expect.any(String) });
     const en = fieldIndex("EN"), cells: BandsDoc["cells"] = [];
-    for (const r of shown.regions)
+    for (const r of bandsExample.regions)
       for (const [list, from, to] of [[r.out, en, fieldIndex(r.field)], [r.in, fieldIndex(r.field), en]] as const)
         for (const b of list) cells.push([cellOf(NOW_BANDS.indexOf(b.band as never), from, to), b.open, b.next, b.usual, b.days]);
-    expect(shown).toEqual({ ...fieldReply({ v: 1, asOf: shown.asOf, measured: true, cut: "", cells }, "EN"), attribution: expect.any(String) });
+    expect(bandsExample).toEqual(fieldReply({ v: 1, asOf: bandsExample.asOf, measured: true, cut: "", cells }, "EN"));
     const cache = { match: async () => undefined, put: async () => {} };
     const ask = (path: string, doc: unknown = null, now = 0) =>
       bandsNow(new URL(`https://api.openspotting.org${path}`), { bucket: { get: async () => doc && { json: async () => doc } } as never, cache, now });
@@ -205,6 +202,15 @@ describe("INTEGRATING.md", () => {
     }
     for (const path of ["/v0/stations/QTEST/card", "/v0/stations/Q0TEST/card?band=20M"]) expect((await ask(path)).status, path).toBe(400);
     expect(isCardPath("/v0/stations/Q1DX/P/card")).toBe(false);
+    expect(task).toContain("a 404 (an unknown address) or a 405 (a method other than `GET`) is plain text");
+    expect(task).toContain("`false` does not mean \"no change\"");
+  });
+
+  it("gives one row of waits for a 503 and for every other failure, and 90 seconds of asking after the figures close", () => {
+    const flat = guide.replace(/\s+/g, " ");
+    expect(flat).toContain("The 60 seconds are only for a 503 that is the first failure since a success");
+    expect(flat).toContain("may go on asking for up to 90 seconds after the operator closes the figures, still no sooner than the table allows");
+    expect(readFileSync("llms.txt", "utf8")).toContain("(or up to 90 seconds after they close)");
   });
 
   // Task J is one of the optional figures everywhere the others are named, and has their limits.
