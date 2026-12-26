@@ -5,6 +5,8 @@
 
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { StoredNote } from "../src/gate0";
+import type { StoredOutcome } from "../src/intake";
 
 vi.mock("cloudflare:workers", () => ({
   DurableObject: class {
@@ -16,8 +18,9 @@ vi.mock("cloudflare:sockets", () => ({ connect: () => { throw new Error("no sock
 const { Outcomes } = await import("../src/outcomes");
 const { default: worker } = await import("../src/index");
 const { GENESIS, blind, canonicalJson, hourName, link, rowLeaf, sha256 } = await import("../src/fingerprints");
+const { countCalls } = await import("../src/gate0");
 // @ts-expect-error: a plain Node script, without types; tools/verify-read.test.ts tests it alone.
-const { verifyRead } = await import("../tools/verify-read.mjs");
+const { verifyHours } = await import("../tools/verify-read.mjs");
 
 const subtle = crypto.subtle as SubtleCrypto & { timingSafeEqual?: (a: ArrayBuffer, b: ArrayBuffer) => boolean };
 subtle.timingSafeEqual ??= (a, b) => {
@@ -120,7 +123,7 @@ async function verified(from: number, to: number) {
     hours.push(...page.hours);
     if (!page.more) break;
   }
-  const result = await verifyRead(read, hours);
+  const result = await verifyHours(read, hours);
   return { read, result };
 }
 
@@ -319,19 +322,21 @@ describe("the hourly fingerprint chain", () => {
     const hours = (await chain()).hours;
     const h = read.graded[0]!;
     const edited = { ...h, rows: [h.rows[0]!.replace('"contact":true', '"contact":false'), h.rows[1]!] };
-    await expect(verifyRead({ ...read, graded: [edited] }, hours)).rejects.toThrow(/commitment/);
-    await expect(verifyRead({ ...read, graded: [{ ...h, rows: h.rows.slice(1) }] }, hours)).rejects.toThrow(/commitment/);
+    await expect(verifyHours({ ...read, graded: [edited] }, hours)).rejects.toThrow(/commitment/);
+    await expect(verifyHours({ ...read, graded: [{ ...h, rows: h.rows.slice(1) }] }, hours)).rejects.toThrow(/commitment/);
     // Dropping a row by calling it removed, with no removal committed, fails too.
     const leaf = await rowLeaf(0, h.rows[0]!);
-    await expect(verifyRead({ ...read, graded: [{ ...h, rows: h.rows.slice(1), gone: [leaf] }] }, hours)).rejects.toThrow(/no removal/);
+    await expect(verifyHours({ ...read, graded: [{ ...h, rows: h.rows.slice(1), gone: [leaf] }] }, hours)).rejects.toThrow(/no removal/);
   });
 
-  it("leaves out records set aside by a removal before the hour was hashed", async () => {
+  it("hashes records set aside by a removal before the hour was hashed as removed, so that an undo can restore them", async () => {
     await called("W9XYZ", "K1ABC");
     await outcomes.setAside("W9XYZ");
-    await alarmsUntil(START + 2 * HOUR + 60_000);
+    await alarmsUntil(START + 3 * HOUR + 60_000);
     const { read } = await verified(START, START + HOUR);
-    expect(read.graded[0]).toMatchObject({ rows: [], gone: [], lines: [] });
+    const leaf = (db.prepare("SELECT leaf FROM chain_rows").get() as { leaf: string }).leaf;
+    expect(read.graded[0]).toMatchObject({ rows: [], others: [], gone: [leaf], lines: [] });
+    expect(read.after[0]!.lines).toEqual([canonicalJson({ hour: hourName(START), removed: leaf })]);
   });
 
   it("keeps a read verifiable after a removal of an hashed hour, without showing the removed row", async () => {
@@ -470,5 +475,112 @@ describe("the hourly fingerprint chain", () => {
     const r = await get("/v0/fingerprints");
     expect(r.headers.get("cache-control")).toBe("public, max-age=300");
     expect(r.headers.get("access-control-allow-origin")).toBe("*");
+  });
+});
+
+// Decision 235: a score copy no call followed is deleted at two days, but a call may arrive seven
+// days late. Here one arrives three days late, before or after its copy went.
+describe("a call that arrives after its score copy was deleted", () => {
+  const T = START + 10 * 60_000; // the copy that was shown when the call was made
+  const kept = async () => (await (await get("/v0/scores", true)).json()) as StoredNote[];
+  const stored = async () => (await (await get("/v0/outcomes", true)).json()) as StoredOutcome[];
+  const copyTimes = async () => (await kept()).map((c) => c.at);
+  const send = async (r: object) => expect((await outcomes.addOutcomes([r], "203.0.113.7")).accepted).toBe(1);
+
+  /**
+   * Copies made at T - 160 s, T and T + 60 s, all scoring Q1DX, and the call made at T + 30 s,
+   * not sent; then three days pass without an alarm. The outer two copies are followed by calls
+   * of their own that are not in the 180 s after T, so only the call at T + 30 s can keep the
+   * middle one, and it is out of the reach of the first and before the last.
+   */
+  async function threeDaysLate() {
+    at(T - 160_000);
+    await copy("Q0AA", ["Q1DX"], 0.1);
+    await called("Q0AA", "Q1DX", 30);
+    at(T);
+    await copy("Q0AA", ["Q1DX"], 0.2);
+    const r = record("Q0AA", "Q1DX", 30);
+    at(T + 60_000);
+    await copy("Q0AA", ["Q1DX"], 0.3);
+    await called("Q0AA", "Q1DX", 140);
+    expect(await copyTimes()).toEqual([T - 160_000, T, T + 60_000]);
+    at(T + 3 * DAY);
+    return r;
+  }
+  /** The chain's row for `r`, sent in the hour of T + 3 days, and what its blind is with `entry` as its copy. */
+  async function chained(r: ReturnType<typeof record>, entry: object | null) {
+    const hour = START + 3 * DAY;
+    await alarmsUntil(hour + 2 * HOUR + 60_000);
+    const { read, result } = await verified(hour, hour + HOUR);
+    expect(result).toMatchObject({ hours: 1, rows: 1, removed: 0 });
+    const row = JSON.parse(read.graded[0]!.rows[0]!) as { blind: string; pub: Record<string, unknown> };
+    return { row, want: await blind(column("blind", hour), r as never, entry as never, sender(r)) };
+  }
+
+  it("is accepted and stored", async () => {
+    const r = await threeDaysLate();
+    await outcomes.alarm();
+    expect(await copyTimes()).toEqual([T - 160_000, T + 60_000]);
+    await send(r);
+    expect((await stored()).filter((s) => s.record.t === r.t)).toMatchObject([{ at: T + 3 * DAY, record: r }]);
+  });
+
+  it("is matched to neither the copy before nor the one after, and counts as having none", async () => {
+    const r = await threeDaysLate();
+    await outcomes.alarm();
+    await send(r);
+    const m = countCalls(await stored(), await kept());
+    expect(m.noNote).toBe(1);
+    expect(m.matched.map((x) => [x.record.t, x.score.h])).toEqual([[r.t - 160, 0.1], [r.t + 170, 0.3]]);
+  });
+
+  it("gets its row in the chain, with no copy", async () => {
+    const r = await threeDaysLate();
+    await outcomes.alarm();
+    await send(r);
+    const { row, want } = await chained(r, null);
+    expect(row.pub).toEqual({ band: "20m", called: "Q1DX", contact: true, db: -14, hour: hourName(START), mode: "FT8", op: num("Q0AA"), p: null, version: 0 });
+    expect(row.blind).toBe(want);
+  });
+
+  it("counts as having none even when it arrives before the alarm that would delete its copy", async () => {
+    const r = await threeDaysLate();
+    await send(r);
+    await outcomes.alarm();
+    expect(await copyTimes()).toEqual([T - 160_000, T, T + 60_000]);
+    const m = countCalls(await stored(), await kept());
+    expect(m.noNote).toBe(1);
+    expect(m.matched.map((x) => x.record.t)).not.toContain(r.t);
+    const { row, want } = await chained(r, null);
+    expect(row.blind).toBe(want);
+  });
+
+  // In seconds from T: the call sent at once, the copies, and the call sent three days late.
+  it.each([
+    { name: "copies 100 s apart, the first call before both", first: 0, copies: [100, 200], late: 210, left: [] },
+    { name: "copies 60 s apart, the first kept by its own call", first: 30, copies: [0, 60], late: 90, left: [0] },
+  ])("is matched to no older copy either, whether the alarm or the record comes first: $name", async ({ first, copies, late, left }) => {
+    for (const alarmFirst of [true, false]) {
+      fresh();
+      const events: [number, () => Promise<unknown>][] = [
+        [first, () => called("Q0AA", "Q1DX", 0)],
+        ...copies.map((c, i): [number, () => Promise<unknown>] => [c, () => copy("Q0AA", ["Q1DX"], 0.1 * (i + 1))]),
+      ];
+      for (const [s, run] of events.sort(([a], [b]) => a - b)) {
+        at(T + s * 1000);
+        await run();
+      }
+      at(T + late * 1000);
+      const r = record("Q0AA", "Q1DX", 0);
+      at(T + 3 * DAY);
+      if (alarmFirst) {
+        await outcomes.alarm();
+        expect(await copyTimes()).toEqual(left.map((s) => T + s * 1000));
+      }
+      await send(r);
+      expect(countCalls(await stored(), await kept()).matched.map((x) => x.record.t)).not.toContain(r.t);
+      const { row, want } = await chained(r, null);
+      expect(row.blind).toBe(want);
+    }
   });
 });

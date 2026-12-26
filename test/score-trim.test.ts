@@ -1,6 +1,6 @@
-// The early trim of score copies no call followed (UNFOLLOWED_KEPT_MS): off by default, so
-// decision 63's eight days stand; on, the hourly alarm deletes such copies once they are that
-// old, a bounded batch at a time, and nothing else.
+// The early trim of score copies no call followed (UNFOLLOWED_KEPT_MS): two days
+// (decision 235). The hourly alarm deletes such copies once they are that old, a bounded batch at
+// a time, and nothing else; null turns it off, and decision 63's eight days stand.
 
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,7 +11,8 @@ vi.mock("cloudflare:workers", () => ({
   },
 }));
 
-const { Outcomes, UNFOLLOWED_KEPT_MS } = await import("../src/outcomes");
+const { Outcomes } = await import("../src/outcomes");
+const { LATE_MS, UNFOLLOWED_KEPT_MS, WINDOW_S, noteIndex, scoreFor } = await import("../src/gate0");
 
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 const NOW = 1_800_000_000_000;
@@ -55,10 +56,20 @@ const call = (db: DatabaseSync, age: number, afterMs: number) =>
 const ids = (db: DatabaseSync) => (db.prepare("SELECT id FROM score_rows ORDER BY id").all() as { id: number }[]).map((r) => r.id);
 
 describe("the early trim of unfollowed score copies", () => {
-  it("is off by default: the alarm keeps every copy younger than eight days, followed or not", async () => {
-    expect(UNFOLLOWED_KEPT_MS).toBeNull();
+  it("is on at two days: the alarm deletes an unfollowed copy past them and keeps a followed one", async () => {
+    expect(UNFOLLOWED_KEPT_MS).toBe(2 * DAY);
+    const { db, outcomes } = open();
+    const young = copy(db, 2 * DAY - 60_000);
+    copy(db, 2 * DAY + 60_000);
+    const followed = copy(db, 3 * DAY);
+    call(db, 3 * DAY, 60_000);
+    await outcomes.alarm();
+    expect(ids(db)).toEqual([young, followed]);
+  });
+
+  it("off, keeps every copy younger than eight days, followed or not", async () => {
     const { db, outcomes, ran, trim } = open();
-    expect(trim.unfollowedKeptMs).toBeNull();
+    trim.unfollowedKeptMs = null;
     const kept = [HOUR, DAY, 3 * DAY, 7 * DAY, 8 * DAY - HOUR].map((age) => copy(db, age));
     const old = copy(db, 8 * DAY + HOUR);
     await outcomes.alarm();
@@ -127,4 +138,71 @@ describe("the early trim of unfollowed score copies", () => {
     expect(logged).toHaveBeenCalledWith(expect.stringContaining("unfollowed copies"), "storage fault");
     logged.mockRestore();
   });
+});
+
+describe("a call and the trim, on made-up sequences", () => {
+  // mulberry32
+  let seed = 7;
+  const rnd = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+  };
+  const upTo = (n: number) => Math.floor(rnd() * n);
+  const pick = <T,>(xs: T[]) => xs[upTo(xs.length)]!;
+  const op = () => pick(["Q0AA", "Q0AA", "Q0AA", "Q0BB"]), band = () => pick(["20m", "20m", "20m", "40m"]), mode = () => pick(["FT8", "FT8", "FT8", "FT4"]);
+
+  it("keeps the oldest copy a call can use until the line, and may delete it one ms after", () => {
+    const { db, outcomes } = open();
+    const drop = () => (outcomes as unknown as { dropUnfollowed(): void }).dropUnfollowed();
+    const oldest = copy(db, WINDOW_S * 1000); // for a call at NOW
+    vi.setSystemTime(NOW + LATE_MS);
+    drop();
+    expect(ids(db)).toEqual([oldest]);
+    vi.setSystemTime(NOW + LATE_MS + 1);
+    drop();
+    expect(ids(db)).toEqual([]);
+  });
+
+  it("gives the copy it had without the trim or, received at the line or after, none: never another", () => {
+    const seen = { same: 0, none: 0, late: 0 };
+    const { db, outcomes, trim } = open();
+    const drop = () => (outcomes as unknown as { dropUnfollowed(): void }).dropUnfollowed();
+    for (let k = 0; k < 400; k++) {
+      db.prepare("DELETE FROM score_rows").all();
+      db.prepare("DELETE FROM outcome_rows").all();
+      trim.unfollowedPerAlarm = pick([1, 2, 3, 5000]);
+      let s = 0;
+      const copies = Array.from({ length: 1 + upTo(8) }, (_, i) => {
+        s += pick([0, 1, 30, 60, 60, 100, 179, 180, 181, upTo(400)]);
+        const scores = pick([["Q1DX"], ["Q1DX", "Q1EE"], ["Q1EE"], ["Q1DX/P"]]).map((c) => ({ call: c, p: null, show: false, h: i }));
+        return { id: i + 1, at: NOW + s * 1000 + pick([0, 0, 1, 999]), note: { call: op(), band: band(), mode: mode(), scores } };
+      });
+      for (const c of copies) db.prepare("INSERT INTO score_rows (id, at, note) VALUES (?, ?, ?)").all(c.id, c.at, JSON.stringify(c.note));
+      const calls = Array.from({ length: 1 + upTo(4) }, () => {
+        const t = rnd() < 0.4 ? Math.floor(pick(copies).at / 1000) + pick([-181, -180, -179, 0, 1, 179, 180, 181]) : NOW / 1000 + upTo(s + 300);
+        const delay = pick([() => upTo(3_600_000), () => LATE_MS + pick([-1, 0, 1, -1000, 1000]), () => 2 * DAY + upTo(800_000) - 400_000, () => 2 * DAY + upTo(5 * DAY)])();
+        return { at: t * 1000 + delay, record: { kind: "call", call: op(), band: band(), mode: mode(), dx: pick(["Q1DX", "Q1DX", "Q1EE", "Q1DX/P"]), t } };
+      }).sort((a, b) => a.at - b.at);
+      // The alarm once a day, and one in the very ms each record arrives, before and after it.
+      const alarms = Array.from({ length: 8 }, (_, i) => NOW + HOUR + i * DAY);
+      for (const now of [...new Set([...alarms, ...calls.map((c) => c.at)])].sort((a, b) => a - b)) {
+        vi.setSystemTime(now);
+        drop();
+        for (const c of calls) if (c.at === now) db.prepare("INSERT OR IGNORE INTO outcome_rows (at, sender, record) VALUES (?, 's', ?)").all(now, JSON.stringify(c.record));
+        drop();
+      }
+      const left = new Set(ids(db));
+      const all = noteIndex(copies as never), kept = noteIndex(copies.filter((c) => left.has(c.id)) as never);
+      for (const c of calls) {
+        const had = scoreFor(all, { at: c.record.t * 1000, record: c.record } as never), has = scoreFor(kept, c as never);
+        const late = c.at - c.record.t * 1000 >= LATE_MS;
+        expect(has, JSON.stringify({ copies, calls, c })).toEqual(late ? null : had);
+        if (late) seen.late++;
+        else seen[had ? "same" : "none"]++;
+      }
+    }
+    for (const n of Object.values(seen)) expect(n).toBeGreaterThan(50);
+  }, 30_000);
 });

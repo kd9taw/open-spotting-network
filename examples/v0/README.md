@@ -4,7 +4,7 @@ Worked requests and replies for the public calls, each a file you can send as it
 The server is at `https://api.openspotting.org`. The public calls are `POST /v0/outcome`,
 `POST /v0/check` (the same body and reply as `/v0/outcome`, and nothing is stored),
 `POST /v0/station`, `POST /v0/score`, `POST /v0/heard`, `GET /v0/stats`, `GET /v0/programs`
-(totals of calls by program), `GET /health` and `GET /status`. Every `POST` takes a JSON body of at most
+(totals of calls by program), `GET /v0/bands/now`, `GET /v0/stations/{call}/card`, `GET /health` and `GET /status`. Every `POST` takes a JSON body of at most
 64 KiB. The rules for each body are in `../../schema/v0/` as JSON Schema
 (draft 2020-12), and `test/public-examples.test.ts` checks these files against the server's
 own validation code, so they stay true.
@@ -19,8 +19,8 @@ Things to know before you start:
   `t: more than seven days old`. Change `t` to a recent time to try them.
 - Callsigns must be in capitals. Unknown keys are refused, in records, station
   descriptions and score requests alike. A field that may be null may also be left out.
-- An error is a status of 400, 413 or 429 with a body of `{"why": "..."}`, except on
-  `/v0/outcome`, which reports each refused record (see below). On a 429, wait and send
+- An error is a status of 400, 413, 429 or 503 with a body of `{"why": "..."}`, except on
+  `/v0/outcome`, which reports each refused record (see below). On a 429 or 503, wait and send
   again later. On `/v0/outcome` a 429 refuses only the records over a limit; the rest of
   the batch is judged as usual.
 
@@ -135,6 +135,33 @@ page: counts only, never a callsign, locator or single record.
 curl https://api.openspotting.org/v0/stats
 ```
 
+## bands-now-reply.json
+
+`GET /v0/bands/now?field=EN` takes no callsign: which bands are open for FT8 between one
+Maidenhead field and every other, each way, and the chance for the next hour. `open` null
+means the hour was not measured, `next` null that there is no forecast; neither is "closed".
+The reply holds every band, and any parameter but `field` is ignored. The values are made up,
+and `best` in the regions FN and JO is wrong: the server gives the band of `out` with the
+highest `next`, 40m and 20m here. INTEGRATING.md, Task K, explains every field.
+
+```
+curl "https://api.openspotting.org/v0/bands/now?field=EN"
+```
+
+## card-reply.json and card-band-reply.json
+
+`GET /v0/stations/{call}/card`: how strongly one station is heard and how well it hears, by
+mode and band, in dB against the middle station of its area. The second file is the reply
+with `?band=20m`, one band in full. The values are made up. The reply is 200 for any
+callsign: `status` says whether there is a card. A null part has its reason in `why` and is
+not 0 dB. Show the ±, `pm`, with each figure, and every sentence of `limits`. By hand, ask
+only about `Q0TEST`, which has no card and answers `none`. INTEGRATING.md, Task L, explains
+every field.
+
+```
+curl "https://api.openspotting.org/v0/stations/Q0TEST/card"
+```
+
 ## heard-request.json
 
 What a receiver decoded, sent with the operator's consent: one batch a minute for one
@@ -152,7 +179,7 @@ entered when the slot was sent; a radio that reports 0 sends no `powerW`. A tune
 transmission is `tx: true` with no `msg` (WSJT-X keeps showing its last message during Tune).
 When more than one message went out in the slot, as in Fox mode, leave `msg` and `df` out.
 DRAFT (rev 59): `msg` is stored with every locator of six characters or more in it cut to its
-first four characters (decision 210), as the OSN Companion sends it; a word shaped as a locator is
+first four characters, as the OSN Companion sends it; a word shaped as a locator is
 kept whole only when it is your own callsign, or the station your message calls and you decoded
 sending in the 600 s before. Cut it the same way before sending, so what you show as sent is what
 is kept. The server judges "being worked" only from the decodes it was sent: a callsign shaped as a

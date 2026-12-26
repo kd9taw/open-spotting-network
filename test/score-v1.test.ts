@@ -32,7 +32,7 @@ subtle.timingSafeEqual ??= (a, b) => {
 };
 
 const T0 = 1_800_000_000; // 2027-01-15T08:00:00Z, in seconds
-const S1 = Date.UTC(2027, 0, 23); // a 00:00 UTC more than seven days on
+const S1 = Date.UTC(2027, 0, 23); // a 00:00 UTC more than a day on
 /** The golden fit's numbers, with decision 226 (c)'s rule: no p while the history cannot be read. */
 const FORM = { ...golden.form, needsHistory: true } as unknown as Form;
 const PARAMS = { cut: "2027-01-14T00:00:00Z", form: FORM, hearsYou: CURVES, baseline: { rate: 0.5061, snr: { a: 0.4344, b: 0.5533, none: 0.2 } } };

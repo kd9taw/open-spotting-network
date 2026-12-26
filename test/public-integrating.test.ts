@@ -3,7 +3,11 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
 import { CALL_PER_HOUR, IP_PER_HOUR, MAX_BODY_BYTES, MAX_RECORDS, MAX_TARGETS, SCORES_PER_HOUR, STATIONS_PER_HOUR, checkOutcome, checkScore, scoreReply } from "../src/intake";
-import { MAX_GAP_MS, NOW_BANDS } from "../src/bands";
+import { MAX_GAP_MS, NOW_BANDS, QUIET_SPOTS, cellOf, fieldIndex } from "../src/bands";
+import { STALE_MS as BANDS_STALE_MS, bandsNow, fieldReply, type BandsDoc } from "../src/bands-now";
+import { cardRoute, isCardPath } from "../src/cards";
+import { PROVISIONAL_RECEIVERS, SECTORS, STALE_S as CARD_STALE_S } from "../src/card-shape";
+import { MINIMUMS } from "../src/station-model";
 import { NEXT_FLOOR } from "../src/dxcc";
 import { DXCC_CRON, STALE_MS as DXCC_STALE_MS, dxccNext } from "../src/dxcc-next";
 import { MAX_OFFSET, STALE_MS as REACH_STALE_MS, reachReply, reachRoute, type ReachDoc } from "../src/reach";
@@ -11,6 +15,10 @@ import { FLOOR } from "../src/stats";
 import reachExample from "../examples/v0/reach-reply.json";
 import dxccExample from "../examples/v0/dxcc-next-reply.json";
 import heardExample from "../examples/v0/dxcc-heard-reply.json";
+import bandsExample from "../examples/v0/bands-now-reply.json";
+import cardExample from "../examples/v0/card-reply.json";
+import cardBandExample from "../examples/v0/card-band-reply.json";
+import bandsSchema from "../schema/v0/bands-now-reply.schema.json";
 import reachSchema from "../schema/v0/reach-reply.schema.json";
 import dxccSchema from "../schema/v0/dxcc-next-reply.schema.json";
 import heardSchema from "../schema/v0/dxcc-heard-reply.schema.json";
@@ -139,19 +147,79 @@ describe("INTEGRATING.md", () => {
     expect(guide.replace(/\s+/g, " ")).toContain(`\`window\`: always ${HEARD_WINDOW_S / 60}`);
   });
 
-  // Task J is one of the optional figures everywhere H and I are named, and has their limits.
+  // Task K: the reply shown has the example's bands, and best and highest as the server works them
+  // out (the example file's best is wrong for FN and JO, as the guide says).
+  it("shows a GET /v0/bands/now reply the server would give, and requests the route takes", async () => {
+    const shown = block("regions") as unknown as typeof bandsExample;
+    expect(valid(bandsSchema, shown)).toBe(true);
+    for (const r of shown.regions) {
+      const e = bandsExample.regions.find((x) => x.field === r.field)!;
+      expect({ out: r.out, in: r.in }).toEqual({ out: e.out, in: e.in });
+    }
+    const en = fieldIndex("EN"), cells: BandsDoc["cells"] = [];
+    for (const r of shown.regions)
+      for (const [list, from, to] of [[r.out, en, fieldIndex(r.field)], [r.in, fieldIndex(r.field), en]] as const)
+        for (const b of list) cells.push([cellOf(NOW_BANDS.indexOf(b.band as never), from, to), b.open, b.next, b.usual, b.days]);
+    expect(shown).toEqual({ ...fieldReply({ v: 1, asOf: shown.asOf, measured: true, cut: "", cells }, "EN"), attribution: expect.any(String) });
+    const cache = { match: async () => undefined, put: async () => {} };
+    const ask = (path: string, doc: unknown = null, now = 0) =>
+      bandsNow(new URL(`https://api.openspotting.org${path}`), { bucket: { get: async () => doc && { json: async () => doc } } as never, cache, now });
+    const asked = [...guide.matchAll(/`GET (\/v0\/bands\/now\?[^`]+)`/g)].map((m) => m[1]!);
+    expect(asked).toEqual(["/v0/bands/now?field=EN"]);
+    for (const path of [...asked, "/v0/bands/now?field=en", "/v0/bands/now?field=EN&band=20m"]) expect((await ask(path)).status, path).toBe(503);
+    for (const path of ["/v0/bands/now", "/v0/bands/now?field=EN52"]) expect((await ask(path)).status, path).toBe(400);
+    // The age the shared section gives for band figures, and the 503's body and header.
+    const doc = { v: 1, asOf: 1_796_904_000, measured: true, cut: "", cells: [] }, at = doc.asOf * 1000;
+    expect((await ask(asked[0]!, doc, at + BANDS_STALE_MS)).status).toBe(200);
+    const late = await ask(asked[0]!, doc, at + BANDS_STALE_MS + 1);
+    expect([late.status, late.headers.get("retry-after"), await late.json()]).toEqual([503, "60", { why: expect.any(String), asOf: doc.asOf }]);
+    const flat = guide.replace(/\s+/g, " ");
+    expect(flat).toContain(`reach and band figures older than ${BANDS_STALE_MS / 60_000} minutes`);
+    expect(flat).toContain(`fewer than ${QUIET_SPOTS.toLocaleString("en-US")} reports`);
+  });
+
+  // Task L: the reply shown is the example's, cut; every field and status the schema has is named.
+  it("shows a report card reply cut from the example, names every part, and states the card's limits", async () => {
+    const shown = block("stale");
+    expect(valid(cardSchema, shown)).toBe(true);
+    expect(shown).toEqual({ ...cardExample, bands: cardExample.bands.filter((b) => b.mode === "FT8"), limits: [expect.any(String)], attribution: expect.any(String) });
+    const flat = guide.replace(/\s+/g, " ");
+    const task = flat.slice(flat.indexOf("### Task L."), flat.indexOf("## 3. Acceptance checklist"));
+    for (const name of [...cardSchema.properties.status.enum, ...Object.keys(cardSchema.properties), ...Object.keys(cardBandExample.bands[0]!).filter((k) => k !== "mode")])
+      expect(task, name).toContain(`\`${name}\``);
+    for (const said of [
+      `needs at least ${MINIMUMS.sending}`, `since then ${PROVISIONAL_RECEIVERS[0]} or more receivers`, `more than ${CARD_STALE_S / 3600} hours old`,
+      `less than ${MINIMUMS.patternSpread} dB`, `under ${MINIMUMS.hourSwing} dB`, SECTORS.slice(0, -1).join(", "), "`Q1DX%2FP`",
+    ]) expect(task).toContain(said);
+    const cache = { match: async () => undefined, put: async () => {} };
+    const ask = (path: string) => {
+      const url = new URL(`https://api.openspotting.org${path}`);
+      expect(isCardPath(url.pathname), path).toBe(true);
+      return cardRoute(new Request(url), url, { bucket: { get: async () => null }, cache, now: 0 });
+    };
+    const asked = [...guide.matchAll(/`GET (\/v0\/stations\/Q0TEST\/card[^`]*)`/g)].map((m) => m[1]!);
+    expect(asked).toEqual(["/v0/stations/Q0TEST/card", "/v0/stations/Q0TEST/card?band=20m"]);
+    for (const path of [...asked, "/v0/stations/q0test/card", "/v0/stations/Q1DX%2FP/card", "/v0/stations/Q0TEST/card?app=x"]) {
+      const r = await ask(path);
+      expect([r.status, r.headers.get("retry-after"), await r.json()], path).toEqual([503, null, { why: expect.any(String) }]);
+    }
+    for (const path of ["/v0/stations/QTEST/card", "/v0/stations/Q0TEST/card?band=20M"]) expect((await ask(path)).status, path).toBe(400);
+    expect(isCardPath("/v0/stations/Q1DX/P/card")).toBe(false);
+  });
+
+  // Task J is one of the optional figures everywhere the others are named, and has their limits.
   it("brings Task J into the intro, the rules, the checklist and llms.txt, with its own limits", () => {
     const flat = guide.replace(/\s+/g, " ");
     expect(flat).toContain("(Task J)");
-    expect(flat).not.toMatch(/(?:only|in) Tasks H and I\b|\d\. Tasks H and I, if built/);
-    expect(flat.match(/Tasks H to J, if built/g)).toHaveLength(3);
+    expect(flat).not.toMatch(/Tasks H and I\b|Tasks H to J, if built/);
+    expect(flat.match(/Tasks H to L, if built/g)).toHaveLength(3);
     const j = flat.slice(flat.indexOf("### Task J."), flat.indexOf("## 3. Acceptance checklist"));
     for (const said of ["**When to ask.** Only while the figures are on the screen", "never in the background", "**What a program must not do with them.**", "rule 1"]) {
       expect(j).toContain(said);
     }
     const llms = readFileSync("llms.txt", "utf8");
     expect(llms).not.toContain("- For both:");
-    expect(llms).toContain("- For all three:");
+    expect(llms).toContain("- For the four area figures above (bands, reach, both DXCC calls):");
   });
 
   it("names only files that exist", () => {
@@ -184,7 +252,7 @@ describe("INTEGRATING.md", () => {
       expect(step * 1000).toBeLessThan(limit); // moved as said: never too old
       expect(flat).toContain(said);
     }
-    expect(flat.match(/With the example's own times, which are long past, no figures appear/g)).toHaveLength(2);
+    expect(flat.match(/With the example's own times, which are long past, no figures appear/g)).toHaveLength(3);
   });
 
   it("treats the report card as no longer a DRAFT, and states the rev, Task J's GET and the decode upload (site audit, 2026-12-16)", () => {
@@ -192,8 +260,8 @@ describe("INTEGRATING.md", () => {
     const llms = readFileSync("llms.txt", "utf8");
     for (const text of [flat, llms]) expect(text).not.toContain("still a DRAFT");
     expect(flat).not.toContain("report card (DRAFT)");
-    expect(flat).toContain("as of 2026-12-16 (rev 51 of `api-changes.json`");
-    expect(flat).toContain("A `GET` of Task H, I or J carries the same `User-Agent` and no `app`");
+    expect(flat).toContain("as of 2026-12-26 (rev 66 of `api-changes.json`");
+    expect(flat).toContain("A `GET` of Tasks H to L carries the same `User-Agent` and no `app`");
     expect(flat).toContain("A fourth, optional: sending what the radio decodes, `POST /v0/heard` (rev 37 of `api-changes.json`).");
     expect(llms).toContain("programs send contact-outcome records and, with the operator's consent, what the radio decoded, and read figures built from public reception reports");
     expect(llms).toContain(`POST /v0/heard (decodes): ${HEARD_CALL_PER_HOUR} requests an hour from one callsign at one address and ${HEARD_IP_PER_HOUR} from one address, at most ${HEARD_MAX_BATCHES} batches in a request, ${HEARD_BANDS_AT_ONCE} bands at once.`);

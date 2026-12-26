@@ -8,7 +8,7 @@
   </a>
 </p>
 
-<h1 align="center">Can I work it now?</h1>
+<h1 align="center">Measured answers for your station</h1>
 
 <p align="center">An open network for ham radio spotting.</p>
 
@@ -29,16 +29,34 @@
 
 ---
 
-A spot says someone heard the station. Your own decode says you hear it. Neither says it
-will hear you. So you call, and you find out the slow way.
+Which bands are open from your area. Which DX is likely to be heard there in the next
+hour. Where your own signal is likely to be heard. How your station compares with the
+stations around it.
 
-The Open Spotting Network (OSN) is an open project working on the missing part: a number
-beside each station you decode, the chance that your call ends in a contact. It is still
-being learned, so nobody sees one yet, and it needs your calls: the ones that worked and
-the ones that did not.
+All of it is worked out from real reception reports, more than 30 million a day. The Open
+Spotting Network (OSN) keeps them as an open, long-term record of how ham signals travel,
+and with the operator's consent adds what no spot holds: what the radio decoded, whom the
+operator called, and whether a contact followed.
 
-This repository holds the code of the trial ("phase 0"): a small server, a library of
-shared rules, and a companion program for WSJT-X users.
+This repository holds the code: the server, a library of shared rules, and a companion
+program for WSJT-X users.
+
+## What you can use today
+
+Four sets of figures, made from public FT8 and FT4 reception reports. See them at
+<https://openspotting.org>, or read them as JSON, with no key:
+
+- **Band openings**: which bands are open for FT8 between your area and the others, and the
+  chance for the next hour. `GET /v0/bands/now?field=EN`
+- **Who will hear me**: the areas where a receiver is likely to report your FT8 signal in
+  the next hour. `GET /v0/reach?square=EN52&band=20m`
+- **DXCC next hour**: the DXCC entities heard in your area, and the chance for the next
+  hour. `GET /v0/dxcc/next?field=EN`
+- **Station report cards**: how strongly a station is heard and how well it hears, against
+  the middle station of its area. `GET /v0/stations/{call}/card`
+
+To build them into a program: [`INTEGRATING.md`](INTEGRATING.md), Tasks H to L. Terms of
+use: <https://openspotting.org/terms>.
 
 ## How it works
 
@@ -59,15 +77,18 @@ The full account, pass mark included: [How it works](https://openspotting.org/ho
 As of 9 December 2026:
 
 - **The trial** is running, and open to everyone.
-- **The score** is still being learned, so it is hidden from everyone. Every station shows
+- **The score.** Version 1 did not pass its test, on calls made from 13 to 25 December
+  2026 (UTC): its two forms were 6.4% and 6.7% better than the stronger baseline, and at
+  least 8% was needed before the public test described next. Scores stay hidden while a new
+  version learns from more calls. Every station shows
   a dash.
-- **The test** needs at least 3,000 calls from at least 150 operators, over at least 14
-  days. The score gets at most three tries, and must beat the baseline by at least 6%.
+- **The test** needs at least 3,000 calls from at least 150 operators, over at least 7
+  days, and the score must beat the baseline by at least 6%.
 - **Programs.** The OSN Companion, beside WSJT-X, on Windows and Linux (no macOS version
   for now), and Nexus from version 1.26.
 - **Limits.** The score is worked out for FT8 only, on nine bands from 160 to 10 metres.
   Call records are also taken for FT4.
-- **If it fails**, we will say so on the site.
+- **Every result** is published on the site, passes and failures alike.
 
 The live figures are on the [Network page](https://openspotting.org/network).
 

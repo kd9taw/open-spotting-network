@@ -1,4 +1,4 @@
-// GET /v0/stats's midnight figures (statsStep) and a version's read size (sizeMet) at scale: read
+// GET /v0/stats's midnight figures (statsStep) and a version's read size (countStep) at scale: read
 // from the call rows a page at a time, never all at once, and the same figures as the
 // whole-table computation they replace. That computation is kept below, as it was on
 // 2026-12-09, as the reference the paged one is compared with on generated data.
@@ -130,8 +130,8 @@ function random(seed: number) {
 
 /**
  * Generated rows straight into the tables: `operators` base callsigns, each under its /P
- * and prefixed forms too, every form of Q0TEST, calls over the days around the start and
- * the 14-day floor, some operators past the cap of 100, few markers so the marker cap is
+ * and prefixed forms too, every form of Q0TEST, calls from four days before the start to
+ * twenty after it, some operators past the cap of 100, few markers so the marker cap is
  * reached, disagreeing records, several calls in one second, records stored late,
  * copies of versions 0 and 1 (some with no score), and set-aside callsigns. Returns the
  * most rows any one second of call time holds.
@@ -311,9 +311,13 @@ const storedFigures = () => {
   return row && JSON.parse(row.reply);
 };
 
+/** As the size stood at `m`: a removal made since does not count. */
 function oldSize(v: Version, m: number) {
+  db.prepare("BEGIN").all();
+  db.prepare("DELETE FROM set_aside WHERE at >= ?").all(m);
   const calls = allCalls("at < ? AND (record ->> 't') < ? AND (record ->> 't') >= ?", m, m / 1000, v.start / 1000);
   const { counted } = oldCountVersion(v, calls);
+  db.prepare("ROLLBACK").all();
   return { calls: counted.length, operators: new Set(counted.map((a: { user: string }) => a.user)).size };
 }
 
@@ -345,7 +349,7 @@ describe("the midnight figures: built a step at a time, the same figures", () =>
   }
 });
 
-describe("sizeMet: read a page at a time, the same size at every midnight", () => {
+describe("a version's count at a midnight: a page at a time, the same size at every midnight", () => {
   for (const [seed, page] of [[5, PAGE], [6, 211]] as const) {
     it(`seed ${seed}, pages of ${page}`, () => {
       const busiest = generate(seed, 300);
@@ -356,35 +360,24 @@ describe("sizeMet: read a page at a time, the same size at every midnight", () =
       const met: boolean[] = [];
       for (let m = START + 12 * DAY; m <= START + 21 * DAY; m += DAY) {
         const want = oldSize(v, m);
-        watching = true;
-        returned = [];
-        expect(outcomes.versionSize(v, m)).toEqual(want);
-        const isMet = outcomes.sizeMet(v, m);
-        watching = false;
-        expect(isMet).toBe(want.calls >= MIN_ATTEMPTS && want.operators >= MIN_USERS);
-        if (returned.length) expect(Math.max(...returned)).toBeLessThanOrEqual(Math.max(page, busiest));
-        met.push(isMet);
+        db.prepare("INSERT INTO read_build (one, version, midnight, after, retry) VALUES (1, 1, ?, ?, 0)").all(m, START / 1000 - 1);
+        while (db.prepare("SELECT 1 FROM read_build").get()) {
+          watching = true;
+          returned = [];
+          outcomes.countStep(v, m);
+          watching = false;
+          expect(returned.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(page + busiest + 2);
+        }
+        const { line } = db.prepare("SELECT line FROM chain_lines ORDER BY id DESC LIMIT 1").get() as { line: string };
+        expect(JSON.parse(line)).toEqual({ ...want, midnight: new Date(m).toISOString().replace(".000", ""), version: 1 });
+        met.push(want.calls >= MIN_ATTEMPTS && want.operators >= MIN_USERS);
       }
-      // The size is crossed within the run, so both answers are compared.
+      // The size is crossed within the run, so counts on both sides of it are compared.
       expect(met).toContain(true);
       expect(met).toContain(false);
       expect(callRows()).toBeGreaterThan(4 * page);
     }, 60_000);
   }
-
-  it("stops reading once the size is met", () => {
-    generate(7, 300);
-    announce();
-    outcomes.callsPerPage = 50;
-    const v: Version = outcomes.versions()[0];
-    watching = true;
-    outcomes.versionSize(v, START + 21 * DAY);
-    const whole = returned.length;
-    returned = [];
-    expect(outcomes.sizeMet(v, START + 21 * DAY)).toBe(true);
-    watching = false;
-    expect(returned.length).toBeLessThan(whole);
-  }, 60_000);
 });
 
 describe("the paged reads use indexes, not a scan per page", () => {
@@ -667,7 +660,7 @@ describe("the midnight figures in steps, over alarms", () => {
     expect(JSON.stringify(storedFigures())).toBe(wanted());
   }, 60_000);
 
-  for (const [where, method, attempts] of [["after the next alarm is set", "checkReads", 1], ["before it", "dropSetAside", 7]] as const) {
+  for (const [where, method, attempts] of [["after the next alarm is set", "tryIndexCalled", 1], ["before it", "dropSetAside", 7]] as const) {
     it(`an hour's work cut off ${where} is not done again by visitors: the figures are built, and the chain skips no hour`, async () => {
       vi.setSystemTime(START + 22 * DAY - HOUR);
       generate(19, 40);
@@ -786,12 +779,12 @@ describe("the midnight figures in steps, over alarms", () => {
     vi.setSystemTime(START + 22 * DAY - HOUR);
     await outcomes.alarm();
     await finish();
-    const chain = vi.spyOn(outcomes, "chainHours"), reads = vi.spyOn(outcomes, "checkReads");
+    const chain = vi.spyOn(outcomes, "chainHours");
     expect(alarmAt).toBe(START + 22 * DAY);
     await nextAlarm(); // midnight: the hour's work, and the first step of the new day's figures
     expect(alarmAt).toBe(START + 22 * DAY + 1000);
     expect(await finish()).toBeGreaterThan(5);
-    expect([chain.mock.calls.length, reads.mock.calls.length]).toEqual([1, 1]);
+    expect(chain).toHaveBeenCalledTimes(1);
     expect(alarmAt).toBe(START + 22 * DAY + HOUR);
     expect(JSON.stringify(storedFigures())).toBe(wanted());
     // A build that runs past the hour: the hour's work comes on time, and the build goes on.
@@ -1018,5 +1011,129 @@ describe("the midnight figures in steps, over alarms", () => {
     outcomes.figures = undefined;
     expect(served()).toBe(before);
     expect(state()).toBeUndefined();
+  }, 60_000);
+
+  it("the end of a removal's 30 days renames no figures counted for other removals than those standing", async () => {
+    await evening(25);
+    // Its 30 days end between 23:00 and midnight.
+    db.prepare("INSERT INTO set_aside (call, at) VALUES ('Q2AB', ?)").all(START - 8 * DAY - 0.5 * HOUR);
+    outcomes.restartStats("removal");
+    await new Promise((r) => setTimeout(r, 0));
+    await finish();
+    expect(served()).toBe(wanted());
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    refuse = /^DELETE FROM stats_midnight/; // at the removal, and at every step after it
+    outcomes.setAside("Q9AB");
+    vi.setSystemTime(START + 22 * DAY);
+    await outcomes.alarm();
+    expect(db.prepare("SELECT * FROM set_aside WHERE call = 'Q2AB'").all()).toEqual([]);
+    expect(storedRows()).toEqual([{ midnight: START + 21 * DAY }]);
+    expect(served()).toBeUndefined();
+    refuse = null;
+    for (; state() !== undefined; await nextAlarm()) expect(served()).toBeUndefined();
+    expect(served()).toBe(wanted());
+  }, 60_000);
+
+  it("after a second removal of a callsign whose delete of the stored figures fails, they are not given", async () => {
+    await evening(26);
+    // Removed at 06:00; its call of 12:00, sent since, counts at the midnight.
+    db.prepare("INSERT INTO set_aside (call, at) VALUES ('Q3NEW', ?)").all(START + 21 * DAY + 6 * HOUR);
+    vi.setSystemTime(START + 22 * DAY);
+    await outcomes.alarm();
+    await finish();
+    const old = served();
+    expect(old).toBe(wanted());
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    refuse = /^DELETE FROM stats_midnight/;
+    outcomes.setAside("Q3NEW");
+    refuse = null;
+    expect(storedRows()).toEqual([{ midnight: START + 22 * DAY }]);
+    expect(served()).toBeUndefined();
+    await new Promise((r) => setTimeout(r, 0));
+    for (; state() !== undefined; await nextAlarm()) expect(served()).toBeUndefined();
+    expect(served()).toBe(wanted());
+    expect(served()).not.toBe(old);
+  }, 60_000);
+
+  it("a step cut off is not tried again as the hour's work: the next hour's alarm is written before it", async () => {
+    await evening(27);
+    await nextAlarm(); // midnight: the hour's work and the first step
+    expect(state()).toBeDefined();
+    vi.setSystemTime(alarmAt!);
+    alarmAt = null;
+    vi.spyOn(outcomes, "stepStats").mockRejectedValue(new Error("cut off"));
+    run("SAVEPOINT turn");
+    uncommitted = { alarmAt };
+    await expect(outcomes.alarm()).rejects.toThrow("cut off");
+    const kept = uncommitted;
+    uncommitted = null;
+    run("ROLLBACK TO turn; RELEASE turn");
+    // With an alarm set the runtime does not try this one again.
+    alarmAt = kept.alarmAt;
+    expect(alarmAt).toBe(START + 22 * DAY + HOUR);
+    restart();
+    small();
+    const work = vi.spyOn(outcomes, "chainHours");
+    outcomes.stats();
+    await new Promise((r) => setTimeout(r, 0));
+    await finish();
+    expect(work).not.toHaveBeenCalled();
+    expect(served()).toBe(wanted());
+  }, 60_000);
+
+  // Where the undo's wait for a midnight's count, the end of the 30 days and the figures of the midnight before meet.
+  it("an undo refused while a version's midnight waits for its count leaves the midnight before's figures given; made after it, it drops them", async () => {
+    announce();
+    const before = await evening(28);
+    expect(served()).toBe(before);
+    vi.setSystemTime(START + 22 * DAY + 5000); // the midnight's alarm not yet run
+    expect(outcomes.undoSetAside("Q5AB")).toMatchObject({ error: { status: 409 } });
+    expect(served()).toBe(before);
+    await outcomes.alarm();
+    for (let k = 0; k < 500 && db.prepare("SELECT 1 FROM read_build").get(); k++) {
+      expect(outcomes.undoSetAside("Q5AB")).toMatchObject({ error: { status: 409 } });
+      expect(served()).toBe(before);
+      await nextAlarm();
+    }
+    expect(db.prepare("SELECT checked FROM score_versions").get()).toEqual({ checked: START + 22 * DAY });
+    expect(state()).toBeDefined();
+    expect(served()).toBe(before);
+    expect(outcomes.undoSetAside("Q5AB")).not.toHaveProperty("error");
+    expect(storedRows()).toEqual([]);
+    await new Promise((r) => setTimeout(r, 0));
+    for (; state() !== undefined; await nextAlarm()) expect(served()).toBeUndefined();
+    expect(served()).toBe(wanted());
+    expect(JSON.parse(served()!).gate).not.toEqual(JSON.parse(before).gate);
+  }, 60_000);
+
+  it("a removal's 30 days that end at a midnight's alarm: the midnight before's figures are given on, the hour's work runs once, and an undo of another removal drops them", async () => {
+    announce();
+    await evening(29);
+    db.prepare("INSERT INTO set_aside (call, at) VALUES ('Q2AB', ?)").all(START - 8 * DAY - 0.5 * HOUR);
+    outcomes.restartStats("removal");
+    await new Promise((r) => setTimeout(r, 0));
+    await finish();
+    const before = served();
+    expect(before).toBe(wanted());
+    const work = vi.spyOn(outcomes, "chainHours");
+    vi.setSystemTime(START + 22 * DAY);
+    await outcomes.alarm();
+    expect(db.prepare("SELECT * FROM set_aside WHERE call = 'Q2AB'").all()).toEqual([]);
+    for (let k = 0; k < 500 && db.prepare("SELECT 1 FROM read_build").get(); k++) {
+      expect(served()).toBe(before);
+      await nextAlarm();
+    }
+    await nextAlarm(); // the figures' first step
+    for (let k = 0; k < 5; k++) {
+      expect(state()).toBeTruthy();
+      expect(served()).toBe(before);
+      await nextAlarm();
+    }
+    expect(work).toHaveBeenCalledTimes(1);
+    outcomes.undoSetAside("Q5AB");
+    expect(storedRows()).toEqual([]);
+    await new Promise((r) => setTimeout(r, 0));
+    for (; state() !== undefined; await nextAlarm()) expect(served()).toBeUndefined();
+    expect(served()).toBe(wanted());
   }, 60_000);
 });

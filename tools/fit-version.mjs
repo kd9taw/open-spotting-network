@@ -99,7 +99,7 @@ export function joinExport(outcomes, notes) {
   const index = noteIndex(notes);
   const atOf = new Map(notes.flatMap((n) => n.note.scores.map((s) => [s, n])));
   return outcomes.filter((o) => o.record.kind === "call").map((o) => {
-    const s = scoreFor(index, o.record);
+    const s = scoreFor(index, o);
     const n = s && atOf.get(s);
     return { id: o.id, at: o.at, from: o.from, record: o.record, copy: s ? { at: n.at, ...s } : null };
   });

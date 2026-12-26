@@ -13,7 +13,17 @@
 //           hashed before 2026-12-07's change hashed {copy, record} alone; no version's
 //           rows did.)
 // A line is canonical {hour, removed: leaf} or {hour, restored: leaf}: a removal or undo
-// (decision 75) of a row of an hour already hashed, committed in a later hour.
+// (decision 75) of a row of an hour already hashed, committed in a later hour. A call set
+// aside when its hour is hashed has its row in the hour all the same, removed by a line of a
+// later hour, so that an undo can restore it. A call that stands while a removal made before it
+// came holds its copy back has two rows in the hour: without the copy, and with it, removed so.
+// Or a line is canonical {calls, midnight, operators, version}: what the server counted for the
+// version's read size at one UTC midnight, the counted calls and the operators who made them, both
+// null under five operators, as GET /v0/stats hides them.
+// From the 7th midnight after a version's start to its read there is one for each,
+// and the read is at the first that meets the size. It is written once the server has counted that
+// midnight, in small steps in the minutes after the hourly alarm that follows it, and committed in
+// the hour before the midnight, or in a later one after missed alarms.
 // For the hour starting at `hour` (written as 2027-01-15T08:00:00Z):
 //   leaf       = SHA-256(version + "\n" + SHA-256(row)), `version` being the row's
 //                pub.version, or SHA-256(line). A read shows a row of another version
@@ -76,6 +86,9 @@ export const gradingRow = (pub: ReturnType<typeof publicPart>, blindHex: string)
 export const rowLeaf = async (version: number, row: string) => sha256(`${version}\n${await sha256(row)}`);
 
 export const removalLine = (hour: string, leaf: string, undo = false) => canonicalJson(undo ? { hour, restored: leaf } : { hour, removed: leaf });
+
+/** What was counted at the UTC midnight `midnight` (its hourName) for `version`'s read size; both counts, or both null. */
+export const midnightLine = (version: number, midnight: string, calls: number | null, operators: number | null) => canonicalJson({ calls, midnight, operators, version });
 
 export const digest = (leaves: string[]) => sha256([...leaves].sort().join("\n"));
 

@@ -8,7 +8,7 @@ what it built.
 
 - Give the agent this whole file, not a part of it. Section 1 holds the rules it must not break.
   Section 3 is the list you check the result against.
-- It describes version 0 of the public API as of 2026-12-16 (rev 51 of `api-changes.json`, the
+- It describes version 0 of the public API as of 2026-12-26 (rev 66 of `api-changes.json`, the
   record of changes). OSN is in a trial and no notice period is promised: a change may take effect
   on the day the server is deployed. Note the rev you built against and read the entries after it.
 - It is a practical guide, not a standard. Where it and the server disagree, the server is right.
@@ -17,6 +17,31 @@ what it built.
 - Questions: hello@openspotting.org.
 
 The rest of this file is addressed to the agent doing the work.
+
+## Only showing figures? Start here
+
+A program or page can show OSN's figures without sending any record or asking for any score. Each
+figure is one `GET`, answered in JSON, with no key and no sign-up. Try them:
+
+```
+curl "https://api.openspotting.org/v0/bands/now?field=EN"
+curl "https://api.openspotting.org/v0/reach?square=EN52&band=20m"
+curl "https://api.openspotting.org/v0/dxcc/next?field=EN&band=20m"
+curl "https://api.openspotting.org/v0/dxcc/heard?field=EN&band=20m"
+curl "https://api.openspotting.org/v0/stations/Q0TEST/card"
+```
+
+In that order: which bands are open to where (Task K), where the operator is likely to be heard
+(Task H), the DXCC entities likely heard in the next hour (Task I), the ones heard in the last
+minutes (Task J), and a station's report card (Task L). `Q0TEST` has no card, so the last one answers
+`"status":"none"`. You need only these parts of this file:
+
+- "Tasks H to L. Figures to show: what holds for all of them", and the tasks you build;
+- rules 1 to 3, 7, 9, 10 and 12 of section 1;
+- the name and version of Task A, and points 3 to 6 of what Task F tells the operator;
+- items 1 to 4 and 25 to 28 of the checklist in section 3.
+
+Skip the rest: it is about scores and records.
 
 ## What you are building
 
@@ -36,10 +61,10 @@ by the OSN Companion's rule; cut it the same way before sending. A callsign shap
 kept whole only when the server saw it as your own or as the station you called and decoded sending
 in the 600 s before; one the sender kept whole for another reason (such as WSJT-X's DX call) is cut.
 
-It may also show two forecasts about areas, each from one `GET` request: where the operator is likely
-to be heard, and which DXCC entities are likely heard in the next hour (Tasks H and I). A third
-request, not a forecast, gives the DXCC entities heard in the operator's field in the last 25
-minutes (Task J).
+It may also show figures, each from one `GET` request: where the operator is likely to be heard
+(Task H), which DXCC entities are likely heard in the next hour (Task I), which were heard in the
+operator's field in the last 25 minutes (Task J), which bands are open between that field and the
+others (Task K), and a station's report card (Task L).
 
 Records are made for FT8 and FT4 only. The program listens and reports. It never transmits for OSN.
 
@@ -70,9 +95,10 @@ Records are made for FT8 and FT4 only. The program listens and reports. It never
    `Retry-After` seconds have passed. If it cannot read the header, it waits until the next whole
    hour of Unix time, which is the same moment.
 8. **Do not resend a batch answered 200.** A repeated record is accepted again and uses up the
-   operator's hourly allowance. Resend only after no reply at all, or a 429.
+   operator's hourly allowance. Resend only where the reply table of Task D says to keep the batch
+   or some of its records.
 9. **Name the program.** Every request MUST carry `app` as `name/version`, and the same text as the
-   `User-Agent` header where the platform lets you set it. The `GET` requests of Tasks H to J have
+   `User-Agent` header where the platform lets you set it. The `GET` requests of Tasks H to L have
    no `app`: there the header alone names the program.
 10. **Test as `Q0TEST`.** Anything sent by hand, by a test or by a development build MUST use the
     callsign `Q0TEST`. Use `Q1DX` and `Q2DX` for the stations called. A real callsign is used only
@@ -88,7 +114,7 @@ Records are made for FT8 and FT4 only. The program listens and reports. It never
     the licence of the monthly open dataset.
 12. **Do not get in the operator's way.** Requests run off the user-interface and radio threads,
     with a timeout (the Companion uses 20 seconds). A failed request shows no dialog. Nothing
-    retries faster than the waits in Tasks B and D, with one exception: in Tasks H to J the first
+    retries faster than the waits in Tasks B and D, with one exception: in Tasks H to L the first
     retry after a 503 comes after 60 seconds.
 
 ## 2. The integration, task by task
@@ -146,7 +172,7 @@ hello@openspotting.org or by opening an issue on the public repository
 (<https://github.com/kd9taw/open-spotting-network/issues>).
 
 **Check.** Every `POST` in a captured session carries the same `app` and an equal `User-Agent`. A
-`GET` of Task H, I or J carries the same `User-Agent` and no `app`, which the server would refuse.
+`GET` of Tasks H to L carries the same `User-Agent` and no `app`.
 
 ### Task B. Ask for scores once a minute
 
@@ -332,7 +358,9 @@ What the server checks in each field (the schema states the same rules):
 **How the server pairs a record.** It looks for its own kept copy of a score reply made in the 180
 seconds before `t`, for the same callsign, the same `band` text and the same `mode`, that includes
 the station called. So `band` in a record must be written exactly as in the score request, and the
-station must have been among the `targets`.
+station must have been among the `targets`. A record that reaches the server about two days or more
+after its call (2 days less 180 seconds after `t`, or later) is stored but paired with no copy, so
+it does not count in the test. Send records soon after the call.
 
 **Check.** Every file in `examples/v0/cases/` passes. To run a case: make a tracker from `station`;
 apply `events` in the order listed; on `scoreReply` remember its `t`; on `tick` take the settled
@@ -372,6 +400,7 @@ and `examples/v0/outcome-refused-reply.json`.
 | 200 | Remove the whole batch, the refused records too. Sending those again gets the same answer. |
 | 400 or 413 | The batch itself is malformed. Remove it and report `why`. |
 | 429 | The body still carries `accepted` and `refused`. Keep the records whose `why` begins `limit:`. Remove the rest: they were taken, or refused for what they are. Then follow rule 7. If you cannot do this, keep the whole batch: records already taken are accepted again, stored once, and use allowance again. |
+| 503 | Keep the whole batch; try again at the next upload. |
 | Any other status, or no reply | Keep the batch. Try again at the next upload, no sooner. |
 
 **Check.** Against a mock, one test for each row of the table. The bytes posted equal the lines in
@@ -434,7 +463,7 @@ the switch for showing scores is on, score requests go out. Say so beside those 
 switch off, nothing is sent to OSN at all.
 
 **What the operator must be shown before anything is sent** (rule 2). Use your own words, in the
-operator's language. Leave none of these out (a program with only some of Tasks H to J: see Tasks H and I):
+operator's language. Leave none of these out (a program with only some of Tasks H to L: see "The operator decides" there):
 
 1. While sending is on, each time the operator calls a station at least twice, one record is sent.
    It carries their callsign. It says when they called, on which band and mode, from which
@@ -480,56 +509,71 @@ After every OSN switch is turned off: no request.
    run the server on your own machine. Always pass the three feed settings shown there: a local
    server must never connect to the real public feed of reception reports, which volunteers run.
 
-### Tasks H and I. Two optional forecasts: what holds for both
+### Tasks H to L. Figures to show: what holds for all of them
 
-Two requests give figures about areas, built from the public reception reports OSN reads: where the
-operator is likely to be heard (Task H) and which DXCC entities are likely heard (Task I). Neither is
-needed to take part, and a program may add either without Tasks B to E. They are described as of
-2026-12-15 (rev 48 of `api-changes.json`).
+Five requests give figures built from the public reception reports OSN reads. Four are about areas:
+where the operator is likely to be heard (Task H), which DXCC entities are likely heard next hour
+(Task I) or were heard in the last minutes (Task J), and which bands are open (Task K). The fifth is
+about one station: its report card (Task L). None is needed to take part, and a program may add any
+of them without Tasks B to E.
 
-**The request.** A `GET` with no body and no callsign. Nothing but the parameters named below is
-read: any other, or one given twice, is refused with 400. So do not add `app` to the address. The
-`User-Agent` header alone names the program (rule 9).
+**The request.** A `GET` with no body. Only Task L's names a callsign. Nothing but the parameters
+named in each task is read. In Tasks H to J any other, or one given twice, is refused with 400; in
+Tasks K and L it is ignored without a word, so check the spelling. Do not add `app` to the address:
+the `User-Agent` header alone names the program (rule 9). A page in a browser sends the browser's own
+and must not try to set it: the server's preflight allows no added header but `content-type`.
 
-**The operator decides.** Rules 2 and 3 hold here too. Give these forecasts a switch of their own,
-apart from the switches for records and scores. With it off, the program makes neither
-request, and does not read the report card for them. Before the first request the operator sees a
-text that says:
+**The operator decides.** Rules 2 and 3 hold here too. Give these figures a switch of their own,
+apart from the switches for records and scores. With it off, the program makes none of these
+requests. Before the first request the operator sees a text that says, for the tasks the program has:
 
-- that the program sends their four-character locator, or its first two letters, and the band, and
-  that their callsign is not sent with them;
+- for Tasks H to K: that the program sends their four-character locator, or its first two letters,
+  and in Tasks H to J the band, and that their callsign is not sent with them;
 - if the program uses `offset` (Task H): that it reads their report card, which sends their callsign,
   and then sends the sending figure from that card, in dB, with the locator and the band;
+- for Task L: that asking for a report card sends the callsign it is about;
 - points 3 to 6 of Task F: the internet address, what is not sent, the switch that stops it, and the
   link.
 
-A program that also does Tasks B to E adds the first two to its text of Task F. A program with only
-some of Tasks H to J leaves out points 1, 2 and 7 of Task F: they describe records and score requests, and
+A program that also does Tasks B to E adds these to its text of Task F. A program with only
+some of Tasks H to L leaves out points 1, 2 and 7 of Task F: they describe records and score requests, and
 it sends none.
 
-**When to ask.** Only while the figures are on the screen, or while a notice the operator set up
-needs them, and only for the operator's own square or field. Hold each reply, and ask again only once
-new figures are due:
+**A site or server with many users.** It may ask for the area figures (Tasks H to K) of the places its
+users ask about, not only of one operator's own square or field. It keeps one copy of each reply,
+serves all its users from that copy, and asks again no more often than the figures change (the table
+below). It shows the credit, the `attribution` text, to every user who sees the figures. It MUST NOT
+fetch every area on a timer. Report cards stay one callsign at a time, when a user asks for that card.
+The switch and the text above are for a program that sends an operator's own locator from their own
+computer. For heavy use, see the terms of use, section 5.
+
+**When to ask.** Only while the figures are on the screen or, in Tasks H, I and K, while a notice the
+operator set up needs them. In Tasks H to K a program asks only for the operator's own square or
+field; for a site or server, see above. Hold each reply, and ask again only once new figures are due:
 
 | Request | New figures | Ask again no sooner than |
 | --- | --- | --- |
 | `GET /v0/reach` | every 15 minutes | `nextAsOf` and 1 minute |
 | `GET /v0/dxcc/next` | once an hour | `nextAsOf` and 9 minutes |
+| `GET /v0/dxcc/heard` | at most once a minute | `nextAsOf` |
+| `GET /v0/bands/now` | every 15 minutes | `nextAsOf` and 1 minute |
+| `GET /v0/stations/{call}/card` | once a day | 1 hour later (see Task L) |
 
-If the reply then has the same `asOf` as before, the new figures are late. Our advice, not a limit the
-server sets: wait five minutes between tries.
+If a reply to Tasks H, I or K then has the same `asOf` as before, the new figures are late. Our
+advice, not a limit the server sets: wait five minutes between tries.
 
-Go by `nextAsOf` in the reply, not by the `cache-control` header. Replies are kept at the
-edge, and a kept one can arrive with a longer `max-age` than the server gave it (four hours, as seen
-on 2026-12-15). Where the platform has an HTTP cache of its own, ask past it; in a web page that is
+Go by `nextAsOf` in the reply, not by the `cache-control` header: replies are kept at the edge, and a
+kept one can arrive with a longer `max-age` than the server gave it. The report card has no
+`nextAsOf`. Where the platform has an HTTP cache of its own, ask past it; in a web page that is
 `fetch(url, {cache: "no-store"})`.
 
 **Errors.** A 400 or a 503 from these requests carries `{"why": "..."}`.
 
 - 400: the request is wrong. Read `why`, and do not send the same request again.
 - 503: there are no figures, they are out of date, or the server cannot make them just now. The body
-  also has `asOf`, the time of the last figures, or null. Show that there are no figures. Wait 60
-  seconds before the first retry, as `Retry-After` says (a web page cannot read that header here).
+  also has `asOf`, the time of the last figures, or null (not in Task L). Show that there are no
+  figures. Wait 60 seconds before the first retry, as `Retry-After` says (a web page cannot read that
+  header here, and Task L sends none).
   This is the one exception to rule 12. If that retry fails too, go on with the waits of Task B: 120,
   240, 480, then 600 seconds.
 - No reply, any other 5xx, or a body that does not parse: the waits of Task B from the start, 120
@@ -537,16 +581,20 @@ on 2026-12-15). Where the platform has an HTTP cache of its own, ask past it; in
 - 429: rule 7.
 
 A success ends the waits. Never show old figures as if they were new: the server stops giving reach
-figures older than 45 minutes and DXCC figures older than 75 minutes, counted from `asOf`, and a
-program drops the ones it holds at the same age.
+and band figures older than 45 minutes and DXCC forecasts older than 75 minutes, counted from `asOf`, and a
+program drops the ones it holds at the same age. A report card is still given when it is old, and
+says so in `stale`.
 
 **What to show with them.** The `attribution` text from the reply, exactly as sent, wherever the
 figures are; the mode or modes they cover; and the time they were made (`asOf`). The figures are live
 replies, covered by the API's terms of use (<https://openspotting.org/terms>), not by CC BY 4.0. A
 null, a missing entry or an empty list is "no figures": never show it as 0, as "closed" or as
-"nobody". When the reply has `"reduced": true`, the server lacked part of yesterday's figures, as
-a day after an outage, and made the forecast without them. It is a little less accurate. Show it as
-usual, with the words "reduced forecast" beside it. The field is absent otherwise.
+"nobody". When the reply has `"reduced": true` (Tasks H, I and K), the server lacked part of
+yesterday's figures, as a day after an outage, and made the forecast without them. It is a little less
+accurate. Show it as usual, with the words "reduced forecast" beside it. The field is absent otherwise.
+
+Chances come in hundredths, so 1 and 0 are rounded figures, not certainties. Our advice: show a
+chance of 1 as "over 99%" and one of 0 as "under 1%".
 
 **What a program must not do with them.**
 
@@ -611,8 +659,10 @@ sending figure on that card for FT8 and the band asked about (`sending.db`), as 
 
 - It is a number of dB from -30 to 30, with at most one decimal and no plus sign. The server rounds
   it to a whole dB.
-- Send `offset=none` when the card was read and has no sending figure for FT8 on the band. Leave
-  `offset` out when the program has not read the card. The three give different chances.
+- When the card has no sending figure for FT8 on the band, leave `offset` out. Send `offset=none`
+  only when the program also knows that nobody has reported the station for an hour or more: for
+  a station that is being reported, `none` makes the chances worse (graded on 21 to 26 December
+  2026: about 13% more error). The three choices give different chances.
 - If the card's `status` is `provisional`, leave `offset` out, whatever `sending` holds: the server's
   forecast was fitted only with the figures of full cards.
 - It is never a guess, and never a figure for more power or another antenna: the server was not
@@ -670,7 +720,7 @@ in the next hour?": for one Maidenhead field, each entity and band.
   5,000 reports, all bands, FT8 and FT4 together. Then `entities` is empty. Say "not measured",
   never "nothing heard". A shorter gap leaves it true, and can still hide an entity.
 - `floor`: the lowest chance that gets a band listed by itself (see `entities`).
-- `cut`: the forecast was fitted on hours before this time.
+- `cut`: the forecast was fitted on hours before this time. For information; no need to show it.
 - `nextWhy`: normally null. A text when the server is withholding its forecast: it checks the
   forecast every hour against what was then heard, and stops giving it while over the last 7 days it
   did no better than a simple one. Then every `next` is null and `heard` still holds. Show the text
@@ -716,9 +766,9 @@ one with a text in `nextWhy` and every `next` null, `heard` still shows and no p
 
 **Goal.** A list that answers "which DXCC entities have been heard around here just now, and how long
 ago?": for one Maidenhead field, each entity and band a receiver in the field heard in the last 25
-minutes, with the time of the latest report. What "Tasks H and I. Two optional forecasts: what holds
-for both" says holds here too: the request, the operator's switch and text, the errors and what to
-show. This task is described as of rev 49 of `api-changes.json`.
+minutes, with the time of the latest report. What "Tasks H to L. Figures to show: what holds for all
+of them" says holds here too: the request, the operator's switch and text, the errors and what to
+show.
 
 **Request.** `GET /v0/dxcc/heard?field=EN`, or for one band `GET /v0/dxcc/heard?field=EN&band=20m`
 
@@ -766,14 +816,15 @@ show. This task is described as of rev 49 of `api-changes.json`.
     Say when it is one.
 - `attribution`: the credit to show, exactly as sent.
 
-**When to ask.** Only while the figures are on the screen, and only for the operator's own field:
+**When to ask.** Only while the figures are on the screen, and only for the operator's own field
+(a site or server: the fields its users ask about):
 never in the background, and not for a notice. Hold each reply, and ask again no sooner than
 `nextAsOf`: the server makes new figures at most once a minute and gives the held ones until then.
 Go by `nextAsOf`, not by the `cache-control` header: a kept reply can arrive with a longer `max-age`
 than the server gave it.
 
 **Errors.** A 503 comes while the server refills its memory after a restart, when no reports have
-arrived for over 90 seconds, or when the figures cannot be made. Follow the errors of Tasks H and I.
+arrived for over 90 seconds, or when the figures cannot be made. Follow "Errors" under Tasks H to L.
 
 **What the figures are not.** They are about receivers in the field: they do not say that any station
 will hear the operator or that a contact will be made. They are area and entity figures only: never a
@@ -793,17 +844,236 @@ left out, as senders and as receivers, within about two minutes of the removal.
 Against one with an empty `entities`, nothing reads as "closed", "nobody" or "nothing heard". Against
 one with `since` equal to `asOf`, the screen says that an entity can be missing.
 
+### Task K. Show which bands are open between the operator's field and the others (optional)
+
+**Goal.** A table or map that answers "which bands are open from here, to where, and are they
+likely to be open in the next hour?": for one Maidenhead field, each other field and band, whether it was open in the last hour,
+the chance it is open in the next, and how usual that is at this time of day. What "Tasks H to L.
+Figures to show: what holds for all of them" says holds here too.
+
+**Request.** `GET /v0/bands/now?field=EN`
+
+- `field`: required. The first two letters of the operator's locator, A to R, in either case. A
+  four-character locator is refused.
+- There is no `band` parameter. One that is sent is ignored, and the reply holds every band all the
+  same. Pick the bands to show in the program.
+
+**Reply.** Status 200, about 45 KB for a busy field. Schema `schema/v0/bands-now-reply.schema.json`,
+example `examples/v0/bands-now-reply.json`, of which this shows two regions. The values here are made
+up. In the example file `best` is wrong for FN and JO: the server gives it by the rule below, as here.
+
+```json
+{"v":1,"asOf":1796904000,"nextAsOf":1796904900,"field":"EN","window":60,
+ "regions":[
+  {"field":"JO",
+   "out":[{"band":"40m","open":false,"next":0.08,"usual":0,"days":7},
+          {"band":"20m","open":true,"next":0.71,"usual":5,"days":7},
+          {"band":"17m","open":false,"next":0.55,"usual":3,"days":7}],
+   "in":[{"band":"20m","open":true,"next":0.82,"usual":6,"days":7}],
+   "best":"20m","highest":"20m"},
+  {"field":"QF",
+   "out":[{"band":"20m","open":false,"next":0.03,"usual":1,"days":7}],
+   "in":[],"best":null,"highest":null}],
+ "floor":{"senders":5,"receivers":5,"share":0.5},
+ "attribution":"(the credit line, as the server sends it)"}
+```
+
+- `v`: 1. `field`: the field asked for, in capitals. `window`: always 60, the minutes each figure
+  covers. The reply does not name the mode: it is FT8 only. Say so beside the figures.
+- `asOf`: when the 60 minutes that `open` covers ended, a quarter hour, in Unix seconds. `next` is for
+  the 60 minutes from then. `nextAsOf`: when the next figures are due, 15 minutes later.
+- `floor`: what a band must meet to be open, in one direction: at least `senders` different stations
+  in the one field heard by at least `receivers` in the other, with no one station sending, or
+  receiving, more than `share` of the reports.
+- `regions`: one entry for each far field, in alphabetical order. The field asked for is a region too,
+  for paths inside it. A field or a band that is not listed has no figures.
+  - `field`: the two letters of the far field.
+  - `out`: signals sent from the field asked for and heard in this one. `in`: signals sent from this
+    one and heard in the field asked for. Each lists its bands from 160m to 6m, with the four figures
+    below, and either can be empty.
+  - `open`: whether the band met the floor in the 60 minutes before `asOf`. False means that it did
+    not; a few stations may have got through all the same. Null when that hour is not a measure: the
+    server's own record of the reports has a gap in it, or any 5 minutes of it held fewer than 5,000
+    reports, all bands, FT8 and FT4 together.
+  - `next`: the chance, from 0 to 1 in hundredths, that the band meets the floor in the 60 minutes
+    from `asOf`. Null when `open` is null, and while the server lacks either of the two hours before,
+    which the forecast reads. After runs the server missed that can last about 90 minutes. `open` can
+    then be true or false beside a null `next`: show the one and no percentage.
+  - `usual` and `days`: on how many earlier days the band was open in the same 60 minutes of the day
+    as `open`, out of how many days measured, at most the last 28. Show both: "5 of 7 days".
+  - `best`: of `out`, the band with the highest `next`, the higher band on a tie. Null when none
+    reaches one half.
+  - `highest`: the highest band open now in either direction, or null. It is the highest band heard,
+    not a maximum usable frequency.
+- `attribution`: the credit to show.
+
+**Notices.** The server sends none. A program that tells the operator about an opening compares the
+replies itself, against limits the operator sets. The notice informs the operator and does nothing
+to the radio.
+
+**Suggested words (advice).** "Open" and "not open in the last hour", never "closed": a band that
+nobody is on is never open. "Chance that the band is open in the next hour", not "you will get
+through". These figures are about stations in the two fields, not about the operator's own.
+
+**Check.** In every mock reply here, move the times to the present: `asOf` is the latest quarter hour
+and `nextAsOf` 15 minutes later. Against a mock that answers the reply above so moved, 20m to JO shows
+open, 71% and "5 of 7 days", and 17m shows not open and 55%. With the example's own times, which are
+long past, no figures appear. Against one where every `open` and `next` is null, the screen says "no
+figures", and neither "closed" nor a percentage appears.
+
+### Task L. Show a station's report card (optional)
+
+**Goal.** How strongly one station is heard and how well it hears, band by band, against the middle
+station of its area. It is made once a day from the last 7 full UTC days of FT8 and FT4 reports, for any
+callsign in them, whether or not its operator takes part in OSN. What "Tasks H to L. Figures to show:
+what holds for all of them" says holds here too.
+
+**Request.** `GET /v0/stations/Q0TEST/card`, or for one band in full
+`GET /v0/stations/Q0TEST/card?band=20m`
+
+- The callsign is part of the path, in either case, 3 to 11 characters with a letter and a digit. The
+  server uses its base form (section 2): `Q1DX/P` is read as `Q1DX`, and `call` in the reply says so.
+  Write a slash as `%2F` (`Q1DX%2FP`). With a plain slash the address is unknown: a 404 in plain text.
+- `band`: optional, one of the names listed in Task H, written exactly so. Any other is refused.
+- Without `band`: the sending and hearing figures of every band. Use it for the first screen. With
+  `band`: everything the server has for that band. Ask for it when the operator opens that band.
+
+**One callsign, when somebody asks for it.** Ask when the operator opens a card: their own, or that of
+a station they are looking at. Never ask in the background, for a list of stations or for each station
+decoded. The terms forbid collecting cards in bulk (<https://openspotting.org/terms>, section 3). OSN
+gives no list and no ranking of stations; do not build one.
+
+**Reply.** Status 200, also for a station that has no card. Schema `schema/v0/card-reply.schema.json`,
+examples `examples/v0/card-reply.json`, of which this shows two of its three entries, and with `band`
+`examples/v0/card-band-reply.json`. The values are made up.
+
+```json
+{"v":1,"call":"Q1DX","status":"full","asOf":1796428800,"stale":false,"days":7,
+ "bands":[
+  {"mode":"FT8","band":"40m","sending":{"db":2.1,"pm":2.5,"pairHours":120},"hearing":null,
+   "why":{"hearing":"not enough data"}},
+  {"mode":"FT8","band":"20m","sending":{"db":2.1,"pm":2.5,"pairHours":120},
+   "hearing":{"db":-0.4,"pm":2.5,"pairHours":120},"why":{}}],
+ "limits":["(short sentences, as the server sends them)"],
+ "attribution":"(the credit line, as the server sends it)"}
+```
+
+- `v`: 1. `call`: the station's base callsign. `days`: always 7, the days the figures cover.
+- `status`: see the table below. It is about the whole card, also when `band` is given.
+- `asOf`: the end of the last full UTC day counted, in Unix seconds. On a card made between two daily
+  runs (see `provisional`), the end of the last quarter hour counted. Such a card covers only the hours
+  after the days of the last daily run, although `days` still says 7.
+- `stale`: true when `asOf` is more than 36 hours old. The figures are still given. Say that they are
+  out of date.
+- `band`: the band asked for. Absent when none was.
+- `bands`: one entry for each mode and band on which the station was reported or reported others, FT8
+  first, then FT4, each from 160m to 6m. Several entries can have the same band: show the mode. It can
+  be empty, and then there are no figures.
+  - `sending`: how strongly the station is heard. `hearing`: how well it hears, from the reports it
+    sends itself: a station that reports nothing has none. Each is null or a figure:
+    - `db`: dB against the middle station of the station's area, its Maidenhead field, on that band
+      and in that mode. 0 is that middle station, and a minus sign is below it.
+    - `pm`: the ±, in dB. 8 in 10 stations stayed inside it from one week to the next. Null only on a
+      provisional figure.
+    - `pairHours`: how much the figure rests on: each hour in which one receiver reported one sender
+      counts once. A daily figure needs at least 50.
+    - `receivers`: only on a provisional figure, how many stations have heard it so far.
+  - `why`: for each part of this entry that is null, the reason as a short text, under the part's name.
+  - `receivers`: only on a card made between two daily runs, how many stations have heard the station
+    on this band so far, with or without a figure.
+- `limits`: what the figures can and cannot say, as a list of sentences. `attribution`: the credit.
+
+| `status` | What it means | Show |
+| --- | --- | --- |
+| `full` | The station has enough reports for a figure on some band. | The figures. All can still be null, when a daily check holds them back. |
+| `provisional` | The last daily run did not see the station; since then 10 or more receivers have heard it on some band. | The sending figures there are, marked "provisional", with no ±. A later daily run replaces them. |
+| `thin` | The station is known, but has too few reports for a figure on any band. | "Heard, but not enough for a figure yet." |
+| `withheld` | The card is withheld at the station's request. `bands` is empty. | That it is withheld at the station's request. |
+| `none` | The daily run did not see the station in its 7 days. `bands` is empty. | That there is no card for the station. |
+
+None of the five is an error.
+
+**One band in full.** With `band`, each entry holds these parts too. Each can be null, with its reason
+in `why`.
+
+- `balance`: `db`, sending less hearing, and its own `pm`. Above 0, the station is heard better than it
+  hears, against its area; below 0, it hears better than it is heard.
+- `direction`: `db`, a list of eight figures for the bearings N, NE, E, SE, S, SW, W and NW from the
+  station, in dB against its own sending figure. A null among them is a bearing with too few reports.
+- `pattern`: `best` and `worst`, the names of two of those bearings, and `spread`, the dB between them;
+  or the text `no clear pattern` when they differ by less than 6 dB.
+- `dayNight`: `db`, how well the station hears by day less how well it hears by night.
+- `worstHours`: `worst`, the UTC hour (0 to 23) in which it hears worst, and `swing`, the dB from there
+  to its best hour. Null when the swing is under 6 dB.
+- `reach`: `receivers`, how many different stations heard it, and `far`, how many of them 3,000 km or
+  more away. `area` holds the same two for the area's middle station.
+- `middleHalf`: for `sending` and for `hearing`, the two figures between which the middle half of the
+  area's stations lie, or null when the area has too few stations.
+- `weekly`: `weeks`, up to 26 of them, oldest first, each with `to`, the end of its 7 days in Unix
+  seconds, and that week's `sending` and `hearing` in dB, or null. `changed` says for each of the two
+  whether the last week differs from the one before by 3 dB or more.
+
+**What must be shown.**
+
+- A null part is not 0 dB, which is a real figure: the area's middle station. Leave the part out, or
+  show "not shown" and the text from `why`. Every day the server checks the figures against the next
+  day's reports, and holds a part back on every card when its check fails. So any part can be null on
+  any day.
+- The ± beside every figure that has one. Do not call a figure good or bad, by word or colour, when it
+  is nearer to 0 than its ±.
+- Every sentence in `limits`, and the `attribution`, exactly as sent, on the same screen.
+
+**What the figures are not.** They say nothing about contacts and nothing about hardware: never "your
+antenna is bad". They are relative to an area, so two stations in different fields cannot be compared
+by them.
+
+**When to ask.** When the operator opens the card. After that the program may ask again while the card
+is on the screen, at most once an hour, or every 15 minutes while `status` is `provisional`, when new
+figures come that often. It need not: asking again only when the operator presses for it is just as good.
+
+A program or server may send the `asOf` it holds, in double quotes, as the `If-None-Match` header
+(`If-None-Match: "1796428800"`). It gets a 304 with no body while nothing has changed. Build the
+header from `asOf`: the `ETag` of a compressed reply has `W/` in front, and sent back so it gets the
+whole reply again. A page in a browser leaves the header out: the preflight does not allow it.
+
+**Errors.** 400 when the callsign or the band cannot be read. 503 when the server has no cards at all:
+the body holds only `why`.
+
+**What the request leaves behind,** for the program's own text to the operator. The callsign asked about
+may be the operator's or somebody else's.
+
+- OSN's server stores nothing about who asked: no record, no count and no marker of the address.
+- Cloudflare, which hosts the server, keeps each request in its logs for up to seven days: the address
+  asked for with the callsign in it, the internet address it came from, the program's `User-Agent`, and
+  the rough place Cloudflare works out from the internet address (country, region, city, postal code).
+  Whoever runs the server can read those logs.
+- The reply is kept at Cloudflare's edge under the callsign and band asked for, without the asker, for
+  up to an hour, or 5 minutes for a station with no daily card.
+
+Two more requests go with the cards, and neither is needed to show one. `GET /v0/cards/check` gives the
+results of the daily checks (`schema/v0/cards-check-reply.schema.json`), and
+`GET /v0/stations/{call}/at/{other}` the report one station can expect at another
+(`schema/v0/card-at-reply.schema.json`).
+
+**Check.** By hand, ask the live server only about `Q0TEST`, which answers `none`. Test the rest against
+a mock. One that answers `examples/v0/card-reply.json`: FT8 on 20m shows sending +2.1 dB ± 2.5 and
+hearing -0.4 dB ± 2.5; on 40m hearing shows "not enough data" and no number; the FT4 figures stand
+apart from the FT8 ones; every sentence of `limits` is there. The file's `asOf` is long past, but
+`stale` is false, and `stale` is what counts. With `stale` true, the screen says that the figures are
+out of date. With `status` `provisional` and `pm` null, no ± appears. With `thin`, `withheld` and
+`none`, each its own words, and no error.
+
 ## 3. Acceptance checklist
 
 The developer, or the agent, ticks each item. Each can be shown to be true or false. A program with
-only some of Tasks H to J ticks items 1 to 4 and 25 to 27.
+only some of Tasks H to L ticks items 1 to 4 and 25 to 28.
 
 1. No code path added for OSN keys the radio, queues a transmission or changes a transmit setting.
    Show this by searching the change for the program's transmit calls.
 2. Fresh install, network capture on: no request to `api.openspotting.org` before the operator has
    seen the text of Task F and accepted or switched OSN on.
 3. That text covers all seven points of Task F and links to `https://openspotting.org/your-data`. In a
-   program with only some of Tasks H to J, it covers what "The operator decides" lists there, link included.
+   program with only some of Tasks H to L, it covers what "The operator decides" lists there, link included.
 4. With every OSN switch off: no request to OSN in ten minutes of decoding, and no record written.
 5. All 26 files in `examples/v0/cases/` pass. A program that uses `osn-outcome` instead shows that
    `cargo test -p osn-outcome` passes at the commit it depends on.
@@ -842,16 +1112,23 @@ only some of Tasks H to J ticks items 1 to 4 and 25 to 27.
     entry or export holds a score.
 24. A second screen or device, if the program has one, receives only scores whose `shown` is true,
     makes no OSN request of its own, and shows the attribution text.
-25. Tasks H to J, if built: no request with their switch off, or while the figures are off the screen
-    and no notice the operator set up needs them (Task J: no notice); no second request for the same square or field and
-    band before `nextAsOf`, unless the last one failed; the operator is told that the square or field
-    and the band are sent and, if `offset` is used, the callsign to read the card and the figure from
-    it.
-26. Tasks H to J, if built: the attribution, the modes and the time of the figures are beside them.
-    With a mock answering null figures, an empty `fields` or `entities`, `"measured": false` or 503,
-    no percentage appears and nothing reads as "0%", "closed", "nobody" or "nothing heard".
-27. Tasks H to J, if built: no wording calls a figure the chance of a contact, and no code path
+25. Tasks H to L, if built: no request with their switch off, or while the figures are off the screen
+    and no notice the operator set up needs them (Tasks J and L: no notice); no second request for the same
+    square or field and band before `nextAsOf`, or for the same card and band within the hour (15
+    minutes when provisional), unless the last one failed; the operator is told that the square or field
+    and the band are sent, that a report card's request sends the callsign it is about and, if `offset`
+    is used, the figure from the card. A site or server with many users: one kept copy of each reply
+    serves them all, and only places its users ask about are fetched, never every area on a timer.
+26. Tasks H to L, if built: the attribution, the modes and the time of the figures are beside them.
+    With a mock answering null figures, an empty `fields`, `entities`, `regions` or `bands`,
+    `"measured": false` or 503, no percentage appears and nothing reads as "0%", "0 dB", "closed",
+    "nobody" or "nothing heard".
+27. Tasks H to L, if built: no wording calls a figure the chance of a contact, and no code path
     leads from a figure to the transmitter or to the choice of a station to call.
+28. Task L, if built: each of the five `status` values has its own words and none is shown as an
+    error; every figure has its ± where `pm` is not null; the reason from `why` and every sentence of
+    `limits` are shown as sent; `stale` true is said; and no code path asks for a card that nobody
+    opened.
 
 ## 4. Facts an agent tends to get wrong
 
@@ -896,6 +1173,16 @@ only some of Tasks H to J ticks items 1 to 4 and 25 to 27.
   when `antenna` is given. An unknown key is refused everywhere, so add no field "for later".
   `/v0/station` answers 204 with no body. A wrong method is 405 and an unknown path 404, both in
   plain text.
+
+- **A chance is 0 to 1, not a percentage.** `next` and `chance` of 0.71 are 71%. A figure on a report
+  card is in dB, not a percentage.
+- **`GET /v0/bands/now` gives every band.** It has no `band` parameter and does not complain about one.
+  The band is written in each entry of `out` and `in`.
+- **Null is not false and not 0.** `open` false is a measured hour in which the band was not open; `open`
+  null is an hour that was not measured. `sending` null is no figure; `sending.db` of 0 is the area's
+  middle station.
+- **A report card answers 200 for every callsign.** Read `status`, not the HTTP status, to learn
+  whether there is a card.
 
 ## 5. Where to look
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { MIN_ATTEMPTS, MIN_USERS, analyse, attemptKey, base, countCalls, markerCap, type StoredNote } from "../src/gate0";
-import type { CallOutcome, QsyOutcome, StoredOutcome } from "../src/intake";
+import { LATE_MS, MIN_ATTEMPTS, MIN_USERS, UNFOLLOWED_KEPT_MS, WINDOW_S, analyse, attemptKey, base, countCalls, markerCap, type StoredNote } from "../src/gate0";
+import { SCORE_USED_MS, type CallOutcome, type QsyOutcome, type StoredOutcome } from "../src/intake";
 
 const T0 = 1_780_000_000;
 
@@ -599,5 +599,35 @@ describe("the init rule each record was made under", () => {
     expect(unknown.readings.asSent.verdict).toBe("pass");
     expect(unknown.gate.attempts).toBe(0);
     expect(unknown.verdict).toBe("too few");
+  });
+});
+
+describe("a call received about two days late or more has no copy", () => {
+  /** A call at T0 received `lateMs` after it, its copy made `age` seconds before it. */
+  const got = (lateMs: number, age = 30) => countCalls([{ ...stored(call()), at: T0 * 1000 + lateMs }], [note(T0 - age, [{ call: "QA1XYZ", p: 0.7, show: false }])]);
+
+  it("draws the line where the trim could first have deleted a copy the call can use", () => {
+    expect(SCORE_USED_MS).toBe(WINDOW_S * 1000);
+    expect(LATE_MS).toBe(UNFOLLOWED_KEPT_MS! - SCORE_USED_MS);
+    expect(LATE_MS).toBe(2 * 86_400_000 - 180_000);
+  });
+
+  it("matches its copy one ms before the line, and none at it or after", () => {
+    for (const age of [0, 30, 180]) {
+      expect(got(LATE_MS - 1, age).matched.map((m) => m.score.p)).toEqual([0.7]);
+      for (const late of [LATE_MS, LATE_MS + 1, 7 * 86_400_000]) expect(got(late, age)).toMatchObject({ matched: [], noNote: 1 });
+    }
+  });
+
+  it("is neither a missing score nor a place in the operator's 100, so it lowers no coverage", () => {
+    const { outcomes, notes } = trial({ users: 30, per: 40, seed: 3, score: (z) => sigmoid(z) });
+    const onTime = analyse(outcomes, notes, { size: SMALL });
+    // Every operator also sends 100 earlier calls, three days late, half of them with a copy that gave no score.
+    const extra = Array.from({ length: 30 * 100 }, (_, i) => {
+      const user = `Q${i % 30}ABC`, t = T0 - 900 * (1 + Math.floor(i / 30)), dx = `QB${i}XYZ`;
+      return { o: { ...stored(call({ call: user, t, dx }), 10_000 + i), at: t * 1000 + 3 * 86_400_000 }, n: note(t - 30, [{ call: dx, p: i % 2 ? null : 0.5, show: false }], { call: user }, 10_000 + i) };
+    });
+    const both = analyse([...outcomes, ...extra.map((e) => e.o)], [...notes, ...extra.map((e) => e.n)], { size: SMALL });
+    expect(both).toMatchObject({ verdict: onTime.verdict, reasons: onTime.reasons, coverage: 1, noNote: 3000, noScore: 0, capped: 0, gate: onTime.gate });
   });
 });

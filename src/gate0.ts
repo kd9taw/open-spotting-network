@@ -14,6 +14,22 @@ export interface StoredNote {
 
 /** How far back a score note may be from the call it scores. A client asks once a minute and a reply lives 120 s. */
 export const WINDOW_S = 180;
+/**
+ * Decision 63 keeps each score copy eight days, for a call record sent up to seven days late.
+ * Set to a shorter time, a copy no stored call record followed (as decision 63 matches them) is
+ * deleted once this old instead (src/outcomes.ts dropUnfollowed), and a call received LATE_MS
+ * after it was made, or later, has no copy. Null keeps the eight days: nothing more is deleted.
+ * Two days since decision 235, for the OUTCOMES object's size: of 8,112 calls received 5 to 12
+ * December 2026, none came later. A rule of the public test: not to change while a version runs.
+ */
+export const UNFOLLOWED_KEPT_MS: number | null = 2 * 86_400_000;
+/**
+ * A call received this long after it was made, or longer, counts as having no copy (the owner,
+ * 2026-12-21). From then on the trim may have deleted a copy the call can use, the oldest being
+ * WINDOW_S older than the call, and left an older one that an earlier call followed; before it,
+ * none of them is old enough to go, and once the call is stored they stay.
+ */
+export const LATE_MS = (UNFOLLOWED_KEPT_MS ?? Infinity) - WINDOW_S * 1000;
 export const CAP = 100;
 /** Decision 13's size, as decision 151 changed it (2026-12-09): 3,000 counted calls from 150 operators. */
 export const MIN_ATTEMPTS = 3000;
@@ -307,13 +323,14 @@ export function matchCalls(outcomes: StoredOutcome[], notes: StoredNote[], since
   }
 
   const index = noteIndex(notes);
+  const atOf = new Map(outcomes.map((s) => [s.record, s.at]));
 
   let notCounted = 0, noNote = 0;
   const matched: { record: CallOutcome; score: NoteScore }[] = [];
   for (const r of kept) {
     if (r.kind !== "call") continue;
     if (r.ntx < 2 || !counts(r)) { notCounted++; continue; }
-    const score = scoreFor(index, r);
+    const score = scoreFor(index, { at: atOf.get(r)!, record: r });
     if (!score) { noNote++; continue; }
     matched.push({ record: r, score });
   }
@@ -328,8 +345,12 @@ export function noteIndex(notes: StoredNote[]) {
   return index;
 }
 
-/** Decisions 31 and 32: the latest note at or before the call, within the window, that scored this station. */
-export function scoreFor(index: Map<string, StoredNote[]>, r: CallOutcome) {
+/**
+ * Decisions 31 and 32: the latest note at or before the call, within the window, that scored
+ * this station; none for a call received (`at`, ms) LATE_MS after it was made, or later.
+ */
+export function scoreFor(index: Map<string, StoredNote[]>, { at, record: r }: { at: number; record: CallOutcome }) {
+  if (at - r.t * 1000 >= LATE_MS) return null;
   const dx = base(r.dx);
   for (const n of index.get(`${r.call} ${r.band} ${r.mode}`) ?? []) {
     if (n.at > r.t * 1000) continue;

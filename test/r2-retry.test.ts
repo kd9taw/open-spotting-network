@@ -101,6 +101,42 @@ describe("putEach", () => {
     expect(n).toBe(5 + PUTS_GIVEN_UP);
     expect(got.failed).toEqual(keys.slice(5));
   });
+  /** What `work` gives if it ends within `ms`; undefined when it does not. */
+  const within = async <T>(ms: number, work: Promise<T>): Promise<T | undefined> => {
+    let got: T | undefined;
+    void work.then((x) => (got = x));
+    await vi.advanceTimersByTimeAsync(ms);
+    return got;
+  };
+  // A cron run is cut off at 15 minutes; its other work needs its share of them.
+  const BOUND = 6 * 60_000;
+  it("a put that never answers: it ends in time, naming that key and those after it, and says why", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const stored: string[] = [];
+    const got = await within(BOUND, putEach(keys, (k) => (k === "k005" ? new Promise(() => {}) : Promise.resolve(stored.push(k)))));
+    expect(got?.failed).toEqual(keys.slice(5));
+    expect(stored).toEqual(keys.slice(0, 5));
+    expect((got?.error as Error).message).toContain("not all done in 300 s");
+  });
+  it("puts that take 29 s each, every third refused: it ends in time and names exactly the keys not stored", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const stored: string[] = [];
+    let n = 0;
+    const got = await within(BOUND, putEach(keys, async (k) => {
+      const refused = ++n % 3 === 0;
+      await new Promise((r) => setTimeout(r, 29_000));
+      if (refused) throw new Error(INTERNAL);
+      stored.push(k);
+    }));
+    // Ten were answered in 290 s, three of them refused. The eleventh was cut off, and may still
+    // land: named as not stored, it is only written again.
+    expect(got?.failed).toEqual(keys.filter((_, i) => i >= 10 || i % 3 === 2));
+  });
+  it("leaves no timer behind when all is stored", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    expect(await putEach(keys, async () => {})).toEqual({ failed: [], error: undefined });
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
 
 describe("the */15 band job", () => {
