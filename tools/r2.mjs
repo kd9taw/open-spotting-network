@@ -47,23 +47,25 @@ export function r2Store({ endpoint, bucket, accessKeyId, secretAccessKey, region
     return fetch(url, { method, headers: { ...sent, authorization: auth }, body });
   }
   // `said`: a message written here, which tools/cards-daily.mjs may print.
-  const fail = (method, key, status) => Object.assign(new Error(`bucket ${method} ${key}: HTTP ${status}`), { said: true });
+  // `status` and `code`, the store's own name for the error, are for a caller to go by.
+  const fail = async (method, key, r) =>
+    Object.assign(new Error(`bucket ${method} ${key}: HTTP ${r.status}`), { said: true, status: r.status, code: all(await r.text(), "Code")[0] });
   return {
     async get(key) {
       const r = await send("GET", key);
       if (r.status === 404) return null;
-      if (!r.ok) throw fail("GET", key, r.status);
+      if (!r.ok) throw await fail("GET", key, r);
       return Buffer.from(await r.arrayBuffer());
     },
     /** `headers`, lower-case names, are kept with the object and sent with it (content-type, cache-control). */
     async put(key, body, headers) {
       const r = await send("PUT", key, { body, extra: headers });
-      if (!r.ok) throw fail("PUT", key, r.status);
+      if (!r.ok) throw await fail("PUT", key, r);
       await r.arrayBuffer();
     },
     async del(key) {
       const r = await send("DELETE", key);
-      if (!r.ok && r.status !== 404) throw fail("DELETE", key, r.status);
+      if (!r.ok && r.status !== 404) throw await fail("DELETE", key, r);
       await r.arrayBuffer();
     },
     async list(prefix, delimiter) {
@@ -72,7 +74,7 @@ export function r2Store({ endpoint, bucket, accessKeyId, secretAccessKey, region
       do {
         const query = { "list-type": "2", prefix, ...(delimiter && { delimiter }), ...(token && { "continuation-token": token }) };
         const r = await send("GET", "", { query });
-        if (!r.ok) throw fail("LIST", prefix, r.status);
+        if (!r.ok) throw await fail("LIST", prefix, r);
         const xml = await r.text();
         keys.push(...all(xml, "Key"));
         prefixes.push(...[...xml.matchAll(/<CommonPrefixes>\s*<Prefix>([^<]*)<\/Prefix>/g)].map((m) => unxml(m[1])));

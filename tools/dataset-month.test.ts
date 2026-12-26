@@ -181,7 +181,7 @@ describe("a month's version folder", () => {
     for (const [hash, f] of sums) expect(sha(readFileSync(join(a, f)))).toBe(hash);
     // The same bytes, laid out as the public code repository keeps them (decision 248).
     expect(readFileSync(join(`${a}.repo`, "datasets/2026-12/v1/SHA256SUMS"), "utf8")).toBe(readFileSync(join(a, "SHA256SUMS"), "utf8"));
-    expect(readFileSync(join(a, "README.md"), "utf8")).toContain("/datasets/2026-12/v1/SHA256SUMS");
+    expect(readFileSync(join(a, "README.md"), "utf8")).toContain("\nhttps://github.com/kd9taw/open-spotting-network/blob/main/datasets/2026-12/v1/SHA256SUMS\n");
     const m = JSON.parse(readFileSync(join(a, "manifest.json"), "utf8"));
     expect(m).toMatchObject({ month: MONTH, label: "from 30 December", from: "2026-12-30T00:00:00Z", to: "2027-01-01T00:00:00Z", version: 1, base: "https://data.openspotting.org/2026-12/v1/" });
     expect(m.rehearsal).toBeUndefined();

@@ -84,6 +84,7 @@ beforeAll(async () => {
         attempted.set(key, body);
         putHeaders = h;
         if (failPut(key)) return res.writeHead(500).end();
+        if (key === "locked-test") return res.writeHead(409).end("<?xml version=\"1.0\"?><Error><Code>ObjectLockedByBucketPolicy</Code><Message>x</Message></Error>");
         store.set(key, body);
         return res.writeHead(200).end();
       }
@@ -547,5 +548,11 @@ describe("the bucket client", () => {
     expect(putHeaders).toMatchObject({ "content-type": "text/csv", "cache-control": "public, max-age=300" });
     expect(String(putHeaders.authorization)).toContain("SignedHeaders=cache-control;content-type;host;");
     held.delete("headers-test");
+  });
+
+  it("gives the status and the store's error code of a refused put, and prints neither the body nor the key id", async () => {
+    const store = r2Store({ endpoint, bucket: CRD, accessKeyId: CARDS_KEY.id, secretAccessKey: CARDS_KEY.secret });
+    const refused = await store.put("locked-test", "x").catch((e: unknown) => e);
+    expect(refused).toMatchObject({ status: 409, code: "ObjectLockedByBucketPolicy", said: true, message: "bucket PUT locked-test: HTTP 409" });
   });
 });

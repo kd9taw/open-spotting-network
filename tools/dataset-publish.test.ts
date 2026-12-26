@@ -1,14 +1,15 @@
-// Publishing one version of the open dataset (tools/dataset-publish.mjs, decision 246), against a
-// bucket in memory whose public address answers from what it holds.
+// Publishing one version of the open dataset (tools/dataset-publish.mjs, decisions 246 and 248),
+// against a bucket in memory whose public address answers from what it holds, and which locks what
+// its rules cover, as R2 does.
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
-import { publish, withdraw } from "./dataset-publish.mjs";
+import { finish, publish, withdraw } from "./dataset-publish.mjs";
 
 const BASE = "https://data.openspotting.org/";
-const NOW = Date.parse("2027-01-08T15:00:00Z");
+const NOW = Date.parse("2027-01-08T15:00:00Z"), NEXT_DAY = NOW + 86_400_000;
 const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
 const made: string[] = [];
 afterAll(() => made.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -29,23 +30,22 @@ function folder(month: string, version: number, extra: object = {}) {
   return dir;
 }
 
-const EMPTY = Buffer.from('{"v":1,"months":[]}');
 let held: Map<string, Buffer>, puts: { key: string; headers: Record<string, string> }[], said: string[];
-let failIndex = false;
-/** What was asked of the owner, and the months in the index when it was; the answer. */
-let asked: { text: string; months: number }[] = [], locked = true;
-let answer: (key: string) => Buffer | undefined;
+/** The bucket's lock rules: prefixes. */
+let rules: string[];
+/** What the public address answers for a key; what the bucket keeps of a put. */
+let answer: (key: string) => Buffer | undefined, keep: (key: string, body: Buffer) => Buffer;
 beforeEach(() => {
-  held = new Map(); puts = []; said = []; failIndex = false; asked = []; locked = true;
+  held = new Map(); puts = []; said = []; rules = [];
   answer = (key) => held.get(key);
+  keep = (_, body) => body;
 });
 const store = {
   async get(key: string) { return held.get(key) ?? null; },
-  // Locked, as the bucket is (decision 248): what is under a month's folder is never written again.
   async put(key: string, body: Buffer | string, headers: Record<string, string> = {}) {
-    if (key.startsWith("20") && held.has(key)) throw new Error(`locked: ${key}`);
-    if (key === "index.json" && failIndex && String(body).includes('"month"')) throw new Error("index not taken");
-    puts.push({ key, headers }); held.set(key, Buffer.from(body));
+    if (held.has(key) && rules.some((r) => key.startsWith(r))) throw Object.assign(new Error("HTTP 409"), { status: 409, code: "ObjectLockedByBucketPolicy" });
+    puts.push({ key, headers });
+    held.set(key, keep(key, Buffer.from(body)));
   },
   async list(prefix: string) { return { keys: [...held.keys()].filter((k) => k.startsWith(prefix)), prefixes: [] }; },
 };
@@ -53,26 +53,111 @@ const web = async (url: string) => {
   const got = answer(url.slice(BASE.length));
   return new Response(got ? new Uint8Array(got) : null, { status: got ? 200 : 404 });
 };
-const at = { store, fetch: web, now: NOW, log: (s: string) => void said.push(s), confirm: async (text: string) => (asked.push({ text, months: index().months.length }), locked) };
-const index = () => JSON.parse(held.get("index.json")!.toString());
+const at = { store, fetch: web, now: NOW, log: (s: string) => void said.push(s) };
+const go = { ...at, really: true };
+const index = (key = "index.json") => JSON.parse(held.get(key)!.toString());
+/** The whole of a publication, the owner's lock included. */
+async function whole(dir: string, options: object = {}) {
+  const { month, version } = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+  await publish(dir, { ...go, ...options });
+  rules.push(`${month}/v${version}/`);
+  await finish(dir, { ...at, ...options });
+}
+/** The owner's deletion of a folder in the dashboard, its lock lifted. */
+function ownerDeletes(prefix: string) {
+  rules = rules.filter((r) => r !== prefix);
+  for (const k of [...held.keys()]) if (k.startsWith(prefix)) held.delete(k);
+}
+const FILES = ["2026-12/v1/README.md", "2026-12/v1/coverage_2026-12.csv", "2026-12/v1/manifest.json", "2026-12/v1/SHA256SUMS"];
 
-describe("publishing a version", () => {
-  it("writes nothing without --publish, with or without a store, and says what it would send", async () => {
+describe("--publish", () => {
+  it("is a dry run unless told: writes nothing, with or without a store, and says what it would send", async () => {
     const dir = folder("2026-12", 1);
-    await publish(dir, { ...at, really: false });
-    await publish(folder("2026-12", 2), { ...at, store: undefined, really: false });
-    await expect(publish(dir, { ...at, store: undefined, really: true })).rejects.toThrow(/DATASET_R2/);
+    await publish(dir, at);
+    await publish(folder("2026-12", 2), { ...at, store: undefined });
+    await expect(publish(dir, { ...go, store: undefined })).rejects.toThrow(/DATASET_R2/);
     expect(puts).toEqual([]);
     expect(said.join("\n")).toContain("2026-12/v1/coverage_2026-12.csv");
   });
 
-  it("sends the files, reads each back, has their folder locked, and only then changes the index", async () => {
+  it("sends the files, reads them back, prints the exact lock rule, and leaves the index alone", async () => {
+    await publish(folder("2026-12", 1), go);
+    expect(puts.map((p) => p.key)).toEqual(FILES);
+    expect(puts[1]!.headers).toEqual({ "content-type": "text/csv; charset=utf-8", "cache-control": "public, max-age=31536000, immutable" });
+    const last = said.at(-1)!;
+    expect(last).toMatch(/osn-open-data/);
+    expect(last).toMatch(/prefix +2026-12\/v1\/\n/);
+    expect(last).toMatch(/indefinite/i);
+    expect(last).toMatch(/Add rule/);
+    expect(last).toMatch(/never "lock set"/i);
+    expect(last).toMatch(/--finish/);
+  });
+
+  it("refuses a version folder that already holds anything; --resume adds what is missing", async () => {
     const dir = folder("2026-12", 1);
-    await publish(dir, { ...at, really: true });
-    expect(puts.map((p) => p.key)).toEqual(["index.json", "2026-12/v1/README.md", "2026-12/v1/coverage_2026-12.csv", "2026-12/v1/manifest.json", "2026-12/v1/SHA256SUMS", "index.json"]);
-    expect(asked).toHaveLength(1);
-    expect(asked[0]).toMatchObject({ text: expect.stringContaining("2026-12/v1/"), months: 0 });
-    expect(puts[2]!.headers).toEqual({ "content-type": "text/csv; charset=utf-8", "cache-control": "public, max-age=31536000, immutable" });
+    held.set("2026-12/v1/README.md", readFileSync(join(dir, "README.md")));
+    await expect(publish(dir, go)).rejects.toThrow(/already holds/);
+    expect(puts).toEqual([]);
+    await publish(dir, { ...go, resume: true });
+    expect(puts.map((p) => p.key)).toEqual(FILES.slice(1));
+  });
+
+  it("never writes over a file that differs, nor goes on beside a stray one, even with --resume", async () => {
+    held.set("2026-12/v1/README.md", Buffer.from("other"));
+    await expect(publish(folder("2026-12", 1), { ...go, resume: true })).rejects.toThrow(/README.md[^]*delete/);
+    held = new Map([["2026-12/v1/notes.txt", Buffer.from("x")]]);
+    await expect(publish(folder("2026-12", 1), { ...go, resume: true })).rejects.toThrow(/notes.txt/);
+    expect(puts).toEqual([]);
+  });
+
+  it("stops when the public address answers for a private bucket's key", async () => {
+    answer = (key) => (key === "issued/v1/chain.json" ? Buffer.from("{}") : held.get(key));
+    await expect(publish(folder("2026-12", 1), go)).rejects.toThrow(/private/);
+    expect(puts).toEqual([]);
+  });
+
+  it("refuses a folder that is not whole and as it was built", async () => {
+    const changed = folder("2026-12", 1);
+    writeFileSync(join(changed, "README.md"), "changed\n");
+    await expect(publish(changed, go)).rejects.toThrow(/README.md/);
+    const more = folder("2026-12", 1);
+    writeFileSync(join(more, "notes.txt"), "x");
+    await expect(publish(more, go)).rejects.toThrow(/notes.txt/);
+    await expect(publish(folder("2026-12", 1, { base: `${BASE}2026-12/v2/` }), go)).rejects.toThrow(/address/);
+    await expect(publish(folder("capture", 1), go)).rejects.toThrow(/YYYY-MM/);
+    const table = { name: "coverage_2026-12.csv", table: "coverage", rule: 1, rows: 1, bytes: 9, sha256: sha("another") };
+    await expect(publish(folder("2026-12", 1, { files: [table] }), go)).rejects.toThrow(/manifest.json and SHA256SUMS differ/);
+    await expect(publish(folder("2026-12", 1, { rehearsal: true }), go)).rejects.toThrow(/rehearsal/);
+    expect(puts).toEqual([]);
+  });
+});
+
+describe("a bad file", () => {
+  it("in the bucket: says the owner deletes the folder, after which the same version is published", async () => {
+    const dir = folder("2026-12", 1);
+    keep = (key, body) => (key.endsWith(".csv") ? body.subarray(1) : body);
+    const why = await publish(dir, go).catch((e: Error) => e.message);
+    expect(why).toMatch(/coverage_2026-12.csv/);
+    expect(why).toMatch(/not in index.json/);
+    expect(why).toMatch(/delete[^]*2026-12\/v1\/[^]*purge/);
+    expect(held.has("index.json")).toBe(false);
+    keep = (_, body) => body;
+    ownerDeletes("2026-12/v1/");
+    await whole(dir);
+    expect(index().months[0].versions.map((v: { version: number; status: string }) => [v.version, v.status])).toEqual([[1, "current"]]);
+  });
+
+  it("at the public address only: says to purge it", async () => {
+    answer = (key) => (key.endsWith(".csv") ? Buffer.from("an old copy") : held.get(key));
+    await expect(publish(folder("2026-12", 1), go)).rejects.toThrow(/purge this address: https:\/\/data.openspotting.org\/2026-12\/v1\/coverage_2026-12.csv/);
+  });
+});
+
+describe("--finish", () => {
+  it("writes the index once the version's folder is locked", async () => {
+    const dir = folder("2026-12", 1);
+    await whole(dir);
+    expect(puts.map((p) => p.key)).toEqual([...FILES, "index.json"]);
     expect(puts.at(-1)!.headers).toEqual({ "content-type": "application/json", "cache-control": "public, max-age=300" });
     const sums = sha(readFileSync(join(dir, "SHA256SUMS")));
     expect(index()).toMatchObject({
@@ -86,141 +171,107 @@ describe("publishing a version", () => {
         }],
       }],
     });
+    expect(said.at(-1)).toMatch(/commit[^]*datasets\/2026-12\/v1\/SHA256SUMS/);
   });
 
-  it("refuses a version folder that already holds anything", async () => {
-    held.set("index.json", EMPTY);
-    held.set("2026-12/v1/README.md", Buffer.from("other"));
-    await expect(publish(folder("2026-12", 1), { ...at, really: true })).rejects.toThrow(/already holds/);
-    expect(puts).toEqual([]);
-  });
-
-  it("goes on after a stopped upload with resume, but never over a file that differs", async () => {
+  it("refuses without a lock, and with one on another prefix", async () => {
     const dir = folder("2026-12", 1);
-    held.set("index.json", EMPTY);
-    held.set("2026-12/v1/README.md", readFileSync(join(dir, "README.md")));
-    await publish(dir, { ...at, really: true, resume: true });
-    expect(puts.map((p) => p.key)).not.toContain("2026-12/v1/README.md");
-    expect(index().months[0].current).toBe(1);
-    held = new Map([["index.json", EMPTY], ["2026-12/v1/README.md", Buffer.from("other")]]);
-    puts = [];
-    await expect(publish(dir, { ...at, really: true, resume: true })).rejects.toThrow(/differs/);
-    expect(puts).toEqual([]);
+    await publish(dir, go);
+    for (const wrong of [[], ["2026-12/v2/"], ["2026-12/v1/README"], ["2027-01/"]]) {
+      rules = wrong;
+      await expect(finish(dir, at), String(wrong)).rejects.toThrow(/not locked/);
+    }
+    expect(held.has("index.json")).toBe(false);
+    expect(puts.at(-1)).toEqual({ key: "2026-12/v1/SHA256SUMS", headers: puts[3]!.headers }); // the try: the same bytes and headers
   });
 
-  it("stops before the index when a file read back differs or is missing", async () => {
-    answer = (key) => (key.endsWith(".csv") ? Buffer.from("cut short") : held.get(key));
-    await expect(publish(folder("2026-12", 1), { ...at, really: true })).rejects.toThrow(/read back/);
-    expect(index().months).toEqual([]);
-    expect(asked).toEqual([]);
+  it("does not take another refusal for the lock", async () => {
+    const dir = folder("2026-12", 1);
+    await publish(dir, go);
+    for (const error of [{ status: 403, code: "AccessDenied" }, { status: 409, code: "OperationAborted" }, { status: 503, code: "ObjectLockedByBucketPolicy" }]) {
+      const refusing = { ...store, put: async () => Promise.reject(Object.assign(new Error("refused"), error)) };
+      await expect(finish(dir, { ...at, store: refusing }), error.code).rejects.toThrow(/could not be tried/);
+    }
+    expect(held.has("index.json")).toBe(false);
   });
 
-  it("stops when the public address answers for a private bucket's key", async () => {
-    answer = (key) => (key === "issued/v1/chain.json" ? Buffer.from("{}") : held.get(key));
-    await expect(publish(folder("2026-12", 1), { ...at, really: true })).rejects.toThrow(/private/);
-    expect(puts).toEqual([]);
-  });
-
-  it("refuses a folder changed since it was built, one with a file the list lacks, and a rehearsal", async () => {
-    const changed = folder("2026-12", 1);
-    writeFileSync(join(changed, "README.md"), "changed\n");
-    await expect(publish(changed, { ...at, really: true })).rejects.toThrow(/README.md/);
-    const more = folder("2026-12", 1);
-    writeFileSync(join(more, "notes.txt"), "x");
-    await expect(publish(more, { ...at, really: true })).rejects.toThrow(/notes.txt/);
-    await expect(publish(folder("2026-12", 1, { base: `${BASE}2026-12/v2/` }), { ...at, really: true })).rejects.toThrow(/address/);
-    const table = { name: "coverage_2026-12.csv", table: "coverage", rule: 1, rows: 1, bytes: 9, sha256: sha("another") };
-    await expect(publish(folder("2026-12", 1, { files: [table] }), { ...at, really: true })).rejects.toThrow(/manifest.json and SHA256SUMS differ/);
-    await expect(publish(folder("2026-12", 1, { rehearsal: true }), { ...at, really: true })).rejects.toThrow(/rehearsal/);
-    expect(puts).toEqual([]);
+  it("needs every file there and right, in the bucket and at the public address", async () => {
+    const dir = folder("2026-12", 1);
+    await expect(finish(dir, at)).rejects.toThrow(/README.md/);
+    await publish(dir, go);
+    rules = ["2026-12/v1/"];
+    const right = held.get("2026-12/v1/coverage_2026-12.csv")!;
+    held.set("2026-12/v1/coverage_2026-12.csv", Buffer.from("damaged"));
+    await expect(finish(dir, at)).rejects.toThrow(/coverage_2026-12.csv/);
+    held.set("2026-12/v1/coverage_2026-12.csv", right);
+    held.set("2026-12/v1/notes.txt", Buffer.from("x"));
+    await expect(finish(dir, at)).rejects.toThrow(/notes.txt/);
+    held.delete("2026-12/v1/notes.txt");
+    answer = (key) => (key.endsWith(".csv") ? Buffer.from("an old copy") : held.get(key));
+    await expect(finish(dir, at)).rejects.toThrow(/purge this address/);
+    expect(held.has("index.json")).toBe(false);
   });
 
   it("keeps earlier months, and marks the version a new one replaces, with the reason", async () => {
-    await publish(folder("2027-01", 1), { ...at, really: true });
-    await publish(folder("2026-12", 1), { ...at, really: true });
+    await whole(folder("2027-01", 1));
+    await whole(folder("2026-12", 1));
+    await expect(publish(folder("2026-12", 3), go)).rejects.toThrow(/version 2/);
     const v2 = folder("2026-12", 2);
-    await expect(publish(v2, { ...at, really: true })).rejects.toThrow(/--note/);
-    await expect(publish(folder("2026-12", 3), { ...at, really: true, note: "x" })).rejects.toThrow(/version 2/);
-    await publish(v2, { ...at, really: true, note: "hour 14 of 9 December was counted twice; see CHANGES in v2" });
+    await publish(v2, go);
+    rules.push("2026-12/v2/");
+    await expect(finish(v2, at)).rejects.toThrow(/--note/);
+    await finish(v2, { ...at, note: "hour 14 of 9 December was counted twice; see CHANGES in v2" });
     expect(index().months.map((m: { month: string; current: number }) => [m.month, m.current])).toEqual([["2026-12", 2], ["2027-01", 1]]);
     const [one, two] = index().months[0].versions;
     expect([one.status, one.note, two.status, two.note]).toEqual(["superseded", "hour 14 of 9 December was counted twice; see CHANGES in v2", "current", ""]);
   });
-});
-
-describe("a stopped, damaged or lost upload", () => {
-  it("waits for the lock: without it the index does not change, and resume asks again", async () => {
-    const dir = folder("2026-12", 1);
-    locked = false;
-    await expect(publish(dir, { ...at, really: true })).rejects.toThrow(/lock[^]*--resume/);
-    expect(index().months).toEqual([]);
-    locked = true;
-    await publish(dir, { ...at, really: true, resume: true });
-    expect([asked.length, index().months[0].current]).toEqual([2, 1]);
-  });
-
-  it("leaves a damaged version behind: the next number is published, and the index says so", async () => {
-    answer = (key) => (key.endsWith(".csv") ? Buffer.from("cut short") : held.get(key));
-    await expect(publish(folder("2026-12", 1), { ...at, really: true })).rejects.toThrow(/read back/);
-    answer = (key) => held.get(key);
-    await expect(publish(folder("2026-12", 3), { ...at, really: true })).rejects.toThrow(/version 2/);
-    await publish(folder("2026-12", 2), { ...at, really: true });
-    const m = index().months[0];
-    expect(m.current).toBe(2);
-    expect(m.versions.map((v: { version: number; status: string }) => [v.version, v.status])).toEqual([[1, "abandoned"], [2, "current"]]);
-    expect(m.versions[0].base).toBeUndefined();
-    expect(m.versions[0].files).toEqual([]);
-    await expect(publish(folder("2026-12", 1), { ...at, really: true, resume: true })).rejects.toThrow(/version 3/);
-    await publish(folder("2026-12", 3), { ...at, really: true, note: "a fix" });
-    expect(index().months[0].versions.map((v: { status: string }) => v.status)).toEqual(["abandoned", "superseded", "current"]);
-  });
 
   it("does not take a lost index for a new bucket", async () => {
-    await publish(folder("2026-12", 1), { ...at, really: true });
+    await whole(folder("2026-12", 1));
     held.delete("index.json");
     puts = [];
-    for (const resume of [false, true]) await expect(publish(folder("2027-01", 1), { ...at, really: true, resume })).rejects.toThrow(/index.json is missing/);
-    await expect(withdraw({ ...at, month: "2026-12", version: 1, reason: "x", really: true })).rejects.toThrow(/index.json is missing/);
-    expect(puts).toEqual([]);
-  });
-
-  it("refuses a file in the version's folder that is not this one's, even with resume", async () => {
-    held.set("index.json", EMPTY);
-    held.set("2026-12/v1/notes.txt", Buffer.from("x"));
-    await expect(publish(folder("2026-12", 1), { ...at, really: true, resume: true })).rejects.toThrow(/notes.txt/);
+    const dir = folder("2027-01", 1);
+    for (const run of [() => publish(dir, go), () => publish(dir, { ...go, resume: true }), () => finish(dir, at), () => withdraw({ ...go, month: "2026-12", version: 1, reason: "x" })])
+      await expect(run()).rejects.toThrow(/index.json is missing/);
     expect(puts).toEqual([]);
   });
 });
 
-describe("a locked bucket", () => {
-  it("lets an upload that stopped at the index be finished with resume", async () => {
-    const dir = folder("2026-12", 1);
-    failIndex = true;
-    await expect(publish(dir, { ...at, really: true })).rejects.toThrow(/index not taken/);
-    failIndex = false;
-    await publish(dir, { ...at, really: true, resume: true });
-    expect(index().months[0].current).toBe(1);
+describe("a rehearsal on the real bucket (--test)", () => {
+  it("goes under test/ with an index of its own, and takes only a folder marked as a rehearsal", async () => {
+    await whole(folder("2026-12", 1));
+    const real = held.get("index.json")!, dir = folder("2099-01", 1, { rehearsal: true });
+    puts = [];
+    await expect(publish(folder("2027-01", 1), { ...go, test: true })).rejects.toThrow(/rehearsal/);
+    await publish(dir, { ...go, test: true });
+    expect(said.at(-1)).toMatch(/prefix +test\/v1\/\n/);
+    await expect(finish(dir, { ...at, test: true })).rejects.toThrow(/not locked/);
+    rules.push("test/v1/");
+    await finish(dir, { ...at, test: true });
+    expect(puts.every((p) => p.key.startsWith("test/"))).toBe(true);
+    expect(index("test/index.json").months[0].versions[0].base).toBe(`${BASE}test/v1/`);
+    expect(held.get("index.json")).toBe(real);
   });
 });
 
 describe("withdrawing a version", () => {
   const why = { month: "2026-12", version: 1, reason: "it held a column that should not be public" };
   beforeEach(async () => {
-    await publish(folder("2026-12", 1), { ...at, really: true });
+    await whole(folder("2026-12", 1));
     puts = [];
   });
 
   it("waits until the owner has deleted the files, and names them", async () => {
-    await expect(withdraw({ ...at, ...why, really: true })).rejects.toThrow(/2026-12\/v1\/README.md/);
+    await expect(withdraw({ ...go, ...why })).rejects.toThrow(/2026-12\/v1\/README.md/);
     expect(puts).toEqual([]);
   });
 
   it("keeps the entry and its checksums, says when and why, and gives no address", async () => {
     const before = index().months[0].versions[0];
-    for (const k of [...held.keys()]) if (k.startsWith("2026-12/")) held.delete(k);
-    await withdraw({ ...at, ...why, really: false });
+    ownerDeletes("2026-12/v1/");
+    await withdraw({ ...at, ...why });
     expect(puts).toEqual([]);
-    await withdraw({ ...at, ...why, really: true });
+    await withdraw({ ...go, ...why });
     expect(held.get("2026-12/v1/WITHDRAWN.txt")!.toString()).toMatch(/2027-01-08[^]*should not be public/);
     const m = index().months[0], v = m.versions[0];
     expect(m.current).toBeNull();
@@ -228,12 +279,16 @@ describe("withdrawing a version", () => {
     expect(v.base).toBeUndefined();
   });
 
-  it("can be run again after it stopped at the index, though the notice is locked by then", async () => {
-    for (const k of [...held.keys()]) if (k.startsWith("2026-12/")) held.delete(k);
-    failIndex = true;
-    await expect(withdraw({ ...at, ...why, really: true })).rejects.toThrow(/index not taken/);
-    failIndex = false;
-    await withdraw({ ...at, ...why, really: true });
-    expect(index().months[0].versions[0].status).toBe("withdrawn");
+  it("run again after it stopped at the index: keeps the notice and its date, and refuses another reason", async () => {
+    ownerDeletes("2026-12/v1/");
+    const stops = { ...store, put: async (key: string, body: Buffer | string, h: Record<string, string>) => (key === "index.json" ? Promise.reject(new Error("index not taken")) : store.put(key, body, h)) };
+    await expect(withdraw({ ...go, ...why, store: stops })).rejects.toThrow(/index not taken/);
+    const notice = held.get("2026-12/v1/WITHDRAWN.txt")!;
+    rules.push("2026-12/v1/");
+    await expect(withdraw({ ...go, ...why, now: NEXT_DAY, reason: "another" })).rejects.toThrow(/reason/);
+    expect(index().months[0].versions[0].status).toBe("current");
+    await withdraw({ ...go, ...why, now: NEXT_DAY });
+    expect(held.get("2026-12/v1/WITHDRAWN.txt")).toBe(notice);
+    expect(index().months[0].versions[0]).toMatchObject({ status: "withdrawn", withdrawn: "2027-01-08", note: why.reason });
   });
 });
