@@ -1,0 +1,154 @@
+# Open Spotting Network: open dataset, {{TITLE}}
+
+## What this is
+
+Counts of which amateur radio FT8 and FT4 signals were heard where, hour by hour, band by
+band, between large areas of the world, with the forecasts the Open Spotting Network issued
+and what then happened. It is made from reception reports that thousands of stations send to
+PSK Reporter. It holds no callsign, no locator finer than a field, and no single report.
+
+- Period: {{PERIOD}}. One issue covers one UTC month.
+- All times are UTC. `hour` and `issued` are Unix seconds (seconds since 1970-01-01 00:00 UTC).
+- An **area** is a Maidenhead field: the first two letters of a grid locator, 20 degrees of
+  longitude by 10 of latitude. `JO` is central Europe, `FN` the north-east of North America.
+  `from` is where the sender was, `to` where the receiver was. The direction matters.
+- Bands are named by wavelength (`20m`). A band name outside the usual list is `other`.
+
+## The files
+
+| File | One row is | Rows |
+| --- | --- | --- |
+| `hourly_{{MONTH}}.csv.gz` | one UTC hour, band, mode and pair of areas in which enough stations were heard | {{ROWS_hourly}} |
+| `ledger_{{MONTH}}.csv.gz` | one UTC hour, band, mode and pair of different areas that could be measured, marked open or not | {{ROWS_ledger}} |
+| `reliability_{{MONTH}}.csv.gz` | one band, mode, pair of areas and hour of the day: on how many days it was open, of how many measured | {{ROWS_reliability}} |
+| `forecast_bands_{{MONTH}}.csv.gz` | one forecast as issued: a time, band and pair of areas, the chance given that it would be open in the next hour, and whether it then was | {{ROWS_forecast_bands}} |
+| `coverage_{{MONTH}}.csv` | one UTC hour: whether our copy of the feed was complete | {{ROWS_coverage}} |
+| `spacewx_{{MONTH}}.csv` | one space weather reading from NOAA | {{ROWS_spacewx}} |
+
+All are plain CSV with a header line; the larger ones are gzipped.
+
+### hourly
+
+`v` (rule version, 1), `hour`, `band`, `mode` (`FT8` or `FT4`), `from`, `to`, then:
+
+- `reports`: reception reports in the cell. PSK Reporter's feed passes on a given receiver's
+  report of a given sender about once in 20 minutes, so this is not a count of decodes.
+- `senders`, `receivers`: distinct stations sending and receiving. Several receivers of one
+  operator (`-1`, `-2` suffixes) and portable forms (`/P`) count as one station.
+- `pairs`: distinct sender and receiver pairs.
+- `mutual`: of those pairs, how many were also reported the other way round in the same hour,
+  band and mode, in a published cell.
+- `snr10`, `snr50`, `snr90`: the 10th, 50th and 90th percentile of the reported signal-to-noise
+  ratio, in dB as the receiving program gives it (in 2.5 kHz for these modes), nearest rank.
+
+A row with `from` and `to` both `*` is the whole world for that hour, band and mode,
+including reports that had no usable locator.
+
+**What is left out, on purpose.** A cell is published only if it has at least 5 senders and
+at least 5 receivers, and no single sender or receiver made more than half its reports. A
+world row is left out if what remains outside the published cells would fail the same test.
+So a missing row means "too few stations to publish", never "nothing was heard". This month
+{{SHARE}} of all reports fall in published cells.
+
+### ledger
+
+`v`, `hour`, `band`, `mode`, `from`, `to`, `open`.
+
+A row exists only where both ends were active in that hour: the sending area had 5 or more
+senders heard somewhere on that band and mode, and the receiving area had 5 or more receivers
+reporting something. `open` is 1 when the pair's own cell passed the rule above, else 0.
+Three states, and they are different:
+
+- `open` = 1: heard, by enough stations.
+- `open` = 0: both ends were on the air and the path did not pass. Measured, not open.
+- no row: no measure. Never read this as closed.
+
+Use the ledger, not `hourly`, to count how often a path was open: `hourly` holds only the open
+cells, so a count made from it reads too high.
+
+### reliability
+
+`v`, `month`, `band`, `mode`, `from`, `to`, `utc_hour` (0 to 23), `measured_days`, `open_days`,
+`low90`, `high90` (a 90% Wilson range for the share of days, 0 to 1). Counted from the ledger,
+using only hours marked `full` in `coverage`. With few days the range is wide: 10 of 10 only
+means "at least about 79% of days".
+
+### forecast_bands
+
+`v`, `issued`, `band`, `from`, `to`, `measured`, `open_now`, `next`, `usual_days`,
+`measured_days`, `then_open`.
+
+Every 15 minutes the server issues, for FT8, per band and pair of areas: whether the pair was
+open in the 60 minutes ending at `issued` (`open_now`), the chance it will be open in the 60
+minutes after (`next`, 0 to 1), and on how many of the earlier days it was open in that hour
+(`usual_days` of `measured_days`). These are the figures exactly as issued; they are also
+fingerprinted daily. `then_open` is what the server itself said 60 minutes later about those
+60 minutes: 1, 0, or empty when that later hour was not a full measure. The windows here go
+by the time a report reached us and run to any quarter hour; `hourly` and `ledger` go by the
+time the receiver heard the signal and run on the clock hour. The two agree closely but not
+exactly.
+
+### coverage
+
+`hour`, `capture_rows` (our copy stores one batch about every 30 s, so 120 is a full hour),
+`longest_hole_s`, `quietest_300s` (the fewest reports that reached us in any 300 s of the
+hour, all bands together), `reports_received` (by the time they reached us, so not the same
+number as `reports` in `hourly`), `full`. `full` is 1 when no hole is longer than 300 s and no
+300 s held under 5,000 reports. An hour that is not full is still in `hourly` and `ledger`
+with what was received, and is left out of `reliability`; treat its counts as too low.
+
+### spacewx
+
+`time`, `quantity`, `value`, `unit`, `note`. `kp`: NOAA's estimated planetary K index, one per
+3 hours. `xray_long_peak`: the highest one-minute GOES X-ray flux (0.1 to 0.8 nm) in the hour,
+W/m2. They are copied as recorded once an hour and are not corrected later; for science use
+NOAA's own archive.
+
+## Known gaps and limits
+
+- **It measures the crowd as well as the path.** "Open" means enough FT8 or FT4 stations at
+  both ends were on and heard each other. A band nobody was using is "no measure".
+{{GAPS}}
+- Receivers' clocks are trusted. A report is counted in the hour its receiver gave.
+- Reports that reached us more than 10 minutes after their hour ended are left out (about 0.01%
+  on a whole day).
+- Signal reports of the two modes are not comparable with each other.
+
+## Three worked questions, with this month's answers
+
+**1. When was 20 m open from central Europe to the north-east of North America?**
+Take `reliability` rows with `band` = `20m`, `mode` = `FT8`, `from` = `JO`, `to` = `FN`. {{Q1}}
+For one day, take the same pair's rows in `ledger`; an hour with no row is no measure.
+
+**2. How strong were those signals?**
+Take `hourly` rows for the same band, mode and areas. {{Q2}}
+
+**3. How good was the next-hour forecast?**
+In `forecast_bands`, take rows where `next` and `then_open` are both filled, and average
+(`next` - `then_open`) squared (the Brier score; lower is better). {{Q3}}
+
+## Licence and credit
+
+The tables made by the Open Spotting Network are licensed
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Please credit:
+
+> Data from the Open Spotting Network (openspotting.org). Data from PSK Reporter by Philip
+> Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE.
+
+The reception reports behind the tables are PSK Reporter's; no report is republished here.
+`spacewx` is NOAA Space Weather Prediction Center data, which is not subject to copyright
+protection; NOAA does not endorse this dataset.
+
+To cite this version, copy the line `cite` of its entry in https://data.openspotting.org/index.json: it
+gives the date of publication and the SHA-256 of `SHA256SUMS`, which cannot stand in a file that
+`SHA256SUMS` itself lists.
+
+## Versions and checking a download
+
+This folder's address, {{BASE}} , never changes and its files are never changed. `SHA256SUMS` lists every
+file: `sha256sum -c SHA256SUMS` checks a download. A correction is published as a new version
+beside this one, with the reason in its `CHANGES.md`; https://data.openspotting.org/index.json
+says which version of each month is current, and https://openspotting.org/data shows the
+same for people. There is no DOI. You may keep and share copies under the licence.
+
+Contact: KD9TAW, hello@openspotting.org. Tell us what you found.

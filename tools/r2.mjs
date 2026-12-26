@@ -35,11 +35,11 @@ const all = (xml, tag) => [...xml.matchAll(new RegExp(`<${tag}>([^<]*)</${tag}>`
  */
 export function r2Store({ endpoint, bucket, accessKeyId, secretAccessKey, region = "auto" }) {
   const base = new URL(endpoint);
-  async function send(method, key, { query = {}, body } = {}) {
+  async function send(method, key, { query = {}, body, extra = {} } = {}) {
     const path = `/${enc(bucket)}${key === "" ? "/" : `/${key.split("/").map(enc).join("/")}`}`;
     const payloadHash = sha256(body ?? "");
     const amzDate = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
-    const headers = { host: base.host, "x-amz-content-sha256": payloadHash, "x-amz-date": amzDate };
+    const headers = { ...extra, host: base.host, "x-amz-content-sha256": payloadHash, "x-amz-date": amzDate };
     const auth = authorization({ method, path, query, headers, payloadHash, accessKeyId, secretAccessKey, region, service: "s3", amzDate });
     const qs = Object.keys(query).sort().map((k) => `${enc(k)}=${enc(query[k])}`).join("&");
     const url = `${base.origin}${path}${qs ? `?${qs}` : ""}`;
@@ -55,8 +55,9 @@ export function r2Store({ endpoint, bucket, accessKeyId, secretAccessKey, region
       if (!r.ok) throw fail("GET", key, r.status);
       return Buffer.from(await r.arrayBuffer());
     },
-    async put(key, body) {
-      const r = await send("PUT", key, { body });
+    /** `headers`, lower-case names, are kept with the object and sent with it (content-type, cache-control). */
+    async put(key, body, headers) {
+      const r = await send("PUT", key, { body, extra: headers });
       if (!r.ok) throw fail("PUT", key, r.status);
       await r.arrayBuffer();
     },
