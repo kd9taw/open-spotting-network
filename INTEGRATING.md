@@ -535,18 +535,17 @@ A program that also does Tasks B to E adds these to its text of Task F. A progra
 some of Tasks H to L leaves out points 1, 2 and 7 of Task F: they describe records and score requests, and
 it sends none.
 
-**A site or server with many users.** A server may ask for the squares and fields its users look at. It
-keeps one copy of each reply until new figures are due (the table below), answers all its users from
-that copy, and so asks no more often than the figures change. The switch and the text above are for a
-program that sends an operator's own locator from their own computer. OSN sees the server's address
-and the area asked for, not the user, so the server shows the attribution and the time of the figures,
-and tells its users in its own terms what it sends. Report cards stay one callsign at a time, asked
-for when a user opens that card and never collected ahead (terms of use, section 3). A site that
-expects heavy use writes to the project first (terms of use, section 5).
+**A site or server with many users.** It may ask for the area figures (Tasks H to K) of the places its
+users ask about, not only of one operator's own square or field. It keeps one copy of each reply,
+serves all its users from that copy, and asks again no more often than the figures change (the table
+below). It shows the credit, the `attribution` text, to every user who sees the figures. It MUST NOT
+fetch every area on a timer. Report cards stay one callsign at a time, when a user asks for that card.
+The switch and the text above are for a program that sends an operator's own locator from their own
+computer. For heavy use, see the terms of use, section 5.
 
 **When to ask.** Only while the figures are on the screen or, in Tasks H, I and K, while a notice the
-operator set up needs them. In Tasks H to K ask only for the operator's own square or field. Hold each
-reply, and ask again only once new figures are due:
+operator set up needs them. In Tasks H to K a program asks only for the operator's own square or
+field; for a site or server, see above. Hold each reply, and ask again only once new figures are due:
 
 | Request | New figures | Ask again no sooner than |
 | --- | --- | --- |
@@ -811,7 +810,8 @@ show.
     Say when it is one.
 - `attribution`: the credit to show, exactly as sent.
 
-**When to ask.** Only while the figures are on the screen, and only for the operator's own field:
+**When to ask.** Only while the figures are on the screen, and only for the operator's own field
+(a site or server: the fields its users ask about):
 never in the background, and not for a notice. Hold each reply, and ask again no sooner than
 `nextAsOf`: the server makes new figures at most once a minute and gives the held ones until then.
 Go by `nextAsOf`, not by the `cache-control` header: a kept reply can arrive with a longer `max-age`
@@ -1098,7 +1098,8 @@ only some of Tasks H to L ticks items 1 to 4 and 25 to 28.
     square or field and band before `nextAsOf`, or for the same card and band within the hour (15
     minutes when provisional), unless the last one failed; the operator is told that the square or field
     and the band are sent, that a report card's request sends the callsign it is about and, if `offset`
-    is used, the figure from the card.
+    is used, the figure from the card. A site or server with many users: one kept copy of each reply
+    serves them all, and only places its users ask about are fetched, never every area on a timer.
 26. Tasks H to L, if built: the attribution, the modes and the time of the figures are beside them.
     With a mock answering null figures, an empty `fields`, `entities`, `regions` or `bands`,
     `"measured": false` or 503, no percentage appears and nothing reads as "0%", "0 dB", "closed",
