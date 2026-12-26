@@ -40,6 +40,23 @@ the ones that did not.
 This repository holds the code of the trial ("phase 0"): a small server, a library of
 shared rules, and a companion program for WSJT-X users.
 
+## What you can use today
+
+Four sets of figures, made from public FT8 and FT4 reception reports. See them at
+<https://openspotting.org>, or read them as JSON, with no key:
+
+- **Band openings**: which bands are open for FT8 between your area and the others, and the
+  chance for the next hour. `GET /v0/bands/now?field=EN`
+- **Who will hear me**: the areas where a receiver is likely to report your FT8 signal in
+  the next hour. `GET /v0/reach?square=EN52&band=20m`
+- **DXCC next hour**: the DXCC entities heard in your area, and the chance for the next
+  hour. `GET /v0/dxcc/next?field=EN`
+- **Station report cards**: how strongly a station is heard and how well it hears, against
+  the middle station of its area. `GET /v0/stations/{call}/card`
+
+To build them into a program: [`INTEGRATING.md`](INTEGRATING.md), Tasks H to L. Terms of
+use: <https://openspotting.org/terms>.
+
 ## How it works
 
 1. **Who hears whom.** Stations already share what they hear. OSN reads those public
