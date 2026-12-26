@@ -83,12 +83,12 @@ As of 9 December 2026:
   version learns from more calls. Every station shows
   a dash.
 - **The test** needs at least 3,000 calls from at least 150 operators, over at least 7
-  days. The score gets at most three tries, and must beat the baseline by at least 6%.
+  days, and the score must beat the baseline by at least 6%.
 - **Programs.** The OSN Companion, beside WSJT-X, on Windows and Linux (no macOS version
   for now), and Nexus from version 1.26.
 - **Limits.** The score is worked out for FT8 only, on nine bands from 160 to 10 metres.
   Call records are also taken for FT4.
-- **If it fails**, we will say so on the site.
+- **Every result** is published on the site, passes and failures alike.
 
 The live figures are on the [Network page](https://openspotting.org/network).
 

@@ -471,7 +471,7 @@
       "title": "A contact record that arrives about two days or more after its call does not count in the test",
       "what": "A contact record that reaches the server about two days or more after its call is stored but paired with no score copy, so it does not count in the test. The server does this from its next deploy.",
       "do": "Send records soon after the call.",
-      "effective": "2026-12-27", "sunset": null, "surface": "sha256:e6e57b5ccf3b808422c53168105744d159b259e4479101da855e0212848786e8"
+      "effective": "2026-12-26", "sunset": null, "surface": "sha256:e6e57b5ccf3b808422c53168105744d159b259e4479101da855e0212848786e8"
     },
     {
       "rev": 68, "date": "2026-12-23", "kind": "changed",
@@ -479,14 +479,14 @@
       "title": "POST /v0/outcome can answer 503 while the server makes a midnight's count",
       "what": "503 when the batch repeats a record already held while the server makes a midnight's count: nothing of it was taken; send it again after Retry-After. The server does this from its next deploy.",
       "do": "Keep the whole batch; try again at the next upload.",
-      "effective": "2026-12-27", "sunset": null, "surface": "sha256:72072c5763efa460b06aa94e5e6a5eabd439f7a261b7de2d3169110611ee96ef"
+      "effective": "2026-12-26", "sunset": null, "surface": "sha256:72072c5763efa460b06aa94e5e6a5eabd439f7a261b7de2d3169110611ee96ef"
     },
     {
       "rev": 69, "date": "2026-12-26", "kind": "notice", "applies": [],
       "title": "The score's test may end 7 days after a version's start, and a version is announced a day before it",
       "what": "A score version is read at the first 00:00 UTC at least 7 full UTC days after its start at which its counted calls meet the size; it was at least 14. The size does not change: 3,000 counted calls from 150 operators, at most 100 from one, and at the latest eight weeks after the start. A version is announced at least 1 day (24 hours) before its start, which is at 00:00 UTC; it was at least 7 days. No version had been announced when this changed. No request or reply changes. The server does this from its next deploy.",
       "do": "Nothing, unless your program says that the test runs at least 14 days, as rev 34 suggested: it is now at least 7.",
-      "effective": "2026-12-27", "sunset": null, "surface": "sha256:72072c5763efa460b06aa94e5e6a5eabd439f7a261b7de2d3169110611ee96ef"
+      "effective": "2026-12-26", "sunset": null, "surface": "sha256:72072c5763efa460b06aa94e5e6a5eabd439f7a261b7de2d3169110611ee96ef"
     }
   ]
 }
