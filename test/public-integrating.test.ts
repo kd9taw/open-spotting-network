@@ -219,7 +219,7 @@ describe("INTEGRATING.md", () => {
     }
     const llms = readFileSync("llms.txt", "utf8");
     expect(llms).not.toContain("- For both:");
-    expect(llms).toContain("- For all three:");
+    expect(llms).toContain("- For the four area figures above (bands, reach, both DXCC calls):");
   });
 
   it("names only files that exist", () => {
