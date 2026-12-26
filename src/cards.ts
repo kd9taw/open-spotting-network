@@ -112,7 +112,7 @@ async function cached(request: Request, key: URL, d: Deps, build: () => Promise<
   if (etag && noneMatch(request.headers.get("if-none-match"), etag)) return new Response(null, { status: 304, headers: { etag, "cache-control": reply.headers.get("cache-control") ?? "" } });
   return reply;
 }
-const answer = (body: { stale: boolean }, asOf: number, maxAge = CACHE_S) =>
+const answer = (body: { stale: boolean; [key: string]: unknown }, asOf: number, maxAge = CACHE_S) =>
   Response.json(body, { headers: { "cache-control": `public, max-age=${maxAge}`, etag: `"${asOf}${body.stale ? "-stale" : ""}"` } });
 
 /** The run in force: the meta file, written after all of a run's shards, names its folder. */
