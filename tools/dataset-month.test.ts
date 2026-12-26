@@ -130,6 +130,8 @@ const spots = (h: number, mode: string) => Array.from({ length: 25 }, (_, i) => 
 const stored = (h: number, mode: string, times: number) => gzipSync(Array.from({ length: times }, () => spots(h, mode)).join("\n"));
 /** The kept forecasts: 20 m, EN to JO, open in the quarter hours of 12Z and 19Z only. */
 const OPEN_CELL = cellOf(NOW_BANDS.indexOf("20m"), fieldIndex("EN"), fieldIndex("JO"));
+/** The first forecast kept, later than the month's start, as in December 2026. */
+const FORECASTS_FROM = FROM + 2.75 * HOUR;
 const openAt = (ms: number) => [12, 19].includes(new Date(ms).getUTCHours());
 function inputs(name: string, mode = "FT8") {
   const root = join(work, name), dir = (d: string) => (mkdirSync(join(root, d), { recursive: true }), join(root, d));
@@ -139,7 +141,7 @@ function inputs(name: string, mode = "FT8") {
     for (let m = 4; m < 60; m += 4) put(t + m * 60_000, stored(t, mode, new Date(t).getUTCHours() === 12 ? 220 : 1));
   }
   put(END + 11 * 60_000, stored(END, mode, 1));
-  for (let t = FROM; t <= END + HOUR; t += HOUR / 4) {
+  for (let t = FORECASTS_FROM; t <= END + HOUR; t += HOUR / 4) {
     const day = new Date(t).toISOString().slice(0, 10);
     writeFileSync(join(dir(`bucket/issued/v1/bands/${day}`), `${t / 1000}.json.gz`), gzipSync(JSON.stringify(doc(t / 1000, [[OPEN_CELL, openAt(t), 0.75, 1, 2]]))));
   }
@@ -188,7 +190,7 @@ describe("a month's version folder", () => {
     expect(m.files.map((f: { table: string }) => f.table)).toEqual(["hourly", "ledger", "reliability", "forecast_bands", "coverage", "spacewx"]);
     for (const f of m.files) {
       const raw = readFileSync(join(a, f.name));
-      expect(f.from).toBe("2026-12-30T00:00:00Z");
+      expect(f.from, f.table).toBe(f.table === "forecast_bands" ? "2026-12-30T02:45:00Z" : "2026-12-30T00:00:00Z");
       expect([f.bytes, f.sha256, f.rows]).toEqual([raw.length, sha(raw), text(a, f.name).trim().split("\n").length - 1]);
     }
   });
@@ -203,7 +205,7 @@ describe("a month's version folder", () => {
     expect(hourly.filter((l) => l.includes(",EN,JO,"))).toHaveLength(48);
     expect(text(a, "reliability_2026-12.csv.gz").split("\n")[1]).toMatch(/^1,2026-12,20m,FT8,EN,JO,12,2,2,/);
     const forecasts = text(a, "forecast_bands_2026-12.csv.gz").trim().split("\n").slice(1).map((l) => l.split(","));
-    expect(forecasts).toHaveLength(192);
+    expect(forecasts).toHaveLength(192 - 11);
     // What the forecast issued 60 minutes later said, not one between.
     for (const r of forecasts) expect(r[10], r[1]).toBe(openAt((Number(r[1]) + 3600) * 1000) ? "1" : "0");
     expect(readFileSync(join(a, "README.md"), "utf8")).not.toMatch(/\{\{|DRAFT|undefined|NaN/);
