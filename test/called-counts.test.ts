@@ -89,13 +89,17 @@ const lastCopy = () => {
 const AGO_S = [0, 1, 30, 59, 300, 599, 600, 601, 900, 3_600, 86_400, 6 * 86_400];
 const STEPS_MS = [0, 1, 999, 1_000, 30_000, 60_000, 120_000, 599_000, 600_000, 601_000, HOUR, DAY, 31 * DAY];
 
+/** 500 steps through the real routes, over a second of work on an idle machine: a busy one takes many times that. */
+const LONG = { timeout: 60_000 };
+
 describe("the running counts give what the per-request read gave", () => {
   for (const seed of [1, 2, 3, 4, 5, 6]) {
-    it(`at every request of a made-up history of sends, conflicts, removals, undos, deletions and time (seed ${seed})`, async () => {
+    it(`at every request of a made-up history of sends, conflicts, removals, undos, deletions and time (seed ${seed})`, LONG, async ({ signal }) => {
       const r = random(seed);
       const sent: (Omit<ReturnType<typeof record>, "snr"> & { snr: number | null })[] = [];
       let compared = 0, nonzero = 0, recent = 0;
       for (let step = 0; step < 500; step++) {
+        signal.throwIfAborted(); // out of time: the server and the clock are the next test's
         const what = r.next();
         const nowS = Math.floor(Date.now() / 1000);
         if (what < 0.3) {

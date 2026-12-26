@@ -47,6 +47,8 @@ let counting: boolean;
 
 const all = <T>(query: string, ...b: unknown[]) => db.prepare(query).all(...(b as never[])) as T[];
 const run = (queries: string) => queries.split(";").forEach((q) => all(q));
+/** For the tests below that play hours of alarms over made-up stores, a third of a second to 2.5 s of work on an idle machine: a busy one takes many times that. */
+const LONG = { timeout: 60_000 };
 const wait = () => new Promise((r) => setTimeout(r, 0)); // an alarm a request asks for is set
 
 /** As the runtime commits (seen in workerd 2026-12-01): at sync() and blockConcurrencyWhile, not at setAlarm alone. */
@@ -502,7 +504,7 @@ describe("a midnight's count is not put off to the next hour", () => {
 });
 
 describe("while a midnight waits", () => {
-  it("steps that always fail are tried once a minute whoever asks, each logged with the version and midnight alone; the figures go on, and nothing is written", async () => {
+  it("steps that always fail are tried once a minute whoever asks, each logged with the version and midnight alone; the figures go on, and nothing is written", LONG, async () => {
     await evening(100);
     const good = outcomes.countStep;
     let tries = 0;
@@ -540,7 +542,7 @@ describe("while a midnight waits", () => {
     expect(outcomes.undoSetAside("Q0AZ").error).toBeUndefined();
   });
 
-  it("a step whose object is lost each time is tried once a minute too, and logged at the next try; the figures go on", async () => {
+  it("a step whose object is lost each time is tried once a minute too, and logged at the next try; the figures go on", LONG, async () => {
     await evening(100);
     let tries = 0, object: unknown;
     for (vi.setSystemTime(M7); Date.now() < M7 + 20 * MIN; ) {
@@ -564,7 +566,7 @@ describe("while a midnight waits", () => {
     await finish();
   });
 
-  it("the hour's sweeps, before the count and in the midst of it, take and cut copies, and none it needs", async () => {
+  it("the hour's sweeps, before the count and in the midst of it, take and cut copies, and none it needs", LONG, async () => {
     fresh({ callsPerPage: 5, copiesPerPage: 10, unfollowedPerAlarm: 60 });
     // The 14th midnight, not the first: a copy is cut at eight days.
     const M14 = S + 14 * DAY;
@@ -595,7 +597,7 @@ describe("while a midnight waits", () => {
     expect(written()).toBe(want);
   });
 
-  it("a removal made since the midnight whose 30 days end in mid-count has it begun again without the records deleted", async () => {
+  it("a removal made since the midnight whose 30 days end in mid-count has it begun again without the records deleted", LONG, async () => {
     fresh({ callsPerPage: 5, copiesPerPage: 10 });
     announce();
     vi.setSystemTime(M7 - 2 * HOUR);
