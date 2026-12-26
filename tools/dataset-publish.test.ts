@@ -30,14 +30,20 @@ function folder(month: string, version: number, extra: object = {}) {
 }
 
 let held: Map<string, Buffer>, puts: { key: string; headers: Record<string, string> }[], said: string[];
+let failIndex = false;
 let answer: (key: string) => Buffer | undefined;
 beforeEach(() => {
-  held = new Map(); puts = []; said = [];
+  held = new Map(); puts = []; said = []; failIndex = false;
   answer = (key) => held.get(key);
 });
 const store = {
   async get(key: string) { return held.get(key) ?? null; },
-  async put(key: string, body: Buffer | string, headers: Record<string, string> = {}) { puts.push({ key, headers }); held.set(key, Buffer.from(body)); },
+  // Locked, as the bucket is (decision 248): what is under a month's folder is never written again.
+  async put(key: string, body: Buffer | string, headers: Record<string, string> = {}) {
+    if (key.startsWith("20") && held.has(key)) throw new Error(`locked: ${key}`);
+    if (key === "index.json" && failIndex) throw new Error("index not taken");
+    puts.push({ key, headers }); held.set(key, Buffer.from(body));
+  },
   async list(prefix: string) { return { keys: [...held.keys()].filter((k) => k.startsWith(prefix)), prefixes: [] }; },
 };
 const web = async (url: string) => {
@@ -131,6 +137,17 @@ describe("publishing a version", () => {
   });
 });
 
+describe("a locked bucket", () => {
+  it("lets an upload that stopped at the index be finished with resume", async () => {
+    const dir = folder("2026-12", 1);
+    failIndex = true;
+    await expect(publish(dir, { ...at, really: true })).rejects.toThrow(/index not taken/);
+    failIndex = false;
+    await publish(dir, { ...at, really: true, resume: true });
+    expect(index().months[0].current).toBe(1);
+  });
+});
+
 describe("withdrawing a version", () => {
   const why = { month: "2026-12", version: 1, reason: "it held a column that should not be public" };
   beforeEach(async () => {
@@ -154,5 +171,14 @@ describe("withdrawing a version", () => {
     expect(m.current).toBeNull();
     expect(v).toMatchObject({ status: "withdrawn", withdrawn: "2027-01-08", note: why.reason, sha256sums: before.sha256sums, files: before.files });
     expect(v.base).toBeUndefined();
+  });
+
+  it("can be run again after it stopped at the index, though the notice is locked by then", async () => {
+    for (const k of [...held.keys()]) if (k.startsWith("2026-12/")) held.delete(k);
+    failIndex = true;
+    await expect(withdraw({ ...at, ...why, really: true })).rejects.toThrow(/index not taken/);
+    failIndex = false;
+    await withdraw({ ...at, ...why, really: true });
+    expect(index().months[0].versions[0].status).toBe("withdrawn");
   });
 });

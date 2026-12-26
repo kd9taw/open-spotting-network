@@ -146,7 +146,9 @@ gives the date of publication and the SHA-256 of `SHA256SUMS`, which cannot stan
 ## Versions and checking a download
 
 This folder's address, {{BASE}} , never changes and its files are never changed. `SHA256SUMS` lists every
-file: `sha256sum -c SHA256SUMS` checks a download. A correction is published as a new version
+file: `sha256sum -c SHA256SUMS` checks a download. The same list is kept in the public code
+repository, https://github.com/kd9taw/open-spotting-network, at
+`/datasets/{{MONTH}}/v{{VERSION}}/SHA256SUMS`, as a second witness. A correction is published as a new version
 beside this one, with the reason in its `CHANGES.md`; https://data.openspotting.org/index.json
 says which version of each month is current, and https://openspotting.org/data shows the
 same for people. There is no DOI. You may keep and share copies under the licence.

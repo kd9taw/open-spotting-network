@@ -6,7 +6,9 @@
 //     [--through YYYY-MM-DD]           a rehearsal on part of a month; tools/dataset-publish.mjs refuses it
 //
 // <out dir> becomes the version's folder: six tables, README.md, CHANGES.md, LICENSE.txt,
-// manifest.json and SHA256SUMS. The same inputs give the same bytes.
+// manifest.json and SHA256SUMS. The same inputs give the same bytes. <out dir>.repo holds the
+// checksum list again, as datasets/<YYYY-MM>/v<n>/SHA256SUMS, the path at which it is committed to
+// this repository (decision 248); the commit is a step of its own. A rehearsal has none.
 //
 // Each day is made once and kept under --days, in the layout the daily Summaries job gives a day
 // in the bucket (tools/summaries-daily.mjs): <day>/<HH>.csv.gz, ledger.csv.gz, done.json written
@@ -19,7 +21,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs, promisify } from "node:util";
@@ -394,6 +396,12 @@ export async function buildMonth(month, out, { capture, bucket, spacewx, days: s
     const names = readdirSync(work).sort();
     put("SHA256SUMS", names.map((f) => `${sha256(readFileSync(join(work, f)))}  ${f}\n`).join(""));
     renameSync(work, out);
+    if (!through) {
+      const listed = join(`${out}.repo`, "datasets", month, `v${version}`);
+      mkdirSync(listed, { recursive: true });
+      copyFileSync(join(out, "SHA256SUMS"), join(listed, "SHA256SUMS"));
+      log(`to commit to the public repository: ${join(listed, "SHA256SUMS")}`);
+    }
     for (const f of files) log(`${f.name}: ${f.rows} rows, ${(f.bytes / 1e6).toFixed(1)} MB`);
     log(`hours not full: ${notFull.map((t) => iso(t).slice(0, 13) + "Z").join(", ") || "none"}`);
     return manifest;
@@ -439,7 +447,7 @@ function readme({ month, label, from, end, version, base, files, reports, inCell
     : "No forecast this month can be scored.";
   const fill = {
     TITLE: `${month}${label && ` (${label})`}, version ${version}${rehearsal ? " (REHEARSAL, not for publication)" : ""}`,
-    PERIOD: `${iso(from)} to ${iso(end)}, ${days} days`, MONTH: month, BASE: base, SHARE: pct(inCells, reports), GAPS: gaps.map((g) => `- ${g}`).join("\n"), Q1: q1, Q2: q2, Q3: q3,
+    PERIOD: `${iso(from)} to ${iso(end)}, ${days} days`, MONTH: month, VERSION: version, BASE: base, SHARE: pct(inCells, reports), GAPS: gaps.map((g) => `- ${g}`).join("\n"), Q1: q1, Q2: q2, Q3: q3,
     ...Object.fromEntries(files.map((f) => [`ROWS_${f.table}`, n(f.rows)])),
   };
   return readFileSync(new URL("dataset/README.template.md", import.meta.url), "utf8").replace(/\{\{(\w+)\}\}/g, (_, k) => {

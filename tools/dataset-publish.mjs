@@ -7,9 +7,10 @@
 // With --publish, in this order: the folder is checked against its SHA256SUMS; the public address
 // must answer 404 for the private buckets' keys; the version's address must hold nothing; each file
 // goes up and is read back over the public address; and last, index.json is replaced, the only file
-// that ever is. --resume goes on after an upload that stopped: files already there must be the same.
+// that ever is: the bucket locks every version's folder (decision 248). --resume goes on after an
+// upload that stopped: files already there must be the same.
 // A withdrawal keeps the version's entry and checksums; this program deletes nothing, so the owner
-// deletes the files first (lifting the bucket's lock if it has one).
+// lifts the lock and deletes the files first.
 //
 // The key, for that bucket alone, is read from DATASET_R2_ENDPOINT, DATASET_R2_ACCESS_KEY_ID and
 // DATASET_R2_SECRET_ACCESS_KEY, and never printed. A dry run without them does not look at the bucket.
@@ -142,7 +143,8 @@ export async function withdraw({ store, now = Date.now(), log = console.log, rea
   }
   if (!really) return;
   const text = `Version ${version} of the open dataset for ${month} was withdrawn on ${withdrawn}.\nReason: ${reason}\nIts checksums stay in ${BASE}${INDEX}.\n`;
-  await store.put(notice, text, { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=300" });
+  // Once written, the notice is under the bucket's lock too: a run after a stopped one leaves it.
+  if (!(await store.get(notice))) await store.put(notice, text, { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=300" });
   delete v.base;
   Object.assign(v, { status: "withdrawn", withdrawn, note: reason });
   if (m.current === version) m.current = null;
