@@ -41,7 +41,9 @@
 //     With any of the five secrets missing it does nothing, says so and succeeds. A day
 //     already in force is not built again unless CARDS_FORCE=1 (with RBN_CHECK off, its RBN
 //     check is still taken away); a day older than the one in
-//     force never is.
+//     force never is. A day built again keeps its asOf, and so its ETag (src/cards.ts): a client
+//     that sends that back can get a 304 for a card that changed or was newly withheld, until the
+//     next daily run.
 //   node tools/cards-daily.mjs fresh <api origin>
 //     The stale alarm: fails when the served daily proof says `stale` (the run in force is over
 //     36 hours old). Before cards were first served, no cards (HTTP 404 or 503) is not a

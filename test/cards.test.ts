@@ -209,6 +209,21 @@ describe("promise 3: the three GETs answer per their schemas, with credit, CORS 
     for (const other of ['"1"', 'W/"1", "2"', `${AS_OF}`, `"${AS_OF}0"`]) expect(await status(other), other).toBe(200);
   });
 
+  // stale turns true with the clock while asOf stays: a 304 must not confirm a copy that says false.
+  it("over 36 hours the ETag is another, and a copy kept at the edge from before is made again", async () => {
+    for (const path of ["/v0/stations/Q1DX/card", "/v0/stations/Q1DX/card?band=20m", "/v0/stations/Q1DX/at/Q2DX?band=20m&snr=-10", "/v0/cards/check"]) {
+      const status = async (value: string) => (await get(path, { headers: { "if-none-match": value } })).status;
+      vi.setSystemTime((AS_OF + 36 * 3600) * 1000);
+      expect((await json(path)).body.stale, path).toBe(false); // now kept at the edge
+      expect(await status(`"${AS_OF}"`), path).toBe(304);
+      vi.setSystemTime((AS_OF + 36 * 3600 + 1) * 1000);
+      for (const old of [`"${AS_OF}"`, `W/"${AS_OF}"`]) expect(await status(old), `${path} ${old}`).toBe(200);
+      const { r, body } = await json(path);
+      expect([r.headers.get("etag"), body.stale], path).toEqual([`"${AS_OF}-stale"`, true]);
+      for (const same of [`"${AS_OF}-stale"`, `W/"${AS_OF}-stale"`]) expect(await status(same), `${path} ${same}`).toBe(304);
+    }
+  });
+
   // The three schemas say what an error carries: {"why"} with 400 and 503, plain text with 404 and 405.
   it("answers its errors as the schemas say", async () => {
     const plain = (r: Response) => !(r.headers.get("content-type") ?? "").includes("json");

@@ -204,13 +204,14 @@ describe("INTEGRATING.md", () => {
     expect(isCardPath("/v0/stations/Q1DX/P/card")).toBe(false);
     expect(task).toContain("a 404 (an unknown address) or a 405 (a method other than `GET`) is plain text");
     expect(task).toContain("`false` does not mean \"no change\"");
+    expect(task).toContain("the `asOf` of the reply it holds for the same address, `band` included");
   });
 
   it("gives one row of waits for a 503 and for every other failure, and 90 seconds of asking after the figures close", () => {
     const flat = guide.replace(/\s+/g, " ");
     expect(flat).toContain("The 60 seconds are only for a 503 that is the first failure since a success");
     expect(flat).toContain("may go on asking for up to 90 seconds after the operator closes the figures, still no sooner than the table allows");
-    expect(readFileSync("llms.txt", "utf8")).toContain("(or up to 90 seconds after they close)");
+    expect(readFileSync("llms.txt", "utf8")).toContain("(or up to 90 seconds after they close; when the operator turns the switch off, stop at once)");
   });
 
   // Task J is one of the optional figures everywhere the others are named, and has their limits.

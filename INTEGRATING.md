@@ -1038,11 +1038,13 @@ by them.
 is on the screen, at most once an hour, or every 15 minutes while `status` is `provisional`, when new
 figures come that often. It need not: asking again only when the operator presses for it is just as good.
 
-A program or server may send the `asOf` it holds, in double quotes, as the `If-None-Match` header
-(`If-None-Match: "1796428800"`). It gets a 304 with no body while nothing has changed. The `ETag` of a
-compressed reply is the same value with `W/` in front. Sent back like that, it gets a 304 too once rev
-70 of `api-changes.json` is in effect, and the whole reply until then; the form made from `asOf` works
-either way. A page in a browser leaves the header out: the preflight does not allow it.
+A program or server may send the `asOf` of the reply it holds for the same address, `band` included, in
+double quotes as the `If-None-Match` header (`If-None-Match: "1796428800"`). It gets a 304 with no body
+while no newer figures are out. Never send the `asOf` of another address: the card without `band` and
+the card of one band have the same `asOf`, so a 304 would confirm a reply the program does not hold.
+The `ETag` of a compressed reply has `W/` in front. Sent back like that, it gets a 304 too once rev 70
+of `api-changes.json` is in effect, and the whole reply until then. From that rev on, the `ETag` of a
+reply whose `stale` is true ends in `-stale`, and the form made from `asOf` gets the whole reply. A page in a browser leaves the header out: the preflight does not allow it.
 
 **Errors.** 400 when the callsign or the band cannot be read. 503 when the server has no cards at all.
 Both carry `why` and nothing else; a 404 (an unknown address) or a 405 (a method other than `GET`) is
