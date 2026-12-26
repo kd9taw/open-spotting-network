@@ -493,21 +493,21 @@
       "title": "A card reply's ETag sent back as received gets a 304",
       "what": "A compressed reply arrives with its ETag in the weak form, W/ in front of the quoted value. Sent back so in If-None-Match, it got the whole reply again. The server now answers 304 with no body when If-None-Match names the reply's ETag in the weak or the strong form, alone or in a list, or is *. The ETag of a reply whose stale is true is now the quoted asOf with -stale at its end: before, a 304 could confirm a kept reply that said stale false after the figures had gone out of date. The quoted asOf alone, as INTEGRATING.md, Task L, gives it, works as before while stale is false, and gets the whole reply once it is true. The card without band and the card of one band have the same ETag: send only the asOf or ETag of the reply held for the same address, band included. The server does this from its next deploy.",
       "do": "Nothing, unless your program sends the asOf or ETag of one address with a request for another: keep them apart by address, band included. A program may send back the ETag as it came.",
-      "effective": null, "sunset": null, "surface": "sha256:72072c5763efa460b06aa94e5e6a5eabd439f7a261b7de2d3169110611ee96ef"
+      "effective": "2026-12-27", "sunset": null, "surface": "sha256:72072c5763efa460b06aa94e5e6a5eabd439f7a261b7de2d3169110611ee96ef"
     },
     {
       "rev": 71, "date": "2026-12-26", "kind": "fixed", "applies": ["GET /v0/bands/now", "GET /v0/stations/{call}/card", "GET /v0/stations/{call}/at/{other}", "GET /v0/cards/check"],
       "title": "The bands example's best is right; the card schemas give the errors and say when changed is false",
       "what": "In examples/v0/bands-now-reply.json best was wrong for two regions: it is now 40m for FN and 20m for JO, the band of out with the highest next, as the server gives it. The schemas of the three card replies say what an error carries: 400 and 503 a body with why, 404 and 405 plain text. The status is what counts: why is only for display, and the body may be missing. schema/v0/card-reply.schema.json says that weekly.changed is also false when the last week or the one before has no figure, so false does not mean no change. The schemas and the entries of this file no longer cite numbers from a list that is not public; their meaning is the same. Nothing changes on the server.",
       "do": "Nothing, unless a test of yours holds best of the old example, or your program reads changed false as no change.",
-      "effective": null, "sunset": null, "surface": "sha256:bd9daefaa8f85909aa891e8f31232860f285d476b8da21adbcca5470294a166d"
+      "effective": "2026-12-27", "sunset": null, "surface": "sha256:bd9daefaa8f85909aa891e8f31232860f285d476b8da21adbcca5470294a166d"
     },
     {
       "rev": 72, "date": "2026-12-26", "kind": "notice", "applies": ["GET /v0/reach", "GET /v0/dxcc/next", "GET /v0/dxcc/heard", "GET /v0/bands/now", "GET /v0/stations/{call}/card"],
       "title": "When to ask for the area figures after they are closed, and how long to wait when a 503 follows another failure",
       "what": "INTEGRATING.md and llms.txt say two things more. A program may go on asking for the area figures (reach, dxcc/next, dxcc/heard and bands/now) for up to 90 seconds after the operator closes them, still no sooner than nextAsOf allows; when the operator turns the switch off it stops at once. The 60-second wait after a 503 is only for a 503 that is the first failure since a success; one that follows another failure takes the next of the waits 120, 240, 480 and 600 seconds. Nothing changes on the server.",
       "do": "A program that waits 60 seconds after every 503 should do so only when it is the first failure.",
-      "effective": null, "sunset": null, "surface": "sha256:bd9daefaa8f85909aa891e8f31232860f285d476b8da21adbcca5470294a166d"
+      "effective": "2026-12-27", "sunset": null, "surface": "sha256:bd9daefaa8f85909aa891e8f31232860f285d476b8da21adbcca5470294a166d"
     }
   ]
 }
