@@ -1021,15 +1021,28 @@ in `why`.
 antenna is bad". They are relative to an area, so two stations in different fields cannot be compared
 by them.
 
-**When to ask.** When the operator opens the card, then at most once an hour while it is on the screen.
-While `status` is `provisional` new figures come every 15 minutes, and asking that often is enough. A
-program or server may send the `asOf` it holds, in double quotes, as the `If-None-Match` header
+**When to ask.** When the operator opens the card. After that the program may ask again while the card
+is on the screen, at most once an hour, or every 15 minutes while `status` is `provisional`, when new
+figures come that often. It need not: asking again only when the operator presses for it is just as good.
+
+A program or server may send the `asOf` it holds, in double quotes, as the `If-None-Match` header
 (`If-None-Match: "1796428800"`). It gets a 304 with no body while nothing has changed. Build the
 header from `asOf`: the `ETag` of a compressed reply has `W/` in front, and sent back so it gets the
 whole reply again. A page in a browser leaves the header out: the preflight does not allow it.
 
 **Errors.** 400 when the callsign or the band cannot be read. 503 when the server has no cards at all:
 the body holds only `why`.
+
+**What the request leaves behind,** for the program's own text to the operator. The callsign asked about
+may be the operator's or somebody else's.
+
+- OSN's server stores nothing about who asked: no record, no count and no marker of the address.
+- Cloudflare, which hosts the server, keeps each request in its logs for up to seven days: the address
+  asked for with the callsign in it, the internet address it came from, the program's `User-Agent`, and
+  the rough place Cloudflare works out from the internet address (country, region, city, postal code).
+  Whoever runs the server can read those logs.
+- The reply is kept at Cloudflare's edge under the callsign and band asked for, without the asker, for
+  up to an hour, or 5 minutes for a station with no daily card.
 
 Two more requests go with the cards, and neither is needed to show one. `GET /v0/cards/check` gives the
 results of the daily checks (`schema/v0/cards-check-reply.schema.json`), and
