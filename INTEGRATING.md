@@ -535,6 +535,15 @@ A program that also does Tasks B to E adds these to its text of Task F. A progra
 some of Tasks H to L leaves out points 1, 2 and 7 of Task F: they describe records and score requests, and
 it sends none.
 
+**A site or server with many users.** A server may ask for the squares and fields its users look at. It
+keeps one copy of each reply until new figures are due (the table below), answers all its users from
+that copy, and so asks no more often than the figures change. The switch and the text above are for a
+program that sends an operator's own locator from their own computer. OSN sees the server's address
+and the area asked for, not the user, so the server shows the attribution and the time of the figures,
+and tells its users in its own terms what it sends. Report cards stay one callsign at a time, asked
+for when a user opens that card and never collected ahead (terms of use, section 3). A site that
+expects heavy use writes to the project first (terms of use, section 5).
+
 **When to ask.** Only while the figures are on the screen or, in Tasks H, I and K, while a notice the
 operator set up needs them. In Tasks H to K ask only for the operator's own square or field. Hold each
 reply, and ask again only once new figures are due:
