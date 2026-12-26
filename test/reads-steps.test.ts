@@ -22,7 +22,7 @@ type Version = import("../src/versions").Version;
 
 const SEC = 1000, MIN = 60 * SEC, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const S = Date.UTC(2027, 0, 23); // the version's start
-const M3 = S + 3 * DAY;
+const M7 = S + 7 * DAY;
 const SIZE = { calls: 60, operators: 8 };
 
 let db: DatabaseSync;
@@ -258,9 +258,9 @@ describe("the steps come to what the count in one go gives", () => {
     const r = rng(seed), { rnd, some, pick } = r;
     fresh({ callsPerPage: 1 + some(12), copiesPerPage: 1 + some(25), unfollowedPerAlarm: 1 + some(40) });
     // Now and then the last midnight of all, eight weeks on.
-    const first = rnd() < 0.15 ? S + 56 * DAY : M3, last = first === M3 ? M3 + some(3) * DAY : first, begin = first - 3 * HOUR;
+    const first = rnd() < 0.15 ? S + 56 * DAY : M7, last = first === M7 ? M7 + some(3) * DAY : first, begin = first - 3 * HOUR;
     announce();
-    if (first !== M3) all("UPDATE score_versions SET checked = ?", first - DAY);
+    if (first !== M7) all("UPDATE score_versions SET checked = ?", first - DAY);
     vi.setSystemTime(begin);
     const made = generate(r, begin, 40 + some(120));
     if (rnd() < 0.25) { // one operator past the cap of 100
@@ -348,27 +348,27 @@ describe("the steps come to what the count in one go gives", () => {
   });
 });
 
-/** The evening before the 3rd midnight, `n` calls held, the chain up to date and the figures built. */
+/** The evening before the 7th midnight, `n` calls held, the chain up to date and the figures built. */
 async function evening(n = 300, seed = 7, o: object = { callsPerPage: 20, copiesPerPage: 40 }) {
   fresh(o);
   announce();
-  vi.setSystemTime(M3 - 2 * HOUR);
-  generate(rng(seed), M3 - 2 * HOUR, n);
+  vi.setSystemTime(M7 - 2 * HOUR);
+  generate(rng(seed), M7 - 2 * HOUR, n);
   restart();
   await wait();
-  await until(M3 - 1);
-  expect(alarmAt).toBe(M3);
+  await until(M7 - 1);
+  expect(alarmAt).toBe(M7);
   expect(outcomes.midnightStats()).toBeDefined();
   steps = 0;
 }
-/** Alarms until the 3rd midnight's count is written; how long after the midnight that was (ms). */
+/** Alarms until the 7th midnight's count is written; how long after the midnight that was (ms). */
 async function finish() {
   for (let n = 0; versionRow().checked === null; n++) {
     expect(n).toBeLessThan(2000);
     await nextAlarm();
   }
   expect(written()).toBe(wanted);
-  return Date.now() - M3;
+  return Date.now() - M7;
 }
 
 describe("a step", () => {
@@ -386,7 +386,7 @@ describe("a step", () => {
       expect(written()).toBe(wanted);
       // The hour's own work once, beside the steps of both kinds.
       while (outcomes.midnightStats() === undefined) await nextAlarm();
-      expect(alarmAt).toBe(M3 + HOUR);
+      expect(alarmAt).toBe(M7 + HOUR);
       expect(work).toHaveBeenCalledTimes(1);
       // Beyond its page a step reads the calls of one second again, and the copies made within 180 s before them.
       const second = all<{ n: number }>("SELECT MAX(n) AS n FROM (SELECT COUNT(*) AS n FROM outcome_rows GROUP BY record ->> 't')")[0]!.n;
@@ -398,9 +398,9 @@ describe("a step", () => {
     const few = await most(150), many = await most(900);
     expect(many).toBeGreaterThan(4 * few);
     // In the chain in the midnight's own hour, as in one go.
-    expect(Date.now()).toBeLessThan(M3 + HOUR);
-    await until(M3 + HOUR);
-    expect(lines().map((l) => l.hour)).toEqual([M3 - HOUR]);
+    expect(Date.now()).toBeLessThan(M7 + HOUR);
+    await until(M7 + HOUR);
+    expect(lines().map((l) => l.hour)).toEqual([M7 - HOUR]);
   });
 
   it("cut off after any query of the last one, it leaves all of what it writes or none, and nothing is public before", async () => {
@@ -426,7 +426,7 @@ describe("a step", () => {
       cutIn = cuts;
       let ok = true;
       try {
-        outcomes.ctx.storage.transactionSync(() => outcomes.countStep(v, M3));
+        outcomes.ctx.storage.transactionSync(() => outcomes.countStep(v, M7));
       } catch {
         ok = false;
       }
@@ -441,7 +441,7 @@ describe("a step", () => {
 });
 
 describe("a midnight's count is not put off to the next hour", () => {
-  const LEFT = "reads: version 1's count at 2027-01-26T00:00:00Z: the hour's work did not finish in 3 tries, left to the next hour";
+  const LEFT = "reads: version 1's count at 2027-01-30T00:00:00Z: the hour's work did not finish in 3 tries, left to the next hour";
 
   for (const [how, gone, before] of [["the process is lost", true, 0], ["the alarm fails", false, 0], ["the process is lost", true, 2], ["the alarm fails", false, 2]] as const) {
     it(`where ${how} after any query of the ${before ? "alarm of a later step" : "midnight's alarm"}`, { timeout: 120_000 }, async () => {
@@ -450,16 +450,16 @@ describe("a midnight's count is not put off to the next hour", () => {
       let cut = 0;
       for (; ; cut++) {
         run("ROLLBACK TO evening");
-        [alarmAt, wanted, steps, retried] = [M3, null, 0, false];
-        vi.setSystemTime(M3 - 1);
+        [alarmAt, wanted, steps, retried] = [M7, null, 0, false];
+        vi.setSystemTime(M7 - 1);
         restart();
         for (let k = 0; k < before; k++) await nextAlarm();
         expect(!!building()).toBe(before > 0);
         const lost = await nextAlarm(cut, gone);
         const after = await finish();
         expect(after, `cut ${cut}`).toBeLessThan(5 * MIN);
-        await until(M3 + HOUR);
-        expect(lines().map((l) => l.hour)).toEqual([M3 - HOUR]);
+        await until(M7 + HOUR);
+        expect(lines().map((l) => l.hour)).toEqual([M7 - HOUR]);
         if (!lost) break;
       }
       expect(cut).toBeGreaterThan(before ? 15 : 50);
@@ -473,12 +473,12 @@ describe("a midnight's count is not put off to the next hour", () => {
     const from = Date.now();
     for (let k = 1; k <= 2; k++) {
       await nextAlarm();
-      expect(alarmAt).toBe(M3 + k * MIN);
+      expect(alarmAt).toBe(M7 + k * MIN);
     }
     for (let k = 0; k < 400; k++) {
       if (alarmAt !== null && alarmAt <= Date.now()) await runAlarm();
       await request(() => outcomes.undoSetAside("Q0AZ"));
-      vi.setSystemTime(Math.max(Date.now(), M3) + 5 * SEC);
+      vi.setSystemTime(Math.max(Date.now(), M7) + 5 * SEC);
     }
     expect(Date.now() - from).toBeLessThan(HOUR);
     expect(work).toHaveBeenCalledTimes(3);
@@ -511,9 +511,9 @@ describe("while a midnight waits", () => {
       good(v, m);
       throw new Error("no");
     };
-    const held = all<{ record: string }>("SELECT record FROM outcome_rows WHERE record ->> 't' > ? LIMIT 1", M3 / 1000 - 86400)[0]!;
-    vi.setSystemTime(M3);
-    while (Date.now() < M3 + 30 * MIN) {
+    const held = all<{ record: string }>("SELECT record FROM outcome_rows WHERE record ->> 't' > ? LIMIT 1", M7 / 1000 - 86400)[0]!;
+    vi.setSystemTime(M7);
+    while (Date.now() < M7 + 30 * MIN) {
       if (alarmAt !== null && alarmAt <= Date.now()) await runAlarm();
       await request(async () => {
         expect(outcomes.undoSetAside("Q0AZ")).toEqual({ error: { status: 409, why: "a midnight's count for the running score version is not written yet: try again in a few minutes" } });
@@ -530,9 +530,9 @@ describe("while a midnight waits", () => {
     expect(tries).toBeGreaterThanOrEqual(25);
     expect(tries).toBeLessThanOrEqual(30);
     expect([lines(), versionRow().checked]).toEqual([[], null]);
-    expect(all("SELECT midnight FROM stats_midnight")).toEqual([{ midnight: M3 }]);
+    expect(all("SELECT midnight FROM stats_midnight")).toEqual([{ midnight: M7 }]);
     const said = log.mock.calls.map((c: unknown[]) => c.join(" "));
-    expect(said.filter((x: string) => x === "reads: version 1's count at 2027-01-26T00:00:00Z: a step failed, tried again in a minute: no")).toHaveLength(tries);
+    expect(said.filter((x: string) => x === "reads: version 1's count at 2027-01-30T00:00:00Z: a step failed, tried again in a minute: no")).toHaveLength(tries);
     expect(said.join()).not.toMatch(/Q\d[A-L]Z/);
     // The fault gone, the count is made, and the refusals end.
     outcomes.countStep = good;
@@ -543,7 +543,7 @@ describe("while a midnight waits", () => {
   it("a step whose object is lost each time is tried once a minute too, and logged at the next try; the figures go on", async () => {
     await evening(100);
     let tries = 0, object: unknown;
-    for (vi.setSystemTime(M3); Date.now() < M3 + 20 * MIN; ) {
+    for (vi.setSystemTime(M7); Date.now() < M7 + 20 * MIN; ) {
       if (outcomes !== object) {
         object = outcomes;
         const step = outcomes.countStep;
@@ -558,8 +558,8 @@ describe("while a midnight waits", () => {
     }
     expect(tries).toBeGreaterThanOrEqual(15);
     expect(tries).toBeLessThanOrEqual(21);
-    expect(all("SELECT midnight FROM stats_midnight")).toEqual([{ midnight: M3 }]);
-    expect(log.mock.calls.filter((c: unknown[]) => c[0] === "reads: version 1's count at 2027-01-26T00:00:00Z: the step before did not finish, trying again").length).toBeGreaterThanOrEqual(14);
+    expect(all("SELECT midnight FROM stats_midnight")).toEqual([{ midnight: M7 }]);
+    expect(log.mock.calls.filter((c: unknown[]) => c[0] === "reads: version 1's count at 2027-01-30T00:00:00Z: the step before did not finish, trying again").length).toBeGreaterThanOrEqual(14);
     restart();
     await finish();
   });
@@ -598,23 +598,23 @@ describe("while a midnight waits", () => {
   it("a removal made since the midnight whose 30 days end in mid-count has it begun again without the records deleted", async () => {
     fresh({ callsPerPage: 5, copiesPerPage: 10 });
     announce();
-    vi.setSystemTime(M3 - 2 * HOUR);
-    generate(rng(3), M3 - 2 * HOUR, 200);
+    vi.setSystemTime(M7 - 2 * HOUR);
+    generate(rng(3), M7 - 2 * HOUR, 200);
     restart();
     await wait();
-    await until(M3 - 1);
+    await until(M7 - 1);
     // No alarm for 30 days, but for a removal at 00:30; then the count, the hour turning in the midst of it.
-    vi.setSystemTime(M3 + 30 * MIN);
+    vi.setSystemTime(M7 + 30 * MIN);
     await request(() => outcomes.setAside(OPS[0]!));
-    vi.setSystemTime(M3 + 30 * DAY + 30 * MIN - 10 * SEC);
-    all("INSERT INTO fingerprints (hour, salt, blind, line_salt, commitment, hash) VALUES (?, '', '', '', '', '')", M3 - 2 * HOUR);
+    vi.setSystemTime(M7 + 30 * DAY + 30 * MIN - 10 * SEC);
+    all("INSERT INTO fingerprints (hour, salt, blind, line_salt, commitment, hash) VALUES (?, '', '', '', '', '')", M7 - 2 * HOUR);
     await runAlarm();
-    for (let k = 0; k < 8; k++) await nextAlarm();
+    for (let k = 0; k < 4; k++) await nextAlarm();
     expect(all("SELECT 1 FROM read_counts WHERE call = ?", OPS[0])).toHaveLength(1);
     const before = wanted;
-    vi.setSystemTime(M3 + 30 * DAY + HOUR);
+    vi.setSystemTime(M7 + 30 * DAY + HOUR);
     await runAlarm();
-    expect(all("SELECT 1 FROM outcome_rows WHERE record ->> 'call' = ? AND at < ?", OPS[0], M3)).toEqual([]);
+    expect(all("SELECT 1 FROM outcome_rows WHERE record ->> 'call' = ? AND at < ?", OPS[0], M7)).toEqual([]);
     while (versionRow().checked === null) await nextAlarm();
     expect(wanted).not.toBe(before);
     expect(JSON.parse(lines()[0]!.line)).toEqual(JSON.parse(JSON.parse(wanted!)[0]));
@@ -624,19 +624,19 @@ describe("while a midnight waits", () => {
     await evening(100);
     await nextAlarm();
     expect(building()).toBeDefined();
-    all("UPDATE score_versions SET read = ?, checked = ?", M3, M3); // as that code does after a rollback
-    vi.setSystemTime(M3 + HOUR);
+    all("UPDATE score_versions SET read = ?, checked = ?", M7, M7); // as that code does after a rollback
+    vi.setSystemTime(M7 + HOUR);
     await outcomes.alarm();
     expect([building(), all("SELECT * FROM read_counts")]).toEqual([undefined, []]);
   });
 
   it("with no version running nothing is counted, noted or refused", async () => {
     fresh();
-    vi.setSystemTime(M3 - 2 * HOUR);
-    generate(rng(5), M3 - 2 * HOUR, 100);
+    vi.setSystemTime(M7 - 2 * HOUR);
+    generate(rng(5), M7 - 2 * HOUR, 100);
     restart();
     await wait();
-    for (const t of [M3 - 2 * HOUR, M3 - HOUR, M3, M3 + HOUR]) {
+    for (const t of [M7 - 2 * HOUR, M7 - HOUR, M7, M7 + HOUR]) {
       await until(t);
       expect([building(), all("SELECT * FROM read_hour"), steps]).toEqual([undefined, [], 0]);
     }

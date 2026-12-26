@@ -55,62 +55,68 @@ function version(lines: Record<number, string[]>, days: number, hours: Record<nu
 }
 
 describe("the count lines of a read", () => {
-  const short = count(3, 2999, 150), few = count(4, 3000, 149), met = count(5, 3000, 150);
+  const short = count(7, 2999, 150), few = count(8, 3000, 149), met = count(9, 3000, 150);
   const check = async (lines: Record<number, string[]>, days: number, hours?: Record<number, Spec>) => {
     const { chain, read } = await version(lines, days, hours);
     return verifyRead(read, chain);
   };
 
-  it("accepts one line a midnight from the 3rd day, the read at the first that meets decision 151's size", async () => {
-    expect(SIZE).toEqual({ calls: 3000, operators: 150, days: 3 });
-    const got = await check({ 3: [short], 4: [few], 5: [met] }, 5);
-    expect(got).toMatchObject({ hours: 120, rows: 0, removed: 0, midnights: 3, changes: [] });
+  it("accepts one line a midnight from the 7th day, the read at the first that meets decision 151's size", async () => {
+    expect(SIZE).toEqual({ calls: 3000, operators: 150, days: 7 });
+    const got = await check({ 7: [short], 8: [few], 9: [met] }, 9);
+    expect(got).toMatchObject({ hours: 216, rows: 0, removed: 0, midnights: 3, changes: [] });
     expect(got.counts.map((l) => l.late)).toEqual([0, 0, 0]);
     expect(countsSaid(got.counts).at(-1)).toMatch(/count lines late in the chain .*: none$/);
     // A late one, after missed alarms, is still that midnight's, and is listed.
-    const late = await check({ 3: [short], 5: [few, met] }, 5);
+    const late = await check({ 7: [short], 9: [few, met] }, 9);
     expect(late.midnights).toBe(3);
-    expect(countsSaid(late.counts).slice(-2)).toEqual([expect.stringMatching(/count lines late in the chain .*: 1$/), `  ${name(4 * 24)}: 24 hour(s) late, in hour ${name(5 * 24 - 1)}`]);
+    expect(countsSaid(late.counts).slice(-2)).toEqual([expect.stringMatching(/count lines late in the chain .*: 1$/), `  ${name(8 * 24)}: 24 hour(s) late, in hour ${name(9 * 24 - 1)}`]);
   });
 
   it("refuses a missing, doubled, stray, early or malformed line", async () => {
-    await expect(check({ 3: [short], 5: [met] }, 5)).rejects.toThrow(/no count line for the midnight 2027-01-27/);
-    await expect(check({}, 3)).rejects.toThrow(/no count line/);
-    await expect(check({ 3: [short], 4: [few], 5: [met, few] }, 5)).rejects.toThrow(/two count lines for the midnight 2027-01-27/);
-    await expect(check({ 2: [count(2, null, null)], 3: [count(3, 3000, 150)] }, 3)).rejects.toThrow(/not one from/);
-    await expect(check({ 3: [count(3, 3000, 150)] }, 3, { 73: { lines: [count(4, 3000, 150)] } })).rejects.toThrow(/committed before it|not one from/);
-    await expect(check({ 3: [count(3, 3000, 150)], 2: [] }, 3, { 70: { lines: [count(3, 3000, 150)] }, 71: {} })).rejects.toThrow(/committed before it/);
-    for (const bad of [{ calls: 3000.5 }, { operators: 4 }, { operators: "150" }, { version: "1" }, { midnight: "2027-01-26T01:00:00Z" }, { note: 1 }]) {
-      await expect(check({ 3: [canonicalJson({ ...JSON.parse(count(3, 3000, 150)), ...bad })] }, 3), JSON.stringify(bad)).rejects.toThrow(/malformed/);
+    await expect(check({ 7: [short], 9: [met] }, 9)).rejects.toThrow(/no count line for the midnight 2027-01-31/);
+    await expect(check({}, 7)).rejects.toThrow(/no count line/);
+    await expect(check({ 7: [short], 8: [few], 9: [met, few] }, 9)).rejects.toThrow(/two count lines for the midnight 2027-01-31/);
+    await expect(check({ 6: [count(6, null, null)], 7: [count(7, 3000, 150)] }, 7)).rejects.toThrow(/not one from/);
+    await expect(check({ 7: [count(7, 3000, 150)] }, 7, { 169: { lines: [count(8, 3000, 150)] } })).rejects.toThrow(/committed before it|not one from/);
+    await expect(check({ 7: [count(7, 3000, 150)], 6: [] }, 7, { 166: { lines: [count(7, 3000, 150)] }, 167: {} })).rejects.toThrow(/committed before it/);
+    for (const bad of [{ calls: 3000.5 }, { operators: 4 }, { operators: "150" }, { version: "1" }, { midnight: "2027-01-30T01:00:00Z" }, { note: 1 }]) {
+      await expect(check({ 7: [canonicalJson({ ...JSON.parse(count(7, 3000, 150)), ...bad })] }, 7), JSON.stringify(bad)).rejects.toThrow(/malformed/);
     }
   }, 30_000);
 
   it("refuses a read not at the first midnight that meets the size, or not at a midnight it may be at", async () => {
-    await expect(check({ 3: [count(3, 3000, 150)], 4: [count(4, 3000, 150)] }, 4)).rejects.toThrow(/already met at the midnight 2027-01-26/);
-    await expect(check({ 3: [short] }, 3)).rejects.toThrow(/not met at the read/);
-    await expect(check({ 3: [count(3, null, null)] }, 3)).rejects.toThrow(/not met at the read/);
-    await expect(check({ 2: [count(2, 3000, 150)] }, 2)).rejects.toThrow(/not at a midnight from 3/);
+    await expect(check({ 7: [count(7, 3000, 150)], 8: [count(8, 3000, 150)] }, 8)).rejects.toThrow(/already met at the midnight 2027-01-30/);
+    await expect(check({ 7: [short] }, 7)).rejects.toThrow(/not met at the read/);
+    await expect(check({ 7: [count(7, null, null)] }, 7)).rejects.toThrow(/not met at the read/);
+    await expect(check({ 6: [count(6, 3000, 150)] }, 6)).rejects.toThrow(/not at a midnight from 7/);
   });
 
   it("refuses a line hiding one count alone, or a count under the floor", async () => {
-    for (const half of [count(3, 3000, null), count(3, null, 150), count(3, null, 4)]) {
-      await expect(check({ 3: [half] }, 3), half).rejects.toThrow(/malformed/);
+    for (const half of [count(7, 3000, null), count(7, null, 150), count(7, null, 4)]) {
+      await expect(check({ 7: [half] }, 7), half).rejects.toThrow(/malformed/);
     }
   });
 
   it("accepts a line hiding both counts, says so, and never takes it for one that meets the size", async () => {
-    const got = await check({ 3: [count(3, null, null)], 4: [count(4, 3000, 150)] }, 4);
+    const got = await check({ 7: [count(7, null, null)], 8: [count(8, 3000, 150)] }, 8);
     expect(got.counts).toMatchObject([{ calls: null, operators: null }, { calls: 3000, operators: 150 }]);
-    expect(countsSaid(got.counts)).toContain(`  ${name(3 * 24)}: fewer than 5 operators were counted, so the count of their calls is not shown; scored calls shown 0 from 0; removed rows 0`);
+    expect(countsSaid(got.counts)).toContain(`  ${name(7 * 24)}: fewer than 5 operators were counted, so the count of their calls is not shown; scored calls shown 0 from 0; removed rows 0`);
     // Not even a size of nothing, which 0 calls from 0 operators would meet.
-    const none = { calls: 0, operators: 0, days: 3 }, { chain, read } = await version({ 3: [count(3, null, null)] }, 3);
+    const none = { calls: 0, operators: 0, days: 7 }, { chain, read } = await version({ 7: [count(7, null, null)] }, 7);
     await expect(verifyRead(read, chain, none)).rejects.toThrow(/not met at the read/);
     expect(countsSaid(got.counts.slice(0, 1), none).join("\n")).toMatch(/\n    below the size, but/);
   });
 
+  it("lists the removals and undos from the hour two days before the 7th midnight, and none of the hour before it", async () => {
+    const gone = await Promise.all([row(1, 0), row(2, 0), row(3, 0)].map(leafOf));
+    const got = await check({ 7: [count(7, 3000, 150)] }, 7, { 0: { gone }, 119: { lines: [removed(0, gone[0]!)] }, 120: { lines: [removed(0, gone[1]!)] }, 121: { lines: [removed(0, gone[2]!)] } });
+    expect(got.changes).toEqual([{ hour: name(5 * 24), removed: 1, restored: 0 }, { hour: name(5 * 24 + 1), removed: 1, restored: 0 }]);
+  });
+
   it("leaves another version's lines to that version's read", async () => {
-    expect(await check({ 3: [count(3, 3000, 150), count(3, null, null, 2)] }, 3)).toMatchObject({ midnights: 1 });
-    await expect(check({ 3: [count(3, 3000, 150, 2)] }, 3)).rejects.toThrow(/no count line/);
+    expect(await check({ 7: [count(7, 3000, 150), count(7, null, null, 2)] }, 7)).toMatchObject({ midnights: 1 });
+    await expect(check({ 7: [count(7, 3000, 150, 2)] }, 7)).rejects.toThrow(/no count line/);
   });
 });
 
@@ -220,23 +226,23 @@ describe("the read verifier", () => {
 
   it("runs from the command line, exiting non-zero on a broken read", async () => {
     const la = await leafOf(row(2, 0));
-    const { chain, read } = await version({ 3: [count(3, 3000, 150)] }, 3, { 0: { rows: [row(1, 0)], gone: [la] }, 60: { lines: [removed(0, la)] } });
+    const { chain, read } = await version({ 7: [count(7, 3000, 150)] }, 7, { 0: { rows: [row(1, 0)], gone: [la] }, 130: { lines: [removed(0, la)] } });
     const dir = mkdtempSync(join(tmpdir(), "osn-read-"));
     writeFileSync(join(dir, "read.json"), JSON.stringify(read));
     writeFileSync(join(dir, "v0.jsonl"), chain.map((e) => JSON.stringify(e) + "\n").join(""));
     const run = () => execFileSync(process.execPath, ["tools/verify-read.mjs", join(dir, "read.json"), join(dir, "v0.jsonl")], { encoding: "utf8" });
-    expect(run()).toMatch(/72 graded hour/);
+    expect(run()).toMatch(/168 graded hour/);
     expect(run()).toMatch(/1 midnight\(s\) counted/);
     // One scored call shown, one row removed: accepted, and said to be more than the read supports.
     expect(run()).toMatch(/3000 calls from 150 operators; scored calls shown 1 from 1; removed rows 1\n    the read does not support this count: with every removed row it gives at most 2 calls from 2 operators\. This check does not refuse the line for that\n/);
     expect(run()).toMatch(/before its midnight\): none/);
-    expect(run()).toMatch(new RegExp(`to the pull, rows of any version\\. An hour here .*:\\n  ${name(60)}: 1 row\\(s\\) removed, 0 put back\\n`));
+    expect(run()).toMatch(new RegExp(`to the pull, rows of any version\\. An hour here .*:\\n  ${name(130)}: 1 row\\(s\\) removed, 0 put back\\n`));
     writeFileSync(join(dir, "read.json"), JSON.stringify({ ...read, graded: [{ ...(read.graded[0] as object), rows: [] }, ...read.graded.slice(1)] }));
     expect(run).toThrow();
   });
 
   it("writes the owner's read without the blind salts for publication, and will not check it otherwise (D3)", async () => {
-    const { chain, read } = await version({ 3: [count(3, 3000, 150)] }, 3, { 0: { rows: [row(1, 0)] } });
+    const { chain, read } = await version({ 7: [count(7, 3000, 150)] }, 7, { 0: { rows: [row(1, 0)] } });
     const owners = { ...read, owner_only: { blind_salts: { [name(0)]: salt(0, "b") } } };
     expect(publishable(owners)).toEqual(read);
     expect(await verifyRead(owners, chain)).toEqual(await verifyRead(read, chain));

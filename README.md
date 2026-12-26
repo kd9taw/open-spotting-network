@@ -61,7 +61,7 @@ As of 9 December 2026:
 - **The trial** is running, and open to everyone.
 - **The score** is still being learned, so it is hidden from everyone. Every station shows
   a dash.
-- **The test** needs at least 3,000 calls from at least 150 operators, over at least 3
+- **The test** needs at least 3,000 calls from at least 150 operators, over at least 7
   days. The score gets at most three tries, and must beat the baseline by at least 6%.
 - **Programs.** The OSN Companion, beside WSJT-X, on Windows and Linux (no macOS version
   for now), and Nexus from version 1.26.

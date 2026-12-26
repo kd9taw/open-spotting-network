@@ -483,9 +483,9 @@
     },
     {
       "rev": 69, "date": "2026-12-26", "kind": "notice", "applies": [],
-      "title": "The score's test may end 3 days after a version's start, and a version is announced a day before it",
-      "what": "A score version is read at the first 00:00 UTC at least 3 full UTC days after its start at which its counted calls meet the size; it was at least 14. The size does not change: 3,000 counted calls from 150 operators, at most 100 from one, and at the latest eight weeks after the start. A version is announced at least 1 day (24 hours) before its start, which is at 00:00 UTC; it was at least 7 days. No version had been announced when this changed. No request or reply changes. The server does this from its next deploy.",
-      "do": "Nothing, unless your program says that the test runs at least 14 days, as rev 34 suggested: it is now at least 3.",
+      "title": "The score's test may end 7 days after a version's start, and a version is announced a day before it",
+      "what": "A score version is read at the first 00:00 UTC at least 7 full UTC days after its start at which its counted calls meet the size; it was at least 14. The size does not change: 3,000 counted calls from 150 operators, at most 100 from one, and at the latest eight weeks after the start. A version is announced at least 1 day (24 hours) before its start, which is at 00:00 UTC; it was at least 7 days. No version had been announced when this changed. No request or reply changes. The server does this from its next deploy.",
+      "do": "Nothing, unless your program says that the test runs at least 14 days, as rev 34 suggested: it is now at least 7.",
       "effective": null, "sunset": null, "surface": "sha256:72072c5763efa460b06aa94e5e6a5eabd439f7a261b7de2d3169110611ee96ef"
     }
   ]

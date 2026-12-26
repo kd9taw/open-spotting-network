@@ -21,7 +21,7 @@
 // withdrawn, and the params' SHA-256 is the announced hash.
 //
 // THE READ'S MIDNIGHT is the first whose count line in the chain meets decision 151's size (at
-// least 3 full UTC days since the start, 3,000 counted calls from 150 operators), so that no
+// least 7 full UTC days since the start, 3,000 counted calls from 150 operators), so that no
 // one chooses when counting stops: tools/midnight-lines.mjs. Every such midnight is counted again
 // from the export, as the server's checkReads counts, and the verdict stops only at a line that
 // cannot be right (checkMidnights): a removal or an undo since a midnight changes what the export

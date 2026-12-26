@@ -22,8 +22,8 @@ const DAY_MS = 86_400_000;
 export const NOTICE_MS = DAY_MS;
 /** The read is at the latest this long after the start (decisions 13 and 118). */
 export const READ_BY_MS = 56 * DAY_MS;
-/** The read is at the earliest this long after the start: 3 full UTC days (decision 242). */
-export const READ_FROM_MS = 3 * DAY_MS;
+/** The read is at the earliest this long after the start: 7 full UTC days (decision 243). */
+export const READ_FROM_MS = 7 * DAY_MS;
 
 export interface VersionParams {
   /** Today's form, the contact step; or, from version 1 (decision 153), `form` in its place. */

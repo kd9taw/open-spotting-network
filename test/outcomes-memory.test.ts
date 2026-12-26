@@ -130,8 +130,8 @@ function random(seed: number) {
 
 /**
  * Generated rows straight into the tables: `operators` base callsigns, each under its /P
- * and prefixed forms too, every form of Q0TEST, calls over the days around the start and
- * the 14-day floor, some operators past the cap of 100, few markers so the marker cap is
+ * and prefixed forms too, every form of Q0TEST, calls from four days before the start to
+ * twenty after it, some operators past the cap of 100, few markers so the marker cap is
  * reached, disagreeing records, several calls in one second, records stored late,
  * copies of versions 0 and 1 (some with no score), and set-aside callsigns. Returns the
  * most rows any one second of call time holds.

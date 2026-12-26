@@ -651,12 +651,12 @@ export class Outcomes extends DurableObject<Env> {
   }
 
   /**
-   * Decision 118's read, with decision 151's size: at the first 00:00 UTC at least 3 full
+   * Decision 118's read, with decision 151's size: at the first 00:00 UTC at least 7 full
    * UTC days after a version's start at which its counted calls (calls made, and records
    * stored, from its start and before that midnight, each graded by a copy naming the
    * version) reach 3,000 from 150 operators, at most 100 from one, the version is read
    * there; if the midnight eight weeks after its start passes short of that, it is
-   * undecided. Every midnight from the 3rd is looked at once, in order, even after missed
+   * undecided. Every midnight from the 7th is looked at once, in order, even after missed
    * alarms, and what is found is stored and never changed, in one transaction with its line
    * for the chain (midnightLine), which is published with the read and, like buildStats' gate,
    * gives neither count under the floor of operators.

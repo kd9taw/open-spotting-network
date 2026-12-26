@@ -1,5 +1,5 @@
 // The count at each midnight a score version may be read, in the hash chain (amends decisions 118
-// and 151): the server writes what it counted at every midnight from the 3rd after the start, the
+// and 151): the server writes what it counted at every midnight from the 7th after the start, the
 // read is at the first that meets the size, and no removal (decision 75) or undo since moves it.
 // Made end to end: score requests and call records through the intake, the hourly alarm, removals
 // and undos through the owner's routes, the public chain, the owner's export, tools/verify-read.mjs
@@ -37,8 +37,8 @@ subtle.timingSafeEqual ??= (a, b) => {
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const S1 = Date.UTC(2027, 0, 23); // version 1's start
-const M3 = S1 + 3 * DAY, M4 = M3 + DAY, M5 = M4 + DAY;
-const SIZE = { calls: 12, operators: 6, days: 3 };
+const M7 = S1 + 7 * DAY, M8 = M7 + DAY, M9 = M8 + DAY;
+const SIZE = { calls: 12, operators: 6, days: 7 };
 const TOKEN = "owner-token";
 const PARAMS = {
   cut: "2027-01-14T00:00:00Z",
@@ -160,7 +160,7 @@ const readAt = async (v = 1) => (await listed()).versions[v - 1]!.read;
 const readRoute = (version = 1) => call("/v0/versions/read", { body: { version } });
 
 type Event = { at: number; run: () => unknown; /** After the alarm of the same time, not before it. */ after?: boolean };
-/** Events in time order, with an alarm a minute past every hour but those `skip` misses; and one a day, which catches its 24 hours up, from day 9. */
+/** Events in time order, with an alarm a minute past every hour but those `skip` misses; and one a day, which catches its 24 hours up, before day 6. */
 let queue: Event[] = [];
 let skip: (t: number) => boolean = () => false;
 /** While on, each step has its own time, a second after the one before, with the events due between them. */
@@ -182,7 +182,7 @@ async function until(end: number) {
   for (let t = Math.floor((Date.now() - MIN) / HOUR) * HOUR + HOUR + MIN; t <= end; t += HOUR) {
     await run((e) => e.at < t || (e.at === t && !e.after));
     at(t);
-    if (!skip(t) && (t < S1 + 9 * DAY || t % DAY === 23 * HOUR + MIN)) await outcomes.alarm();
+    if (!skip(t) && ((t >= S1 + 6 * DAY && t < S1 + 13 * DAY) || t % DAY === 23 * HOUR + MIN)) await outcomes.alarm();
     await run((e) => e.at === t);
   }
   await run((e) => e.at <= end);
@@ -193,13 +193,13 @@ const calls = (op: string, n: number, from: number, step = 7 * MIN): Event[] =>
 const removed = (op: string, ms: number, after = false): Event => ({ at: ms, after, run: () => remove(op) });
 const undone = (op: string, ms: number, after = false): Event => ({ at: ms, after, run: async () => expect(await undo(op)).toBe(200) });
 
-/** 12 calls from 6 operators by the 3rd midnight, Q0FF's two on the day before it: the size, and not without any one of them. */
+/** 12 calls from 6 operators by the 7th midnight, Q0FF's two on the day before it: the size, and not without any one of them. */
 const BASE = () => [
-  ...["Q0AA", "Q0BB", "Q0CC", "Q0DD", "Q0EE"].flatMap((op, i) => calls(op, 2, S1 + (5 + 11 * i) * HOUR)),
-  ...calls("Q0FF", 2, M3 - 14 * HOUR),
+  ...["Q0AA", "Q0BB", "Q0CC", "Q0DD", "Q0EE"].flatMap((op, i) => calls(op, 2, S1 + (5 + 24 * i) * HOUR)),
+  ...calls("Q0FF", 2, M7 - 14 * HOUR),
 ];
-/** Two more operators, after the 3rd midnight and after the 4th. */
-const MORE = () => [...calls("Q1DD", 2, M3 + 5 * HOUR), ...calls("Q1EE", 2, M4 + 5 * HOUR)];
+/** Two more operators, after the 7th midnight and after the 8th. */
+const MORE = () => [...calls("Q1DD", 2, M7 + 5 * HOUR), ...calls("Q1EE", 2, M8 + 5 * HOUR)];
 
 /** Pulls the read and the export, once the hour's alarm has run, checks the read as published and grades it. Throws where either refuses. */
 async function graded(change: (read: { graded: { lines: string[] }[] }) => void = () => {}) {
@@ -225,48 +225,48 @@ const T = 60_000;
 
 describe("the design's sequences on an honest server: the read's midnight, and its verdict stands", { timeout: T }, () => {
   const cases: [name: string, events: () => Event[], pullAt: number, read: number, skip?: (t: number) => boolean][] = [
-    ["0 no removal", () => BASE(), M3 + 3 * HOUR, M3],
-    ["1 (a) removed before the midnight, undone after: read a day late", () => [...BASE(), ...MORE(), removed("Q0FF", M3 - 90 * MIN), undone("Q0FF", M3 + 7 * HOUR)], M4 + 3 * HOUR, M4],
-    ["2 (b) met exactly, removed an hour later, pulled after", () => [...BASE(), removed("Q0FF", M3 + HOUR)], M3 + 4 * HOUR, M3],
-    ["3 removed after the midnight and undone before the pull", () => [...BASE(), removed("Q0FF", M3 + 20 * MIN), undone("Q0FF", M3 + 150 * MIN)], M3 + 6 * HOUR, M3],
-    ["3b the same within the hour, so the lines cancel", () => [...BASE(), removed("Q0FF", M3 + 20 * MIN), undone("Q0FF", M3 + 40 * MIN)], M3 + 6 * HOUR, M3],
-    ["4 two operators: one removed before and undone after, one removed after the read", () => [...BASE(), ...MORE(), removed("Q0FF", M3 - 90 * MIN), undone("Q0FF", M3 + 7 * HOUR), removed("Q1DD", M4 + 30 * MIN)], M4 + 5 * HOUR, M4],
-    ["4b two operators removed after the read, one undone before the pull", () => [...BASE(), removed("Q0FF", M3 + 30 * MIN), removed("Q0BB", M3 + 50 * MIN), undone("Q0BB", M3 + 8 * HOUR)], M3 + 11 * HOUR, M3],
-    ["5 removed in the minute before the midnight, undone later", () => [...BASE(), ...MORE(), removed("Q0FF", M3 - MIN), undone("Q0FF", M3 + 7 * HOUR)], M4 + 3 * HOUR, M4],
+    ["0 no removal", () => BASE(), M7 + 3 * HOUR, M7],
+    ["1 (a) removed before the midnight, undone after: read a day late", () => [...BASE(), ...MORE(), removed("Q0FF", M7 - 90 * MIN), undone("Q0FF", M7 + 7 * HOUR)], M8 + 3 * HOUR, M8],
+    ["2 (b) met exactly, removed an hour later, pulled after", () => [...BASE(), removed("Q0FF", M7 + HOUR)], M7 + 4 * HOUR, M7],
+    ["3 removed after the midnight and undone before the pull", () => [...BASE(), removed("Q0FF", M7 + 20 * MIN), undone("Q0FF", M7 + 150 * MIN)], M7 + 6 * HOUR, M7],
+    ["3b the same within the hour, so the lines cancel", () => [...BASE(), removed("Q0FF", M7 + 20 * MIN), undone("Q0FF", M7 + 40 * MIN)], M7 + 6 * HOUR, M7],
+    ["4 two operators: one removed before and undone after, one removed after the read", () => [...BASE(), ...MORE(), removed("Q0FF", M7 - 90 * MIN), undone("Q0FF", M7 + 7 * HOUR), removed("Q1DD", M8 + 30 * MIN)], M8 + 5 * HOUR, M8],
+    ["4b two operators removed after the read, one undone before the pull", () => [...BASE(), removed("Q0FF", M7 + 30 * MIN), removed("Q0BB", M7 + 50 * MIN), undone("Q0BB", M7 + 8 * HOUR)], M7 + 11 * HOUR, M7],
+    ["5 removed in the minute before the midnight, undone later", () => [...BASE(), ...MORE(), removed("Q0FF", M7 - MIN), undone("Q0FF", M7 + 7 * HOUR)], M8 + 3 * HOUR, M8],
     // The design's server left this one out, and read a day later; counted as at the midnight, it was in.
-    ["5b removed at 00:00, before the 00:01 alarm, never undone", () => [...BASE(), ...MORE(), removed("Q0FF", M3)], M3 + 3 * HOUR, M3],
-    ["5c removed at 00:01 just after the alarm, never undone", () => [...BASE(), removed("Q0FF", M3 + MIN, true)], M3 + 4 * HOUR, M3],
-    ["6 a new operator, first calls 23:10, removed 23:40, undone 00:20: no line is left", () => [...BASE().slice(0, 10), ...calls("Q0FF", 2, M3 - 50 * MIN, 3 * MIN), ...MORE(), removed("Q0FF", M3 - 20 * MIN), undone("Q0FF", M3 + 20 * MIN)], M4 + 3 * HOUR, M4],
-    ["7 removed after the read, pulled 40 days later, the records deleted", () => [...BASE(), removed("Q0FF", M3 + HOUR)], M3 + 40 * DAY + 23 * HOUR + 2 * MIN, M3],
-    ["8 no alarm for 30 hours over the midnight, a removal before it, its undo after", () => [...BASE(), ...MORE(), removed("Q0FF", M3 - 5 * HOUR), undone("Q0FF", M3 + 21 * HOUR)], M4 + 3 * HOUR, M4, (t) => t > M3 - 10 * HOUR && t < M3 + 20 * HOUR],
-    ["8b no alarm for 30 hours, a removal after the midnight, never undone", () => [...BASE(), ...MORE(), removed("Q0FF", M3 + 200 * MIN)], M4 + 3 * HOUR, M3, (t) => t > M3 - 10 * HOUR && t < M3 + 20 * HOUR],
-    ["9 removed twice and undone, around the midnight", () => [...BASE(), ...MORE(), removed("Q0FF", M3 - 500 * MIN), undone("Q0FF", M3 - 400 * MIN), removed("Q0FF", M3 - 30 * MIN), undone("Q0FF", M3 + 90 * MIN)], M4 + 3 * HOUR, M4],
+    ["5b removed at 00:00, before the 00:01 alarm, never undone", () => [...BASE(), ...MORE(), removed("Q0FF", M7)], M7 + 3 * HOUR, M7],
+    ["5c removed at 00:01 just after the alarm, never undone", () => [...BASE(), removed("Q0FF", M7 + MIN, true)], M7 + 4 * HOUR, M7],
+    ["6 a new operator, first calls 23:10, removed 23:40, undone 00:20: no line is left", () => [...BASE().slice(0, 10), ...calls("Q0FF", 2, M7 - 50 * MIN, 3 * MIN), ...MORE(), removed("Q0FF", M7 - 20 * MIN), undone("Q0FF", M7 + 20 * MIN)], M8 + 3 * HOUR, M8],
+    ["7 removed after the read, pulled 40 days later, the records deleted", () => [...BASE(), removed("Q0FF", M7 + HOUR)], M7 + 40 * DAY + 23 * HOUR + 2 * MIN, M7],
+    ["8 no alarm for 30 hours over the midnight, a removal before it, its undo after", () => [...BASE(), ...MORE(), removed("Q0FF", M7 - 5 * HOUR), undone("Q0FF", M7 + 21 * HOUR)], M8 + 3 * HOUR, M8, (t) => t > M7 - 10 * HOUR && t < M7 + 20 * HOUR],
+    ["8b no alarm for 30 hours, a removal after the midnight, never undone", () => [...BASE(), ...MORE(), removed("Q0FF", M7 + 200 * MIN)], M8 + 3 * HOUR, M7, (t) => t > M7 - 10 * HOUR && t < M7 + 20 * HOUR],
+    ["9 removed twice and undone, around the midnight", () => [...BASE(), ...MORE(), removed("Q0FF", M7 - 500 * MIN), undone("Q0FF", M7 - 400 * MIN), removed("Q0FF", M7 - 30 * MIN), undone("Q0FF", M7 + 90 * MIN)], M8 + 3 * HOUR, M8],
   ];
   for (const [name, events, pullAt, read, missed] of cases) {
     it(name, async () => {
       skip = missed ?? skip;
       expect(await play(events(), pullAt)).toEqual([hourName(read), "ok"]);
-      // One line a midnight, from the 3rd to the read.
-      expect(countLines().map((l) => l.midnight)).toEqual(Array.from({ length: (read - M3) / DAY + 1 }, (_, i) => hourName(M3 + i * DAY)));
+      // One line a midnight, from the 7th to the read.
+      expect(countLines().map((l) => l.midnight)).toEqual(Array.from({ length: (read - M7) / DAY + 1 }, (_, i) => hourName(M7 + i * DAY)));
     });
   }
 
   it("5d removed between the chain's step and the look of one alarm, and undone within the hour", async () => {
-    queue.push(...BASE(), ...MORE(), undone("Q0FF", M3 + 20 * MIN));
-    await until(M3 - 2 * MIN);
+    queue.push(...BASE(), ...MORE(), undone("Q0FF", M7 + 20 * MIN));
+    await until(M7 - 2 * MIN);
     const o = outcomes as unknown as { chainHours: () => Promise<void> }, step = o.chainHours.bind(outcomes);
     o.chainHours = async () => {
       await step();
-      if (Date.now() === M3 + MIN) await remove("Q0FF");
+      if (Date.now() === M7 + MIN) await remove("Q0FF");
     };
-    expect(await play([], M3 + 3 * HOUR)).toEqual([hourName(M3), "ok"]);
+    expect(await play([], M7 + 3 * HOUR)).toEqual([hourName(M7), "ok"]);
   });
 
   it("6, the same line with calls three hours older, is refused: a removal of those would have left its lines", async () => {
-    queue.push(...BASE().slice(0, 10), ...calls("Q0FF", 2, M3 - 4 * HOUR, 3 * MIN), ...MORE());
-    await until(M3 + 30 * MIN);
-    falsify(M3, { calls: 10, operators: 5 });
-    expect((await play([], M4 + 3 * HOUR))[1]).toMatch(/cannot be right/);
+    queue.push(...BASE().slice(0, 10), ...calls("Q0FF", 2, M7 - 4 * HOUR, 3 * MIN), ...MORE());
+    await until(M7 + 30 * MIN);
+    falsify(M7, { calls: 10, operators: 5 });
+    expect((await play([], M8 + 3 * HOUR))[1]).toMatch(/cannot be right/);
   });
 });
 
@@ -281,41 +281,41 @@ function falsify(m: number, x: Partial<Line>) {
 
 describe("the design's cheats are refused", { timeout: T }, () => {
   it("10 a removal after the result, and the stored read moved a day on", async () => {
-    queue.push(...BASE(), ...MORE(), removed("Q0FF", M3 + 5 * HOUR));
-    await until(M4 + 2 * HOUR);
-    db.prepare("UPDATE score_versions SET read = ?").all(M4);
-    expect((await play([], M4 + 5 * HOUR))[1]).toMatch(/no count line for the midnight 2027-01-27/);
+    queue.push(...BASE(), ...MORE(), removed("Q0FF", M7 + 5 * HOUR));
+    await until(M8 + 2 * HOUR);
+    db.prepare("UPDATE score_versions SET read = ?").all(M8);
+    expect((await play([], M8 + 5 * HOUR))[1]).toMatch(/no count line for the midnight 2027-01-31/);
     // With a line for that midnight too, the first still says the size was met.
-    db.prepare("INSERT INTO chain_lines (hour, line) VALUES (NULL, ?)").all(canonicalJson({ version: 1, midnight: hourName(M4), calls: 12, operators: 6 }));
-    expect((await play([], M4 + 8 * HOUR))[1]).toMatch(/already met at the midnight 2027-01-26/);
+    db.prepare("INSERT INTO chain_lines (hour, line) VALUES (NULL, ?)").all(canonicalJson({ version: 1, midnight: hourName(M8), calls: 12, operators: 6 }));
+    expect((await play([], M8 + 8 * HOUR))[1]).toMatch(/already met at the midnight 2027-01-30/);
   });
 
   it("11 the stored read moved a day on, with no removal", async () => {
     queue.push(...BASE(), ...MORE());
-    await until(M4 + 2 * HOUR);
-    db.prepare("UPDATE score_versions SET read = ?").all(M4);
-    expect((await play([], M4 + 5 * HOUR))[1]).toMatch(/no count line/);
+    await until(M8 + 2 * HOUR);
+    db.prepare("UPDATE score_versions SET read = ?").all(M8);
+    expect((await play([], M8 + 5 * HOUR))[1]).toMatch(/no count line/);
   });
 
   it("12 a false \"not met\" line, and the read a day later", async () => {
     queue.push(...BASE(), ...MORE());
-    await until(M3 + 30 * MIN);
-    falsify(M3, { calls: null, operators: null });
-    expect(await play([], M4 + 3 * HOUR)).toEqual([hourName(M4), expect.stringMatching(/count line for the midnight 2027-01-26.*cannot be right/)]);
+    await until(M7 + 30 * MIN);
+    falsify(M7, { calls: null, operators: null });
+    expect(await play([], M8 + 3 * HOUR)).toEqual([hourName(M8), expect.stringMatching(/count line for the midnight 2027-01-30.*cannot be right/)]);
   });
 
   it("a line hiding both counts where five operators are certain", async () => {
     queue.push(...BASE().slice(0, 10), ...MORE());
-    await until(M3 + 30 * MIN);
-    falsify(M3, { calls: null, operators: null });
-    expect(await play([], M4 + 3 * HOUR)).toEqual([hourName(M4), expect.stringMatching(/count line for the midnight 2027-01-26T00:00:00Z, fewer than 5 operators were counted, so the count of their calls is not shown, cannot be right: by the export, 10 to 10 calls from 5 to 5 operators$/)]);
+    await until(M7 + 30 * MIN);
+    falsify(M7, { calls: null, operators: null });
+    expect(await play([], M8 + 3 * HOUR)).toEqual([hourName(M8), expect.stringMatching(/count line for the midnight 2027-01-30T00:00:00Z, fewer than 5 operators were counted, so the count of their calls is not shown, cannot be right: by the export, 10 to 10 calls from 5 to 5 operators$/)]);
   });
 
   it("a false \"met\" line, for a read a day early", async () => {
     queue.push(...BASE().slice(0, 10), ...MORE());
-    await until(M3 + 30 * MIN);
-    falsify(M3, { calls: 12, operators: 6 });
-    expect(await play([], M3 + 3 * HOUR)).toEqual([hourName(M3), expect.stringMatching(/cannot be right/)]);
+    await until(M7 + 30 * MIN);
+    falsify(M7, { calls: 12, operators: 6 });
+    expect(await play([], M7 + 3 * HOUR)).toEqual([hourName(M7), expect.stringMatching(/cannot be right/)]);
   });
 });
 
@@ -328,24 +328,24 @@ describe("the review's cheats: a false line is refused, or what it rests on is p
   /** "Not met" written at a midnight that Q0FF's calls made met. */
   const falseShort = async (...events: Event[]) => {
     queue.push(...BASE().slice(0, 10), ...calls("Q0FF", 2, S1 + 30 * HOUR), ...MORE(), ...events);
-    await until(M3 + 30 * MIN);
-    falsify(M3, { calls: 10, operators: 5 });
-    return play([], M4 + 3 * HOUR);
+    await until(M7 + 30 * MIN);
+    falsify(M7, { calls: 10, operators: 5 });
+    return play([], M8 + 3 * HOUR);
   };
 
-  it("an operator removed and undone on day 2 excuses no line a day later", async () => {
-    expect((await falseShort(removed("Q0FF", S1 + 36 * HOUR), undone("Q0FF", S1 + 41 * HOUR)))[1]).toMatch(/2027-01-26.*cannot be right/);
+  it("an operator removed and undone on day 3 excuses no line four days later", async () => {
+    expect((await falseShort(removed("Q0FF", S1 + 3 * DAY), undone("Q0FF", S1 + 4 * DAY + 5 * HOUR)))[1]).toMatch(/2027-01-30.*cannot be right/);
   });
 
   it("nor does one removed at 00:20, after the midnight, and undone at 01:30", async () => {
-    expect((await falseShort(removed("Q0FF", M3 + 20 * MIN), undone("Q0FF", M3 + 90 * MIN)))[1]).toMatch(/2027-01-26.*cannot be right/);
+    expect((await falseShort(removed("Q0FF", M7 + 20 * MIN), undone("Q0FF", M7 + 90 * MIN)))[1]).toMatch(/2027-01-30.*cannot be right/);
   });
 
   it("an early stop resting on rows removed long before is printed, not refused", async () => {
-    queue.push(...BASE().slice(0, 6), ...calls("Q1EE", 10, S1 + 40 * HOUR), removed("Q1EE", S1 + 2 * DAY));
-    await until(M3 + 30 * MIN);
-    falsify(M3, { calls: 12, operators: 6 });
-    await until(M3 + 3 * HOUR);
+    queue.push(...BASE().slice(0, 6), ...calls("Q1EE", 10, S1 + 40 * HOUR), removed("Q1EE", S1 + 4 * DAY));
+    await until(M7 + 30 * MIN);
+    falsify(M7, { calls: 12, operators: 6 });
+    await until(M7 + 3 * HOUR);
     const { checked, g } = await graded();
     expect(checked.counts).toMatchObject([{ calls: 12, operators: 6, shown: { calls: 6, operators: 3 }, gone: 10, goneBefore: 10 }]);
     for (const counts of [checked.counts, g.midnights]) {
@@ -354,7 +354,7 @@ describe("the review's cheats: a false line is refused, or what it rests on is p
   });
 
   it("a false \"not met\" hidden by a removal since, never undone, is printed as one that could have been met", async () => {
-    expect((await falseShort(removed("Q0FF", M3 + 20 * MIN)))[1]).toBe("ok");
+    expect((await falseShort(removed("Q0FF", M7 + 20 * MIN)))[1]).toBe("ok");
     const { checked, g } = await graded();
     for (const counts of [checked.counts, g.midnights]) {
       expect(countsSaid(counts, SIZE).join("\n")).toMatch(below(12, 7, 2, 0));
@@ -363,13 +363,13 @@ describe("the review's cheats: a false line is refused, or what it rests on is p
 
   it("a look held back six hours, with a removal meanwhile, is listed as late", async () => {
     const o = outcomes as unknown as { checkReads: (next: number) => Promise<boolean> }, look = o.checkReads;
-    queue.push(...BASE(), ...MORE(), { at: M3 - MIN, run: () => { o.checkReads = async () => false; } }, removed("Q0FF", M3 + 4 * HOUR),
-      { at: M3 + 6 * HOUR + 2 * MIN, run: async () => { o.checkReads = look; await look.call(outcomes, M3 + 7 * HOUR); falsify(M3, { calls: 10, operators: 5 }); } }, undone("Q0FF", M3 + 8 * HOUR));
-    await until(M4 + 3 * HOUR);
+    queue.push(...BASE(), ...MORE(), { at: M7 - MIN, run: () => { o.checkReads = async () => false; } }, removed("Q0FF", M7 + 4 * HOUR),
+      { at: M7 + 6 * HOUR + 2 * MIN, run: async () => { o.checkReads = look; await look.call(outcomes, M7 + 7 * HOUR); falsify(M7, { calls: 10, operators: 5 }); } }, undone("Q0FF", M7 + 8 * HOUR));
+    await until(M8 + 3 * HOUR);
     const { checked, g } = await graded();
     for (const counts of [checked.counts, g.midnights]) {
       expect(counts.map((l: { late: number }) => l.late)).toEqual([6, 0]);
-      expect(countsSaid(counts).join("\n")).toMatch(/in the hour before its midnight\): 1\n  2027-01-26T00:00:00Z: 6 hour\(s\) late, in hour 2027-01-26T05:00:00Z/);
+      expect(countsSaid(counts).join("\n")).toMatch(/in the hour before its midnight\): 1\n  2027-01-30T00:00:00Z: 6 hour\(s\) late, in hour 2027-01-30T05:00:00Z/);
     }
     // And the grader's own count shows which operators it allowed for.
     expect(countsSaid(g.midnights).join("\n")).toMatch(/10 calls from 5 operators; .*by the export 10 to 12 from 5 to 6/);
@@ -383,11 +383,11 @@ describe("the second review's false lines: each is said in words", { timeout: T 
     return { check: countsSaid(checked.counts, SIZE).join("\n"), verdict: countsSaid(g.midnights, SIZE).join("\n"), changes: changesSaid(read).join("\n") };
   };
   it("A: a sixth operator first calling at 23:10 left out, the read a day later", async () => {
-    queue.push(...BASE().slice(0, 10), ...calls("Q0FF", 2, M3 - 50 * MIN, 3 * MIN), ...MORE());
-    await until(M3 + 30 * MIN);
+    queue.push(...BASE().slice(0, 10), ...calls("Q0FF", 2, M7 - 50 * MIN, 3 * MIN), ...MORE());
+    await until(M7 + 30 * MIN);
     expect(countLines()).toMatchObject([{ calls: 12, operators: 6 }]);
-    falsify(M3, { calls: 10, operators: 5 });
-    await until(M4 + 3 * HOUR);
+    falsify(M7, { calls: 10, operators: 5 });
+    await until(M8 + 3 * HOUR);
     const { check, verdict, changes } = await said();
     expect(check).toMatch(below(12, 6));
     expect(verdict).toMatch(below(12, 6));
@@ -395,31 +395,31 @@ describe("the second review's false lines: each is said in words", { timeout: T 
   });
 
   it("B: an operator removed at 00:00:30, left out, and put back after the read three days later", async () => {
-    queue.push(...BASE(), ...calls("Q1DD", 2, M5 + 5 * HOUR), removed("Q0FF", M3 + 30_000), undone("Q0FF", M5 + DAY + 4 * HOUR));
-    await until(M3 + 30 * MIN);
+    queue.push(...BASE(), ...calls("Q1DD", 2, M9 + 5 * HOUR), removed("Q0FF", M7 + 30_000), undone("Q0FF", M9 + DAY + 4 * HOUR));
+    await until(M7 + 30 * MIN);
     expect(countLines()).toMatchObject([{ calls: 12, operators: 6 }]);
-    falsify(M3, { calls: 10, operators: 5 });
-    await until(M5 + DAY + 9 * HOUR);
-    expect(await readAt()).toBe(hourName(M5 + DAY));
+    falsify(M7, { calls: 10, operators: 5 });
+    await until(M9 + DAY + 9 * HOUR);
+    expect(await readAt()).toBe(hourName(M9 + DAY));
     const { check, verdict, changes } = await said();
     expect(check).toMatch(below(12, 6));
     expect(verdict).toMatch(below(12, 6));
     // Removed at 00:00:30, and listed under 22:00 the day before: the heading says what an hour means.
     expect(changes).toMatch(/An hour here is a place in the chain, not the time of the act/);
     expect(changes.split("\n").slice(1)).toEqual([
-      `  ${hourName(M3 - 2 * HOUR)}: 2 row(s) removed, 0 put back`,
-      `  ${hourName(M5 + DAY + 2 * HOUR)}: 0 row(s) removed, 2 put back`,
+      `  ${hourName(M7 - 2 * HOUR)}: 2 row(s) removed, 0 put back`,
+      `  ${hourName(M9 + DAY + 2 * HOUR)}: 0 row(s) removed, 2 put back`,
     ]);
   });
 
   it("C: a new operator's call with two results counted, the read early", async () => {
     let r: Rec;
-    queue.push(...BASE().slice(0, 10), ...calls("Q0FF", 1, M3 - 50 * MIN), ...MORE(),
-      { at: M3 - 40 * MIN, run: async () => { await score("Q0FF"); await send((r = record("Q0FF", "Q1DX", { logged: false }))); await send({ ...r, ok: false }); } });
-    await until(M3 + 30 * MIN);
+    queue.push(...BASE().slice(0, 10), ...calls("Q0FF", 1, M7 - 50 * MIN), ...MORE(),
+      { at: M7 - 40 * MIN, run: async () => { await score("Q0FF"); await send((r = record("Q0FF", "Q1DX", { logged: false }))); await send({ ...r, ok: false }); } });
+    await until(M7 + 30 * MIN);
     expect(countLines()).toMatchObject([{ calls: 11, operators: 6 }]);
-    falsify(M3, { calls: 12, operators: 6 });
-    await until(M3 + 3 * HOUR);
+    falsify(M7, { calls: 12, operators: 6 });
+    await until(M7 + 3 * HOUR);
     const { check, verdict } = await said();
     expect(verdict).toMatch(/12 calls from 6 operators; .*; the grader's own count 11 from 6\n    meets the size, but this check cannot rule out that it was not met: the export can give as few as 10 calls from 5 operators\. That is a limit: it does not say what counted\n/);
     // The read alone cannot tell two records of one call from two calls: it says so.
@@ -429,8 +429,8 @@ describe("the second review's false lines: each is said in words", { timeout: T 
   it("a sixth operator whose calls never count: the check says so, and the verdict has no remark", async () => {
     for (const x of [{ init: "cq" }, { app: "osn-companion/0.2.1" }]) {
       await fresh();
-      queue = [...BASE().slice(0, 10), ...MORE(), ...[0, 1].map((i) => ({ at: M3 - 14 * HOUR + i * 7 * MIN, run: async () => { await score("Q0FF"); await send(record("Q0FF", "Q1DX", x)); } }))];
-      await until(M4 + 3 * HOUR);
+      queue = [...BASE().slice(0, 10), ...MORE(), ...[0, 1].map((i) => ({ at: M7 - 14 * HOUR + i * 7 * MIN, run: async () => { await score("Q0FF"); await send(record("Q0FF", "Q1DX", x)); } }))];
+      await until(M8 + 3 * HOUR);
       expect(countLines()).toMatchObject([{ calls: 10, operators: 5 }, { calls: 12, operators: 6 }]);
       const { check, verdict } = await said();
       // The published row holds neither who called first nor the program.
@@ -440,9 +440,9 @@ describe("the second review's false lines: each is said in words", { timeout: T 
     }
   });
 
-  it("an operator removed after two days, and one removed after the read's midnight", async () => {
-    queue.push(...BASE(), ...MORE(), removed("Q0AA", S1 + 2 * DAY), removed("Q1DD", M4 + 20 * MIN));
-    await until(M4 + 3 * HOUR);
+  it("an operator removed on day 3, and one removed after the read's midnight", async () => {
+    queue.push(...BASE(), ...MORE(), removed("Q0AA", S1 + 3 * DAY), removed("Q1DD", M8 + 20 * MIN));
+    await until(M8 + 3 * HOUR);
     expect(countLines()).toMatchObject([{ calls: 10, operators: 5 }, { calls: 12, operators: 6 }]);
     const { check, verdict } = await said();
     for (const text of [check, verdict]) {
@@ -452,20 +452,20 @@ describe("the second review's false lines: each is said in words", { timeout: T 
   });
 
   it("the 23:01 alarm missed and an operator removed at 00:00:30, which stands in hour 21:00", async () => {
-    skip = (t) => t === M3 - HOUR + MIN;
-    queue.push(...BASE(), ...MORE(), removed("Q0FF", M3 + 30_000));
-    await until(M3 + 30 * MIN);
+    skip = (t) => t === M7 - HOUR + MIN;
+    queue.push(...BASE(), ...MORE(), removed("Q0FF", M7 + 30_000));
+    await until(M7 + 30 * MIN);
     expect(countLines()).toMatchObject([{ calls: 12, operators: 6 }]);
-    falsify(M3, { calls: 10, operators: 5 });
-    await until(M4 + 3 * HOUR);
+    falsify(M7, { calls: 10, operators: 5 });
+    await until(M8 + 3 * HOUR);
     const { check, verdict, changes } = await said();
-    expect(changes).toContain(`  ${hourName(M3 - 3 * HOUR)}: 2 row(s) removed`);
+    expect(changes).toContain(`  ${hourName(M7 - 3 * HOUR)}: 2 row(s) removed`);
     for (const text of [check, verdict]) expect(text).toMatch(below(12, 7, 2, 2));
   });
 
   it("two removed rows of one operator: the remark is a limit, and names no cause", async () => {
-    queue.push(...BASE().slice(0, 8), ...calls("Q0EE", 2, M3 - 40 * HOUR), ...calls("Q0AA", 2, M3 - 30 * HOUR), ...MORE(), ...calls("Q1FF", 2, M3 + 7 * HOUR), removed("Q0EE", M3 + 20 * MIN));
-    await until(M4 + 3 * HOUR);
+    queue.push(...BASE().slice(0, 8), ...calls("Q0EE", 2, M7 - 40 * HOUR), ...calls("Q0AA", 2, M7 - 30 * HOUR), ...MORE(), ...calls("Q1FF", 2, M7 + 7 * HOUR), removed("Q0EE", M7 + 20 * MIN));
+    await until(M8 + 3 * HOUR);
     expect(countLines()).toMatchObject([{ calls: 12, operators: 5 }, { calls: 14, operators: 6 }]);
     const { check, verdict } = await said();
     for (const text of [check, verdict]) {
@@ -479,7 +479,7 @@ describe("the second review's false lines: each is said in words", { timeout: T 
 
   it("an honest read with nothing to remark has no remark", async () => {
     queue.push(...BASE().slice(0, 10), ...MORE());
-    await until(M4 + 3 * HOUR);
+    await until(M8 + 3 * HOUR);
     const { check, verdict, changes } = await said();
     for (const text of [check, verdict]) {
       expect(text).toMatch(/10 calls from 5 operators.*\n.*12 calls from 6 operators/);
@@ -496,51 +496,53 @@ describe("a call held twice with two results, one record sent again after the mi
     it(name, async () => {
       let r: Rec;
       queue.push(...BASE().slice(0, 10), ...MORE(),
-        { at: M3 - 14 * HOUR, run: async () => { await score("Q0FF"); await send((r = record("Q0FF", "Q1DX", { logged: false }))); await send({ ...r, ok: false }); } },
-        removed("Q0FF", M3 + off), { at: M3 + off + MIN, run: async () => expect((await post([r])).status).toBe(200) }, undone("Q0FF", M3 + back));
-      await until(M3 + 5 * MIN);
+        { at: M7 - 14 * HOUR, run: async () => { await score("Q0FF"); await send((r = record("Q0FF", "Q1DX", { logged: false }))); await send({ ...r, ok: false }); } },
+        removed("Q0FF", M7 + off), { at: M7 + off + MIN, run: async () => expect((await post([r])).status).toBe(200) }, undone("Q0FF", M7 + back));
+      await until(M7 + 5 * MIN);
       expect(countLines()).toMatchObject([{ calls: 10, operators: 5 }]);
-      expect((await play([], M4 + 3 * HOUR))[1]).toBe("ok");
+      expect((await play([], M8 + 3 * HOUR))[1]).toBe("ok");
     });
   }
 });
 
 describe("a record sent again while a midnight waits for its count is held back", { timeout: T }, () => {
-  const M6 = M5 + DAY;
+  const M10 = M9 + DAY;
   const heldOf = (op: string) => (db.prepare("SELECT at, record FROM outcome_rows WHERE record ->> 'call' = ? ORDER BY id").all(op) as { at: number; record: string }[]);
+  /** The same six, Q0EE's calls recent enough to be sent again too: a record is refused after seven days. */
+  const RECENT = () => [...BASE().filter((e) => Math.floor((e.at - S1) / DAY) !== 4), ...calls("Q0EE", 2, M7 - 40 * HOUR)];
   const again = (op: string, ms: number, status: number): Event => ({ at: ms, run: async () => expect((await post(heldOf(op).map((r) => JSON.parse(r.record) as Rec))).status).toBe(status) });
 
   it("alarm on time: removed ten seconds after the midnight, sent again before the look", async () => {
-    queue.push(...BASE(), ...MORE(), removed("Q0FF", M3 + 10_000), again("Q0FF", M3 + 20_000, 503), again("Q0FF", M3 + HOUR + 2 * MIN, 200));
-    expect(await play([], M4 + 3 * HOUR)).toEqual([hourName(M3), "ok"]);
+    queue.push(...BASE(), ...MORE(), removed("Q0FF", M7 + 10_000), again("Q0FF", M7 + 20_000, 503), again("Q0FF", M7 + HOUR + 2 * MIN, 200));
+    expect(await play([], M8 + 3 * HOUR)).toEqual([hourName(M7), "ok"]);
     expect(countLines()).toMatchObject([{ calls: 12, operators: 6 }]);
   });
 
   it("alarms out over three midnights", async () => {
-    skip = (t) => t > M3 - 5 * HOUR && t < M5 + 4 * HOUR;
-    queue.push(...BASE(), ...calls("Q1DD", 2, M5 + 5 * HOUR), removed("Q0FF", M5 + 2 * HOUR), again("Q0FF", M5 + 3 * HOUR, 503));
-    expect(await play([], M6 + 4 * HOUR)).toEqual([hourName(M3), "ok"]);
+    skip = (t) => t > M7 - 5 * HOUR && t < M9 + 4 * HOUR;
+    queue.push(...BASE(), ...calls("Q1DD", 2, M9 + 5 * HOUR), removed("Q0FF", M9 + 2 * HOUR), again("Q0FF", M9 + 3 * HOUR, 503));
+    expect(await play([], M10 + 4 * HOUR)).toEqual([hourName(M7), "ok"]);
   });
 
   it("two operators", async () => {
-    queue.push(...BASE(), ...MORE(), removed("Q0FF", M3 + 10_000), removed("Q0EE", M3 + 12_000), again("Q0FF", M3 + 20_000, 503), again("Q0EE", M3 + 21_000, 503),
-      undone("Q0FF", M3 + 2 * HOUR), undone("Q0EE", M3 + 2 * HOUR + MIN));
-    expect(await play([], M4 + 3 * HOUR)).toEqual([hourName(M3), "ok"]);
+    queue.push(...RECENT(), ...MORE(), removed("Q0FF", M7 + 10_000), removed("Q0EE", M7 + 12_000), again("Q0FF", M7 + 20_000, 503), again("Q0EE", M7 + 21_000, 503),
+      undone("Q0FF", M7 + 2 * HOUR), undone("Q0EE", M7 + 2 * HOUR + MIN));
+    expect(await play([], M8 + 3 * HOUR)).toEqual([hourName(M7), "ok"]);
   });
 
   it("after the look too, until the chain holds the midnight's own hour: a record of that hour, moved, would leave no row there", async () => {
     for (const undo of [true, false]) {
       await fresh();
-      queue = [...BASE().slice(0, 10), ...calls("Q0FF", 2, M3 - 30 * MIN), ...MORE(), removed("Q0FF", M3 + 2 * MIN), again("Q0FF", M3 + 3 * MIN, 503),
-        ...(undo ? [undone("Q0FF", M3 + 10 * MIN)] : []), again("Q0FF", M3 + HOUR + 2 * MIN, 200)];
-      expect(await play([], M3 + 4 * HOUR)).toEqual([hourName(M3), "ok"]);
+      queue = [...BASE().slice(0, 10), ...calls("Q0FF", 2, M7 - 30 * MIN), ...MORE(), removed("Q0FF", M7 + 2 * MIN), again("Q0FF", M7 + 3 * MIN, 503),
+        ...(undo ? [undone("Q0FF", M7 + 10 * MIN)] : []), again("Q0FF", M7 + HOUR + 2 * MIN, 200)];
+      expect(await play([], M7 + 4 * HOUR)).toEqual([hourName(M7), "ok"]);
       expect(countLines()).toMatchObject([{ calls: 12, operators: 6 }]);
     }
   });
 
   it("stores nothing of the batch, says when to send it again, and takes it whole after the look", async () => {
     queue.push(...BASE());
-    await until(M3 + 5_000);
+    await until(M7 + 5_000);
     await remove("Q0FF");
     const before = heldOf("Q0FF"), old = JSON.parse(before[0]!.record) as Rec, fresh = record("Q0FF", "Q1NEW");
     // The hold keeps its own count (h...); what the client may send stays whole.
@@ -554,15 +556,15 @@ describe("a record sent again while a midnight waits for its count is held back"
     // A check stores nothing, and a batch with nothing sent before never waits.
     expect((await call("/v0/check", { body: { records: [old] } })).status).toBe(200);
     expect((await post([record("Q0AA", "Q1NEW")])).status).toBe(200);
-    await until(M3 + HOUR + 2 * MIN);
+    await until(M7 + HOUR + 2 * MIN);
     expect(await (await post([fresh, old])).json()).toEqual({ accepted: 2, refused: [] });
-    expect(heldOf("Q0FF").map((x) => x.at)).toEqual([M3 + HOUR + 2 * MIN, before[1]!.at, M3 + HOUR + 2 * MIN]);
+    expect(heldOf("Q0FF").map((x) => x.at)).toEqual([M7 + HOUR + 2 * MIN, before[1]!.at, M7 + HOUR + 2 * MIN]);
     expect((await all<{ id: number; record: Rec }>("/v0/outcomes")).filter((o) => o.record.call === "Q0FF")).toHaveLength(2);
   });
 
   it("answers a repeat the same whether or not its callsign was removed", async () => {
-    queue.push(...BASE());
-    await until(M3 + 5_000);
+    queue.push(...RECENT());
+    await until(M7 + 5_000);
     await remove("Q0FF");
     const answers = [];
     for (const op of ["Q0FF", "Q0EE"]) {
@@ -574,8 +576,8 @@ describe("a record sent again while a midnight waits for its count is held back"
   });
 
   it("and the same after the look, though a removed record sent again before the midnight has a newer time", async () => {
-    queue.push(...BASE(), removed("Q0FF", M3 - 2 * HOUR), again("Q0FF", M3 - 30 * MIN, 200), again("Q0EE", M3 - 30 * MIN, 200));
-    await until(M3 + 10 * MIN);
+    queue.push(...RECENT(), removed("Q0FF", M7 - 2 * HOUR), again("Q0FF", M7 - 30 * MIN, 200), again("Q0EE", M7 - 30 * MIN, 200));
+    await until(M7 + 10 * MIN);
     const answers = [];
     for (const op of ["Q0FF", "Q0EE"]) {
       const r = await post([JSON.parse(heldOf(op)[0]!.record) as Rec]);
@@ -595,7 +597,7 @@ describe("a record sent again while a midnight waits for its count is held back"
 
   it("an oversized batch, or one that is no list, is refused as ever, and nothing is looked up for it", async () => {
     queue.push(...BASE());
-    await until(M3 + 5_000);
+    await until(M7 + 5_000);
     const r = JSON.parse(heldOf("Q0FF")[0]!.record) as Rec;
     expect(await looked(async () => {
       expect((await post(Array.from({ length: 51 }, () => r))).status).toBe(400);
@@ -604,9 +606,9 @@ describe("a record sent again while a midnight waits for its count is held back"
   });
 
   it("held batches have the hour's limit too, and past it nothing is looked up or stored; the batch is taken whole once the look is made", async () => {
-    skip = (t) => t > M3 - 5 * HOUR && t < M3 + 3 * HOUR;
-    queue.push(...BASE(), removed("Q0FF", M3 + 10_000));
-    await until(M3 + 2 * HOUR + 10 * MIN);
+    skip = (t) => t > M7 - 5 * HOUR && t < M7 + 3 * HOUR;
+    queue.push(...BASE(), removed("Q0FF", M7 + 10_000));
+    await until(M7 + 2 * HOUR + 10 * MIN);
     const old = JSON.parse(heldOf("Q0FF")[0]!.record) as Rec, batch = [old, ...Array.from({ length: 49 }, (_, i) => record("Q0FF", "Q1NEW", { t: Math.floor(Date.now() / 1000) - i }))];
     for (let i = 0; i < 4; i++) expect((await post(batch)).status).toBe(503);
     const before = heldOf("Q0FF");
@@ -623,17 +625,17 @@ describe("a record sent again while a midnight waits for its count is held back"
   });
 
   it("a client already over its limit is told so, not held", async () => {
-    skip = (t) => t > M3 - 5 * HOUR && t < M3 + 3 * HOUR;
+    skip = (t) => t > M7 - 5 * HOUR && t < M7 + 3 * HOUR;
     queue.push(...BASE());
-    await until(M3 + 2 * HOUR + 10 * MIN);
+    await until(M7 + 2 * HOUR + 10 * MIN);
     for (let k = 0; k < 4; k++) expect((await post(Array.from({ length: 50 }, (_, i) => record("Q0FF", "Q1NEW", { t: Math.floor(Date.now() / 1000) - k * 50 - i })))).status).toBe(200);
     expect(await looked(async () => expect((await post([JSON.parse(heldOf("Q0FF")[0]!.record) as Rec])).status).toBe(429))).toBe(0);
   });
 
   it("makes no count itself, and takes the batch once the alarm has", async () => {
-    skip = (t) => t > M3 - 5 * HOUR;
-    queue.push(...BASE(), removed("Q0FF", M3 + 10_000));
-    await until(M3 + 4 * HOUR);
+    skip = (t) => t > M7 - 5 * HOUR;
+    queue.push(...BASE(), removed("Q0FF", M7 + 10_000));
+    await until(M7 + 4 * HOUR);
     await (outcomes as unknown as { chainHours: () => Promise<void> }).chainHours(); // and the alarm ends there
     const batch = heldOf("Q0FF").map((r) => JSON.parse(r.record) as Rec);
     expect((await post(batch)).status).toBe(503);
@@ -643,25 +645,25 @@ describe("a record sent again while a midnight waits for its count is held back"
     expect(countLines()).toMatchObject([{ calls: 12, operators: 6 }]);
   });
 
-  it("holds nothing back before a version's 3rd midnight, or with none announced", async () => {
+  it("holds nothing back before a version's 7th midnight, or with none announced", async () => {
     for (const announced of [true, false]) {
       await fresh(announced);
-      queue = [...BASE().slice(0, 4), removed("Q0BB", S1 + 2 * DAY + 10_000), again("Q0BB", S1 + 2 * DAY + 20_000, 200)];
-      await until(M3 - MIN);
+      queue = [...BASE().slice(0, 4), removed("Q0BB", S1 + 3 * DAY + 10_000), again("Q0BB", S1 + 3 * DAY + 20_000, 200)];
+      await until(M7 - MIN);
     }
   });
 });
 
 describe("one line a midnight, written with the look and in the chain before the read", { timeout: T }, () => {
-  it("writes none before the 3rd midnight, then one each until the read, each in the hour before its midnight, and none after", async () => {
+  it("writes none before the 7th midnight, then one each until the read, each in the hour before its midnight, and none after", async () => {
     queue.push(...BASE().slice(0, 10), ...MORE());
-    await until(M3 - MIN);
+    await until(M7 - MIN);
     expect(countLines()).toEqual([]);
-    await until(M5 + 3 * DAY);
-    expect(await readAt()).toBe(hourName(M4));
+    await until(M9 + 3 * DAY);
+    expect(await readAt()).toBe(hourName(M8));
     expect(countLines()).toEqual([
-      { version: 1, midnight: hourName(M3), calls: 10, operators: 5, hour: hourName(M3 - HOUR) },
-      { version: 1, midnight: hourName(M4), calls: 12, operators: 6, hour: hourName(M4 - HOUR) },
+      { version: 1, midnight: hourName(M7), calls: 10, operators: 5, hour: hourName(M7 - HOUR) },
+      { version: 1, midnight: hourName(M8), calls: 12, operators: 6, hour: hourName(M8 - HOUR) },
     ]);
     // Published with the read, and proved by it alone.
     const { read, checked } = await graded();
@@ -671,42 +673,42 @@ describe("one line a midnight, written with the look and in the chain before the
 
   it("a look that fails leaves neither the line nor the read, and the next one writes both", async () => {
     queue.push(...BASE());
-    await until(M3 - MIN);
+    await until(M7 - MIN);
     db.prepare("CREATE TRIGGER fault BEFORE UPDATE OF checked ON score_versions BEGIN SELECT RAISE(ABORT, 'a fault'); END").all();
-    at(M3 + MIN);
+    at(M7 + MIN);
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     await outcomes.alarm();
-    expect(log.mock.calls).toEqual([["reads: version 1's count at 2027-01-26T00:00:00Z: a step failed, tried again in a minute:", "a fault"]]);
+    expect(log.mock.calls).toEqual([["reads: version 1's count at 2027-01-30T00:00:00Z: a step failed, tried again in a minute:", "a fault"]]);
     log.mockRestore();
     expect([countLines(), await readAt()]).toEqual([[], null]);
     db.prepare("DROP TRIGGER fault").all();
-    await until(M3 + 5 * HOUR);
-    expect([countLines().map((l) => l.midnight), await readAt()]).toEqual([[hourName(M3)], hourName(M3)]);
+    await until(M7 + 5 * HOUR);
+    expect([countLines().map((l) => l.midnight), await readAt()]).toEqual([[hourName(M7)], hourName(M7)]);
     await graded();
   });
 
   it("gives no read while a line waits to be hashed", async () => {
-    skip = (t) => t > M3 - 10 * HOUR && t < M3 + 5 * HOUR;
+    skip = (t) => t > M7 - 10 * HOUR && t < M7 + 5 * HOUR;
     queue.push(...BASE());
     // The alarm after the gap hashes past the midnight, then looks at it: only the line is missing.
-    await until(M3 + 5 * HOUR + 2 * MIN);
-    expect(countLines()).toMatchObject([{ midnight: hourName(M3), hour: null }]);
+    await until(M7 + 5 * HOUR + 2 * MIN);
+    expect(countLines()).toMatchObject([{ midnight: hourName(M7), hour: null }]);
     const r = await readRoute();
     expect([r.status, ((await r.json()) as { why: string }).why]).toEqual([409, expect.stringMatching(/count at a midnight is not yet in the chain/)]);
-    await until(M3 + 6 * HOUR + 2 * MIN);
+    await until(M7 + 6 * HOUR + 2 * MIN);
     await graded();
   });
 
   it("stops at a missing line and at a doubled one", async () => {
     queue.push(...BASE());
-    await until(M3 + 30 * MIN);
+    await until(M7 + 30 * MIN);
     const { line } = db.prepare("SELECT line FROM chain_lines WHERE hour IS NULL").get() as { line: string };
     db.prepare("DELETE FROM chain_lines").all();
-    await until(M3 + 3 * HOUR);
-    await expect(graded()).rejects.toThrow(/no count line for the midnight 2027-01-26/);
+    await until(M7 + 3 * HOUR);
+    await expect(graded()).rejects.toThrow(/no count line for the midnight 2027-01-30/);
     db.prepare("INSERT INTO chain_lines (hour, line) VALUES (NULL, ?), (NULL, ?)").all(line, line);
-    await until(M3 + 5 * HOUR);
-    await expect(graded()).rejects.toThrow(/two count lines for the midnight 2027-01-26/);
+    await until(M7 + 5 * HOUR);
+    await expect(graded()).rejects.toThrow(/two count lines for the midnight 2027-01-30/);
     // The grader alone stops too, with no chain to check against.
     const read = await (await readRoute()).json();
     await expect(gradeVersion(read, { doc: PARAMS, versions: await listed(), outcomes: await all("/v0/outcomes"), notes: await all("/v0/scores"), resamples: 5, workers: 0, size: SIZE })).rejects.toThrow(/two count lines/);
@@ -714,7 +716,7 @@ describe("one line a midnight, written with the look and in the chain before the
 
   it("a line edited, dropped or added in the read does not match the chain", async () => {
     queue.push(...BASE());
-    await until(M3 + 3 * HOUR);
+    await until(M7 + 3 * HOUR);
     const last = (r: { graded: { lines: string[] }[] }) => r.graded.at(-1)!;
     await expect(graded((r) => (last(r).lines[0] = last(r).lines[0]!.replace("12", "13")))).rejects.toThrow(/commitment/);
     await expect(graded((r) => void last(r).lines.pop())).rejects.toThrow(/commitment/);
@@ -722,132 +724,132 @@ describe("one line a midnight, written with the look and in the chain before the
     await graded();
   });
 
-  it("lists the removals and undos from two days before the 3rd midnight, as rows and hours, and no earlier one", async () => {
-    queue.push(...BASE(), removed("Q0AA", M3 - 60 * HOUR), undone("Q0AA", M3 - 52 * HOUR), removed("Q0BB", M3 - 19.5 * HOUR), undone("Q0BB", M3 - 2.5 * HOUR));
-    await until(M3 + 3 * HOUR);
+  it("lists the removals and undos from two days before the 7th midnight, as rows and hours, and no earlier one", async () => {
+    queue.push(...BASE(), removed("Q0AA", M7 - 4 * DAY), undone("Q0AA", M7 - 3 * DAY), removed("Q0BB", M7 - 19.5 * HOUR), undone("Q0BB", M7 - 2.5 * HOUR));
+    await until(M7 + 3 * HOUR);
     const { checked } = await graded();
     expect(checked.changes).toEqual([
-      { hour: hourName(M3 - 21 * HOUR), removed: 2, restored: 0 },
-      { hour: hourName(M3 - 4 * HOUR), removed: 0, restored: 2 },
+      { hour: hourName(M7 - 21 * HOUR), removed: 2, restored: 0 },
+      { hour: hourName(M7 - 4 * HOUR), removed: 0, restored: 2 },
     ]);
   });
 });
 
 describe("alarms missed: each count is as at its midnight", { timeout: T }, () => {
   it("over three midnights, with an operator removed between two of them", async () => {
-    skip = (t) => t > M3 - 5 * HOUR && t < M5 + 7 * HOUR;
-    // Q0AA is counted at the 3rd day's midnight, before its removal, and not at those after it.
-    queue.push(...BASE().slice(0, 10), ...MORE(), removed("Q0AA", M3 + 3 * HOUR), ...calls("Q1FF", 2, M4 + 9 * HOUR));
-    await until(M5 + 13 * HOUR);
+    skip = (t) => t > M7 - 5 * HOUR && t < M9 + 7 * HOUR;
+    // Q0AA is counted at the 7th day's midnight, before its removal, and not at those after it.
+    queue.push(...BASE().slice(0, 10), ...MORE(), removed("Q0AA", M7 + 3 * HOUR), ...calls("Q1FF", 2, M8 + 9 * HOUR));
+    await until(M9 + 13 * HOUR);
     expect(countLines()).toMatchObject([
-      { midnight: hourName(M3), calls: 10, operators: 5 },
-      { midnight: hourName(M4), calls: 10, operators: 5 },
-      { midnight: hourName(M5), calls: 14, operators: 7 },
+      { midnight: hourName(M7), calls: 10, operators: 5 },
+      { midnight: hourName(M8), calls: 10, operators: 5 },
+      { midnight: hourName(M9), calls: 14, operators: 7 },
     ]);
     // Never committed before the hour before its midnight, though the chain catches up a day an alarm.
     for (const l of countLines()) expect(Date.parse(l.hour!)).toBeGreaterThanOrEqual(Date.parse(l.midnight) - HOUR);
-    expect(await readAt()).toBe(hourName(M5));
+    expect(await readAt()).toBe(hourName(M9));
     await graded();
   });
 
   it("an undo waits for the look, a removal does not, and neither is lost", async () => {
-    skip = (t) => t > M3 - 5 * HOUR && t < M3 + 9 * HOUR;
-    queue.push(...BASE(), ...MORE(), removed("Q0FF", M3 - 2 * HOUR));
-    await until(M3 + 4 * HOUR);
+    skip = (t) => t > M7 - 5 * HOUR && t < M7 + 9 * HOUR;
+    queue.push(...BASE(), ...MORE(), removed("Q0FF", M7 - 2 * HOUR));
+    await until(M7 + 4 * HOUR);
     const r = await call("/v0/removal", { method: "DELETE", body: { call: "Q0FF" } });
     expect([r.status, ((await r.json()) as { why: string }).why]).toEqual([409, "a midnight's count for the running score version is not written yet: try again in a few minutes"]);
     expect((await all<{ id: number; record: Rec }>("/v0/outcomes")).some((o) => o.record.call === "Q0FF")).toBe(false);
     await remove("Q0EE"); // since the midnight: still counted at it
     expect((await all<{ id: number; record: Rec }>("/v0/outcomes")).some((o) => o.record.call === "Q0EE")).toBe(false);
-    await until(M3 + 10 * HOUR);
-    expect(countLines()).toMatchObject([{ midnight: hourName(M3), calls: 10, operators: 5 }]);
+    await until(M7 + 10 * HOUR);
+    expect(countLines()).toMatchObject([{ midnight: hourName(M7), calls: 10, operators: 5 }]);
     expect(await undo("Q0FF")).toBe(200);
     expect(await undo("Q0EE")).toBe(200);
-    expect(await play([], M4 + 3 * HOUR)).toEqual([hourName(M4), "ok"]);
+    expect(await play([], M8 + 3 * HOUR)).toEqual([hourName(M8), "ok"]);
   });
 
   it("a removal before the midnight and an undo asked for before the 00:01 alarm", async () => {
-    queue.push(...BASE(), ...MORE(), removed("Q0FF", M3 - 30 * MIN));
-    await until(M3 + 30_000);
+    queue.push(...BASE(), ...MORE(), removed("Q0FF", M7 - 30 * MIN));
+    await until(M7 + 30_000);
     expect(await undo("Q0FF")).toBe(409);
-    await until(M3 + 2 * MIN);
+    await until(M7 + 2 * MIN);
     expect(await undo("Q0FF")).toBe(200);
-    expect(await play([], M4 + 3 * HOUR)).toEqual([hourName(M4), "ok"]);
+    expect(await play([], M8 + 3 * HOUR)).toEqual([hourName(M8), "ok"]);
   });
 
   it("a call sent late on a copy a removal held back, undone before its hour is hashed", async () => {
     // Q0FF's early copy is held back by the removal; a call sent at once after it stands, and is
     // long in the chain when the call made on the early copy comes in, near the midnight.
-    const day = M3 - 14 * HOUR;
+    const day = M7 - 14 * HOUR;
     let late: Rec;
     queue.push(...BASE().slice(0, 10), ...MORE(),
       { at: day, run: () => score("Q0FF", "Q1DX") },
       removed("Q0FF", day + 10_000),
       { at: day + 20_000, run: async () => { await score("Q0FF", "Q1EU"); await send(record("Q0FF", "Q1EU")); late = record("Q0FF", "Q1DX"); } },
-      { at: M3 - 10 * MIN, run: () => send(late) }, undone("Q0FF", M3 + 20 * MIN));
-    await until(M3 + 5 * MIN);
+      { at: M7 - 10 * MIN, run: () => send(late) }, undone("Q0FF", M7 + 20 * MIN));
+    await until(M7 + 5 * MIN);
     expect(countLines()).toMatchObject([{ calls: 11, operators: 6 }]);
-    expect(await play([], M4 + 3 * HOUR)).toEqual([hourName(M4), "ok"]);
+    expect(await play([], M8 + 3 * HOUR)).toEqual([hourName(M8), "ok"]);
   });
 
   it("a call held twice with two results, one record out at the midnight and put back since", async () => {
     // From a clock five minutes fast: the first record and the removal come before the copy, the second record after it.
-    const day = M3 - 14 * HOUR;
+    const day = M7 - 14 * HOUR;
     let r: Rec;
     queue.push(...BASE().slice(0, 10), ...MORE(),
       { at: day, run: () => send((r = record("Q0FF", "Q1DX", { t: day / 1000 + 300, logged: false }))) },
       removed("Q0FF", day + 10_000),
       { at: day + 200_000, run: () => score("Q0FF") },
-      { at: day + 210_000, run: () => send({ ...r, ok: false }) }, undone("Q0FF", M3 + 7 * HOUR));
-    await until(M3 + 5 * MIN);
+      { at: day + 210_000, run: () => send({ ...r, ok: false }) }, undone("Q0FF", M7 + 7 * HOUR));
+    await until(M7 + 5 * MIN);
     expect(countLines()).toMatchObject([{ calls: 11, operators: 6 }]); // back, the two disagree, and neither counts (decision 43)
-    expect(await play([], M4 + 3 * HOUR)).toEqual([hourName(M4), "ok"]);
+    expect(await play([], M8 + 3 * HOUR)).toEqual([hourName(M8), "ok"]);
   });
 });
 
 describe("no stray lines", { timeout: T }, () => {
-  it("a version withdrawn has no line after it, and none at all before the 3rd midnight; while a midnight waits it is not withdrawn", async () => {
+  it("a version withdrawn has no line after it, and none at all before the 7th midnight; while a midnight waits it is not withdrawn", async () => {
     queue.push(...BASE().slice(0, 10));
-    await until(M3 + 30_000);
+    await until(M7 + 30_000);
     expect((await call("/v0/versions/withdraw", { body: { version: 1 } })).status).toBe(409);
-    await until(M3 + 3 * HOUR);
+    await until(M7 + 3 * HOUR);
     expect((await call("/v0/versions/withdraw", { body: { version: 1 } })).status).toBe(200);
-    await until(M5 + HOUR);
+    await until(M9 + HOUR);
     expect(countLines()).toHaveLength(1);
 
     await fresh();
     queue.push(...BASE());
-    await until(M3 - 6 * HOUR);
+    await until(S1 + 5 * DAY);
     expect((await call("/v0/versions/withdraw", { body: { version: 1 } })).status).toBe(200);
-    await until(M5);
+    await until(M9);
     expect(countLines()).toEqual([]);
   });
 
   it("with no version announced, and before a version's reading window, nothing is written or refused", async () => {
     await fresh(false);
-    queue.push(...BASE(), removed("Q0AA", M3 - 30 * MIN));
-    await until(M3 + 30_000);
+    queue.push(...BASE(), removed("Q0AA", M7 - 30 * MIN));
+    await until(M7 + 30_000);
     expect(await undo("Q0AA")).toBe(200);
-    await until(M5);
+    await until(M9);
     expect(countLines()).toEqual([]);
   });
 
-  it("ends at the eighth week, undecided, with a line for each of its 54 midnights", async () => {
+  it("ends at the eighth week, undecided, with a line for each of its 50 midnights", async () => {
     queue.push(...BASE().slice(0, 10));
     await until(S1 + 60 * DAY);
     expect((await listed()).versions[0]).toMatchObject({ read: null, undecided: hourName(S1 + 56 * DAY) });
-    expect(countLines().map((l) => l.midnight)).toEqual(Array.from({ length: 54 }, (_, i) => hourName(M3 + i * DAY)));
+    expect(countLines().map((l) => l.midnight)).toEqual(Array.from({ length: 50 }, (_, i) => hourName(M7 + i * DAY)));
   });
 
   it("a read made while the next version is counted holds that one's lines, which it does not count, and each version has its own", async () => {
     queue.push(...BASE());
-    await until(M3 + 3 * HOUR);
-    const start = M3 + 8 * DAY;
+    await until(M7 + 3 * HOUR);
+    const start = M7 + 8 * DAY;
     expect(await announce(2, start)).toBe(201);
     // Alarms once a day here, each catching a day up: a line then comes a day later.
     queue.push(...["Q0AA", "Q0BB", "Q0CC", "Q0DD", "Q0EE", "Q0FF"].flatMap((op, i) => calls(op, 2, start + (5 + i) * HOUR)));
-    await until(start + 6 * DAY - 58 * MIN);
-    expect(countLines().map((l) => [l.version, l.midnight])).toEqual([[1, hourName(M3)], [2, hourName(start + 3 * DAY)]]);
+    await until(start + 10 * DAY - 58 * MIN);
+    expect(countLines().map((l) => [l.version, l.midnight])).toEqual([[1, hourName(M7)], [2, hourName(start + 7 * DAY)]]);
     const { read, checked } = await graded();
     expect(checked.midnights).toBe(1);
     expect(read.after.flatMap((h) => h.lines).filter((l) => l.includes('"version":2'))).toHaveLength(1);
@@ -861,29 +863,29 @@ describe("what a line says", { timeout: T }, () => {
 
   it("holds the version, the midnight and two counts, those of /v0/stats that day", async () => {
     queue.push(...BASE());
-    await until(M3 + 30 * MIN);
+    await until(M7 + 30 * MIN);
     const { line } = db.prepare("SELECT line FROM chain_lines WHERE hour IS NULL").get() as { line: string };
-    expect(line).toBe(`{"calls":12,"midnight":"2027-01-26T00:00:00Z","operators":6,"version":1}`);
+    expect(line).toBe(`{"calls":12,"midnight":"2027-01-30T00:00:00Z","operators":6,"version":1}`);
     expect(await gate()).toMatchObject({ calls: 12, operators: 6 });
     // A removal since the midnight is out of the public figure at once, and stays in the line.
     await remove("Q0FF");
-    at(M3 + 36 * MIN); // past the five minutes a reply is reused
+    at(M7 + 36 * MIN); // past the five minutes a reply is reused
     expect(await gate()).toMatchObject({ calls: 10, operators: 5 });
-    await until(M3 + 3 * HOUR);
+    await until(M7 + 3 * HOUR);
     expect(countLines()).toMatchObject([{ calls: 12, operators: 6 }]);
   });
 
   it("gives neither count under five operators, as /v0/stats; the check and the verdict accept it and say so", async () => {
     queue.push(...BASE().slice(0, 8), ...MORE());
-    await until(M3 + 30 * MIN);
+    await until(M7 + 30 * MIN);
     const { line } = db.prepare("SELECT line FROM chain_lines WHERE hour IS NULL").get() as { line: string };
-    expect(line).toBe(`{"calls":null,"midnight":"2027-01-26T00:00:00Z","operators":null,"version":1}`);
+    expect(line).toBe(`{"calls":null,"midnight":"2027-01-30T00:00:00Z","operators":null,"version":1}`);
     expect(await gate()).toMatchObject({ calls: null, operators: null });
-    expect(await play([], M5 + 3 * HOUR)).toEqual([hourName(M5), "ok"]);
+    expect(await play([], M9 + 3 * HOUR)).toEqual([hourName(M9), "ok"]);
     // At five, both.
     expect(countLines()).toMatchObject([{ calls: null, operators: null }, { calls: 10, operators: 5 }, { calls: 12, operators: 6 }]);
     const { checked, g } = await graded();
-    const hidden = `  ${hourName(M3)}: fewer than 5 operators were counted, so the count of their calls is not shown; scored calls shown 8 from 4; removed rows 0`;
+    const hidden = `  ${hourName(M7)}: fewer than 5 operators were counted, so the count of their calls is not shown; scored calls shown 8 from 4; removed rows 0`;
     expect(countsSaid(checked.counts, SIZE)).toContain(hidden);
     // The verdict, whose output is published, holds the operators against the export and gives none of its figures.
     expect(countsSaid(g.midnights, SIZE)).toContain(`${hidden}; only "fewer than 5 operators" was checked against the export, not the calls, and the export's figures are not shown`);
@@ -928,9 +930,9 @@ describe("random stories on an honest server", { timeout: 24 * HOUR }, () => {
       else expect(got.refused.filter((x) => !x.why.startsWith("t: "))).toEqual([]); // over seven days old by now
     };
     const made: Rec[] = [], events: Event[] = [], want = new Map<string, { calls: number; operators: number }>();
-    // From half a day before the 3rd midnight back to two days, or after it: the size is met about when the removals come.
+    // From half a day before the 7th midnight back to two days, or after it: the size is met about when the removals come.
     for (const op of OPS) {
-      const from = rnd() < 0.4 ? S1 + some(24) * HOUR : M3 - 2 * DAY + some(80) * HOUR;
+      const from = rnd() < 0.4 ? S1 + some(5 * 24) * HOUR : M7 - 2 * DAY + some(80) * HOUR;
       for (let i = 1 + some(4); i > 0; i--) {
         const t = from + some(rnd() < 0.5 ? HOUR : DAY), how = rnd(), wait = rnd() < 0.7 ? 1000 : some(rnd() < 0.5 ? 3 * HOUR : 30 * HOUR);
         const dx = ["Q1DX", "Q1EU"][some(2)]!;
@@ -941,7 +943,7 @@ describe("random stories on an honest server", { timeout: 24 * HOUR }, () => {
       }
     }
     const near = () => {
-      const m = M3 + some(4) * DAY, x = rnd();
+      const m = M7 + some(4) * DAY, x = rnd();
       if (x < 0.25) return m + some(MIN); // between the midnight and its look
       return m + Math.floor((rnd() - 0.5) * (x < 0.5 ? 40 * MIN : x < 0.8 ? 8 * HOUR : 3 * DAY));
     };
@@ -961,7 +963,7 @@ describe("random stories on an honest server", { timeout: 24 * HOUR }, () => {
     // A record sent again, which brings a removed one back as of now, some of them while a midnight waits for its look.
     for (let k = some(3); k > 0; k--) events.push({ at: near(), run: () => (made.length ? sendAgain(() => made[some(made.length)]!)() : null) });
     // What stood at each midnight itself, counted from the export before anything of that day.
-    for (let m = M3; m <= M3 + 5 * DAY; m += DAY) {
+    for (let m = M7; m <= M7 + 5 * DAY; m += DAY) {
       events.unshift({ at: m, run: async () => {
         const rows = (await all<{ id: number; at: number; from: string; record: Rec }>("/v0/outcomes")).filter((o) => o.at >= S1 && o.at < m && o.record.t * 1000 >= S1 && o.record.t * 1000 < m);
         const { counted } = countCalls(rows as never, (await all("/v0/scores")) as never, S1 / 1000, undefined, 1);
@@ -969,19 +971,19 @@ describe("random stories on an honest server", { timeout: 24 * HOUR }, () => {
       } });
     }
     if (rnd() < 0.3) {
-      const gap = M3 + some(3) * DAY - some(20) * HOUR, end = gap + some(rnd() < 0.7 ? 30 : 80) * HOUR;
+      const gap = M7 + some(3) * DAY - some(20) * HOUR, end = gap + some(rnd() < 0.7 ? 30 : 80) * HOUR;
       skip = (t) => t > gap && t < end;
     } else skip = () => false;
     queue.push(...events);
-    const late = rnd() < 0.08 ? 35 * DAY : 0, pull = M3 + 5 * DAY + some(10) * HOUR + 2 * MIN;
+    const late = rnd() < 0.08 ? 35 * DAY : 0, pull = M7 + 5 * DAY + some(10) * HOUR + 2 * MIN;
     // Pulled as soon as the read is given or some days later.
-    for (let t = rnd() < 0.5 ? M3 + 3 * HOUR + 2 * MIN : pull; t <= pull; t += HOUR) {
+    for (let t = rnd() < 0.5 ? M7 + 3 * HOUR + 2 * MIN : pull; t <= pull; t += HOUR) {
       await until(t);
       if ((await readRoute()).status === 200) break;
     }
     if (late) await until(Math.floor((Date.now() + late) / DAY) * DAY + 23 * HOUR + 2 * MIN);
     const lines = countLines(), read = await readAt();
-    expect(lines.map((l) => l.midnight), `seed ${seed}`).toEqual(lines.map((_, i) => hourName(M3 + i * DAY)));
+    expect(lines.map((l) => l.midnight), `seed ${seed}`).toEqual(lines.map((_, i) => hourName(M7 + i * DAY)));
     for (const l of lines) {
       const w = want.get(l.midnight);
       if (w) expect([l.calls, l.operators], `seed ${seed}, ${l.midnight}`).toEqual(w.operators >= 5 ? [w.calls, w.operators] : [null, null]);

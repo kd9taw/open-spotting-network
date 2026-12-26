@@ -20,7 +20,7 @@
 // Or a line is canonical {calls, midnight, operators, version}: what the server counted for the
 // version's read size at one UTC midnight, the counted calls and the operators who made them, both
 // null under five operators, as GET /v0/stats hides them.
-// From the 3rd midnight after a version's start to its read there is one for each,
+// From the 7th midnight after a version's start to its read there is one for each,
 // and the read is at the first that meets the size. It is written once the server has counted that
 // midnight, in small steps in the minutes after the hourly alarm that follows it, and committed in
 // the hour before the midnight, or in a later one after missed alarms.

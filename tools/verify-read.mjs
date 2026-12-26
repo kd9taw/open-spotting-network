@@ -2,14 +2,14 @@
 // the hourly chain: recomputes each hour's commitment from its salts, rows and lines, and
 // checks that every row shown as removed was removed by a line committed after its hour,
 // and not undone. Then checks the read's midnight by the count lines in those hours: one for each
-// midnight from the 3rd day after the version's start, the read being at the first that meets
+// midnight from the 7th day after the version's start, the read being at the first that meets
 // decision 151's size (tools/midnight-lines.mjs). Exits non-zero on any mismatch. The rule is in
 // src/fingerprints.ts.
 //
 // It prints each count beside what the read shows of that midnight, so that one resting on rows
 // removed since is seen, and lists the lines committed late (countsSaid): neither is a mismatch.
 //
-// It also lists the removals and undos committed from two days before the 3rd midnight to the pull,
+// It also lists the removals and undos committed from two days before the 7th midnight to the pull,
 // as the hour and the number of call rows, since one of those can have moved the read (changesOf).
 //
 //   node tools/verify-read.mjs <read.json> <fingerprints/v0.jsonl>
@@ -158,7 +158,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const r = await verifyRead(read, chain);
     console.log(`ok: ${r.hours} graded hour(s), ${r.rows} row(s) shown, ${r.removed} removed`);
     console.log(`version ${read.version}: graded ${read.from} to before ${read.to}, lines to ${read.until}, read at ${read.at}`);
-    console.log(`${r.midnights} midnight(s) counted from the 3rd day, the read at the first that meets the size`);
+    console.log(`${r.midnights} midnight(s) counted from the 7th day, the read at the first that meets the size`);
     for (const l of [...countsSaid(r.counts), ...changesSaid(read)]) console.log(l);
     if (out) {
       writeFileSync(out, `${JSON.stringify(read)}\n`);
