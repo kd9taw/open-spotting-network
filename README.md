@@ -8,7 +8,7 @@
   </a>
 </p>
 
-<h1 align="center">Can I work it now?</h1>
+<h1 align="center">Measured answers for your station</h1>
 
 <p align="center">An open network for ham radio spotting.</p>
 
@@ -29,16 +29,17 @@
 
 ---
 
-A spot says someone heard the station. Your own decode says you hear it. Neither says it
-will hear you. So you call, and you find out the slow way.
+Which bands are open from your area. Which DX is likely to be heard there in the next
+hour. Where your own signal is likely to be heard. How your station compares with the
+stations around it.
 
-The Open Spotting Network (OSN) is an open project working on the missing part: a number
-beside each station you decode, the chance that your call ends in a contact. It is still
-being learned, so nobody sees one yet, and it needs your calls: the ones that worked and
-the ones that did not.
+All of it is worked out from real reception reports, more than 30 million a day. The Open
+Spotting Network (OSN) keeps them as an open, long-term record of how ham signals travel,
+and with the operator's consent adds what no spot holds: what the radio decoded, whom the
+operator called, and whether a contact followed.
 
-This repository holds the code of the trial ("phase 0"): a small server, a library of
-shared rules, and a companion program for WSJT-X users.
+This repository holds the code: the server, a library of shared rules, and a companion
+program for WSJT-X users.
 
 ## What you can use today
 
