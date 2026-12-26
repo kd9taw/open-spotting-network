@@ -79,8 +79,8 @@ As of 9 December 2026:
 - **The trial** is running, and open to everyone.
 - **The score.** Version 1 did not pass its test, on calls made from 13 to 25 December
   2026 (UTC): its two forms were 6.4% and 6.7% better than the stronger baseline, and at
-  least 8% was needed. Scores stay hidden while a new version learns from more calls. Every
-  station shows
+  least 8% was needed before the public test described next. Scores stay hidden while a new
+  version learns from more calls. Every station shows
   a dash.
 - **The test** needs at least 3,000 calls from at least 150 operators, over at least 14
   days. The score gets at most three tries, and must beat the baseline by at least 6%.

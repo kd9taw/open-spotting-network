@@ -655,8 +655,10 @@ sending figure on that card for FT8 and the band asked about (`sending.db`), as 
 
 - It is a number of dB from -30 to 30, with at most one decimal and no plus sign. The server rounds
   it to a whole dB.
-- Send `offset=none` when the card was read and has no sending figure for FT8 on the band. Leave
-  `offset` out when the program has not read the card. The three give different chances.
+- When the card has no sending figure for FT8 on the band, leave `offset` out. Send `offset=none`
+  only when the program also knows that nobody has reported the station for an hour or more: for
+  a station that is being reported, `none` makes the chances worse (graded on 21 to 26 December
+  2026: about 13% more error). The three choices give different chances.
 - If the card's `status` is `provisional`, leave `offset` out, whatever `sending` holds: the server's
   forecast was fitted only with the figures of full cards.
 - It is never a guess, and never a figure for more power or another antenna: the server was not
