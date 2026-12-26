@@ -202,6 +202,13 @@ describe("promise 3: the three GETs answer per their schemas, with credit, CORS 
     expect(r.status).toBe(304);
   });
 
+  // A compressed reply leaves the edge with its ETag made weak, W/"...", and a client sends that back.
+  it("answers 304 to the weak form, a list holding it, and *, and 200 to anything else", async () => {
+    const status = async (value: string) => (await get("/v0/stations/Q1DX/card", { headers: { "if-none-match": value } })).status;
+    for (const same of [`W/"${AS_OF}"`, `"1", W/"${AS_OF}"`, `"${AS_OF}","1"`, "*"]) expect(await status(same), same).toBe(304);
+    for (const other of ['"1"', 'W/"1", "2"', `${AS_OF}`, `"${AS_OF}0"`]) expect(await status(other), other).toBe(200);
+  });
+
   it("the expected report at the other station: the full line when both have a hearing figure", async () => {
     const { r, body } = await json("/v0/stations/Q1DX/at/Q2DX?band=20m&snr=-10");
     expect(r.status).toBe(200);

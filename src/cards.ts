@@ -92,6 +92,10 @@ export async function cardRoute(request: Request, url: URL, d: Deps): Promise<Re
   return cached(request, key, d, () => atReply(call, other, band, snr, mode, d));
 }
 
+/** Whether If-None-Match names this ETag: a list or *, weak or strong alike (RFC 9110, 13.1.2). The edge makes a compressed reply's ETag weak. */
+const noneMatch = (header: string | null, etag: string) =>
+  header !== null && (header.trim() === "*" || [...header.matchAll(/"[^"]*"/g)].some(([tag]) => tag === etag));
+
 /** Kept at the edge for an hour under a key that names only what was asked; a run's end is the ETag. */
 async function cached(request: Request, key: URL, d: Deps, build: () => Promise<Response>): Promise<Response> {
   const keyRequest = new Request(key);
@@ -101,7 +105,7 @@ async function cached(request: Request, key: URL, d: Deps, build: () => Promise<
     if (reply.status === 200) await d.cache.put(keyRequest, reply.clone());
   }
   const etag = reply.headers.get("etag");
-  if (etag && request.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers: { etag, "cache-control": reply.headers.get("cache-control") ?? "" } });
+  if (etag && noneMatch(request.headers.get("if-none-match"), etag)) return new Response(null, { status: 304, headers: { etag, "cache-control": reply.headers.get("cache-control") ?? "" } });
   return reply;
 }
 const answer = (body: unknown, asOf: number, maxAge = CACHE_S) => Response.json(body, { headers: { "cache-control": `public, max-age=${maxAge}`, etag: `"${asOf}"` } });
