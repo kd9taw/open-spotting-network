@@ -4,14 +4,14 @@
 // signature. The capture is made up, with Q-prefixed calls; the key is made up too.
 import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { createServer, type Server } from "node:http";
+import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { META_KEY, TEXT, WITHHELD_KEY, cardRoute, frozenKey, shardKey, shardOf } from "../src/cards";
 import { PROVISIONAL_KEY, STATE_KEY, readFrozen } from "../src/provisional";
-import { authorization } from "./r2.mjs";
+import { authorization, r2Store } from "./r2.mjs";
 import { KEEP_DAYS, fresh } from "./cards-daily.mjs";
 import { rbnTsv } from "./rbn-summaries.mjs";
 
@@ -33,6 +33,8 @@ const capHeld = buckets[CAP]!, held = buckets[CRD]!;
 const log: { bucket: string; method: string; key: string; keyId: string }[] = [];
 /** Every PUT's body as sent, whether it was taken or refused. */
 const attempted = new Map<string, Buffer>();
+/** The last PUT's headers. */
+let putHeaders: IncomingHttpHeaders = {};
 let badSignatures = 0;
 let failPut: (key: string) => boolean = () => false;
 let server: Server, endpoint = "";
@@ -50,7 +52,7 @@ beforeAll(async () => {
       const k = [CARDS_KEY, CAPTURE_KEY].find((x) => x.id === keyId);
       const expected = k && authorization({
         method: req.method!, path: url.pathname, query, payloadHash: String(h["x-amz-content-sha256"]),
-        headers: { host: String(h.host), "x-amz-content-sha256": String(h["x-amz-content-sha256"]), "x-amz-date": String(h["x-amz-date"]) },
+        headers: Object.fromEntries((/SignedHeaders=([^,]+)/.exec(String(h.authorization))?.[1] ?? "").split(";").map((n) => [n, String(h[n])])),
         accessKeyId: k.id, secretAccessKey: k.secret, region: "auto", service: "s3", amzDate: String(h["x-amz-date"]),
       });
       if (!k || h.authorization !== expected) {
@@ -80,7 +82,9 @@ beforeAll(async () => {
       if (req.method === "GET") return store.has(key) ? res.writeHead(200).end(store.get(key)) : res.writeHead(404).end();
       if (req.method === "PUT") {
         attempted.set(key, body);
+        putHeaders = h;
         if (failPut(key)) return res.writeHead(500).end();
+        if (key === "locked-test") return res.writeHead(409).end("<?xml version=\"1.0\"?><Error><Code>ObjectLockedByBucketPolicy</Code><Message>x</Message></Error>");
         store.set(key, body);
         return res.writeHead(200).end();
       }
@@ -534,5 +538,21 @@ describe("the RBN station check: off unless switched on, and never without its s
     const code = readFileSync(".github/workflows/cards.yml", "utf8").replace(/^\s*#.*$/gm, "");
     expect(code).toMatch(/\n          RBN_CHECK: "off"\n/);
     expect(code.match(/RBN_CHECK/g)).toHaveLength(1);
+  });
+});
+
+describe("the bucket client", () => {
+  it("sends and signs the headers a put is given", async () => {
+    const store = r2Store({ endpoint, bucket: CRD, accessKeyId: CARDS_KEY.id, secretAccessKey: CARDS_KEY.secret });
+    await store.put("headers-test", "x", { "content-type": "text/csv", "cache-control": "public, max-age=300" });
+    expect(putHeaders).toMatchObject({ "content-type": "text/csv", "cache-control": "public, max-age=300" });
+    expect(String(putHeaders.authorization)).toContain("SignedHeaders=cache-control;content-type;host;");
+    held.delete("headers-test");
+  });
+
+  it("gives the status and the store's error code of a refused put, and prints neither the body nor the key id", async () => {
+    const store = r2Store({ endpoint, bucket: CRD, accessKeyId: CARDS_KEY.id, secretAccessKey: CARDS_KEY.secret });
+    const refused = await store.put("locked-test", "x").catch((e: unknown) => e);
+    expect(refused).toMatchObject({ status: 409, code: "ObjectLockedByBucketPolicy", said: true, message: "bucket PUT locked-test: HTTP 409" });
   });
 });

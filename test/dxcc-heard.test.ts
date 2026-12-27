@@ -21,6 +21,17 @@ vi.mock("cloudflare:sockets", () => ({
   },
 }));
 
+/** Every copy the bridge began to keep: each ends when its object is written, or given up. */
+const keeping: Promise<void>[] = [];
+vi.mock("../src/issued", async (original) => {
+  const real = await original<typeof import("../src/issued")>();
+  return { ...real, keepIssued: (...a: Parameters<typeof real.keepIssued>) => {
+    const kept = real.keepIssued(...a);
+    keeping.push(kept);
+    return kept;
+  } };
+});
+
 const { FeedBridge } = await import("../src/feed-bridge");
 const { BandStore } = await import("../src/band-store");
 const { default: worker } = await import("../src/index");
@@ -83,10 +94,11 @@ const inside = (f: Feed = feed) => f as unknown as Inside;
 
 /** The bridge object over `db`, its reload done. */
 async function start(vars: Record<string, string> = {}) {
+  const puts = archivePuts; // a copy still being written when its test ends lands in that test's own
   const ARCHIVE = {
     put: async (key: string, bytes: Uint8Array) => {
       if (failPuts) throw new Error("bucket down");
-      archivePuts.set(key, bytes);
+      puts.set(key, bytes);
     },
     get: async (key: string) => {
       expect(key).toBe(WITHHELD_KEY);
@@ -539,7 +551,8 @@ describe("areas and entities only", () => {
 });
 
 describe("kept as issued (decision 203): one object a pass, written by the bridge, never by a request", () => {
-  const settle = () => new Promise((r) => setTimeout(r, 30));
+  /** The copies begun are written: a pass begins its copy before the reply it answers is given. */
+  const settle = () => Promise.all(keeping);
   const kept = () => [...archivePuts.keys()].filter((k) => k.startsWith("issued/v1/dxcc-heard/")).sort();
   const unzip = (key: string) => new Response(new Blob([archivePuts.get(key)!]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
   /** A request from a data centre of its own: its own empty edge cache. */

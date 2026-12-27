@@ -44,6 +44,10 @@ let now: number;
 let rows: FakeRows;
 let events: string[];
 let sq = 0;
+/** The stores the running test made. */
+let stores: Set<BandStore>;
+/** For the tests that work for a third of a second to 1.5 s on an idle machine: a busy one takes many times that. */
+const LONG = { timeout: 60_000 };
 
 const spot = (senderCall: string, receiverCall: string, extra: Partial<Spot> = {}): Spot => ({
   sq: ++sq, freqHz: 14074000, band: "20m", mode: "FT8", snrDb: -10, rxTime: Math.floor(now / 1000),
@@ -51,8 +55,11 @@ const spot = (senderCall: string, receiverCall: string, extra: Partial<Spot> = {
 });
 
 /** A window is ready here however few spots these small fixtures hold; "a quiet feed" below tests the server's own floor. */
-const make = (extra: { quietSpots?: number; maxHotSpots?: number; maxNames?: number; maxRowSpots?: number; rows?: CaptureRows; snapshot?: PlaceSnapshot } = {}) =>
-  new BandStore({ now: () => now, rows, maxBytes: 1e9, onEvent: (kind) => void events.push(kind), quietSpots: 0, ...extra });
+const make = (extra: { quietSpots?: number; maxHotSpots?: number; maxNames?: number; maxRowSpots?: number; rows?: CaptureRows; snapshot?: PlaceSnapshot } = {}) => {
+  const s = new BandStore({ now: () => now, rows, maxBytes: 1e9, onEvent: (kind) => void events.push(kind), quietSpots: 0, ...extra });
+  stores.add(s);
+  return s;
+};
 
 /** A store on a capture of its own that has known every row for over two hours: loaded empty, long ago. */
 async function warm(extra: Parameters<typeof make>[0] = {}) {
@@ -65,6 +72,8 @@ async function warm(extra: Parameters<typeof make>[0] = {}) {
 
 /** Hands `spots` to the store as one batch at second `sec` (and `ms` past it). */
 async function at(s: BandStore, sec: number, spots: Spot[], ms = 0) {
+  // A test that ran out of time goes on running: it may not move the next one's clock.
+  if (!stores.has(s)) throw new Error("the test this store belongs to is over");
   now = sec * 1000 + ms;
   await s.add(spots);
 }
@@ -72,6 +81,7 @@ async function at(s: BandStore, sec: number, spots: Spot[], ms = 0) {
 beforeEach(() => {
   rows = new FakeRows();
   events = [];
+  stores = new Set();
 });
 
 const ln = Math.log;
@@ -274,7 +284,7 @@ describe("the 30-minute ring", () => {
     };
     const own = () => warm({ quietSpots: undefined });
 
-    it("is ready at the floor in every 5 minutes, and short below it", async () => {
+    it("is ready at the floor in every 5 minutes, and short below it", LONG, async () => {
       const enough = await own();
       await feed(enough, T0 - 1800, T0, 500);
       expect((await ask(enough, T0)).state).toBe("ready");
@@ -283,7 +293,7 @@ describe("the 30-minute ring", () => {
       expect(await ask(under, T0)).toEqual({ state: "short", row: T0 * 1000, inputs: [null] });
     });
 
-    it("stays short once spots are back after an outage, until the outage has left the window", async () => {
+    it("stays short once spots are back after an outage, until the outage has left the window", LONG, async () => {
       const s = await own();
       await feed(s, T0 - 3600, T0, 600);
       await feed(s, T0, T0 + 1800, 1); // nearly silent, and never stale
@@ -300,7 +310,7 @@ describe("the 30-minute ring", () => {
       expect(seen.every(([after, state]) => state === (after < ready ? "short" : "ready"))).toBe(true);
     });
 
-    it("sees 6 silent minutes anywhere in the window, and not a gap of three", async () => {
+    it("sees 6 silent minutes anywhere in the window, and not a gap of three", LONG, async () => {
       for (const from of [T0 - 1800, T0 - 1500, T0 - 1110, T0 - 600, T0 - 410]) {
         const s = await own();
         await feed(s, T0 - 1800, from, 600);
@@ -313,7 +323,7 @@ describe("the 30-minute ring", () => {
       expect((await ask(s, T0)).state).toBe("ready");
     });
 
-    it("is worked out for the request's own second: with nothing new, an outage leaves the window as time goes on", async () => {
+    it("is worked out for the request's own second: with nothing new, an outage leaves the window as time goes on", LONG, async () => {
       const s = await own();
       await feed(s, T0 - 3600, T0 - 1710, 1);
       await feed(s, T0 - 1710, T0 - 1410, 600);
@@ -419,7 +429,7 @@ describe("after a restart (promise 3)", () => {
     expect((await ask(T0 + 7199)).state).toBe("ready");
   });
 
-  it("reports cold after a reload that failed part-way, until two hours of rows have come since", async () => {
+  it("reports cold after a reload that failed part-way, until two hours of rows have come since", LONG, async () => {
     now = T0 * 1000;
     const live = make();
     await live.load();
@@ -507,7 +517,7 @@ describe("after a restart (promise 3)", () => {
       expect(events).toEqual([]);
     });
 
-    it("gives a full reload's result from every snapshot the run saved, reading two hours only for those older than two hours", async () => {
+    it("gives a full reload's result from every snapshot the run saved, reading two hours only for those older than two hours", LONG, async () => {
       const saved = await run();
       const want = await full();
       let used = 0, fell = 0;
@@ -530,7 +540,7 @@ describe("after a restart (promise 3)", () => {
       expect(fell).toBe(7);
     });
 
-    it("falls back to the full two-hour reload, with the same result, when the snapshot is missing, stale or unreadable", async () => {
+    it("falls back to the full two-hour reload, with the same result, when the snapshot is missing, stale or unreadable", LONG, async () => {
       const saved = await run();
       const good = saved.read()!;
       const gz = async (text: string) => new Uint8Array(await new Response(new Blob([new TextEncoder().encode(text)]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
@@ -614,7 +624,7 @@ describe("after a restart (promise 3)", () => {
 });
 
 describe("replaying the capture (promise 4: one implementation)", () => {
-  it("gives, at each request's second and row, exactly the window the live store gave", async () => {
+  it("gives, at each request's second and row, exactly the window the live store gave", LONG, async ({ signal }) => {
     // Loaded on an empty capture just before the first batch, as the replay will see it.
     now = (T0 - 3 * 3600) * 1000;
     const live = make({ maxRowSpots: 2 });
@@ -643,6 +653,7 @@ describe("replaying the capture (promise 4: one implementation)", () => {
     // taking the rows up to the one the live store had when it answered.
     const replay = make({ maxRowSpots: 2 });
     for (const a of asked) {
+      signal.throwIfAborted(); // out of time: the clock is the next test's
       now = a.at * 1000;
       const row = (a.want as { row: number }).row;
       await replay.follow(row);
@@ -703,7 +714,7 @@ describe("hears you reads 25 minutes only (promise 2)", () => {
 });
 
 describe("a request's work in a burst", () => {
-  it("reads what the operator and the asked stations sent, each station once until the window moves, never the ring", async () => {
+  it("reads what the operator and the asked stations sent, each station once until the window moves, never the ring", LONG, async () => {
     const s = await warm();
     const asked = Array.from({ length: 100 }, (_, i) => `Q0A${i}`), sent = (n: number) => asked.flatMap((c) => Array.from({ length: n }, (_, i) => spot(c, `Q0R${i}`)));
     await at(s, T0 - 60, [...Array.from({ length: 20_000 }, (_, i) => spot(`Q0Z${i % 900}`, `Q0A${i % 100}`)), ...sent(5), ...Array.from({ length: 7 }, (_, i) => spot("Q0OP", `Q0R${i}`))]);
@@ -720,7 +731,7 @@ describe("a request's work in a burst", () => {
     expect(await burst()).toEqual({ read: 100 * 11 + 60 * 7, n30: 6 });
   });
 
-  it("gives what a pass over every spot gives, while the ring goes round and names are dropped", async () => {
+  it("gives what a pass over every spot gives, while the ring goes round and names are dropped", LONG, async () => {
     const s = await warm({ maxHotSpots: 300, maxNames: 20 });
     const all: { s: number; x: Spot }[] = [];
     let seed = 1;
