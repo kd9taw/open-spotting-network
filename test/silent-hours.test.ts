@@ -183,6 +183,10 @@ const kept = (held: Map<string, unknown>) =>
 it("promise 4: on a normal day the replies and every stored figure are byte for byte what they were before", async () => {
   const { env, held } = server([], thisHour(BUSY));
   const r = await replies(env);
+  // The counts by band the trends read came later (test/dxcc-trend.test.ts); all else in the state is as it was.
+  const { pairs, ...state } = JSON.parse(held.get("dxcc/state.json") as string);
+  expect(Object.keys(pairs)).toHaveLength(1);
+  held.set("dxcc/state.json", JSON.stringify(state));
   const now = { replies: await hashes(Object.entries(r.text)), kept: await kept(held) };
   expect(now).toEqual(golden);
 });

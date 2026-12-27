@@ -574,8 +574,7 @@ kept one can arrive with a longer `max-age` than the server gave it. The report 
 - 400: the request is wrong. Read `why`, and do not send the same request again.
 - 503: there are no figures, they are out of date, or the server cannot make them just now. The body
   also has `asOf`, the time of the last figures, or null (not in Task L). Show that there are no
-  figures. Wait 60 seconds before the first retry, as `Retry-After` says (a web page cannot read that
-  header here, and Task L sends none).
+  figures. Wait 60 seconds before the first retry, as `Retry-After` says (Task L sends none).
   This is the one exception to rule 12. If that retry fails too, go on with the waits of Task B: 120,
   240, 480, then 600 seconds.
 - No reply, any other 5xx, or a body that does not parse: the waits of Task B from the start, 120
