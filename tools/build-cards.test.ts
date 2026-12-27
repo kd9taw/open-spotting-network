@@ -131,9 +131,9 @@ describe("fix 2: the daily run judges the provisional figures against its own", 
     },
   });
   const figures = { Q1A: { "20m": [2.5, null], "40m": [1, -1], "15m": [0, null] }, Q1B: { "20m": [0, 0] }, Q1C: { "20m": [-1, 1] }, Q1D: { "20m": [null, 3] } } as Record<string, Record<string, [number | null, number | null]>>;
-  it("each figure against the daily figure for the same station-band, by receivers 10-29 and 30+; held-back figures judged too", () => {
-    // Q1A 20m |1 - 2.5|, Q1C |0 - -1| (held back, not yet checked, still judged); Q1A 40m |3 - 1|.
-    expect(judgeProvisional(doc(START + 86400 + 600), "FT8", figures, START)).toEqual([{ sum: 2.5, n: 2 }, { sum: 2, n: 1 }]);
+  it("each figure at 30+ receivers against the daily figure for the same station-band, held-back figures too; under 30 none is counted", () => {
+    // Q1A 40m |3 - 1|; Q1A 20m and Q1C have 12 receivers.
+    expect(judgeProvisional(doc(START + 86400 + 600), "FT8", figures, START)).toEqual([{ sum: 0, n: 0 }, { sum: 2, n: 1 }]);
     // Each mode against its own figures: FT4 has none for these stations.
     expect(judgeProvisional(doc(START + 86400 + 600), "FT4", {}, START)).toEqual([{ sum: 0, n: 0 }, { sum: 0, n: 0 }]);
     expect(judgeProvisional(doc(START + 86400 + 600), "FT4", { Q1A: { "20m": [8, null] } }, START)).toEqual([{ sum: 0, n: 0 }, { sum: 1, n: 1 }]);
@@ -250,6 +250,21 @@ describe("the daily run's cards and the WSPR hearing check, as files", () => {
     expect(stationOf(frozen, "Q9NONE")).toBe(-1);
     // No provisional figures were given to judge; the run before judged enough at 10-29 only.
     expect(frozen.header.provisionalHeld).toEqual([null, TEXT.tooFew]);
+    // Early figures: each run's cases beside its other items, its figures in the file read 7 runs later, FT8 only.
+    const file = (p: string) => JSON.parse(readFileSync(join(cwd, "data", "pairs", p), "utf8"));
+    const none = { sum: 0, inside: 0, n: 0 };
+    expect(file(`runs/FT8/${DAY}.json`)).toMatchObject({ direction: expect.any(Object), provisional: expect.any(Array), early: { firstDay: [none, none], daily: [none, none] } });
+    expect(file(`runs/FT4/${DAY}.json`)).not.toHaveProperty("early");
+    const kept = (mode: string) => JSON.parse(gunzipSync(readFileSync(join(cwd, "data", "pairs", "figures", mode, `${DAY}.json.gz`))).toString());
+    expect(kept("FT8").early).toEqual({});
+    expect(kept("FT4")).not.toHaveProperty("early");
+    expect(frozen.header.early).toEqual({ held: [null, null], few: expect.any(Array) });
+    expect(readFrozen(new Uint8Array(readFileSync(join(v1, "frozen", "FT4.json")))).header).not.toHaveProperty("early");
+    // In the meta file they are beside the modes, where a server from before does not look.
+    const seeded = { figure: null, inside: null, n: 0, pass: true, runs: expect.any(Number), seed: expect.any(Object) };
+    expect(JSON.parse(meta).early).toEqual({ FT8: { checks: { firstDay: { "15-29": seeded, "30+": seeded }, daily: { "15-29": seeded, "30+": seeded } }, floors: { mean: 2.5, inside: 0.75 } } });
+    expect(JSON.stringify(JSON.parse(meta).modes)).not.toContain("early");
+    expect(printed.cards.early).toEqual(JSON.parse(meta).early.FT8.checks);
   }, 120_000);
 
   it("wspr-check: its own file, labelled CC BY-NC, no callsign, and nothing added to the cards", () => {

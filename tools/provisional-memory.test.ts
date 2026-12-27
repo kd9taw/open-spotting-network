@@ -12,6 +12,9 @@ import { afterAll, describe, expect, it } from "vitest";
 import { frozenKey } from "../src/card-shape";
 import { LIMITS, STATE_KEY, frozenText, openProvisional } from "../src/provisional";
 
+/** Early figures on, and every area on the short list: the longest header a run can write. */
+const EARLY_HEADER = { held: [null, null] as [null, null], few: Array.from({ length: 11 * 324 }, (_, k) => k) };
+
 describe("fix 3: the frozen offsets are small in the cron's isolate", () => {
   // The cron runs in the Worker's 128 MB scheduled isolate. Offsets for 150,000 stations x 3
   // bands in each mode, as large as a busy week's: what opening them keeps in memory, measured
@@ -28,7 +31,7 @@ describe("fix 3: the frozen offsets are small in the cron's isolate", () => {
       for (let i = 0; i < calls.length; i++) for (const band of [3, 5, 7]) offsets.push(i * 11 + band, Math.round((rnd() * 12 - 6) * 1000) / 1000, Math.round((rnd() * 10 - 5) * 1000) / 1000);
       const middle: number[] = [];
       for (let k = 0; k < 11 * 324; k++) if (rnd() < 0.4) middle.push(k, 0.5);
-      files.set(frozenKey(mode), new TextEncoder().encode(frozenText({ v: 1, mode, asOf: 1, held: null, provisionalHeld: [null, null], calls, offsets, middle, withheld: [] })));
+      files.set(frozenKey(mode), new TextEncoder().encode(frozenText({ v: 1, mode, asOf: 1, held: null, provisionalHeld: [null, null], ...(mode === "FT8" && { early: EARLY_HEADER }), calls, offsets, middle, withheld: [] })));
     }
     const bucket = {
       async get(key: string) {
@@ -89,7 +92,7 @@ describe("the cron's memory with every station a newcomer", () => {
       const offsets: number[] = [];
       for (let i = 0; i < calls.length; i++) for (const band of [3, 5, 7]) offsets.push(i * 11 + band, 1.25, -0.5);
       const middle = Array.from({ length: 11 * 324 }, (_, k) => [k, 0.5]).flat();
-      writeFileSync(join(cards, encodeURIComponent(frozenKey(mode))), frozenText({ v: 1, mode, asOf: 1, held: null, provisionalHeld: [null, null], calls, offsets, middle, withheld: [] }));
+      writeFileSync(join(cards, encodeURIComponent(frozenKey(mode))), frozenText({ v: 1, mode, asOf: 1, held: null, provisionalHeld: [null, null], ...(mode === "FT8" && { early: EARLY_HEADER }), calls, offsets, middle, withheld: [] }));
     }
     // A state at its limits, each number as long as a real one: newcomers of 10 characters, all
     // but a thousand with their share of the receivers, and those thousand with the open reports.
@@ -97,7 +100,7 @@ describe("the cron's memory with every station a newcomer", () => {
     const LOUD = 1_000, quiet = LIMITS.newcomers - LOUD, per = Math.floor(LIMITS.receivers / quiet);
     const name = (i: number) => `Q8N${String(i).padStart(7, "0")}`;
     const calls: Record<string, unknown> = {};
-    for (let i = 0; i < quiet; i++) calls[name(i)] = { f: { [i % 324]: 3 }, b: { "20m": { sum: -12.345678901234567, n: per, r: Array.from({ length: per }, (_, k) => 3_000_000_000 + i * per + k) } }, last: hour };
+    for (let i = 0; i < quiet; i++) calls[name(i)] = { f: { [i % 324]: 3 }, b: { "20m": { sum: -12.345678901234567, n: per, r: Array.from({ length: per }, (_, k) => 3_000_000_000 + i * per + k), f: [100, 200, 300], km: 1_234_567, k: 1_000 } }, last: hour };
     for (let i = quiet; i < LIMITS.newcomers; i++) calls[name(i)] = { f: { [i % 324]: 3 }, b: {}, last: hour };
     const reports: (string | number)[] = [];
     for (let i = 0; i < LIMITS.reports; i++) reports.push(name(quiet + (i % LOUD)), 5, 3_500_000_000 + i, -7.123456789012345, 5 * 324 * 324 + (i % 1000));

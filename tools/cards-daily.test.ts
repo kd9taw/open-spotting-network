@@ -213,7 +213,7 @@ describe("the run, end to end, against the two buckets", () => {
     held.set(`pairs/FT8/${PARTIAL}/05.bin.gz`, Buffer.from("partial"));
     withheld([]);
     // The cron's provisional figures as of the run (fix 2): three of the day's stations, newcomers to the run before.
-    const prov = { v: 1, asOf: AS_OF + 600, stations: Object.fromEntries(calls.slice(0, 3).map((c) => [c, { FT8: { "20m": { db: 0, pairHours: 20, receivers: 12 } } }])) };
+    const prov = { v: 1, asOf: AS_OF + 600, stations: Object.fromEntries(calls.slice(0, 3).map((c) => [c, { FT8: { "20m": { db: 0, pairHours: 20, receivers: 30, early: { pm: 2.5, show: false } } } }])), run: START };
     held.set(PROVISIONAL_KEY, Buffer.from(JSON.stringify(prov)));
     held.set(STATE_KEY, Buffer.from("{}"));
     const { code, out } = await run({ ...SECRETS(), CARDS_DAY: DAY });
@@ -251,8 +251,13 @@ describe("the run, end to end, against the two buckets", () => {
     }
     // Fix 2: the provisional figures were read and judged against the day's figures, kept with the run's items.
     expect(log.some((l) => l.method === "GET" && l.key === PROVISIONAL_KEY && l.keyId === CARDS_KEY.id)).toBe(true);
-    expect(JSON.parse(held.get(`pairs/runs/FT8/${DAY}.json`)!.toString()).provisional[0]).toMatchObject({ n: 3 });
+    expect(JSON.parse(held.get(`pairs/runs/FT8/${DAY}.json`)!.toString()).provisional[1]).toMatchObject({ n: 3 });
     expect(readFrozen(new Uint8Array(held.get(frozenKey("FT8"))!)).header.provisionalHeld).toEqual([TEXT.tooFew, TEXT.tooFew]);
+    // Early figures: the log gives counts, and those the cron held are kept for the run 7 days later.
+    expect(out).toContain("cards: FT8 early figures: first day 15-29 none dB, none inside, of 0 (shown, by the study's cases); 30+ none dB, none inside, of 0 (shown, by the study's cases); daily 15-29 none dB, none inside, of 0 (shown, by the study's cases); 30+ none dB, none inside, of 0 (shown, by the study's cases)");
+    expect(Object.keys(JSON.parse(gunzipSync(held.get(`pairs/figures/FT8/${DAY}.json.gz`)!).toString()).early).sort()).toEqual(calls.slice(0, 3).sort());
+    // They cost no read of their own.
+    expect(log.filter((l) => l.method === "GET" && /early/.test(l.key))).toEqual([]);
     // Fix 4 (c): the prune leaves the frozen offsets and the cron's files alone.
     expect(log.filter((l) => l.method === "DELETE" && /^cards\/v1\/(frozen\/|provisional)/.test(l.key))).toEqual([]);
     expect(held.has(PROVISIONAL_KEY) && held.has(STATE_KEY) && held.has(frozenKey("FT8")) && held.has(frozenKey("FT4"))).toBe(true);
