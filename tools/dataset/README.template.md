@@ -121,8 +121,9 @@ not corrected later; for science use NOAA's own archive.
 
 ## Known gaps and limits
 
-- **It measures the crowd as well as the path.** "Open" means enough FT8 or FT4 stations at
-  both ends were on and heard each other. A band nobody was using is "no measure".
+- **It measures the crowd as well as the path.** "Open" means enough FT8 or FT4 stations
+  were on the air at both ends, and enough of those in the first area were heard in the second. The
+  other direction is a row of its own. A band nobody was using is "no measure".
 {{GAPS}}
 - Receivers' clocks are trusted. A report is counted in the hour its receiver gave.
 - Reports that reached us more than 10 minutes after their hour ended are left out (about 0.01%

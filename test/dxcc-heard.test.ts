@@ -160,6 +160,7 @@ const refused = async (why: string, query = "?field=EN") => {
   expect(r.status).toBe(503);
   expect(r.headers.get("cache-control")).toBe("no-store");
   expect(r.headers.get("retry-after")).toBe("60");
+  expect(r.headers.get("access-control-expose-headers")).toBe("Retry-After");
   const b = (await r.json()) as { why: string; asOf: number | null };
   expect(b.why).toBe(why);
   return b;

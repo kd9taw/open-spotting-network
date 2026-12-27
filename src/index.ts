@@ -67,12 +67,10 @@ export default {
     // here, on the way out, so a reply from the edge cache or a 304 carries it too.
     if (isStationCardPath(url.pathname)) out.headers.set("x-robots-tag", "noindex");
     // Most limits count by the clock hour, so a slot frees when the next hour starts; a route
-    // whose limit frees sooner sets its own. A browser program may read the header only when
-    // it is exposed.
-    if (out.status === 429) {
-      if (!out.headers.has("retry-after")) out.headers.set("retry-after", String(Math.ceil((HOUR_MS - (Date.now() % HOUR_MS)) / 1000)));
-      out.headers.set("access-control-expose-headers", "Retry-After");
-    }
+    // whose limit frees sooner sets its own.
+    if (out.status === 429 && !out.headers.has("retry-after")) out.headers.set("retry-after", String(Math.ceil((HOUR_MS - (Date.now() % HOUR_MS)) / 1000)));
+    // A browser program may read the header, on a 429 or a 503, only when it is exposed.
+    if (out.headers.has("retry-after")) out.headers.set("access-control-expose-headers", "Retry-After");
     return out;
   },
 
