@@ -989,9 +989,11 @@ examples `examples/v0/card-reply.json`, of which this shows three of its four en
       counts once. A daily figure needs at least 50.
     - `receivers`: only on a provisional figure, how many stations have heard it so far.
   - `early`: only for FT8, and absent when there is none (never null): an early sending figure, for a
-    station heard by 15 or more receivers in 3 or more fields but not enough for a full figure. `db`
-    is measured as in `sending`. `pm` is its own, wider ±, always a number: 8 in 10 early figures were
-    within it of the station's full figure a week later. `pairHours` and `receivers`: what it rests on.
+    station heard by 15 or more receivers in 3 or more fields but without a full figure on the band.
+    Either it had too few pair-hours in the last daily run, or that run had not seen it yet. `db` is
+    measured as in `sending`. `pm` is its own ±, always a number: of the early figures whose station
+    had a full figure a week later, 8 in 10 were within it. `pairHours` and `receivers`: what it rests
+    on.
     On a card made between two daily runs a band can have `sending` and `early` with the same `db`:
     show `early`, which has a ±.
   - `why`: for each part of this entry that is null, the reason as a short text, under the part's name.
@@ -1002,7 +1004,7 @@ examples `examples/v0/card-reply.json`, of which this shows three of its four en
 | `status` | What it means | Show |
 | --- | --- | --- |
 | `full` | The station has enough reports for a figure on some band. | The figures. All can still be null, when a daily check holds them back. |
-| `provisional` | The last daily run did not see the station; since then 10 or more receivers have heard it on some band. | The sending figures there are, marked "provisional", with no ±. A later daily run replaces them. |
+| `provisional` | The last daily run did not see the station; since then 10 or more receivers have heard it on some band. | The figures there are, marked "provisional": those in `early` with their ±, and those in `sending`, where the band has no `early`, with no ±. A later daily run replaces them. |
 | `thin` | The station is known, but has too few reports for a full figure on any band. | The early figures there are. Without any: "Heard, but not enough for a figure yet." |
 | `withheld` | The card is withheld at the station's request. `bands` is empty. | That it is withheld at the station's request. |
 | `none` | The daily run did not see the station in its 7 days. `bands` is empty. | That there is no card for the station. |
@@ -1081,11 +1083,11 @@ results of the daily checks (`schema/v0/cards-check-reply.schema.json`), and
 **Check.** By hand, ask the live server only about `Q0TEST`, which answers `none`. Test the rest against
 a mock. One that answers `examples/v0/card-reply.json`: FT8 on 20m shows sending +2.1 dB ± 2.5 and
 hearing -0.4 dB ± 2.5; on 40m hearing shows "not enough data" and no number; 15m shows the early
-figure -1.8 dB ± 3.4, marked early; the FT4 figures stand
-apart from the FT8 ones; every sentence of `limits` is there. The file's `asOf` is long past, but
-`stale` is false, and `stale` is what counts. With `stale` true, the screen says that the figures are
-out of date. With `status` `provisional` and `pm` null, no ± appears. With `thin`, `withheld` and
-`none`, each its own words, and no error.
+figure -1.8 dB ± 3.4, marked early; the FT4 figures stand apart from the FT8 ones; every sentence of
+`limits` is there. The file's `asOf` is long past, but `stale` is false, and `stale` is what counts.
+With `stale` true, the screen says that the figures are out of date. With `status` `provisional`, a
+figure in `sending` with `pm` null shows no ±, and one in `early` shows its own. With `thin`,
+`withheld` and `none`, each its own words, and no error.
 
 ## 3. Acceptance checklist
 

@@ -35,8 +35,8 @@ export const frozenKey = (mode: string) => `cards/v1/frozen/${mode}.json`;
  */
 export const PROVISIONAL_RECEIVERS = [10, 30] as const;
 /**
- * An early figure: sending for a station-band with too little for a full figure, always with its
- * own measured range. FT8 only, from `receivers` distinct receivers in `fields` areas (Maidenhead
+ * An early figure: sending for a station-band without a full figure (too few pair-hours in the last
+ * daily run, or a station it never saw), always with its own measured range. FT8 only, from `receivers` distinct receivers in `fields` areas (Maidenhead
  * fields) or more, where the station's own area has `areaStations` stations with a full figure.
  * `many`: from how many receivers the narrower ranges hold. A figure is harder, and its range
  * wider, on a band of `hardBands` or at a mean distance to its receivers under `nearKm`.
@@ -47,8 +47,8 @@ export type EarlyKind = "firstDay" | "daily";
 /** Its classes by receivers, as the checks page names them. */
 export const EARLY_CLASSES = ["15-29", "30+"] as const;
 /**
- * The ranges, dB, that 8 in 10 early figures stayed inside: by class, then [usual, harder]. Fitted
- * on the figures of 12 to 15 December 2026 against the same station-bands' full figures a week later.
+ * The ranges, dB: by class, then [usual, harder]. 8 in 10 early figures of 12 to 15 December 2026
+ * stayed inside them, of those whose station-band had a full figure a week later to compare with.
  */
 export const EARLY_PM: Record<EarlyKind, [[number, number], [number, number]]> = { firstDay: [[3.9, 4.6], [2.5, 3.1]], daily: [[3.4, 4.0], [3.1, 3.7]] };
 /** An early figure's class: 0 under `many` receivers, 1 from there. */

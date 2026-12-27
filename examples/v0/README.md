@@ -153,8 +153,8 @@ curl "https://api.openspotting.org/v0/bands/now?field=EN"
 mode and band, in dB against the middle station of its area. The second file is the reply
 with `?band=20m`, one band in full. The values are made up. The reply is 200 for any
 callsign: `status` says whether there is a card. A null part has its reason in `why` and is
-not 0 dB. A band without a full sending figure can have `early`, one that rests on less, with a
-range of its own. Show the ±, `pm`, with each figure, and every sentence of `limits`. By hand, ask
+not 0 dB. A band without a full sending figure can have `early`, an early figure with a range of
+its own. Show the ±, `pm`, with each figure, and every sentence of `limits`. By hand, ask
 only about `Q0TEST`, which has no card and answers `none`. INTEGRATING.md, Task L, explains
 every field.
 

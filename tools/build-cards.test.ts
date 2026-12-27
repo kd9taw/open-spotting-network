@@ -212,9 +212,11 @@ describe("the daily run's cards and the WSPR hearing check, as files", () => {
       writeFileSync(join(cwd, "capture", `${(START + h * 3600 + 120) * 1000}.gz`), gzipSync(rows.map((r) => JSON.stringify(spot(r))).join("\n") + "\n"));
     }
     writeFileSync(join(cwd, "withheld.txt"), `${calls[4]!.toLowerCase()}\n`);
-    // A run before it judged 100 provisional figures at 10-29 receivers and none at 30+.
+    const cases = { sum: 0, inside: 0, n: 0 };
+    // A run before it judged 100 provisional figures at 10-29 receivers and none at 30+, and says that
+    // the daily early figures at 30+ have had 100 live cases.
     mkdirSync(join(cwd, "data", "pairs", "runs", "FT8"), { recursive: true });
-    writeFileSync(join(cwd, "data", "pairs", "runs", "FT8", "2026-12-04.json"), JSON.stringify({ provisional: [{ sum: 180, n: 100 }, { sum: 0, n: 0 }] }));
+    writeFileSync(join(cwd, "data", "pairs", "runs", "FT8", "2026-12-04.json"), JSON.stringify({ provisional: [{ sum: 180, n: 100 }, { sum: 0, n: 0 }], early: { firstDay: [cases, cases], daily: [cases, { ...cases, own: true }] } }));
     const out = run(["day", DAY, "capture", "data/pairs", "data/bucket", "--withheld", "withheld.txt"]);
     expect(out).not.toMatch(CALL);
     const printed = JSON.parse(out);
@@ -252,8 +254,8 @@ describe("the daily run's cards and the WSPR hearing check, as files", () => {
     expect(frozen.header.provisionalHeld).toEqual([null, TEXT.tooFew]);
     // Early figures: each run's cases beside its other items, its figures in the file read 7 runs later, FT8 only.
     const file = (p: string) => JSON.parse(readFileSync(join(cwd, "data", "pairs", p), "utf8"));
-    const none = { sum: 0, inside: 0, n: 0 };
-    expect(file(`runs/FT8/${DAY}.json`)).toMatchObject({ direction: expect.any(Object), provisional: expect.any(Array), early: { firstDay: [none, none], daily: [none, none] } });
+    // The run hands on that a class has had its 100 live cases: that class is not back on the seed.
+    expect(file(`runs/FT8/${DAY}.json`)).toMatchObject({ direction: expect.any(Object), provisional: expect.any(Array), early: { firstDay: [cases, cases], daily: [cases, { ...cases, own: true }] } });
     expect(file(`runs/FT4/${DAY}.json`)).not.toHaveProperty("early");
     const kept = (mode: string) => JSON.parse(gunzipSync(readFileSync(join(cwd, "data", "pairs", "figures", mode, `${DAY}.json.gz`))).toString());
     expect(kept("FT8").early).toEqual({});
@@ -264,7 +266,7 @@ describe("the daily run's cards and the WSPR hearing check, as files", () => {
     expect(readFrozen(new Uint8Array(readFileSync(join(v1, "frozen", "FT4.json")))).header).not.toHaveProperty("early");
     // In the meta file they are beside the modes, where a server from before does not look.
     const seeded = { figure: null, inside: null, n: 0, pass: true, runs: expect.any(Number), seed: expect.any(Object) };
-    expect(JSON.parse(meta).early).toEqual({ FT8: { checks: { firstDay: { "15-29": seeded, "30+": seeded }, daily: { "15-29": seeded, "30+": seeded } }, floors: { mean: 2.5, inside: 0.75 } } });
+    expect(JSON.parse(meta).early).toEqual({ FT8: { checks: { firstDay: { "15-29": seeded, "30+": seeded }, daily: { "15-29": seeded, "30+": { figure: null, inside: null, n: 0, pass: false, runs: 2, why: TEXT.tooFew } } }, floors: { mean: 2.5, inside: 0.75 } } });
     expect(JSON.stringify(JSON.parse(meta).modes)).not.toContain("early");
     expect(printed.cards.early).toEqual(JSON.parse(meta).early.FT8.checks);
   }, 120_000);

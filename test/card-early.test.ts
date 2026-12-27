@@ -150,6 +150,16 @@ describe("promise 1: a daily band under 50 pair-hours gets an early figure at 15
     expect([c.sending, c.why.sending]).toEqual([null, TEXT.notEnough]);
     expect(stored(b).status).toBe("thin");
   });
+  it("at the least a band can rest on, 15 receivers with one pair-hour each, it has one", () => {
+    expect(early(run({ pairHours: 15 }))).toMatchObject({ pairHours: 15, receivers: 15 });
+  });
+  it("an FT4 entry on the same band gets none", async () => {
+    const st = stored(b), two = { ...st, modes: { ...st.modes, FT4: st.modes!.FT8! } };
+    for (const q of ["", "?band=20m"]) {
+      const { bands } = await serve(bucketOf(), { Q9EAR: two }, `/v0/stations/Q9EAR/card${q}`);
+      expect(bands.map((x: { mode: string; early?: unknown }) => [x.mode, x.early])).toEqual([["FT8", early(b)], ["FT4", undefined]]);
+    }
+  });
   it("its dB is the full figure's own formula: what one more pair-hour's full figure says, within 0.2 dB", () => {
     const full = stored(run({ pairHours: 50 })).modes!.FT8!["20m"]!.sending!;
     expect(Math.abs(full.db - early(b)!.db)).toBeLessThanOrEqual(0.2);
@@ -222,6 +232,11 @@ describe("promise 4: a newcomer gets one from the cron", () => {
     const body = await serveNewcomer(bucket, "/v0/stations/Q9NEW/card");
     expect(body.status).toBe("provisional");
     expect(body.bands[0]).not.toHaveProperty("early");
+  });
+  it("the run lists an area of 4 measured stations as too few for the cron, and not one of 5", () => {
+    const few = (area: number) => run({ area }).frozen.FT8!.early!.few;
+    expect(few(4)).toContain(B("20m") * 324 + EN);
+    expect(few(5)).not.toContain(B("20m") * 324 + EN);
   });
   it("a station withheld: none, kept or served", async () => {
     const { bucket, doc } = await cron([{ receivers: 15 }], { withheld: ["Q9NEW"] });

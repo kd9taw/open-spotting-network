@@ -303,8 +303,10 @@ const KINDS = ["firstDay", "daily"] as const;
 
 /**
  * The early figures of the run 7 days before against this run's full figures (over their minimum,
- * whatever the checks said) of the same station-bands: the two rest on no common day. Figures held
- * back are judged too; a station withheld by now is not.
+ * whatever the checks said) of the same station-bands: one with no full figure now is not judged. A
+ * daily figure shares no day with it; a first-day one can hold the first reports after midnight,
+ * which are of the full figure's first day (FIRST_DAY_UNTIL_S). Figures held back are judged too; a
+ * station withheld by now is not.
  */
 export function judgeEarly(kept: EarlyKept | undefined, figures: WeekFigures["figures"], withheld: Set<string>): EarlyTallies {
   const none = (): EarlyTally => ({ sum: 0, inside: 0, n: 0 });
@@ -333,9 +335,10 @@ function poolEarly(today: EarlyTally, earlier: EarlyTally[]) {
 }
 /**
  * One class's check. Its own live cases decide once there have been PROVISIONAL_MIN of them, and
- * from then on for good: `own` is handed from run to run, so a class that later runs short is too
- * few to judge, never back on the seed. Until then the seed's cases alone decide, by the same
- * marks. The two are never added together.
+ * from then on: `own` is handed from run to run, so a class that later runs short is too few to
+ * judge, not back on the seed. Only when no run file of the days before is left (a week without a
+ * run) is `own` lost, and the seed decides again. Until then the seed's cases alone decide, by the
+ * same marks. The two are never added together.
  */
 export function earlyCheck(today: EarlyTally, earlier: EarlyTally[], seed: EarlyCases): EarlyCheck {
   const live = poolEarly(today, earlier), by = live.own ? live : seed;

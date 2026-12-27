@@ -657,7 +657,7 @@
       }
     },
     "earlyFigure": {
-      "description": "An early sending figure, for a station-band with too few pair-hours for a full one (FT8 only): db is dB against the middle station of the station's area on the band, by the formula of sending; pm is the range that 8 in 10 such figures stayed inside of the same station's full figure a week later, always a number; pairHours is how many sender-receiver hours it rests on; receivers how many distinct stations heard it, 15 or more, in 3 or more Maidenhead fields. A high early figure tends to come down. Shown only while its check passes: each daily run judges the early figures of 7 days before against its own full figures (GET /v0/cards/check).",
+      "description": "An early sending figure (FT8 only), for a station without a full figure on the band, because it had too few pair-hours in the last daily run or that run had not seen it yet: db is dB against the middle station of the station's area on the band, by the formula of sending; pm is its own range, always a number: of the early figures whose station had a full figure on the band a week later, 8 in 10 were within pm of it, and of the others nothing is known; pairHours is how many sender-receiver hours it rests on; receivers how many distinct stations heard it, 15 or more, in 3 or more Maidenhead fields. A high early figure tends to come down. Shown only while its check passes: each daily run judges the early figures of 7 days before against its own full figures, where the station has one (GET /v0/cards/check).",
       "type": "object",
       "additionalProperties": false,
       "required": [
