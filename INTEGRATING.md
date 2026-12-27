@@ -111,7 +111,7 @@ Records are made for FT8 and FT4 only. The program listens and reports. It never
     as a phone or a browser, MAY show scores on the same rules: only scores whose `shown` is true
     are sent to it, it makes no OSN request of its own, and it shows the `attribution` text. Figures
     from the API are covered by its terms of use (<https://openspotting.org/terms>), not by CC BY 4.0,
-    the licence of the monthly open dataset.
+    the licence of OSN's own tables in the monthly open dataset.
 12. **Do not get in the operator's way.** Requests run off the user-interface and radio threads,
     with a timeout (the Companion uses 20 seconds). A failed request shows no dialog. Nothing
     retries faster than the waits in Tasks B and D, with one exception: in Tasks H to L a 503
