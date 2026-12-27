@@ -195,6 +195,18 @@ describe("a month's version folder", () => {
     }
   });
 
+  it("names each file's licence, and claims CC BY 4.0 for OSN's own tables only", () => {
+    const m = JSON.parse(readFileSync(join(a, "manifest.json"), "utf8"));
+    expect(Object.fromEntries(m.files.map((f: { table: string; licence: string }) => [f.table, f.licence]))).toEqual({
+      hourly: "CC BY 4.0", ledger: "CC BY 4.0", reliability: "CC BY 4.0", forecast_bands: "CC BY 4.0", coverage: "CC BY 4.0", spacewx: "public domain (NOAA)",
+    });
+    for (const f of ["README.md", "LICENSE.txt"]) {
+      const said = readFileSync(join(a, f), "utf8").replace(/\s+/g, " ");
+      expect(said, f).toMatch(/not subject to copyright protection, and CC BY 4\.0 does not cover it/);
+      expect(said, f).toContain("NOAA does not endorse this dataset");
+    }
+  });
+
   it("holds the days end to end, under one header", () => {
     const coverage = text(a, "coverage_2026-12.csv").trim().split("\n");
     expect(coverage.length).toBe(49);
@@ -226,7 +238,10 @@ describe("a month's version folder", () => {
     // One outcome turned round: 18:15Z of the 30th, whose hour after was open.
     const at = Date.parse("2026-12-30T18:15:00Z") / 1000;
     writeFileSync(file, gzipSync(text(a, "forecast_bands_2026-12.csv.gz").replace(new RegExp(`^(1,${at},.*),1$`, "m"), "$1,0")));
+    const listed = join(wrong, "manifest.json");
+    writeFileSync(listed, readFileSync(listed, "utf8").replace("public domain (NOAA)", "CC BY 4.0"));
     const bad = await check(wrong);
+    expect(bad.out).toMatch(/FAIL {2}1c licences/);
     expect(bad.out).toMatch(/FAIL {2}5a/);
     expect(bad.code).toBe(1);
   }, 120_000);

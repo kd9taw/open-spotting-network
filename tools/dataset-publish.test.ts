@@ -22,7 +22,7 @@ function folder(month: string, version: number, extra: object = {}) {
   const name = `coverage_${month}.csv`;
   const manifest = {
     month, label: month === "2026-12" ? "from 5 December" : "", from: `${month}-05T00:00:00Z`, to: "2027-01-01T00:00:00Z", version, base: `${BASE}${month}/v${version}/`,
-    files: [{ name, table: "coverage", rule: 1, rows: 1, bytes: table.length, sha256: sha(table) }], ...extra,
+    files: [{ name, table: "coverage", licence: "CC BY 4.0", rule: 1, rows: 1, bytes: table.length, sha256: sha(table) }], ...extra,
   };
   const files: Record<string, Buffer | string> = { "CHANGES.md": "The first version.\n", "README.md": "read me\n", "manifest.json": JSON.stringify(manifest), [name]: table };
   for (const [f, body] of Object.entries(files)) writeFileSync(join(dir, f), body);
@@ -127,6 +127,8 @@ describe("--publish", () => {
     await expect(publish(folder("capture", 1), go)).rejects.toThrow(/YYYY-MM/);
     const table = { name: "coverage_2026-12.csv", table: "coverage", rule: 1, rows: 1, bytes: 9, sha256: sha("another") };
     await expect(publish(folder("2026-12", 1, { files: [table] }), go)).rejects.toThrow(/manifest.json and SHA256SUMS differ/);
+    const unnamed = { ...table, sha256: sha("v,hour\n1,1\n") };
+    await expect(publish(folder("2026-12", 1, { files: [unnamed] }), go)).rejects.toThrow(/no licence/);
     await expect(publish(folder("2026-12", 1, { rehearsal: true }), go)).rejects.toThrow(/rehearsal/);
     expect(puts).toEqual([]);
   });
@@ -161,13 +163,13 @@ describe("--finish", () => {
     expect(puts.at(-1)!.headers).toEqual({ "content-type": "application/json", "cache-control": "public, max-age=300" });
     const sums = sha(readFileSync(join(dir, "SHA256SUMS")));
     expect(index()).toMatchObject({
-      v: 1, updated: "2027-01-08T15:00:00Z", licence: "CC-BY-4.0", page: "https://openspotting.org/data",
+      v: 1, updated: "2027-01-08T15:00:00Z", licence: expect.stringMatching(/^Each file.*spacewx is NOAA's, in the public domain\.$/), credit: expect.stringContaining("NOAA Space Weather Prediction Center"), page: "https://openspotting.org/data",
       months: [{
         month: "2026-12", label: "from 5 December", current: 1,
         versions: [{
           version: 1, status: "current", published: "2027-01-08", base: `${BASE}2026-12/v1/`, sha256sums: sums, note: "",
           cite: `Open Spotting Network, Open dataset, 2026-12 (from 5 December), version 1, published 2027-01-08. ${BASE}2026-12/v1/ . SHA-256 of SHA256SUMS: ${sums}.`,
-          files: [{ name: "coverage_2026-12.csv", table: "coverage", rows: 1 }],
+          files: [{ name: "coverage_2026-12.csv", table: "coverage", licence: "CC BY 4.0", rows: 1 }],
         }],
       }],
     });

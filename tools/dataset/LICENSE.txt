@@ -1,14 +1,18 @@
-Open Spotting Network open dataset
+Open Spotting Network open dataset: each table has its own licence.
 
-The tables made by the Open Spotting Network (hourly, ledger, reliability, forecast_bands and
-coverage) are licensed under the Creative Commons Attribution 4.0 International licence
-(CC BY 4.0). The licence's full text: https://creativecommons.org/licenses/by/4.0/legalcode
+hourly, ledger, reliability, forecast_bands and coverage
+  Made by the Open Spotting Network and licensed under the Creative Commons Attribution 4.0
+  International licence (CC BY 4.0). Its full text:
+  https://creativecommons.org/licenses/by/4.0/legalcode
+  Credit: Data from the Open Spotting Network (openspotting.org). Data from PSK Reporter by
+  Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE.
+  The reception reports behind these tables are PSK Reporter's. No report is republished here,
+  and this licence does not cover them.
 
-Credit: Data from the Open Spotting Network (openspotting.org). Data from PSK Reporter by
-Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE.
-
-The reception reports behind the tables are PSK Reporter's. No report is republished here, and
-this licence does not cover them.
-
-spacewx is data of the NOAA Space Weather Prediction Center, which is not subject to copyright
-protection. NOAA does not endorse this dataset.
+spacewx
+  Data of the NOAA Space Weather Prediction Center, in the public domain: it is not subject to
+  copyright protection, and CC BY 4.0 does not cover it.
+  Credit: NOAA Space Weather Prediction Center.
+  The Kp values are as NOAA gave them; the hourly X-ray peaks were picked from NOAA's one-minute
+  values by the Open Spotting Network. This is not official NOAA material, and NOAA does not
+  endorse this dataset.

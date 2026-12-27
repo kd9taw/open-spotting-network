@@ -6,7 +6,7 @@ text, sharing no code with tools/dataset-month.mjs, which it judges. Standard li
       [--spacewx data/spacewx] [--days YYYY-MM-DD,...] [--jobs 3]
 
 Of the whole month:
-  1. SHA256SUMS and manifest.json against the files.
+  1. SHA256SUMS and manifest.json against the files, and each table's licence.
   2. coverage: every hour from the capture's rows.
   3. Floors; an open ledger row is a published cell, and the other way round.
   4. reliability: every row recounted from the ledger and this program's own coverage.
@@ -211,6 +211,10 @@ def main():
             n = sum(1 for _ in t) - 1
         wrong += (n, os.path.getsize(f"{a.folder}/{f['name']}"), digest[f["name"]]) != (f["rows"], f["bytes"], f["sha256"])
     say("1b manifest", not wrong and len(name) == 6, f"{len(name)} tables, {wrong} not as described")
+    # OSN's own tables are CC BY 4.0; NOAA's readings are not OSN's to license.
+    claimed = {f["table"]: f.get("licence") for f in manifest["files"]}
+    right = {t: "public domain (NOAA)" if t == "spacewx" else "CC BY 4.0" for t in ("hourly", "ledger", "reliability", "forecast_bands", "coverage", "spacewx")}
+    say("1c licences", claimed == right, f"{len(claimed)} tables, {sum(claimed.get(t) != right.get(t) for t in claimed | right)} not as they should be")
     start, end = unix(manifest["from"]), unix(manifest["to"])
     names = sorted(n for n in os.listdir(a.capture) if re.fullmatch(r"\d+\.gz", n))
 

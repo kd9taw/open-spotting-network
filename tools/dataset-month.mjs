@@ -81,6 +81,9 @@ export function checkRow(table, line) {
   if (!GRAMMAR[table].test(line)) throw new Error(`${table}: a row holds a value the table may not hold; nothing is made`);
 }
 
+/** Each table's licence, for its entry in the manifest and the index: spacewx is NOAA's own, which OSN cannot license. */
+const LICENCE = { hourly: "CC BY 4.0", ledger: "CC BY 4.0", reliability: "CC BY 4.0", forecast_bands: "CC BY 4.0", coverage: "CC BY 4.0", spacewx: "public domain (NOAA)" };
+
 /** One table's file, written a batch at a time; `close` answers its line of the manifest. */
 function tableFile(dir, table, period, gz) {
   const name = `${table}_${period}.csv${gz ? ".gz" : ""}`;
@@ -101,7 +104,7 @@ function tableFile(dir, table, period, gz) {
       into.end();
       await once(file, "close");
       const data = readFileSync(join(dir, name));
-      return { name, table, rule: RULE[table], from: from === null ? null : iso(from), rows, bytes: data.length, sha256: sha256(data) };
+      return { name, table, licence: LICENCE[table], rule: RULE[table], from: from === null ? null : iso(from), rows, bytes: data.length, sha256: sha256(data) };
     },
   };
 }

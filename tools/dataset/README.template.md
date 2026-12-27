@@ -144,15 +144,21 @@ In `forecast_bands`, take rows where `next` and `then_open` are both filled, and
 
 ## Licence and credit
 
-The tables made by the Open Spotting Network are licensed
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Please credit:
+Each table has its own licence, named in its entry in `manifest.json` and in the index.
+
+**`hourly`, `ledger`, `reliability`, `forecast_bands` and `coverage`** were made by the Open Spotting
+Network and are licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Please credit:
 
 > Data from the Open Spotting Network (openspotting.org). Data from PSK Reporter by Philip
 > Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE.
 
-The reception reports behind the tables are PSK Reporter's; no report is republished here.
-`spacewx` is NOAA Space Weather Prediction Center data, which is not subject to copyright
-protection; NOAA does not endorse this dataset.
+The reception reports behind these tables are PSK Reporter's; no report is republished here.
+
+**`spacewx`** is data of the NOAA Space Weather Prediction Center, in the public domain: it is not
+subject to copyright protection, and CC BY 4.0 does not cover it. Please credit the NOAA Space
+Weather Prediction Center. The Kp values are as NOAA gave them; the hourly X-ray peaks were picked
+from NOAA's one-minute values by the Open Spotting Network. This is not official NOAA material, and
+NOAA does not endorse this dataset.
 
 To cite this version, copy the line `cite` of its entry in https://data.openspotting.org/index.json: it
 gives the date of publication and the SHA-256 of `SHA256SUMS`, which cannot stand in a file that
@@ -168,6 +174,6 @@ https://github.com/kd9taw/open-spotting-network/blob/main/datasets/{{MONTH}}/v{{
 A correction is published as a new version
 beside this one, with the reason in its `CHANGES.md`; https://data.openspotting.org/index.json
 says which version of each month is current, and https://openspotting.org/data shows the
-same for people. There is no DOI. You may keep and share copies under the licence.
+same for people. There is no DOI. You may keep and share copies, each table under its own licence.
 
 Contact: KD9TAW, hello@openspotting.org. Tell us what you found.

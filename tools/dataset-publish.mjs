@@ -44,8 +44,8 @@ const typeOf = (name) => TYPES[name.slice(name.lastIndexOf("."))] ?? "text/plain
 const stamp = (now) => new Date(now).toISOString().replace(/\.\d+Z$/, "Z");
 const today = (now) => new Date(now).toISOString().slice(0, 10);
 const emptyIndex = (now) => ({
-  v: 1, updated: stamp(now), licence: "CC-BY-4.0",
-  credit: "Data from the Open Spotting Network (openspotting.org). Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE.",
+  v: 1, updated: stamp(now), licence: "Each file's entry names its licence: CC BY 4.0 for the Open Spotting Network's own tables; spacewx is NOAA's, in the public domain.",
+  credit: "Data from the Open Spotting Network (openspotting.org). Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE. Space weather from the NOAA Space Weather Prediction Center.",
   page: "https://openspotting.org/data", months: [],
 });
 
@@ -63,6 +63,7 @@ function readFolder(dir) {
   if (unlisted.length) throw new Error(`not in SHA256SUMS: ${unlisted.join(", ")}`);
   const manifest = JSON.parse(files.find((f) => f.name === "manifest.json").body.toString());
   for (const f of manifest.files) if (files.find((x) => x.name === f.name)?.sha256 !== f.sha256) throw new Error(`manifest.json and SHA256SUMS differ on ${f.name}`);
+  for (const f of manifest.files) if (!f.licence) throw new Error(`manifest.json names no licence for ${f.name}`);
   return { manifest, files: [...files, { name: "SHA256SUMS", body: sums, sha256: sha256(sums) }] };
 }
 
