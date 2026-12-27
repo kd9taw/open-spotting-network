@@ -115,6 +115,9 @@ describe("INTEGRATING.md", () => {
       expect(await r.json()).toEqual({ why: expect.any(String), asOf: null });
     }
     expect(guide.replace(/\s+/g, " ")).toContain("Wait 60 seconds before the first retry, as `Retry-After` says");
+    // The server exposes the header on every reply that carries it (test/dxcc-heard.test.ts).
+    expect(guide).not.toContain("a web page cannot read");
+    expect(guide.replace(/\s+/g, " ")).toContain("as `Retry-After` says (Task L sends none)");
   });
 
   // The route answers 200 with no field after an hour-long gap, and nothing in the reply says so.

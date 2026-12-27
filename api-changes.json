@@ -508,6 +508,20 @@
       "what": "INTEGRATING.md and llms.txt say two things more. A program may go on asking for the area figures (reach, dxcc/next, dxcc/heard and bands/now) for up to 90 seconds after the operator closes them, still no sooner than nextAsOf allows; when the operator turns the switch off it stops at once. The 60-second wait after a 503 is only for a 503 that is the first failure since a success; one that follows another failure takes the next of the waits 120, 240, 480 and 600 seconds. Nothing changes on the server.",
       "do": "A program that waits 60 seconds after every 503 should do so only when it is the first failure.",
       "effective": "2026-12-27", "sunset": null, "surface": "sha256:bd9daefaa8f85909aa891e8f31232860f285d476b8da21adbcca5470294a166d"
+    },
+    {
+      "rev": 73, "date": "2026-12-27", "kind": "fixed", "applies": ["GET /v0/reach", "GET /v0/dxcc/next", "GET /v0/dxcc/heard", "GET /v0/bands/now", "POST /v0/outcome", "POST /v0/heard/history"],
+      "title": "A web page can read Retry-After on a 503",
+      "what": "A 503 from these calls that carries Retry-After now also carries access-control-expose-headers: Retry-After, so a program in a web page can read how long to wait. Until now only a 429 did. Not every 503 has the header: one without it is waited for as INTEGRATING.md says.",
+      "do": "Nothing. A web page may now read the wait instead of assuming it.",
+      "effective": "2026-12-27", "sunset": null, "surface": "sha256:bd9daefaa8f85909aa891e8f31232860f285d476b8da21adbcca5470294a166d"
+    },
+    {
+      "rev": 74, "date": "2026-12-27", "kind": "changed", "applies": ["GET /v0/dxcc/next"],
+      "title": "The chances of dxcc/next take account of whether the band is rising or falling",
+      "what": "Each next is now also adjusted for how much was heard on its band in the last 3 hours against the same hours yesterday, and in the last 24 hours against the 6 days before. The adjustment is new and is being graded. It needs every hour of the last 7 days: when one is missing or was not measured, when too little was heard on the band, and in a reply marked reduced, next is worked out as before. cut says which: 27 December 2026 in an hour with the adjustment, 12 December 2026 in one without, so it can go back to the earlier time. The shape of the reply does not change.",
+      "do": "Nothing, unless your program takes cut to be fixed or never to go back.",
+      "effective": "2026-12-27", "sunset": null, "surface": "sha256:bd9daefaa8f85909aa891e8f31232860f285d476b8da21adbcca5470294a166d"
     }
   ]
 }

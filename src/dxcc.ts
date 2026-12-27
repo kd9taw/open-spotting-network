@@ -434,6 +434,63 @@ export function baselineChance(m: DxModel, x: ArrayLike<number>): number {
   return 1 / (1 + Math.exp(-z));
 }
 
+/**
+ * The correction for a band that is rising or falling, on the trees' chance: on the log-odds scale
+ * c[0] + c[1] x old + c[2] x T3 + c[3] x T7. T3 is the log of the band's cells heard an hour over the
+ * last 3 hours against the same 3 yesterday, T7 the same over the last 24 against the 144 before, with
+ * TREND_ADDED on each side. Fitted once, after the trees and on their chances, on 12 to 26 December 2026.
+ */
+export const TREND = {
+  /** The cut of the trees it was fitted on: no others are corrected. */
+  model: "2026-12-12T00:00:00Z",
+  /** Its own cut, the one a corrected hour's figures and live grade are under. */
+  cut: "2026-12-27T00:00:00Z",
+  c: [-0.0613, 1.0021, 0.4439, 0.6519],
+} as const;
+const TREND_ADDED = 5;
+/** The old chance is held this far inside 0 to 1 first, as in the fit. */
+const TREND_CLIP = 0.003;
+/** The hours the two trends read: the last 24 and the 144 before. */
+export const TREND_HOURS = 168;
+/** A side of a trend under this many cells an hour is too thin to say how the band moves: the fit had none under 22. */
+export const TREND_LEAST = 10;
+
+/** A band's two trends, [T3, T7]. */
+export type Trend = readonly [number, number];
+
+/** How many cells (area and entity, every area) were heard on each band in an hour, from its keys. */
+export function bandPairs(keys: Iterable<number>): number[] {
+  const out = new Array<number>(NOW_BANDS.length).fill(0);
+  for (const k of keys) out[keyParts(k).band]!++;
+  return out;
+}
+
+/**
+ * Each band's trends for the hour after `end`, from bandPairs by hour end: null for a band with a side
+ * too thin, and for them all unless every one of the TREND_HOURS is there and a measure (one that
+ * is not has no counts).
+ */
+export function bandTrends(pairs: ReadonlyMap<number, readonly number[]>, end: number): (Trend | null)[] | null {
+  const week = Array.from({ length: TREND_HOURS }, (_, k) => pairs.get(end - k * HOUR_MS));
+  if (!week.every((p) => p?.length === NOW_BANDS.length)) return null;
+  const trends = NOW_BANDS.map((_, b): Trend | null => {
+    const mean = (from: number, to: number) => week.slice(from, to).reduce((sum, p) => sum + (typeof p![b] === "number" ? p![b]! : NaN), 0) / (to - from);
+    const sides = [mean(0, 3), mean(24, 27), mean(0, 24), mean(24, TREND_HOURS)] as const;
+    if (!sides.every((x) => Number.isFinite(x) && x >= TREND_LEAST)) return null;
+    const [now3, then3, now24, then144] = sides;
+    return [Math.log((now3 + TREND_ADDED) / (then3 + TREND_ADDED)), Math.log((now24 + TREND_ADDED) / (then144 + TREND_ADDED))];
+  });
+  return trends.some((t) => t) ? trends : null;
+}
+
+/** The trees' chance corrected for its band's trends; exactly the trees' own when there are none. */
+export function withTrend(p: number, trend: Trend | null | undefined): number {
+  if (!trend) return p;
+  const old = Math.min(1 - TREND_CLIP, Math.max(TREND_CLIP, p)), [a, b, c3, c7] = TREND.c;
+  const q = 1 / (1 + Math.exp(-(a + b * Math.log(old / (1 - old)) + c3 * trend[0] + c7 * trend[1])));
+  return Number.isFinite(q) ? q : p;
+}
+
 /** One field's stored figures: [band, entity, heard, next, usual, days] for each listed cell. */
 export interface FieldDoc {
   v: 1;
