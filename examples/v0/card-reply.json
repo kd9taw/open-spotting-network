@@ -35,6 +35,22 @@
       "why": {}
     },
     {
+      "mode": "FT8",
+      "band": "15m",
+      "sending": null,
+      "hearing": null,
+      "why": {
+        "sending": "not enough data",
+        "hearing": "not enough data"
+      },
+      "early": {
+        "db": -1.8,
+        "pm": 3.4,
+        "pairHours": 31,
+        "receivers": 22
+      }
+    },
+    {
       "mode": "FT4",
       "band": "20m",
       "sending": {

@@ -18,14 +18,16 @@
 // A figure is held back until the daily run has judged provisional figures against its own
 // (the design's section 4): "not yet checked" before that, and its result after, by receivers,
 // 10-29 and 30+. The figure is kept in the private file all the same, for the daily run to judge.
+// An FT8 figure from 15 receivers in 3 areas is also an early figure (src/card-shape.ts, EARLY):
+// the same dB with a measured range, shown while the early figures' own check passes.
 // Nothing here is served whole: a card reads one station from it (src/cards.ts).
 import type { SpotLike } from "./bands";
 import { quarterRows, type Capture } from "./bands-now";
-import { PROVISIONAL_RECEIVERS, TEXT, frozenKey } from "./card-shape";
+import { EARLY, PROVISIONAL_RECEIVERS, TEXT, earlyClass, earlyPm, frozenKey } from "./card-shape";
 import { offsetOf, readFrozen, stationOf, type Frozen } from "./frozen";
 import { putThrice } from "./r2-retry";
 import { station } from "./stats";
-import { BANDS, CALL, MODES, gridCode, type SpotRow } from "./station-model";
+import { BANDS, CALL, MODES, gridCode, km, type SpotRow } from "./station-model";
 
 export { frozenText, readFrozen, type FrozenHeader, type FrozenJson } from "./frozen";
 
@@ -72,6 +74,11 @@ interface BandAcc {
   sum: number;
   n: number;
   r: number[];
+  /** For its early figure: its receivers' fields, as many as one needs. */
+  f?: number[];
+  /** The summed distance of its reports as they came, whole km, and how many. */
+  km?: number;
+  k?: number;
 }
 /** A newcomer: its field votes, its bands and the last hour it was heard. */
 interface Newcomer {
@@ -107,9 +114,13 @@ export interface ProvisionalEntry {
   receivers: number;
   /** Why the figure is not shown: not enough data, or a check that holds it back. */
   why?: string;
+  /** The same dB as an early figure: its range, and whether its check lets it be shown. */
+  early?: { pm: number; show: boolean };
 }
 export interface ProvisionalDoc {
   v: 1;
+  /** The end of the daily run whose offsets the early figures rest on, Unix seconds; absent without one. */
+  run?: number;
   /** The end of the last quarter counted, Unix seconds. */
   asOf: number;
   stations: Record<string, "withheld" | Record<string, Record<string, ProvisionalEntry>>>;
@@ -135,9 +146,9 @@ const hourIn = (o: OpenHour): Hour => {
 };
 const hourOut = (h: Hour): OpenHour => ({ cells: [...h.cells].flatMap(([c, [s, n]]) => [c, s, n]), reports: h.reports });
 
-/** An hour's pair-hours by newcomer and band: each receiver's [sum of what is left, reports], from paths with 10+ reports. */
+/** An hour's pair-hours by newcomer and band: each receiver's [sum of what is left, reports, its field], from paths with 10+ reports. */
 function pairsOf(h: Hour) {
-  const out = new Map<string, Map<string, Map<number, [number, number]>>>();
+  const out = new Map<string, Map<string, Map<number, [number, number, number]>>>();
   const R = h.reports;
   for (let i = 0; i + 4 < R.length; i += 5) {
     const c = h.cells.get(R[i + 4] as number);
@@ -147,7 +158,7 @@ function pairsOf(h: Hour) {
     if (!byBand) out.set(call, (byBand = new Map()));
     let byR = byBand.get(band);
     if (!byR) byBand.set(band, (byR = new Map()));
-    const p = byR.get(r) ?? (byR.set(r, [0, 0]), byR.get(r)!);
+    const p = byR.get(r) ?? (byR.set(r, [0, 0, (R[i + 4] as number) % 324]), byR.get(r)!);
     p[0] += (R[i + 3] as number) - c[0] / c[1];
     p[1]++;
   }
@@ -158,11 +169,11 @@ function pairsOf(h: Hour) {
  * A mode's frozen offsets, with its areas' middle stations and its removals at hand, and each
  * station this run has looked up (its index in the fit, or -1), so each is searched for once.
  */
-type Offsets = Frozen & { middle: Map<number, number>; withheld: Set<string>; seen: Map<string, number> };
+type Offsets = Frozen & { middle: Map<number, number>; few: Set<number>; withheld: Set<string>; seen: Map<string, number> };
 function offsets(f: Frozen): Offsets {
   const middle = new Map<number, number>(), m = f.header.middle;
   for (let i = 0; i + 1 < m.length; i += 2) middle.set(m[i]!, m[i + 1]!);
-  return { ...f, middle, withheld: new Set(f.header.withheld.map(station)), seen: new Map() };
+  return { ...f, middle, few: new Set(f.header.early?.few), withheld: new Set(f.header.withheld.map(station)), seen: new Map() };
 }
 /** A station's index in the fit, or undefined when the daily run never saw it. */
 function find(f: Offsets, s: string): number | undefined {
@@ -371,6 +382,11 @@ export class Provisional {
     nc.last = Math.max(nc.last, hour);
     const field = Math.floor(sg / 100);
     nc.f[field] = (nc.f[field] ?? 0) + 1;
+    if (f.header.early) {
+      const acc: BandAcc = (nc.b[x.band] ??= { sum: 0, n: 0, r: [] });
+      acc.km = (acc.km ?? 0) + Math.round(km(sg, rg));
+      acc.k = (acc.k ?? 0) + 1;
+    }
     h.reports.push(s, b, hash(r), snr - H, cell);
     this.peakReports = Math.max(this.peakReports, ++this.held.reports);
   }
@@ -380,16 +396,17 @@ export class Provisional {
     for (const [mode, byHour] of this.hours)
       for (const [hour, h] of byHour) {
         if (hour + 3600 > this.state.closedBefore) continue;
-        const calls = this.state.modes[mode]!.calls;
+        const calls = this.state.modes[mode]!.calls, early = this.frozen.get(mode)?.header.early;
         for (const [call, byBand] of pairsOf(h)) {
           const nc = calls[call];
           if (!nc || nc === "withheld") continue;
           for (const [band, byR] of byBand) {
             const acc: BandAcc = (nc.b[band] ??= { sum: 0, n: 0, r: [] });
-            for (const [r, [sum, k]] of byR) {
+            for (const [r, [sum, k, field]] of byR) {
               acc.sum += sum / k;
               acc.n++;
               if (!acc.r.includes(r)) acc.r.push(r), this.held.receivers++;
+              if (early && (acc.f ??= []).length < EARLY.fields && !acc.f.includes(field)) acc.f.push(field);
             }
           }
         }
@@ -418,22 +435,25 @@ export class Provisional {
         for (const band of BANDS) {
           const acc: BandAcc | undefined = nc.b[band];
           let sum = acc?.sum ?? 0, n = acc?.n ?? 0;
-          const r: Set<number> = new Set(acc?.r ?? []);
-          for (const p of open) for (const [k, [s, w]] of p.get(call)?.get(band) ?? []) (sum += s / w), n++, r.add(k);
+          const r: Set<number> = new Set(acc?.r ?? []), fields: Set<number> = new Set(acc?.f ?? []);
+          for (const p of open) for (const [k, [s, w, a]] of p.get(call)?.get(band) ?? []) (sum += s / w), n++, r.add(k), fields.add(a);
           if (!n) continue;
-          const middle = f.middle.get(BANDS.indexOf(band as never) * 324 + field);
+          const area = BANDS.indexOf(band as never) * 324 + field, middle = f.middle.get(area);
           if (r.size < RECEIVERS || middle === undefined) {
             bands[band] = { db: null, pairHours: n, receivers: r.size, why: TEXT.notEnough };
             continue;
           }
           // Kept whether or not it is shown: the daily run judges it (src/card-build.ts, judgeProvisional).
           const why = f.header.held ?? checkedWhy(f, r.size);
-          bands[band] = { db: r1(sum / (n + SHRINK) - middle), pairHours: n, receivers: r.size, ...(why && { why }) };
+          const e = f.header.early, isEarly = e && r.size >= EARLY.receivers && fields.size >= EARLY.fields && !f.few.has(area);
+          const early = isEarly && { pm: earlyPm("firstDay", r.size, band, acc?.k ? acc.km! / acc.k : null), show: e.held[earlyClass(r.size)] === null };
+          bands[band] = { db: r1(sum / (n + SHRINK) - middle), pairHours: n, receivers: r.size, ...(why && { why }), ...(early && { early }) };
         }
         if (Object.keys(bands).length) ((stations[call] ??= {}) as Record<string, Record<string, ProvisionalEntry>>)[mode] = bands;
       }
     }
-    return { v: 1, asOf: Math.floor(this.state.through / 1000), stations };
+    const run = this.frozen.get(EARLY.mode)?.header;
+    return { v: 1, ...(run?.early && { run: run.asOf }), asOf: Math.floor(this.state.through / 1000), stations };
   }
 
   /**

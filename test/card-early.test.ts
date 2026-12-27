@@ -311,8 +311,10 @@ describe("promise 7: judged against the full figure of exactly 7 daily runs late
     expect(entry(doc).early).toEqual({ pm: 3.9, show: false });
     for (const pass of [true, false]) {
       const b = run({}, { firstDay: doc, earlyRuns: [ran(pass)], withheld: ["Q9GONE"] });
-      expect(b.figures.FT8!.early).toEqual({ Q9EAR: { "20m": { d: [expect.any(Number), 3.4, 15] } }, Q9NEW: { "20m": { f: [entry(doc).db, 3.9, 15] } } });
+      const { Q9EAR, Q9NEW, Q9GONE } = b.figures.FT8!.early!;
+      expect([Q9EAR, Q9NEW, Q9GONE]).toEqual([{ "20m": { d: [expect.any(Number), 3.4, 15] } }, { "20m": { f: [entry(doc).db, 3.9, 15] } }, undefined]);
     }
+    expect(run({}, { withheld: ["Q9EAR"] }).figures.FT8!.early).not.toHaveProperty("Q9EAR");
   });
   it("first-day figures from offsets of this very run (a day built again) or from long after the day are not kept: they rest on days they would be judged by", async () => {
     const { doc } = await cron([{ receivers: 15 }]);

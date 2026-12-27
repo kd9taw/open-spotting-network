@@ -31,6 +31,12 @@ export function centre(code: number) {
   const f = Math.floor(code / 100), d = code % 100;
   return { lat: (f % 18) * 10 - 90 + (d % 10) + 0.5, lon: Math.floor(f / 18) * 20 - 180 + Math.floor(d / 10) * 2 + 1 };
 }
+/** Distance between two squares' centres, km. */
+export function km(a: number, b: number) {
+  const p = centre(a), q = centre(b), r = Math.PI / 180;
+  const h = Math.sin(((q.lat - p.lat) * r) / 2) ** 2 + Math.cos(p.lat * r) * Math.cos(q.lat * r) * Math.sin(((q.lon - p.lon) * r) / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(h));
+}
 /** Bearing from one square's centre to another's, degrees from north, 0..360. */
 export function bearing(from: number, to: number) {
   const a = centre(from), b = centre(to), r = Math.PI / 180;

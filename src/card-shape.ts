@@ -34,6 +34,48 @@ export const frozenKey = (mode: string) => `cards/v1/frozen/${mode}.json`;
  * check's tighter floor applies: 2.5 dB at 10-29 receivers, 2.0 dB at 30+ (the design's section 4).
  */
 export const PROVISIONAL_RECEIVERS = [10, 30] as const;
+/**
+ * An early figure: sending for a station-band with too little for a full figure, always with its
+ * own measured range. FT8 only, from `receivers` distinct receivers in `fields` areas (Maidenhead
+ * fields) or more, where the station's own area has `areaStations` stations with a full figure.
+ * `many`: from how many receivers the narrower ranges hold. A figure is harder, and its range
+ * wider, on a band of `hardBands` or at a mean distance to its receivers under `nearKm`.
+ */
+export const EARLY = { mode: "FT8", receivers: 15, many: 30, fields: 3, areaStations: 5, nearKm: 1000, hardBands: ["160m", "80m", "60m"] } as const;
+/** Its kinds: from the 15-minute cron, for a station the daily run never saw; and from the daily run. */
+export type EarlyKind = "firstDay" | "daily";
+/** Its classes by receivers, as the checks page names them. */
+export const EARLY_CLASSES = ["15-29", "30+"] as const;
+/**
+ * The ranges, dB, that 8 in 10 early figures stayed inside: by class, then [usual, harder]. Fitted
+ * on the figures of 12 to 15 December 2026 against the same station-bands' full figures a week later.
+ */
+export const EARLY_PM: Record<EarlyKind, [[number, number], [number, number]]> = { firstDay: [[3.9, 4.6], [2.5, 3.1]], daily: [[3.4, 4.0], [3.1, 3.7]] };
+/** An early figure's class: 0 under `many` receivers, 1 from there. */
+export const earlyClass = (receivers: number): 0 | 1 => (receivers >= EARLY.many ? 1 : 0);
+/** The range of an early figure; `meanKm` is null when no distance is known, which counts as harder. */
+export function earlyPm(kind: EarlyKind, receivers: number, band: string, meanKm: number | null): number {
+  const harder = (EARLY.hardBands as readonly string[]).includes(band) || meanKm === null || meanKm < EARLY.nearKm;
+  return EARLY_PM[kind][earlyClass(receivers)][harder ? 1 : 0];
+}
+/** Judged early figures of a class: the sum of |early - full|, dB, how many were inside their printed range, and how many there are. */
+export interface EarlyCases {
+  sum: number;
+  inside: number;
+  n: number;
+}
+/**
+ * The seed of the early figures' check: the study's cases, by class. They are the early figures of
+ * 16 to 19 December 2026, days the ranges were not fitted on, made again from the stored capture by
+ * this code (the cron's figures as read at 00:30Z, and the daily runs') and judged by judgeEarly
+ * against the full figures of the runs 7 days later. Totals only. A class goes by them until it has
+ * had enough cases of its own (src/card-build.ts, earlyCheck).
+ */
+export const EARLY_SEED: { days: [string, string]; firstDay: [EarlyCases, EarlyCases]; daily: [EarlyCases, EarlyCases] } = {
+  days: ["2026-12-16", "2026-12-19"],
+  firstDay: [{ sum: 400.3, inside: 157, n: 185 }, { sum: 6284.6, inside: 3168, n: 3866 }],
+  daily: [{ sum: 12119.8, inside: 4398, n: 5465 }, { sum: 14379, inside: 5323, n: 6712 }],
+};
 /** Past this a run is old: every card says `stale`. */
 export const STALE_S = 36 * 3600;
 
@@ -83,6 +125,10 @@ export interface Figure {
   pm: number;
   pairHours: number;
 }
+/** An early figure as a card shows it. */
+export interface EarlyFigure extends Figure {
+  receivers: number;
+}
 /** One station's card for one mode and band: a part that is not shown is null, its reason in `why`. */
 export interface BandCard {
   sending: Figure | null;
@@ -103,6 +149,11 @@ export interface StoredStation {
   status: Status;
   /** By mode, then band in BANDS order. A withheld station has none. */
   modes?: Record<string, Record<string, BandCard>>;
+  /**
+   * Its early figures by band (FT8). Beside `modes`, not inside a band's card: a Worker from before
+   * them serves a band's card whole, and must not serve these.
+   */
+  early?: Record<string, EarlyFigure>;
 }
 /** The expected report at the other station: dB = c + snr x snr + sending x (sending gap) [+ hearing x (hearing gap)]. */
 export interface AtOtherEnd {

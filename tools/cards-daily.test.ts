@@ -254,7 +254,7 @@ describe("the run, end to end, against the two buckets", () => {
     expect(JSON.parse(held.get(`pairs/runs/FT8/${DAY}.json`)!.toString()).provisional[1]).toMatchObject({ n: 3 });
     expect(readFrozen(new Uint8Array(held.get(frozenKey("FT8"))!)).header.provisionalHeld).toEqual([TEXT.tooFew, TEXT.tooFew]);
     // Early figures: the log gives counts, and those the cron held are kept for the run 7 days later.
-    expect(out).toContain("cards: FT8 early figures: first day 15-29 none dB, none inside, of 0 (shown, by the study's cases); 30+ none dB, none inside, of 0 (shown, by the study's cases); daily 15-29 none dB, none inside, of 0 (shown, by the study's cases); 30+ none dB, none inside, of 0 (shown, by the study's cases)");
+    expect(out).toContain("cards: FT8 early figures: first day 15-29 none dB, none inside, of 0 (pass, by the study's cases); 30+ none dB, none inside, of 0 (pass, by the study's cases); daily 15-29 none dB, none inside, of 0 (pass, by the study's cases); 30+ none dB, none inside, of 0 (pass, by the study's cases)");
     expect(Object.keys(JSON.parse(gunzipSync(held.get(`pairs/figures/FT8/${DAY}.json.gz`)!).toString()).early).sort()).toEqual(calls.slice(0, 3).sort());
     // They cost no read of their own.
     expect(log.filter((l) => l.method === "GET" && /early/.test(l.key))).toEqual([]);

@@ -8,7 +8,7 @@
 import { ATTRIBUTION, isCall } from "./intake";
 import { station } from "./stats";
 import { BANDS, CALL, MODES } from "./station-model";
-import { LIMITS, META_KEY, RBN_KEY, STALE_S, TEXT, WITHHELD_KEY, WSPR_KEY, shardKey, shardOf, type Shard } from "./card-shape";
+import { EARLY, LIMITS, META_KEY, RBN_KEY, STALE_S, TEXT, WITHHELD_KEY, WSPR_KEY, shardKey, shardOf, type Shard } from "./card-shape";
 import { PROVISIONAL_KEY, RECEIVERS, type ProvisionalDoc } from "./provisional";
 import { putOnceMore } from "./r2-retry";
 
@@ -144,10 +144,11 @@ async function cardReply(call: string, band: string | null, d: Deps): Promise<Re
       for (const b of BANDS) {
         const c = st.modes[mode]?.[b];
         if (!c || (band !== null && b !== band)) continue;
-        if (band !== null) bands.push({ mode, band: b, ...c });
+        const e = mode === EARLY.mode ? st.early?.[b] : undefined, early = e && { early: e };
+        if (band !== null) bands.push({ mode, band: b, ...c, ...early });
         else {
           const why = Object.fromEntries(Object.entries(c.why).filter(([k]) => k === "sending" || k === "hearing"));
-          bands.push({ mode, band: b, sending: c.sending, hearing: c.hearing, why });
+          bands.push({ mode, band: b, sending: c.sending, hearing: c.hearing, why, ...early });
         }
       }
   return answer(
@@ -173,7 +174,8 @@ const LATER = ["hearing", "balance", "direction", "pattern", "dayNight", "worstH
 /**
  * A newcomer's card from the cron's provisional figures (decision 170 (4)): status provisional
  * once a band has 10+ receivers (thin before), sending with no ± (none is measured for it yet)
- * and its receivers, every other part null until the first daily card. Null when it has none.
+ * and its receivers, every other part null until the first daily card, and an early figure beside
+ * it where it has one to show. Null when it has none.
  */
 async function provisionalReply(call: string, band: string | null, d: Deps): Promise<Response | null> {
   const o = await d.bucket.get(PROVISIONAL_KEY);
@@ -193,7 +195,8 @@ async function provisionalReply(call: string, band: string | null, d: Deps): Pro
         const sending = e.db === null || e.why ? null : { db: e.db, pm: null, pairHours: e.pairHours, receivers: e.receivers };
         const later = band === null ? (["hearing"] as const) : LATER;
         const why = { ...(e.why && { sending: e.why }), ...Object.fromEntries(later.map((k) => [k, TEXT.firstCard])) };
-        bands.push({ mode, band: b, receivers: e.receivers, sending, ...Object.fromEntries(later.map((k) => [k, null])), why });
+        const early = e.early?.show && { early: { db: e.db, pm: e.early.pm, pairHours: e.pairHours, receivers: e.receivers } };
+        bands.push({ mode, band: b, receivers: e.receivers, sending, ...Object.fromEntries(later.map((k) => [k, null])), why, ...early });
       }
   const body = { v: 1, call, status, asOf: doc.asOf, stale: stale(doc.asOf, d), days: 7, ...(band !== null && { band }), bands, limits: LIMITS, attribution: ATTRIBUTION };
   return answer(body, doc.asOf, PROVISIONAL_CACHE_S);
@@ -228,7 +231,9 @@ interface Meta {
   asOf: number;
   /** The run's folder under cards/v1/. */
   set: string;
-  modes: Record<string, { fit: unknown; judged: unknown; checks: unknown; floors: unknown }>;
+  modes: Record<string, { fit: unknown; judged: unknown; checks: object; floors: object }>;
+  /** The early figures' checks and floors by mode: beside `modes`, whose parts a Worker from before them serves whole. */
+  early?: Record<string, { checks: unknown; floors: unknown }>;
 }
 interface WsprCheck {
   v: 1;
@@ -268,7 +273,12 @@ async function checks(d: Deps): Promise<Response> {
   const meta = await m.json<Meta>();
   const x = w ? await w.json<WsprCheck>() : null;
   const y = b && d.rbnCheck === "on" ? await b.json<RbnCheck>() : null;
-  const modes = Object.fromEntries(Object.entries(meta.modes).map(([k, v]) => [k, { fit: v.fit, judged: v.judged, checks: v.checks, floors: v.floors }]));
+  const modes = Object.fromEntries(
+    Object.entries(meta.modes).map(([k, v]) => {
+      const e = meta.early?.[k];
+      return [k, { fit: v.fit, judged: v.judged, checks: { ...v.checks, ...(e && { early: e.checks }) }, floors: { ...v.floors, ...(e && { early: e.floors }) } }];
+    }),
+  );
   const wspr = x && { v: x.v, licence: x.licence, source: x.source, mode: x.mode, days: x.days, matched: x.matched, sameSide: x.sameSide, clear: x.clear };
   const rbn = y && { v: y.v, terms: y.terms, source: y.source, credit: y.credit, mode: y.mode, days: y.days, hearing: rbnSide(y.hearing), sending: rbnSide(y.sending) };
   return answer({ v: 1, asOf: meta.asOf, stale: stale(meta.asOf, d), modes, wspr, rbn, attribution: ATTRIBUTION }, meta.asOf);

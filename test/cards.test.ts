@@ -358,6 +358,11 @@ describe("promise 3: the three GETs answer per their schemas, with credit, CORS 
     expect(valid(cardSchema, bandExample)).toBe(true);
     expect(valid(atSchema, atExample)).toBe(true);
     expect(valid(checkSchema, checkExample)).toBe(true);
+    // The example's station has a band with an early figure, and its check the early figures' own.
+    const Q1DX: StoredStation = { ...STATIONS.Q1DX!, modes: { ...STATIONS.Q1DX!.modes, FT8: { ...STATIONS.Q1DX!.modes!.FT8, "15m": thinBand() } }, early: { "15m": { db: -1.8, pm: 3.4, pairHours: 31, receivers: 22 } } };
+    for (const [k, v] of shardFiles({ ...STATIONS, Q1DX })) bucket.held.set(k, v);
+    const { early: checks } = checkExample.modes.FT8.checks, { early: floors } = checkExample.modes.FT8.floors;
+    bucket.held.set(C.META_KEY, JSON.stringify({ ...meta, early: { FT8: { checks, floors } } }));
     expect((await json("/v0/stations/Q1DX/card")).body).toEqual(cardExample);
     expect((await json("/v0/stations/Q1DX/card?band=20m")).body).toEqual(bandExample);
     expect((await json("/v0/stations/Q1DX/at/Q2DX?band=20m&snr=-10")).body).toEqual(atExample);

@@ -13,9 +13,10 @@
 //                                        written after all of a day's, so a day without it is missing
 //       pairs/runs/<mode>/<day>.json     the last runs' judged items, pooled where a check is thin
 //       pairs/figures/<mode>/<day>.json.gz   a run's figures, a week apart, for the weekly series
+//                                        and the early figures' check
 //       areas/v1/<day>.json, cards/v1/<asOf>-<built>/<shard>.json.gz, cards/v1/meta.json
 //       cards/v1/frozen/<mode>.json      the offsets the Worker's 15-minute cron applies to
-//                                        newcomers, with the provisional check's result
+//                                        newcomers, with the provisional and early checks' results
 //       cards/v1/provisional.json        the cron's provisional figures, which the run judges
 //       wspr/stations/<month>/<day>.receivers.tsv.gz and cards/v1/wspr-check.json
 //       rbn/stations/<month>/<day>.{receivers,senders}.tsv.gz and cards/v1/rbn-check.json
@@ -255,6 +256,9 @@ export async function daily(env = process.env, now = Date.now()) {
     for (const c of checks) log(`${c.mode} checks: next-day cut ${c.checks.nextDay.figure ?? "none"} (${c.checks.nextDay.pass ? "pass" : "fail"})`);
     for (const [mode, [low, high]] of Object.entries(cards.provisional))
       log(`${mode} provisional check: ${[low, high].map((c, k) => `${k ? "30+" : "10-29"} receivers ${c.figure ?? "none"} dB of ${c.n} (${c.pass ? "pass" : c.why ?? "fail"})`).join(", ")}`);
+
+    const early = Object.entries(cards.early.firstDay).map(([c, x]) => ["first day", c, x]).concat(Object.entries(cards.early.daily).map(([c, x]) => ["daily", c, x]));
+    log(`FT8 early figures: ${early.map(([kind, c, x], i) => `${i % 2 ? "" : `${kind} `}${c} ${x.figure ?? "none"} dB, ${x.inside ?? "none"} inside, of ${x.n} (${x.pass ? "pass" : x.why}${x.seed ? ", by the study's cases" : ""})`).join("; ")}`);
 
     step = "wspr check";
     let wspr = false;

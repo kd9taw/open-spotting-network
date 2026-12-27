@@ -101,6 +101,50 @@
             "runs": 7,
             "why": "too few to judge"
           }
+        },
+        "early": {
+          "firstDay": {
+            "15-29": {
+              "figure": 2.4,
+              "inside": 0.8,
+              "n": 40,
+              "pass": true,
+              "runs": 1,
+              "seed": {
+                "figure": 2.16,
+                "inside": 0.849,
+                "n": 185,
+                "days": [
+                  "2026-12-16",
+                  "2026-12-19"
+                ]
+              }
+            },
+            "30+": {
+              "figure": 1.7,
+              "inside": 0.81,
+              "n": 940,
+              "pass": true,
+              "runs": 1
+            }
+          },
+          "daily": {
+            "15-29": {
+              "figure": 2.2,
+              "inside": 0.8,
+              "n": 1370,
+              "pass": true,
+              "runs": 1
+            },
+            "30+": {
+              "figure": 2.6,
+              "inside": 0.77,
+              "n": 1680,
+              "pass": false,
+              "runs": 1,
+              "why": "its daily check failed"
+            }
+          }
         }
       },
       "floors": {
@@ -115,7 +159,11 @@
         "provisional": [
           2.5,
           2
-        ]
+        ],
+        "early": {
+          "mean": 2.5,
+          "inside": 0.75
+        }
       }
     }
   },

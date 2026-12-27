@@ -6,11 +6,11 @@
 // field's middle station, decision 170 (2)), and lays the cards out in shards. A station
 // withheld on request keeps counting in its area's figures (decision 170 (6)).
 // The area tables carry no callsign (the open dataset holds only those, decision 170 (7)).
-import { PROVISIONAL_RECEIVERS, SECTORS, SHARDS, TEXT, shardOf, type AtOtherEnd, type BandCard, type Shard, type StoredStation } from "./card-shape";
+import { EARLY, EARLY_CLASSES, EARLY_SEED, PROVISIONAL_RECEIVERS, SECTORS, SHARDS, TEXT, earlyClass, earlyPm, shardOf, type AtOtherEnd, type BandCard, type EarlyCases, type EarlyFigure, type EarlyKind, type Shard, type StoredStation } from "./card-shape";
 import type { FrozenJson } from "./frozen";
 import type { ProvisionalDoc } from "./provisional";
 import { station } from "./stats";
-import { BANDS, MINIMUMS, PASSES, PM_CLASSES, POOL_RUNS, Paths, cardParts, centre, fit, pathMeans, profiles, type Check, type Hours, type StationModel, type Tally } from "./station-model";
+import { BANDS, MINIMUMS, PASSES, PM_CLASSES, POOL_RUNS, Paths, cardParts, fit, km, pathMeans, profiles, type Check, type Hours, type StationModel, type Tally } from "./station-model";
 
 const NB = BANDS.length;
 const r1 = (x: number) => Math.round(x * 10) / 10;
@@ -137,12 +137,6 @@ export function bandCard(x: BandInput, checks: CardChecks | null): BandCard {
   return card;
 }
 
-/** Distance between two squares' centres, km. */
-function km(a: number, b: number) {
-  const p = centre(a), q = centre(b), r = Math.PI / 180;
-  const h = Math.sin(((q.lat - p.lat) * r) / 2) ** 2 + Math.cos(p.lat * r) * Math.cos(q.lat * r) * Math.sin(((q.lon - p.lon) * r) / 2) ** 2;
-  return 2 * 6371 * Math.asin(Math.sqrt(h));
-}
 /** A receiver this far away or more counts as far. */
 export const FAR_KM = 3000;
 
@@ -175,9 +169,10 @@ class NumberSet {
  * One pass over the card window for what the fit does not give: each station's field (the one
  * it was seen in most), each receiver-band's leftover by UTC hour of day (receiver-bands with a
  * hearing figure only), and each sender-band's reach: distinct receivers, and those 3,000 km
- * or more away.
+ * or more away. With `early`, also what an early figure asks of each sender-band with too few
+ * pair-hours for a full figure, over the pair-hours its offset rests on.
  */
-export function cardPass(hours: Hours, m: StationModel) {
+export function cardPass(hours: Hours, m: StationModel, early = false) {
   const K = m.calls.length * NB;
   const slot = new Int32Array(K).fill(-1);
   let slots = 0;
@@ -185,6 +180,9 @@ export function cardPass(hours: Hours, m: StationModel) {
   const hourly = { slot, sum: new Float64Array(slots * 24), n: new Uint32Array(slots * 24) };
   const votes = new Map<number, number>();
   const receivers = new Uint32Array(K), far = new Uint32Array(K), pairs = new NumberSet(), paths = new Paths();
+  /** By sender-band: its distinct receivers and their fields, and the summed distance to them, km. */
+  const sparse = new Map<number, { receivers: number[]; fields: number[]; km: number }>();
+  if (early) for (let k = 0; k < K; k++) if (m.sendingN[k]! >= EARLY.receivers && m.sendingN[k]! < MINIMUMS.sending) sparse.set(k, { receivers: [], fields: [], km: 0 });
   const vote = (st: number, grid: number) => {
     const key = st * 324 + Math.floor(grid / 100);
     votes.set(key, (votes.get(key) ?? 0) + 1);
@@ -206,6 +204,13 @@ export function cardPass(hours: Hours, m: StationModel) {
     const hod = Math.floor((t.hour % 86400) / 3600);
     for (let i = 0; i < p.n; i++) {
       const r = p.ri[i]!, s = p.si[i]!;
+      const e = early ? sparse.get(s) : undefined;
+      if (e) {
+        const f = Math.floor(p.rg[i]! / 100);
+        if (!e.receivers.includes(r)) e.receivers.push(r);
+        if (!e.fields.includes(f)) e.fields.push(f);
+        e.km += km(p.sg[i]!, p.rg[i]!);
+      }
       if (r < 0 || slot[r]! < 0) continue;
       const j = slot[r]! * 24 + hod;
       hourly.sum[j]! += p.y[i]! - mean[p.cell[i]!]! - (s < 0 ? 0 : m.sending[s]!) - m.hearing[r]!;
@@ -217,7 +222,7 @@ export function cardPass(hours: Hours, m: StationModel) {
     const st = Math.floor(key / 324), f = key % 324;
     if (n > best[st]! || (n === best[st]! && f < field[st]!)) (best[st] = n), (field[st] = f);
   }
-  return { field, hourly, receivers, far };
+  return { field, hourly, receivers, far, sparse };
 }
 
 const fieldName = (f: number) => String.fromCharCode(65 + Math.floor(f / 18), 65 + (f % 18));
@@ -250,7 +255,13 @@ export interface WeekFigures {
   figures: Record<string, Record<string, [number | null, number | null]>>;
   /** The figures as the cards showed them (null where held back): the weekly series' history. */
   shown: Record<string, Record<string, [number | null, number | null]>>;
+  /** Every early figure of the run, shown or held back (FT8): the run 7 days later judges them. */
+  early?: EarlyKept;
 }
+/** An early figure as it is kept: dB, its printed range, its receivers. */
+type KeptFigure = [number, number, number];
+/** Kept early figures by station and band: f from the cron (the first day), d from the daily run. */
+export type EarlyKept = Record<string, Record<string, { f?: KeptFigure; d?: KeptFigure }>>;
 export interface ModeInput {
   mode: string;
   /** The card window's hours, the last 168. */
@@ -263,6 +274,100 @@ export interface ModeInput {
   atOtherEndWhy?: string;
   /** Earlier runs' figures, a week apart, newest first. */
   history: WeekFigures[];
+  /** The cron's figures as the run read them, for the first day's early ones. */
+  firstDay?: ProvisionalDoc | null;
+  /** The early figures' judged cases of the runs before, newest first. */
+  earlyRuns?: EarlyTallies[];
+}
+/** One class's judged cases of one run; `own` once it has had enough live cases, in this run or before. */
+export interface EarlyTally extends EarlyCases {
+  own?: true;
+}
+/** By kind, then class (EARLY_CLASSES). */
+export type EarlyTallies = Record<EarlyKind, [EarlyTally, EarlyTally]>;
+/** The early check's floors: the mean difference at most, dB, and the share inside the printed range at least. */
+export const EARLY_FLOORS = { mean: 2.5, inside: 0.75 } as const;
+/** A class's check as it is published: figure (the mean difference, dB), inside and n are live cases only. */
+export interface EarlyCheck {
+  figure: number | null;
+  inside: number | null;
+  n: number;
+  pass: boolean;
+  runs: number;
+  why?: string;
+  /** The study's cases, only while they and not the live ones decide `pass`. */
+  seed?: { figure: number; inside: number; n: number; days: [string, string] };
+}
+export type EarlyChecks = Record<EarlyKind, Record<(typeof EARLY_CLASSES)[number], EarlyCheck>>;
+const KINDS = ["firstDay", "daily"] as const;
+
+/**
+ * The early figures of the run 7 days before against this run's full figures (over their minimum,
+ * whatever the checks said) of the same station-bands: the two rest on no common day. Figures held
+ * back are judged too; a station withheld by now is not.
+ */
+export function judgeEarly(kept: EarlyKept | undefined, figures: WeekFigures["figures"], withheld: Set<string>): EarlyTallies {
+  const none = (): EarlyTally => ({ sum: 0, inside: 0, n: 0 });
+  const out: EarlyTallies = { firstDay: [none(), none()], daily: [none(), none()] };
+  for (const [call, bands] of Object.entries(kept ?? {})) {
+    if (withheld.has(call)) continue;
+    for (const [band, { f, d }] of Object.entries(bands)) {
+      const full = figures[call]?.[band]?.[0];
+      if (full === null || full === undefined) continue;
+      for (const [kind, x] of [["firstDay", f], ["daily", d]] as const) {
+        if (!x) continue;
+        const [db, pm, receivers] = x, t = out[kind][earlyClass(receivers)], off = r1(Math.abs(db - full));
+        t.sum = r1(t.sum + off);
+        t.n++;
+        if (off <= pm) t.inside++;
+      }
+    }
+  }
+  return out;
+}
+/** This run's cases with the runs' before while short of enough: as the other checks pool (POOL_RUNS). */
+function poolEarly(today: EarlyTally, earlier: EarlyTally[]) {
+  let { sum, inside, n } = today, runs = 1;
+  if (n < PROVISIONAL_MIN) for (const t of earlier.slice(0, POOL_RUNS - 1)) (sum += t.sum), (inside += t.inside), (n += t.n), runs++;
+  return { sum, inside, n, runs, own: n >= PROVISIONAL_MIN || earlier.some((t) => t.own) };
+}
+/**
+ * One class's check. Its own live cases decide once there have been PROVISIONAL_MIN of them, and
+ * from then on for good: `own` is handed from run to run, so a class that later runs short is too
+ * few to judge, never back on the seed. Until then the seed's cases alone decide, by the same
+ * marks. The two are never added together.
+ */
+export function earlyCheck(today: EarlyTally, earlier: EarlyTally[], seed: EarlyCases): EarlyCheck {
+  const live = poolEarly(today, earlier), by = live.own ? live : seed;
+  const r2 = (x: number) => Math.round(x * 100) / 100;
+  const few = by.n < PROVISIONAL_MIN, pass = !few && by.sum / by.n <= EARLY_FLOORS.mean && by.inside / by.n >= EARLY_FLOORS.inside;
+  return {
+    figure: live.n ? r2(live.sum / live.n) : null,
+    inside: live.n ? r3(live.inside / live.n) : null,
+    n: live.n,
+    pass,
+    runs: live.runs,
+    ...(!pass && { why: few ? TEXT.tooFew : TEXT.failed }),
+    ...(!live.own && { seed: { figure: r2(seed.sum / seed.n), inside: r3(seed.inside / seed.n), n: seed.n, days: EARLY_SEED.days } }),
+  };
+}
+/**
+ * How long after the day's end the cron's figures may have been read and still be the day's own:
+ * later they hold too much of the week they are judged by. The run reads them within the hour; its
+ * last fallback starts after 05:25Z.
+ */
+const FIRST_DAY_UNTIL_S = 6 * 3600;
+/**
+ * The first day's early figures, shown or held back, from the cron's file. None from a file that
+ * counted nothing of the day, was read long after it, or was made with this very run's offsets (a
+ * day built again): that one holds the next day's newcomers.
+ */
+function firstDayFigures(doc: ProvisionalDoc | null | undefined, asOf: number): [string, string, KeptFigure][] {
+  if (!doc || !(doc.asOf > asOf - 86400) || doc.asOf > asOf + FIRST_DAY_UNTIL_S || !(doc.run! < asOf)) return [];
+  const out: [string, string, KeptFigure][] = [];
+  for (const [call, st] of Object.entries(doc.stations))
+    if (st !== "withheld") for (const [band, e] of Object.entries(st[EARLY.mode] ?? {})) if (e.early && e.db !== null) out.push([call, band, [e.db, e.early.pm, e.receivers]]);
+  return out;
 }
 
 /**
@@ -277,9 +382,12 @@ export function buildCards(modes: ModeInput[], o: { asOf: number; withheld: Iter
   const figures: Record<string, WeekFigures> = {};
   const frozen: Record<string, FrozenJson> = {};
   const areas: AreaRow[] = [];
+  /** The early figures' judged cases of this run and their checks, for the modes that have them. */
+  const early: Record<string, { tallies: EarlyTallies; checks: EarlyChecks }> = {};
   for (const mi of modes) {
     const m = mi.model ?? fit(mi.hours);
-    const pass = cardPass(mi.hours, m), prof = profiles(mi.hours, m);
+    const isEarly = mi.mode === EARLY.mode;
+    const pass = cardPass(mi.hours, m, isEarly), prof = profiles(mi.hours, m);
     const byArea = new Map<number, Area>();
     const area = (k: number) => byArea.get((k % NB) * 324 + pass.field[Math.floor(k / NB)]!);
     for (let k = 0; k < m.calls.length * NB; k++) {
@@ -305,6 +413,7 @@ export function buildCards(modes: ModeInput[], o: { asOf: number; withheld: Iter
     }
 
     const week: WeekFigures = { asOf: o.asOf, figures: {}, shown: {} };
+    const daily: [string, string, EarlyFigure][] = [];
     const order = m.calls.map((_, i) => i).sort((x, y) => (m.calls[x]! < m.calls[y]! ? -1 : 1));
     for (const i of order) {
       const call = m.calls[i]!;
@@ -318,6 +427,9 @@ export function buildCards(modes: ModeInput[], o: { asOf: number; withheld: Iter
         const hearing = { value: rel(m.hearing[k]!, a?.hearing), n: m.hearingN[k]! };
         const s = sending.n >= MINIMUMS.sending ? r1(sending.value) : null, h = hearing.n >= MINIMUMS.hearing ? r1(hearing.value) : null;
         if (s !== null || h !== null) (week.figures[call] ??= {})[BANDS[b]!] = [s, h];
+        const e = pass.sparse.get(k);
+        if (e && e.receivers.length >= EARLY.receivers && e.fields.length >= EARLY.fields && (a?.sending.length ?? 0) >= EARLY.areaStations && !withheld.has(call))
+          daily.push([call, BANDS[b]!, { db: r1(sending.value), pm: earlyPm("daily", e.receivers.length, BANDS[b]!, e.km / sending.n), pairHours: sending.n, receivers: e.receivers.length }]);
         const past = mi.history.slice(0, 25).reverse().map((w) => ({ to: w.asOf, sending: w.shown?.[call]?.[BANDS[b]!]?.[0] ?? null, hearing: w.shown?.[call]?.[BANDS[b]!]?.[1] ?? null }));
         const slot = pass.hourly.slot[k]!;
         const card = (cards[BANDS[b]!] = bandCard(
@@ -350,6 +462,23 @@ export function buildCards(modes: ModeInput[], o: { asOf: number; withheld: Iter
     }
     figures[mi.mode] = week;
     frozen[mi.mode] = freeze(mi, m, byArea, o.asOf, withheld);
+    if (!isEarly) continue;
+    // Early figures: all are kept for the run 7 days later; a class is shown only while its check passes.
+    const kept: EarlyKept = (week.early = {});
+    for (const [call, band, x] of daily) ((kept[call] ??= {})[band] ??= {}).d = [x.db, x.pm, x.receivers];
+    for (const [call, band, x] of firstDayFigures(mi.firstDay, o.asOf)) if (!withheld.has(call)) ((kept[call] ??= {})[band] ??= {}).f = x;
+    const tallies = judgeEarly(mi.history.find((w) => w.asOf === o.asOf - 7 * 86400)?.early, week.figures, withheld);
+    const runs = mi.earlyRuns ?? [];
+    const check = (kind: EarlyKind, c: 0 | 1) => earlyCheck(tallies[kind][c], runs.map((t) => t[kind][c]), EARLY_SEED[kind][c]);
+    const checks = Object.fromEntries(KINDS.map((kind) => [kind, { [EARLY_CLASSES[0]]: check(kind, 0), [EARLY_CLASSES[1]]: check(kind, 1) }])) as EarlyChecks;
+    for (const kind of KINDS) for (const c of [0, 1] as const) if (poolEarly(tallies[kind][c], runs.map((t) => t[kind][c])).own) tallies[kind][c].own = true;
+    early[mi.mode] = { tallies, checks };
+    // The same formula makes the full figures: when the next-day check holds those back, these too.
+    const nextDay = frozen[mi.mode]!.held;
+    const held = (kind: EarlyKind, c: 0 | 1) => nextDay ?? checks[kind][EARLY_CLASSES[c]].why ?? null;
+    for (const [call, band, x] of daily) if (held("daily", earlyClass(x.receivers)) === null) (stations.get(call)!.early ??= {})[band] = x;
+    const few = [...byArea].filter(([, a]) => a.sending.length > 0 && a.sending.length < EARLY.areaStations).map(([key]) => key).sort((x, y) => x - y);
+    frozen[mi.mode]!.early = { held: [held("firstDay", 0), held("firstDay", 1)], few };
   }
 
   const shards = new Map<string, Shard>();
@@ -366,7 +495,7 @@ export function buildCards(modes: ModeInput[], o: { asOf: number; withheld: Iter
     counts[st.status]++;
     shards.get(shardOf(call))!.stations[call] = st;
   }
-  return { shards, figures, areas, counts, frozen };
+  return { shards, figures, areas, counts, frozen, early };
 }
 
 /**
@@ -396,8 +525,9 @@ export const PROVISIONAL_MIN = 100;
 /**
  * The provisional check's items for one mode (the design's section 4): each provisional figure
  * the cron held when the run read them, against the daily figure (sending, over its minimum) for the
- * same station-band once the day is fitted, by receivers, 10-29 and 30+. Figures held back are
- * judged too: that is how a held-back figure earns its showing. A file that counted nothing
+ * same station-band once the day is fitted, by receivers, 10-29 and 30+. Under 30 none is counted,
+ * so those are never shown: such a figure is shown only as an early one, with its range, from 15
+ * receivers (EARLY). Figures held back are judged too: that is how a held-back figure earns its showing. A file that counted nothing
  * from `since` (the judged day's start, Unix seconds) is not judged: the run before judged it.
  */
 export function judgeProvisional(doc: ProvisionalDoc | null, mode: string, figures: WeekFigures["figures"], since: number): [ErrorTally, ErrorTally] {
@@ -407,8 +537,8 @@ export function judgeProvisional(doc: ProvisionalDoc | null, mode: string, figur
     if (st === "withheld") continue;
     for (const [band, e] of Object.entries(st[mode] ?? {})) {
       const full = figures[call]?.[band]?.[0];
-      if (e.db === null || e.receivers < PROVISIONAL_RECEIVERS[0] || full === null || full === undefined) continue;
-      const k = t[e.receivers >= PROVISIONAL_RECEIVERS[1] ? 1 : 0];
+      if (e.db === null || e.receivers < PROVISIONAL_RECEIVERS[1] || full === null || full === undefined) continue;
+      const k = t[1];
       k.sum += Math.abs(e.db - full);
       k.n++;
     }

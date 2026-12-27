@@ -35,8 +35,12 @@
 //   the provisional check: the cron's provisional figures as the run read them (cardsRun's
 //   `provisional`) against the day's own, by receivers (2.5 dB at 10-29, 2.0 dB at 30+, 100
 //   judged, pooled as the other checks; their items kept in the run's file under <pairs>/runs);
+//   the early figures' check (src/card-build.ts, earlyCheck; FT8 only): the figures of the run 7
+//   days before against this run's, their cases kept in the run's file, their results in the
+//   frozen file and, beside the modes, in the meta file;
 //   and the day's figures by station, <pairs>/figures/<mode>/<day>.json.gz (private: those over their
-//   minimums for the WSPR check, and those the cards showed for the weekly series' history). --withheld names a file of callsigns removed on request, one a line: their cards
+//   minimums for the WSPR check, and those the cards showed for the weekly series' history; and
+//   the FT8 early figures, shown or held back, which the run 7 days later judges). --withheld names a file of callsigns removed on request, one a line: their cards
 //   are withheld and their figures still count in their areas (decision 170 (6)).
 //   node tools/build-cards.mjs day <YYYY-MM-DD> [capture dir] [pairs dir] [bucket dir=data/bucket] [--withheld <file>]
 //   node tools/build-cards.mjs wspr-check <YYYY-MM-DD> [wspr dir=data/wspr] [pairs dir=data/pairs] [bucket dir=data/bucket]
@@ -298,6 +302,35 @@ export function dailyCheck(mode, day, pairsDir = "data/pairs") {
   return { ...r, checks: { ...r.checks, direction: p.direction, dayNight: p.dayNight, balance: p.balance, coverage }, unreadableRuns: p.unreadable };
 }
 
+/** The kept run files of up to 6 runs before the day, newest first, parsed; one that cannot be read is skipped. */
+function earlierRuns(runsDir, mode, day) {
+  const dir = `${runsDir}/${mode}`;
+  mkdirSync(dir, { recursive: true });
+  return readdirSync(dir)
+    .filter((f) => /^\d{4}-\d{2}-\d{2}\.json$/.test(f) && f.slice(0, 10) < day)
+    .sort()
+    .reverse()
+    .slice(0, M.POOL_RUNS - 1)
+    .map((f) => readObject(`${dir}/${f}`))
+    .filter((t) => t !== null);
+}
+function readObject(path) {
+  try {
+    const t = JSON.parse(readFileSync(path, "utf8"));
+    return t !== null && typeof t === "object" ? t : null;
+  } catch {
+    return null;
+  }
+}
+/** Adds a run's items to its own file, beside those already there. */
+function keepItems(runsDir, mode, day, items) {
+  const path = `${runsDir}/${mode}/${day}.json`;
+  writeFileSync(path, JSON.stringify({ ...(existsSync(path) ? readObject(path) : null), ...items }));
+}
+const isCases = (t) => [t?.sum, t?.inside, t?.n].every((x) => typeof x === "number");
+/** The early figures' judged cases of the runs before the day, newest first: a run without them is left out. */
+const earlyRuns = (runsDir, mode, day) => earlierRuns(runsDir, mode, day).map((t) => t.early).filter((e) => [e?.firstDay?.[0], e?.firstDay?.[1], e?.daily?.[0], e?.daily?.[1]].every(isCases));
+
 /**
  * Keeps a daily run's provisional items in <runs>/<mode>/<day>.json, beside its other judged
  * items, and returns the provisional check at 10-29 and at 30+ receivers, pooling the runs
@@ -305,29 +338,12 @@ export function dailyCheck(mode, day, pairsDir = "data/pairs") {
  * cannot be read is skipped; one with no provisional items counts none.
  */
 export function poolProvisional(runsDir, mode, day, today) {
-  const dir = `${runsDir}/${mode}`;
-  mkdirSync(dir, { recursive: true });
-  const read = (f) => {
-    try {
-      const t = JSON.parse(readFileSync(`${dir}/${f}`, "utf8"));
-      return t !== null && typeof t === "object" ? t : null;
-    } catch {
-      return null;
-    }
-  };
   const items = (t, k) => {
     const x = t.provisional?.[k];
     return typeof x?.sum === "number" && typeof x?.n === "number" ? x : { sum: 0, n: 0 };
   };
-  const earlier = readdirSync(dir)
-    .filter((f) => /^\d{4}-\d{2}-\d{2}\.json$/.test(f) && f.slice(0, 10) < day)
-    .sort()
-    .reverse()
-    .slice(0, M.POOL_RUNS - 1)
-    .map(read)
-    .filter((t) => t !== null);
-  const own = existsSync(`${dir}/${day}.json`) ? read(`${day}.json`) : null;
-  writeFileSync(`${dir}/${day}.json`, JSON.stringify({ ...own, provisional: today }));
+  const earlier = earlierRuns(runsDir, mode, day);
+  keepItems(runsDir, mode, day, { provisional: today });
   return [0, 1].map((k) => B.provisionalCheck(today[k], earlier.map((t) => items(t, k)), B.PROVISIONAL_FLOORS[k]));
 }
 
@@ -363,6 +379,8 @@ export function cardsRun(day, { pairsDir = "data/pairs", bucketDir = "data/bucke
       atOtherEndWhy: !at ? S.TEXT.unchecked : at.pass ? undefined : at.why === S.TEXT.tooFew ? S.TEXT.tooFew : S.TEXT.failed,
       // A week apart, newest first, up to 25 earlier weeks.
       history: Array.from({ length: 25 }, (_, k) => readFigures(pairsDir, mode, daysBefore(day, 7 * (k + 1)))).filter((f) => f !== null),
+      firstDay: provisional,
+      earlyRuns: earlyRuns(`${pairsDir}/runs`, mode, day),
     };
   });
   const built = B.buildCards(modes, { asOf: end, withheld });
@@ -375,6 +393,7 @@ export function cardsRun(day, { pairsDir = "data/pairs", bucketDir = "data/bucke
     f.provisionalHeld = checks.map((c) => (c.pass ? null : (c.why ?? S.TEXT.failed)));
     provisionalChecks[mode] = checks;
   }
+  for (const [mode, e] of Object.entries(built.early)) keepItems(`${pairsDir}/runs`, mode, day, { early: e.tallies });
   for (const [mode, f] of Object.entries(built.figures)) writeFile(figuresPath(pairsDir, mode, day), gzipSync(JSON.stringify(f)));
   const v1 = `${bucketDir}/cards/v1`;
   for (const [shard, doc] of built.shards) writeFile(`${bucketDir}/${S.shardKey(set, shard)}`, gzipSync(JSON.stringify(doc)));
@@ -382,7 +401,8 @@ export function cardsRun(day, { pairsDir = "data/pairs", bucketDir = "data/bucke
   // The offsets the 15-minute cron applies to newcomers (src/provisional.ts): private, as the hour tables are.
   for (const [mode, f] of Object.entries(built.frozen)) writeFile(`${bucketDir}/${S.frozenKey(mode)}`, F.frozenText(f));
   // Last: the meta file names the run in force (src/card-shape.ts). GET /v0/cards/check
-  // publishes each mode's checks from it, the provisional check beside the others.
+  // publishes each mode's checks from it, the provisional check beside the others. The early
+  // figures' are apart from the modes: src/cards.ts adds them to theirs.
   const meta = {
     v: 1,
     asOf: end,
@@ -395,9 +415,10 @@ export function cardsRun(day, { pairsDir = "data/pairs", bucketDir = "data/bucke
         return [d.mode, { fit: d.fit, judged: d.judged, checks, floors: { ...d.floors, provisional: [...B.PROVISIONAL_FLOORS] } }];
       }),
     ),
+    early: Object.fromEntries(Object.entries(built.early).map(([mode, e]) => [mode, { checks: e.checks, floors: B.EARLY_FLOORS }])),
   };
   writeFile(`${bucketDir}/${S.META_KEY}`, JSON.stringify(meta));
-  return { ...built.counts, shards: built.shards.size, areas: built.areas.length, dir: `${v1}/${set}`, provisional: provisionalChecks };
+  return { ...built.counts, shards: built.shards.size, areas: built.areas.length, dir: `${v1}/${set}`, provisional: provisionalChecks, early: built.early[S.EARLY.mode].checks };
 }
 
 /** The monthly WSPR hearing check: the day's FT8 hearing figures against the WSPR receivers of the same 7 days. Writes its own file; returns it. */

@@ -258,7 +258,9 @@ describe("the daily run's cards and the WSPR hearing check, as files", () => {
     const kept = (mode: string) => JSON.parse(gunzipSync(readFileSync(join(cwd, "data", "pairs", "figures", mode, `${DAY}.json.gz`))).toString());
     expect(kept("FT8").early).toEqual({});
     expect(kept("FT4")).not.toHaveProperty("early");
-    expect(frozen.header.early).toEqual({ held: [null, null], few: expect.any(Array) });
+    // On its first day the next-day check has no week before it to judge: it holds the early figures too.
+    expect(frozen.header.held).toBe(TEXT.failed);
+    expect(frozen.header.early).toEqual({ held: [TEXT.failed, TEXT.failed], few: expect.any(Array) });
     expect(readFrozen(new Uint8Array(readFileSync(join(v1, "frozen", "FT4.json")))).header).not.toHaveProperty("early");
     // In the meta file they are beside the modes, where a server from before does not look.
     const seeded = { figure: null, inside: null, n: 0, pass: true, runs: expect.any(Number), seed: expect.any(Object) };

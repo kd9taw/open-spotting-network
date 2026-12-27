@@ -23,6 +23,12 @@ export interface FrozenHeader {
    * daily check passed (the design's section 4). Absent until a daily run has judged them.
    */
   provisionalHeld?: [string | null, string | null];
+  /**
+   * FT8 only: why the first day's early figures at 15-29 and at 30+ receivers are held back, null
+   * where their check passed; and the areas (as in `middle`) with a middle station but too few
+   * measured stations for an early figure. Absent in a file from before early figures.
+   */
+  early?: { held: [string | null, string | null]; few: number[] };
   /** [band x 324 + field, the area's middle station's sending dB, ...]. */
   middle: number[];
   /** Stations removed on request. */
