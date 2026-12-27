@@ -519,7 +519,7 @@
     {
       "rev": 74, "date": "2026-12-27", "kind": "changed", "applies": ["GET /v0/dxcc/next"],
       "title": "The chances of dxcc/next take account of whether the band is rising or falling",
-      "what": "Each next is now also adjusted for how much was heard on its band in the last 3 hours against the same hours yesterday, and in the last 24 hours against the 6 days before. The adjustment is new and is being graded. It needs every hour of the last 7 days: when one is missing or was not measured, when too little was heard on the band, and in a reply marked reduced, next is worked out as before. cut says which: 27 December 2026 in an hour with the adjustment, 12 December 2026 in one without, so it can go back to the earlier time. The shape of the reply does not change.",
+      "what": "Each next is now also adjusted for how much was heard on its band in the last 3 hours against the same hours yesterday, and in the last 24 hours against the 6 days before. The adjustment is new and is being graded. No next is adjusted in a reply marked reduced, nor when the server lacks a full measure of any of the last 27 hours or of more than 4 of the 144 hours that end 24 hours before asOf. A band on which too little was heard keeps its next as worked out before, also in an hour when other bands are adjusted. cut is 27 December 2026 in an hour in which any band is adjusted and 12 December 2026 in every other, so it can go back to the earlier time. The shape of the reply does not change.",
       "do": "Nothing, unless your program takes cut to be fixed or never to go back.",
       "effective": "2026-12-27", "sunset": null, "surface": "sha256:bd9daefaa8f85909aa891e8f31232860f285d476b8da21adbcca5470294a166d"
     }

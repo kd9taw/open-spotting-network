@@ -452,8 +452,14 @@ const TREND_ADDED = 5;
 const TREND_CLIP = 0.003;
 /** The hours the two trends read: the last 24 and the 144 before. */
 export const TREND_HOURS = 168;
+/** T7 needs at least this many of the last 24 hours measured, and of the 144 before; T3 all six of its own. */
+export const TREND_MIN_24 = 24;
+export const TREND_MIN_144 = 140;
 /** A side of a trend under this many cells an hour is too thin to say how the band moves: the fit had none under 22. */
 export const TREND_LEAST = 10;
+/** The least and greatest T3 and T7 of any band in the fit's hours, rounded outward: one beyond is held there, not extrapolated. */
+export const TREND_T3 = [-1.0618, 1.6458] as const;
+export const TREND_T7 = [-0.9688, 0.6061] as const;
 
 /** A band's two trends, [T3, T7]. */
 export type Trend = readonly [number, number];
@@ -467,18 +473,21 @@ export function bandPairs(keys: Iterable<number>): number[] {
 
 /**
  * Each band's trends for the hour after `end`, from bandPairs by hour end: null for a band with a side
- * too thin, and for them all unless every one of the TREND_HOURS is there and a measure (one that
- * is not has no counts).
+ * too thin, and for them all with too few hours measured. An hour that is not there, or not a measure (it
+ * has no counts), is left out of the averages, as in the fit.
  */
 export function bandTrends(pairs: ReadonlyMap<number, readonly number[]>, end: number): (Trend | null)[] | null {
   const week = Array.from({ length: TREND_HOURS }, (_, k) => pairs.get(end - k * HOUR_MS));
-  if (!week.every((p) => p?.length === NOW_BANDS.length)) return null;
+  const measured = (from: number, to: number) => week.slice(from, to).filter((p) => p?.length === NOW_BANDS.length) as (readonly number[])[];
+  const spans = [measured(0, 3), measured(24, 27), measured(0, 24), measured(24, TREND_HOURS)] as const;
+  if (spans[0].length < 3 || spans[1].length < 3 || spans[2].length < TREND_MIN_24 || spans[3].length < TREND_MIN_144) return null;
   const trends = NOW_BANDS.map((_, b): Trend | null => {
-    const mean = (from: number, to: number) => week.slice(from, to).reduce((sum, p) => sum + (typeof p![b] === "number" ? p![b]! : NaN), 0) / (to - from);
-    const sides = [mean(0, 3), mean(24, 27), mean(0, 24), mean(24, TREND_HOURS)] as const;
+    const mean = (span: (readonly number[])[]) => span.reduce((sum, p) => sum + (typeof p[b] === "number" ? p[b]! : NaN), 0) / span.length;
+    const sides = [mean(spans[0]), mean(spans[1]), mean(spans[2]), mean(spans[3])] as const;
     if (!sides.every((x) => Number.isFinite(x) && x >= TREND_LEAST)) return null;
     const [now3, then3, now24, then144] = sides;
-    return [Math.log((now3 + TREND_ADDED) / (then3 + TREND_ADDED)), Math.log((now24 + TREND_ADDED) / (then144 + TREND_ADDED))];
+    const trend = (now: number, then: number, [least, most]: Trend) => Math.min(most, Math.max(least, Math.log((now + TREND_ADDED) / (then + TREND_ADDED))));
+    return [trend(now3, then3, TREND_T3), trend(now24, then144, TREND_T7)];
   });
   return trends.some((t) => t) ? trends : null;
 }

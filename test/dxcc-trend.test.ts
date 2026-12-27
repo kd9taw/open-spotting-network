@@ -3,9 +3,9 @@
 // chance must be exactly the trees' own. Entities and areas only; no callsign.
 import { gunzipSync, gzipSync } from "node:zlib";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { HOUR_MS as H, NOW_BANDS, fieldIndex } from "../src/bands";
+import { HOUR_MS as H, NOW_BANDS, fieldIndex, stationId } from "../src/bands";
 import { WITHHELD_KEY } from "../src/card-shape";
-import { INPUTS, TREND, TREND_HOURS, TREND_LEAST, bandPairs, bandTrends, hourToJson, keyOf, withTrend, type DxModel, type FieldDoc, type Hour } from "../src/dxcc";
+import { INPUTS, TREND, TREND_HOURS, TREND_LEAST, TREND_MIN_144, TREND_MIN_24, TREND_T3, TREND_T7, bandPairs, bandTrends, hourToJson, keyOf, withTrend, type DxModel, type FieldDoc, type Hour } from "../src/dxcc";
 import { COUNTED_PER_RUN, dxccReply, refreshDxcc } from "../src/dxcc-next";
 import modelText from "../src/dxcc-model.json";
 import schema from "../schema/v0/dxcc-next-reply.schema.json";
@@ -49,18 +49,47 @@ describe("the definition: the study's", () => {
 });
 
 describe("when it cannot be worked out, the chance is the trees' own", () => {
-  it("any one of the 168 hours missing, not a measure or not whole: no band has a trend", () => {
-    expect(bandTrends(every(100), END)).toHaveLength(NOW_BANDS.length);
-    for (let k = 0; k < TREND_HOURS; k++) {
-      const p = every(100);
-      p.delete(END - k * H);
-      expect(bandTrends(p, END), `${k} back missing`).toBeNull();
-      p.set(END - k * H, []);
-      expect(bandTrends(p, END), `${k} back not a measure`).toBeNull();
-      p.set(END - k * H, [1, 2, 3]);
-      expect(bandTrends(p, END), `${k} back cut short`).toBeNull();
-      p.set(END - k * H, null as never);
-      expect(bandTrends(p, END), `${k} back unreadable`).toBeNull();
+  /** An hour that does not count: missing, not a measure, cut short, unreadable. */
+  const LOST = [undefined, [], [1, 2, 3], null] as const;
+  const without = (backs: number[], lost: (typeof LOST)[number], p = every(100)) => {
+    for (const k of backs) if (lost === undefined) p.delete(END - k * H);
+    else p.set(END - k * H, lost as never);
+    return p;
+  };
+  const from = (k: number, n: number) => Array.from({ length: n }, (_, i) => k + i);
+
+  it("any one of the last 24 hours, or of the same 3 yesterday, lost: no band has a trend; any other one lost: they all do", () => {
+    for (const lost of LOST) for (let k = 0; k < TREND_HOURS; k++) {
+      const t = bandTrends(without([k], lost), END);
+      if (k < 27) expect(t, `${k} back`).toBeNull();
+      else expect(t, `${k} back`).toEqual(NOW_BANDS.map(() => [0, 0]));
+    }
+  });
+
+  it("24 of the last 24 hours are enough and 23 are not; 140 of the 144 before are and 139 are not", () => {
+    expect([TREND_MIN_24, TREND_MIN_144]).toEqual([24, 140]);
+    expect(bandTrends(every(100), END)).not.toBeNull();
+    for (const lost of LOST) {
+      expect(bandTrends(without([10], lost), END)).toBeNull();
+      expect(bandTrends(without(from(27, 4), lost), END)).not.toBeNull();
+      expect(bandTrends(without(from(27, 5), lost), END)).toBeNull();
+    }
+  });
+
+  it("a lost hour is left out of the averages, never counted as zero", () => {
+    const p = every(100);
+    for (let k = 24; k < TREND_HOURS; k++) p.get(END - k * H)![B12] = 200;
+    const whole = bandTrends(p, END)!;
+    expect(bandTrends(without(from(27, 4), undefined, p), END)).toEqual(whole);
+    // Against the study's own averages over the measured hours, holes and all.
+    for (const c of golden.holes) {
+      const real = new Map(golden.pairs.map((v, i) => [golden.first + i * H, v]));
+      for (const e of c.lost) real.delete(e);
+      const t = bandTrends(real, c.end)!;
+      NOW_BANDS.forEach((_, b) => {
+        expect(t[b]![0]).toBeCloseTo(c.t3[b]!, 12);
+        expect(t[b]![1]).toBeCloseTo(c.t7[b]!, 12);
+      });
     }
   });
 
@@ -82,6 +111,22 @@ describe("when it cannot be worked out, the chance is the trees' own", () => {
     expect(bandTrends(every(0), END)).toBeNull();
   });
 
+  it("a trend beyond any the fit saw is held at the limit, each of the two at each end; one inside is left as it is", () => {
+    expect([TREND_T3, TREND_T7]).toEqual([[-1.0618, 1.6458], [-0.9688, 0.6061]]);
+    // The last 3 hours at `now`, the rest of the last 24 at `day`, all before at 1,000.
+    const at = (now: number, day: number) => {
+      const p = every(1000);
+      for (let k = 0; k < 24; k++) p.set(END - k * H, every(k < 3 ? now : day).get(END)!);
+      return bandTrends(p, END)![B20]!;
+    };
+    expect(at(100, 1000)[0]).toBe(TREND_T3[0]);
+    expect(at(9000, 1000)[0]).toBe(TREND_T3[1]);
+    expect(at(1000, 100)).toEqual([0, TREND_T7[0]]);
+    expect(at(1000, 3000)).toEqual([0, TREND_T7[1]]);
+    expect(at(400, 1000)[0]).toBeCloseTo(Math.log(405 / 1005), 12);
+    expect(at(1000, 1200)[1]).toBeCloseTo(Math.log(1180 / 1005), 12);
+  });
+
   it("no trend, or numbers that are not finite, give the old chance to the last digit", () => {
     for (const p of [0, 1e-9, 0.1234567890123, 0.5, 1]) {
       for (const t of [null, undefined, [NaN, 0], [0, NaN], [Infinity, -Infinity]] as const) expect(withTrend(p, t as never)).toBe(p);
@@ -101,13 +146,10 @@ describe("when it cannot be worked out, the chance is the trees' own", () => {
 function fakeBucket() {
   const held = new Map<string, string | Uint8Array>([[WITHHELD_KEY, JSON.stringify({ v: 1, at: 0, calls: [] })]]);
   const reads: string[] = [];
-  let broken = (_: string) => false;
   return {
     held, reads,
-    breakGets(f: (key: string) => boolean) { broken = f; },
     async get(key: string) {
       reads.push(key);
-      if (broken(key)) throw new Error("get: We encountered an internal error. Please try again. (10001)");
       const v = held.get(key) as string | undefined;
       return v === undefined ? null : { json: async () => JSON.parse(v), text: async () => v };
     },
@@ -150,7 +192,7 @@ const bridge = {
   captureList: async (after: number, limit: number) => Array.from({ length: Math.min(limit, 5000) }, (_, i) => ({ at: Math.max(FROM, (Math.floor(after / 60_000) + 1) * 60_000) + i * 60_000, spots: 20_000 })).filter((r) => r.at < END + 8 * H),
   captureGet: async () => gzipSync(""),
 };
-const run = (b: Bucket, m = model(), at = AT, reduced?: () => Promise<DxModel>) => refreshDxcc(at, { bucket: b as never, capture: bridge, model: m, ...(reduced && { reduced }) });
+const run = (b: Bucket, m = model(), at = AT, reduced?: () => Promise<DxModel>, capture = bridge) => refreshDxcc(at, { bucket: b as never, capture, model: m, ...(reduced && { reduced }) });
 const read = (b: Bucket, key: string) => JSON.parse(b.held.get(key) as string);
 const next = (b: Bucket) => new Map((read(b, "dxcc/next/EN.json") as FieldDoc).rows.map((r) => [`${r[0]} ${r[1]}`, r[3]]));
 
@@ -212,8 +254,12 @@ describe("in the hourly run", () => {
     return left(b);
   };
 
-  it("one hour of the week missing or not a measure: every figure is as without it, under the trees' cut", async () => {
-    for (const k of [100, 167]) for (const each of [(e: number) => (e === END - k * H ? null : falling(e)), (e: number) => (e === END - k * H ? hour(e, 0, 0, false) : falling(e))]) {
+  it("5 of the 144 hours missing or not a measure: every figure is as without it, under the trees' cut; with 4 it is corrected", async () => {
+    const lost = (e: number, n: number) => e <= END - 100 * H && e > END - (100 + n) * H;
+    const c = server({ each: (e) => (lost(e, 4) ? hour(e, 0, 0, false) : falling(e)) });
+    await run(c);
+    expect(next(c).get("12m 1")).toBe(r2(withTrend(HIGH, t12)));
+    for (const each of [(e: number) => (lost(e, 5) ? null : falling(e)), (e: number) => (lost(e, 5) ? hour(e, 0, 0, false) : falling(e))]) {
       const b = server({ each });
       await run(b);
       expect(next(b).get("12m 1")).toBe(r2(HIGH));
@@ -235,6 +281,31 @@ describe("in the hourly run", () => {
     await run(c, model(), AT, reduced);
     expect(next(c).get("12m 1")).toBe(r2(old(2)));
     expect(read(c, "dxcc/next.json").cut).toBe(TREND.model);
+  });
+
+  it("each cell is corrected by its own band's trend when the trees cover some areas only", async () => {
+    // An area before EN, which the trees do not cover, with 12m alone: EN's first cells are 20m.
+    const b = server({ each: (e) => {
+      const h = falling(e);
+      for (let x = 1; x <= 40; x++) h.n.set(keyOf(0, B12, x), 1);
+      return h;
+    } });
+    await run(b, model({ fields: ["EN"] }));
+    const trend = read(b, "dxcc/next.json").trend, said = next(b);
+    expect(trend["12m"][0]).toBeLessThan(-0.2);
+    expect(trend["20m"]).toEqual([0, 0]);
+    for (const e of [1, 20, 40]) expect(said.get(`20m ${e}`), `${e}`).toBe(r2(withTrend(HIGH, t20)));
+    for (const e of [1, 20]) expect(said.get(`12m ${e}`), `${e}`).toBe(r2(withTrend(HIGH, trend["12m"])));
+  });
+
+  it("an hour that is not a measure is stored without counts, never as zeros: made by the run, or taken in from the rebuild", async () => {
+    const gap = { ...bridge, captureList: async (after: number, limit: number) => (await bridge.captureList(after, limit)).filter((r) => r.at < END - 40 * 60_000 || r.at > END - 20 * 60_000) };
+    const b = server({ each: (e) => (e >= END - 4 * H && e !== END - H ? null : falling(e)) });
+    b.held.set(`dxcc/b/${END - 4 * H}.json`, JSON.stringify({ v: 1, rm: [], hour: hourToJson(hour(END - 4 * H, 0, 0, false)) }));
+    await run(b, model(), AT, undefined, gap);
+    const { pairs } = read(b, "dxcc/state.json");
+    expect(read(b, `dxcc/h/${END}.json`).measured).toBe(false);
+    expect([pairs[END], pairs[END - 4 * H]]).toEqual([[], []]);
   });
 
   it("other trees than those it was fitted on are not corrected", async () => {
@@ -293,23 +364,65 @@ describe("in the hourly run", () => {
       expect(b.reads.slice(before).filter((k) => k.startsWith("dxcc/h/"))).toEqual([]);
     });
 
-    it("an hour whose file cannot be read stops the counting, not the run, and the next run goes on from there", async () => {
-      const b = server({ counted: false }), bad = `dxcc/h/${END - 9 * H}.json`;
+    const counted = (b: Bucket) => read(b, "dxcc/state.json").pairs as Record<string, number[]>;
+
+    it("an hour stored as not a measure is counted as that, never as zeros", async () => {
+      const b = server({ counted: false, each: (e) => (e === END - 5 * H ? hour(e, 0, 0, false) : falling(e)) });
       await run(b);
-      b.breakGets((k) => k === bad);
-      await expect(run(b, model(), AT + quarter)).resolves.toMatchObject({ asOf: null });
-      expect(Object.keys(read(b, "dxcc/state.json").pairs)).toHaveLength(9);
-      b.breakGets(() => false);
-      await run(b, model(), AT + 2 * quarter);
-      expect(Object.keys(read(b, "dxcc/state.json").pairs)).toHaveLength(9 + COUNTED_PER_RUN);
+      await run(b, model(), AT + quarter);
+      expect(counted(b)[END - 5 * H]).toEqual([]);
+      expect(counted(b)[END - 6 * H]).toEqual(bandPairs(falling(END - 6 * H).n.keys()));
+    });
+
+    it("an hour whose file cannot be read counts as not measured, and stops neither the run nor the older hours; read later, it counts", async () => {
+      const b = server({ counted: false }), bad = END - 40 * H, file = b.held.get(`dxcc/h/${bad}.json`)!;
+      await run(b);
+      b.held.set(`dxcc/h/${bad}.json`, "{cut sh");
+      for (let i = 1; i <= 3; i++) await expect(run(b, model(), AT + i * quarter)).resolves.toMatchObject({ asOf: null });
+      expect(counted(b)[bad]).toBeUndefined();
+      // 56 a run, the bad one tried again in each: 165 of the 167 others, the last two by the next hour's.
+      expect(Object.keys(counted(b))).toHaveLength(3 * COUNTED_PER_RUN - 3);
+      await run(b, model(), AT + 4 * quarter);
+      expect(read(b, "dxcc/next.json").cut).toBe(TREND.cut);
+      await run(b, model(), AT + 5 * quarter);
+      expect(Object.keys(counted(b))).toHaveLength(TREND_HOURS - 1);
+      b.held.set(`dxcc/h/${bad}.json`, file);
+      await run(b, model(), AT + 6 * quarter);
+      expect(counted(b)[bad]).toEqual(bandPairs(falling(bad).n.keys()));
+    });
+
+    it("a run that made an hour counts no stored ones", async () => {
+      const b = server({ counted: false, each: (e) => (e === END - 30 * H ? null : falling(e)) });
+      await run(b);
+      b.held.set(`dxcc/b/${END - 30 * H}.json`, JSON.stringify({ v: 1, rm: [], hour: hourToJson(hour(END - 30 * H)) }));
+      await run(b, model(), AT + quarter);
+      expect(Object.keys(counted(b))).toEqual([String(END - 30 * H)]);
     });
   });
 
-  it("a removal drops the counts with everything else made before it", async () => {
-    const b = server();
+  it("a removal drops the counts with everything else made before it: hours not made again are not measured, never zero, and none made under the old list comes back", async () => {
+    const b = server(), rm = [stationId("Q0TEST")];
     b.held.set(WITHHELD_KEY, JSON.stringify({ v: 1, at: 1, calls: ["Q0TEST"] }));
+    // Of the rebuild's hours, one made before the removal and one after.
+    b.held.set(`dxcc/b/${END - 5 * H}.json`, JSON.stringify({ v: 1, rm: [], hour: hourToJson(hour(END - 5 * H)) }));
+    b.held.set(`dxcc/b/${END - 6 * H}.json`, JSON.stringify({ v: 1, rm, hour: hourToJson(hour(END - 6 * H, 30, 30)) }));
     await run(b);
-    expect(Object.keys(read(b, "dxcc/state.json").pairs)).toEqual([String(END)]);
+    const { pairs } = read(b, "dxcc/state.json");
+    expect(Object.keys(pairs).map(Number).sort()).toEqual([END - 6 * H, END]);
+    expect(pairs[END - 6 * H][B20]).toBe(30);
+    expect(read(b, "dxcc/next.json").cut).toBe(TREND.model);
+    // The hours made again since, one short of the 140 and then enough: from their own counts alone.
+    const made = (n: number) => {
+      const s = server({ each: (e) => (e > END - (24 + n) * H ? hour(e, 30, 30) : null) });
+      s.held.set("dxcc/state.json", JSON.stringify({ ...read(s, "dxcc/state.json"), rm }));
+      s.held.set(WITHHELD_KEY, b.held.get(WITHHELD_KEY)!);
+      return s;
+    };
+    const short = made(139), enough = made(140);
+    await run(short);
+    expect(read(short, "dxcc/next.json").cut).toBe(TREND.model);
+    await run(enough);
+    expect(read(enough, "dxcc/next.json").trend["12m"]).toEqual([0, 0]);
   });
 
   it("the version before reads what this one leaves: its state, and the last chances", async () => {

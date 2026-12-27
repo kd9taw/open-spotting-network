@@ -39,7 +39,8 @@
 // cold start: the hour itself in the first run, the others by the rebuild. What is lost: hours
 // before the capture are not made again, so `days` counts only the days since the capture
 // began (6 at the first clock hour after the rebuild, 7 at the next) and climbs back to 28 over
-// the next 3 weeks; `next` is null until the first of those, under 2 hours after the removal; the
+// the next 3 weeks; `next` is null until the first of those, under 2 hours after the removal, and
+// not corrected for its band's trend for about a day, until enough of the week is made again; the
 // hour after the change is not graded. Replies already kept at the edge keep until their max-age
 // (at most 69 minutes), as any reply made before a removal.
 
@@ -315,14 +316,15 @@ export async function refreshDxcc(at: number, d: Deps): Promise<{ quarters: numb
       if (oldest - (e - HOUR_MS) > MAX_GAP_MS) continue;
       if (!(await make(e))) break;
     }
-    // The week's hours held and not counted by band, the newest first, in a run that made no hour.
+    // The week's hours held and not counted by band, the newest first, in a run that made no hour. One
+    // that cannot be read stays uncounted, so not measured, and is tried again by the next such run.
     const uncounted = madeNow.length ? [] : Array.from({ length: TREND_HOURS }, (_, k) => end - k * HOUR_MS).filter((e) => held.has(e) && !pairs.has(e));
     for (const e of uncounted.slice(0, COUNTED_PER_RUN)) {
       const count = async () => {
         const h = await readJson<HourJson>(d.bucket, hKey(e));
         pairs.set(e, h?.measured ? bandPairs(h.n.filter((_, i) => i % 2 === 0)) : []);
       };
-      if (!(await attempt(`dxcc: counting ${hKey(e)}`, count()))) break;
+      await attempt(`dxcc: counting ${hKey(e)}`, count());
     }
   }
 
@@ -443,8 +445,8 @@ async function hourly(d: Deps, end: number, held: Set<number>, loose: ReadonlyMa
   const NF = INPUTS.length;
   // Null: one of yesterday's hours is missing and the reduced trees cannot be had, so no chance is given.
   const model = t.reduced && t.rows.length ? await reducedModel("dxcc", d.reduced, INPUTS) : d.model;
-  // Only the full trees it was fitted on are corrected for their bands' trends (TREND), and only the hours with
-  // every count: the others' chances are the trees' own, under the trees' cut.
+  // Only the full trees it was fitted on are corrected for their bands' trends (TREND), and only with
+  // enough hours counted: the others' chances are the trees' own, under the trees' cut.
   const trends = !t.reduced && d.model.cut === TREND.model ? bandTrends(pairs, end) : null;
   const cut = trends ? TREND.cut : d.model.cut;
   const p = new Float64Array(t.rows.length), b = new Float64Array(t.rows.length);
