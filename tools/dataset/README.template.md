@@ -116,8 +116,8 @@ with what was received, and is left out of `reliability`; treat its counts as to
 
 `time`, `quantity`, `value`, `unit`, `note`. `kp`: NOAA's estimated planetary K index, one per
 3 hours. `xray_long_peak`: the highest one-minute GOES X-ray flux (0.1 to 0.8 nm) in the hour,
-W/m2. They are copied as recorded once an hour and are not corrected later; for science use
-NOAA's own archive.
+W/m2, rounded to four significant digits. They are taken from NOAA's files once an hour and are
+not corrected later; for science use NOAA's own archive.
 
 ## Known gaps and limits
 
@@ -155,10 +155,11 @@ Network and are licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0
 The reception reports behind these tables are PSK Reporter's; no report is republished here.
 
 **`spacewx`** is data of the NOAA Space Weather Prediction Center, in the public domain: it is not
-subject to copyright protection, and CC BY 4.0 does not cover it. Please credit the NOAA Space
-Weather Prediction Center. The Kp values are as NOAA gave them; the hourly X-ray peaks were picked
-from NOAA's one-minute values by the Open Spotting Network. This is not official NOAA material, and
-NOAA does not endorse this dataset.
+subject to copyright protection, and CC BY 4.0 does not cover it. NOAA's own terms:
+https://www.weather.gov/disclaimer . Please credit the NOAA Space Weather Prediction Center. The Kp
+values are as NOAA gave them; the hourly X-ray peaks were picked from NOAA's one-minute values, and
+rounded to four significant digits, by the Open Spotting Network. This is not official NOAA
+material, and NOAA does not endorse this dataset.
 
 To cite this version, copy the line `cite` of its entry in https://data.openspotting.org/index.json: it
 gives the date of publication and the SHA-256 of `SHA256SUMS`, which cannot stand in a file that

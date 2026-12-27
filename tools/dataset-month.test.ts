@@ -204,6 +204,8 @@ describe("a month's version folder", () => {
       const said = readFileSync(join(a, f), "utf8").replace(/\s+/g, " ");
       expect(said, f).toMatch(/not subject to copyright protection, and CC BY 4\.0 does not cover it/);
       expect(said, f).toContain("NOAA does not endorse this dataset");
+      expect(said, f).toContain("rounded to four significant digits, by the Open Spotting Network");
+      expect(said, f).toContain("https://www.weather.gov/disclaimer");
     }
   });
 
