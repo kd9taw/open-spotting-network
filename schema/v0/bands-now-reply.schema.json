@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/bands-now-reply.schema.json",
   "title": "GET /v0/bands/now reply",
-  "description": "FT8 band conditions between one Maidenhead field and every other field the server has seen open: whether each band is open over the last 60 minutes, the chance it is open over the next 60, and how often it was open at this time on earlier days. Built every 15 minutes from PSK Reporter's live feed. Area figures only: never a callsign, a locator or a count. Open means decision 129's floor was met in the window: at least floor.senders distinct senders and floor.receivers distinct receivers, and no one station with more than floor.share of the reports. A band not listed was never seen open between the two fields. A program's own notices (an opening, a closing) come from comparing replies against its own thresholds; the server sends none.",
+  "description": "FT8 band conditions between one Maidenhead field and every other field the server has seen open: whether each band is open over the last 60 minutes, the chance it is open over the next 60, and how often it was open at this time on earlier days. Built every 15 minutes from PSK Reporter's live feed. Area figures only: never a callsign, a locator or a count. Open means the floor was met in the window: at least floor.senders distinct senders and floor.receivers distinct receivers, and no one station with more than floor.share of the reports. A band not listed was never seen open between the two fields. A program's own notices (an opening, a closing) come from comparing replies against its own thresholds; the server sends none.",
   "type": "object",
   "additionalProperties": false,
   "required": ["v", "asOf", "nextAsOf", "field", "window", "regions", "floor", "attribution"],
@@ -29,7 +29,7 @@
       }
     },
     "floor": {
-      "description": "Decision 129's floor, which a band must meet to be open.",
+      "description": "The floor a band must meet to be open.",
       "type": "object",
       "additionalProperties": false,
       "required": ["senders", "receivers", "share"],

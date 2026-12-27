@@ -114,8 +114,8 @@ Records are made for FT8 and FT4 only. The program listens and reports. It never
     the licence of the monthly open dataset.
 12. **Do not get in the operator's way.** Requests run off the user-interface and radio threads,
     with a timeout (the Companion uses 20 seconds). A failed request shows no dialog. Nothing
-    retries faster than the waits in Tasks B and D, with one exception: in Tasks H to L the first
-    retry after a 503 comes after 60 seconds.
+    retries faster than the waits in Tasks B and D, with one exception: in Tasks H to L a 503
+    that is the first failure is retried after 60 seconds.
 
 ## 2. The integration, task by task
 
@@ -208,7 +208,7 @@ station is on the list. Otherwise make no request.
   server keeps its own copy of the reply, with the signal reports and the `app` sent, for up to
   eight days, to check records against. After that it keeps only the entry for a station the operator
   called, with its signal report and the `app`, for as long as that call's record. Each copy
-  also holds what version 1 of the score is being tested on: for each station, figures worked out
+  also holds what version 1 of the score was tested on: for each station, figures worked out
   from recent PSK Reporter spots, and how many calls other operators made to it and how many ended
   in a contact, with nobody named. After eight days it keeps these only for a station the operator
   called.
@@ -549,7 +549,9 @@ computer. For heavy use, see the terms of use, section 5.
 
 **When to ask.** Only while the figures are on the screen or, in Tasks H, I and K, while a notice the
 operator set up needs them. In Tasks H to K a program asks only for the operator's own square or
-field; for a site or server, see above. Hold each reply, and ask again only once new figures are due:
+field; for a site or server, see above. In Tasks H to K a program may go on asking for up to 90
+seconds after the operator closes the figures, still no sooner than the table allows; when the switch
+goes off it stops at once. Hold each reply, and ask again only once new figures are due:
 
 | Request | New figures | Ask again no sooner than |
 | --- | --- | --- |
@@ -578,6 +580,9 @@ kept one can arrive with a longer `max-age` than the server gave it. The report 
   240, 480, then 600 seconds.
 - No reply, any other 5xx, or a body that does not parse: the waits of Task B from the start, 120
   seconds first. The exception is not for these.
+- Failures of both kinds in a row share one row of waits. The 60 seconds are only for a 503 that is
+  the first failure since a success, or since the program started. After any other failure a 503 takes
+  the next wait of Task B: no reply and then a 503 give 120 and 240 seconds.
 - 429: rule 7.
 
 A success ends the waits. Never show old figures as if they were new: the server stops giving reach
@@ -818,7 +823,8 @@ show.
 
 **When to ask.** Only while the figures are on the screen, and only for the operator's own field
 (a site or server: the fields its users ask about):
-never in the background, and not for a notice. Hold each reply, and ask again no sooner than
+never in the background, but for the 90 seconds that "When to ask" under Tasks H to L allows after
+they are closed, and not for a notice. Hold each reply, and ask again no sooner than
 `nextAsOf`: the server makes new figures at most once a minute and gives the held ones until then.
 Go by `nextAsOf`, not by the `cache-control` header: a kept reply can arrive with a longer `max-age`
 than the server gave it.
@@ -860,7 +866,7 @@ Figures to show: what holds for all of them" says holds here too.
 
 **Reply.** Status 200, about 45 KB for a busy field. Schema `schema/v0/bands-now-reply.schema.json`,
 example `examples/v0/bands-now-reply.json`, of which this shows two regions. The values here are made
-up. In the example file `best` is wrong for FN and JO: the server gives it by the rule below, as here.
+up.
 
 ```json
 {"v":1,"asOf":1796904000,"nextAsOf":1796904900,"field":"EN","window":60,
@@ -1011,7 +1017,8 @@ in `why`.
   area's stations lie, or null when the area has too few stations.
 - `weekly`: `weeks`, up to 26 of them, oldest first, each with `to`, the end of its 7 days in Unix
   seconds, and that week's `sending` and `hearing` in dB, or null. `changed` says for each of the two
-  whether the last week differs from the one before by 3 dB or more.
+  whether the last week in the list differs from the one before it by 3 dB or more. It is also `false`
+  when either of those two weeks has no figure, so `false` does not mean "no change".
 
 **What must be shown.**
 
@@ -1031,22 +1038,27 @@ by them.
 is on the screen, at most once an hour, or every 15 minutes while `status` is `provisional`, when new
 figures come that often. It need not: asking again only when the operator presses for it is just as good.
 
-A program or server may send the `asOf` it holds, in double quotes, as the `If-None-Match` header
-(`If-None-Match: "1796428800"`). It gets a 304 with no body while nothing has changed. Build the
-header from `asOf`: the `ETag` of a compressed reply has `W/` in front, and sent back so it gets the
-whole reply again. A page in a browser leaves the header out: the preflight does not allow it.
+A program or server may send the `asOf` of the reply it holds for the same address, `band` included, in
+double quotes as the `If-None-Match` header (`If-None-Match: "1796428800"`). It gets a 304 with no body
+while no newer figures are out. Never send the `asOf` of another address: the card without `band` and
+the card of one band have the same `asOf`, so a 304 would confirm a reply the program does not hold.
+The `ETag` of a compressed reply has `W/` in front. Sent back like that, it gets a 304 too once rev 70
+of `api-changes.json` is in effect, and the whole reply until then. From that rev on, the `ETag` of a
+reply whose `stale` is true ends in `-stale`, and the form made from `asOf` gets the whole reply. A page in a browser leaves the header out: the preflight does not allow it.
 
-**Errors.** 400 when the callsign or the band cannot be read. 503 when the server has no cards at all:
-the body holds only `why`.
+**Errors.** 400 when the callsign or the band cannot be read. 503 when the server has no cards at all.
+Both carry `why` and nothing else; a 404 (an unknown address) or a 405 (a method other than `GET`) is
+plain text. Go by the status: `why` is only for display, and the body may be missing. The waits are
+those of "Errors" under Tasks H to L.
 
 **What the request leaves behind,** for the program's own text to the operator. The callsign asked about
 may be the operator's or somebody else's.
 
 - OSN's server stores nothing about who asked: no record, no count and no marker of the address.
 - Cloudflare, which hosts the server, keeps each request in its logs for up to seven days: the address
-  asked for with the callsign in it, the internet address it came from, the program's `User-Agent`, and
-  the rough place Cloudflare works out from the internet address (country, region, city, postal code).
-  Whoever runs the server can read those logs.
+  asked for with the callsign in it, the internet address it came from, the program's `User-Agent`, the
+  name of the network and the rough place Cloudflare works out from the internet address, including the
+  country, region, city, postal code, approximate coordinates and time zone. Whoever runs the server can read those logs.
 - The reply is kept at Cloudflare's edge under the callsign and band asked for, without the asker, for
   up to an hour, or 5 minutes for a station with no daily card.
 
@@ -1113,7 +1125,8 @@ only some of Tasks H to L ticks items 1 to 4 and 25 to 28.
 24. A second screen or device, if the program has one, receives only scores whose `shown` is true,
     makes no OSN request of its own, and shows the attribution text.
 25. Tasks H to L, if built: no request with their switch off, or while the figures are off the screen
-    and no notice the operator set up needs them (Tasks J and L: no notice); no second request for the same
+    (Tasks H to K: for more than 90 seconds) and no notice the operator set up needs them (Tasks J
+    and L: no notice); no second request for the same
     square or field and band before `nextAsOf`, or for the same card and band within the hour (15
     minutes when provisional), unless the last one failed; the operator is told that the square or field
     and the band are sent, that a report card's request sends the callsign it is about and, if `offset`

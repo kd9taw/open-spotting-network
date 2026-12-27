@@ -140,9 +140,8 @@ curl https://api.openspotting.org/v0/stats
 `GET /v0/bands/now?field=EN` takes no callsign: which bands are open for FT8 between one
 Maidenhead field and every other, each way, and the chance for the next hour. `open` null
 means the hour was not measured, `next` null that there is no forecast; neither is "closed".
-The reply holds every band, and any parameter but `field` is ignored. The values are made up,
-and `best` in the regions FN and JO is wrong: the server gives the band of `out` with the
-highest `next`, 40m and 20m here. INTEGRATING.md, Task K, explains every field.
+The reply holds every band, and any parameter but `field` is ignored. The values are made up.
+INTEGRATING.md, Task K, explains every field.
 
 ```
 curl "https://api.openspotting.org/v0/bands/now?field=EN"

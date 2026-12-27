@@ -119,6 +119,8 @@ describe("the weekly series is held back exactly as the card's figures are", () 
     expect(c.sending).toBeNull();
     expect(c.why.sending).toBe(WHY.noPlusMinus);
     expect(c.weekly).toEqual({ weeks: [{ to: 100, sending: -2, hearing: -1 }, { to: 200, sending: null, hearing: -1 }], changed: { sending: false, hearing: false } });
+    // The same when it is the week before that has no figure.
+    expect(bandCard({ ...moved, weekly: [{ to: 100, sending: null, hearing: -1 }] }, CHECKS).weekly!.changed).toEqual({ sending: false, hearing: false });
   });
 
   it("a column held back leaves too few weeks: the series is not enough data", () => {

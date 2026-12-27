@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/card-at-reply.schema.json",
   "title": "GET /v0/stations/{call}/at/{other} reply",
-  "description": "The report the other station is expected to give the asking one, from the report the asker hears it at (snr) and the two stations' figures: c + a x snr + b x (sending gap) + d x (hearing gap), refitted daily; the plain line, without hearing, when either has no hearing figure (line plain, and why says so). Only the one number and its typical error: neither station's figures.",
+  "description": "The report the other station is expected to give the asking one, from the report the asker hears it at (snr) and the two stations' figures: c + a x snr + b x (sending gap) + d x (hearing gap), refitted daily; the plain line, without hearing, when either has no hearing figure (line plain, and why says so). Only the one number and its typical error: neither station's figures. Errors are a 400 or 503 with {\"why\": ...}, or a 404 or 405 in plain text: go by the status; why is for display only, and the body may be missing.",
   "type": "object",
   "additionalProperties": false,
   "required": [

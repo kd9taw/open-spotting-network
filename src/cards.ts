@@ -92,19 +92,28 @@ export async function cardRoute(request: Request, url: URL, d: Deps): Promise<Re
   return cached(request, key, d, () => atReply(call, other, band, snr, mode, d));
 }
 
-/** Kept at the edge for an hour under a key that names only what was asked; a run's end is the ETag. */
+/** Whether If-None-Match names this ETag: a list or *, weak or strong alike (RFC 9110, 13.1.2). The edge makes a compressed reply's ETag weak. */
+const noneMatch = (header: string | null, etag: string) =>
+  header !== null && (header.trim() === "*" || [...header.matchAll(/"[^"]*"/g)].some(([tag]) => tag === etag));
+
+/**
+ * Kept at the edge for an hour under a key that names only what was asked. The ETag is the run's
+ * end, with -stale once the reply says so: a copy kept from before that moment is made again.
+ */
 async function cached(request: Request, key: URL, d: Deps, build: () => Promise<Response>): Promise<Response> {
   const keyRequest = new Request(key);
   let reply = await d.cache.match(keyRequest);
-  if (!reply) {
+  const fresh = /^(?:W\/)?"(\d+)"$/.exec(reply?.headers.get("etag") ?? "");
+  if (!reply || (fresh && stale(Number(fresh[1]), d))) {
     reply = await build();
     if (reply.status === 200) await d.cache.put(keyRequest, reply.clone());
   }
   const etag = reply.headers.get("etag");
-  if (etag && request.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers: { etag, "cache-control": reply.headers.get("cache-control") ?? "" } });
+  if (etag && noneMatch(request.headers.get("if-none-match"), etag)) return new Response(null, { status: 304, headers: { etag, "cache-control": reply.headers.get("cache-control") ?? "" } });
   return reply;
 }
-const answer = (body: unknown, asOf: number, maxAge = CACHE_S) => Response.json(body, { headers: { "cache-control": `public, max-age=${maxAge}`, etag: `"${asOf}"` } });
+const answer = (body: { stale: boolean; [key: string]: unknown }, asOf: number, maxAge = CACHE_S) =>
+  Response.json(body, { headers: { "cache-control": `public, max-age=${maxAge}`, etag: `"${asOf}${body.stale ? "-stale" : ""}"` } });
 
 /** The run in force: the meta file, written after all of a run's shards, names its folder. */
 async function runInForce(d: Deps): Promise<string | null> {
