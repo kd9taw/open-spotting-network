@@ -667,6 +667,8 @@ sending figure on that card for FT8 and the band asked about (`sending.db`), as 
   only when the program also knows that nobody has reported the station for an hour or more: for
   a station that is being reported, `none` makes the chances worse (graded on 21 to 26 December
   2026: about 13% more error). The three choices give different chances.
+- Never send the `db` of `early` (Task L): it is not a full sending figure, and the server was not
+  fitted for it.
 - If the card's `status` is `provisional`, leave `offset` out, whatever `sending` holds: the server's
   forecast was fitted only with the figures of full cards.
 - It is never a guess, and never a figure for more power or another antenna: the server was not
@@ -949,7 +951,7 @@ decoded. The terms forbid collecting cards in bulk (<https://openspotting.org/te
 gives no list and no ranking of stations; do not build one.
 
 **Reply.** Status 200, also for a station that has no card. Schema `schema/v0/card-reply.schema.json`,
-examples `examples/v0/card-reply.json`, of which this shows two of its three entries, and with `band`
+examples `examples/v0/card-reply.json`, of which this shows three of its four entries, and with `band`
 `examples/v0/card-band-reply.json`. The values are made up.
 
 ```json
@@ -958,7 +960,10 @@ examples `examples/v0/card-reply.json`, of which this shows two of its three ent
   {"mode":"FT8","band":"40m","sending":{"db":2.1,"pm":2.5,"pairHours":120},"hearing":null,
    "why":{"hearing":"not enough data"}},
   {"mode":"FT8","band":"20m","sending":{"db":2.1,"pm":2.5,"pairHours":120},
-   "hearing":{"db":-0.4,"pm":2.5,"pairHours":120},"why":{}}],
+   "hearing":{"db":-0.4,"pm":2.5,"pairHours":120},"why":{}},
+  {"mode":"FT8","band":"15m","sending":null,"hearing":null,
+   "why":{"sending":"not enough data","hearing":"not enough data"},
+   "early":{"db":-1.8,"pm":3.4,"pairHours":31,"receivers":22}}],
  "limits":["(short sentences, as the server sends them)"],
  "attribution":"(the credit line, as the server sends it)"}
 ```
@@ -983,6 +988,12 @@ examples `examples/v0/card-reply.json`, of which this shows two of its three ent
     - `pairHours`: how much the figure rests on: each hour in which one receiver reported one sender
       counts once. A daily figure needs at least 50.
     - `receivers`: only on a provisional figure, how many stations have heard it so far.
+  - `early`: only for FT8, and absent when there is none (never null): an early sending figure, for a
+    station heard by 15 or more receivers in 3 or more fields but not enough for a full figure. `db`
+    is measured as in `sending`. `pm` is its own, wider ±, always a number: 8 in 10 early figures were
+    within it of the station's full figure a week later. `pairHours` and `receivers`: what it rests on.
+    On a card made between two daily runs a band can have `sending` and `early` with the same `db`:
+    show `early`, which has a ±.
   - `why`: for each part of this entry that is null, the reason as a short text, under the part's name.
   - `receivers`: only on a card made between two daily runs, how many stations have heard the station
     on this band so far, with or without a figure.
@@ -992,7 +1003,7 @@ examples `examples/v0/card-reply.json`, of which this shows two of its three ent
 | --- | --- | --- |
 | `full` | The station has enough reports for a figure on some band. | The figures. All can still be null, when a daily check holds them back. |
 | `provisional` | The last daily run did not see the station; since then 10 or more receivers have heard it on some band. | The sending figures there are, marked "provisional", with no ±. A later daily run replaces them. |
-| `thin` | The station is known, but has too few reports for a figure on any band. | "Heard, but not enough for a figure yet." |
+| `thin` | The station is known, but has too few reports for a full figure on any band. | The early figures there are. Without any: "Heard, but not enough for a figure yet." |
 | `withheld` | The card is withheld at the station's request. `bands` is empty. | That it is withheld at the station's request. |
 | `none` | The daily run did not see the station in its 7 days. `bands` is empty. | That there is no card for the station. |
 
@@ -1025,6 +1036,7 @@ in `why`.
   show "not shown" and the text from `why`. Every day the server checks the figures against the next
   day's reports, and holds a part back on every card when its check fails. So any part can be null on
   any day.
+- That a figure from `early` is an early one, with its ±. A high early figure tends to come down.
 - The ± beside every figure that has one. Do not call a figure good or bad, by word or colour, when it
   is nearer to 0 than its ±.
 - Every sentence in `limits`, and the `attribution`, exactly as sent, on the same screen.
@@ -1068,7 +1080,8 @@ results of the daily checks (`schema/v0/cards-check-reply.schema.json`), and
 
 **Check.** By hand, ask the live server only about `Q0TEST`, which answers `none`. Test the rest against
 a mock. One that answers `examples/v0/card-reply.json`: FT8 on 20m shows sending +2.1 dB ± 2.5 and
-hearing -0.4 dB ± 2.5; on 40m hearing shows "not enough data" and no number; the FT4 figures stand
+hearing -0.4 dB ± 2.5; on 40m hearing shows "not enough data" and no number; 15m shows the early
+figure -1.8 dB ± 3.4, marked early; the FT4 figures stand
 apart from the FT8 ones; every sentence of `limits` is there. The file's `asOf` is long past, but
 `stale` is false, and `stale` is what counts. With `stale` true, the screen says that the figures are
 out of date. With `status` `provisional` and `pm` null, no ± appears. With `thin`, `withheld` and

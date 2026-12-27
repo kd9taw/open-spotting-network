@@ -522,6 +522,13 @@
       "what": "Each next is now also adjusted for how much was heard on its band in the last 3 hours against the same hours yesterday, and in the last 24 hours against the 6 days before. The adjustment is new and is being graded. No next is adjusted in a reply marked reduced, nor when the server lacks a full measure of any of the last 27 hours or of more than 4 of the 144 hours that end 24 hours before asOf. A band on which too little was heard keeps its next as worked out before, also in an hour when other bands are adjusted. cut is 27 December 2026 in an hour in which any band is adjusted and 12 December 2026 in every other, so it can go back to the earlier time. The shape of the reply does not change.",
       "do": "Nothing, unless your program takes cut to be fixed or never to go back.",
       "effective": "2026-12-27", "sunset": null, "surface": "sha256:bd9daefaa8f85909aa891e8f31232860f285d476b8da21adbcca5470294a166d"
+    },
+    {
+      "rev": 75, "date": "2026-12-27", "kind": "added", "applies": ["GET /v0/stations/{call}/card", "GET /v0/cards/check"],
+      "title": "A report card can hold an early figure, from 15 receivers in 3 areas",
+      "what": "A band entry of the card can have a new key, early: a sending figure for a station heard by 15 or more receivers in 3 or more Maidenhead fields but not enough for a full figure, FT8 only, with db, pm (its own measured range, always a number), pairHours and receivers. It is absent when there is none, never null. sending, status and why mean what they did: a thin card can have early figures, and a figure in sending with pm null still comes at 30 or more receivers, with the same db in early beside it. In GET /v0/cards/check, FT8's checks and floors can have early: each early figure is judged against the station's full figure a week later, and a class that does not pass is absent from every card. Until a class has 100 cases of its own, the cases of an earlier study decide, given apart under seed. Below 30 receivers sending is no longer given without a range. The server does this from its next deploy.",
+      "do": "A program that refuses unknown keys, or validates replies against its own copy of the schema, must take the new one. To show it, see INTEGRATING.md, Task L: mark it as early, with its ±. Never send it as the offset of GET /v0/reach.",
+      "effective": null, "sunset": null, "surface": "sha256:f00eba7ba6b4b2567ac5e10e98a9bb2235d5ea903099dad78741b942b0b1cc34"
     }
   ]
 }
