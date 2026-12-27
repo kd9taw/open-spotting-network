@@ -434,6 +434,72 @@ export function baselineChance(m: DxModel, x: ArrayLike<number>): number {
   return 1 / (1 + Math.exp(-z));
 }
 
+/**
+ * The correction for a band that is rising or falling, on the trees' chance: on the log-odds scale
+ * c[0] + c[1] x old + c[2] x T3 + c[3] x T7. T3 is the log of the band's cells heard an hour over the
+ * last 3 hours against the same 3 yesterday, T7 the same over the last 24 against the 144 before, with
+ * TREND_ADDED on each side. Fitted once, after the trees and on their chances, on 12 to 26 December 2026.
+ */
+export const TREND = {
+  /** The cut of the trees it was fitted on: no others are corrected. */
+  model: "2026-12-12T00:00:00Z",
+  /** Its own cut, the one a corrected hour's figures and live grade are under. */
+  cut: "2026-12-27T00:00:00Z",
+  c: [-0.0613, 1.0021, 0.4439, 0.6519],
+} as const;
+const TREND_ADDED = 5;
+/** The old chance is held this far inside 0 to 1 first, as in the fit. */
+const TREND_CLIP = 0.003;
+/** The hours the two trends read: the last 24 and the 144 before. */
+export const TREND_HOURS = 168;
+/** T7 needs at least this many of the last 24 hours measured, and of the 144 before; T3 all six of its own. */
+export const TREND_MIN_24 = 24;
+export const TREND_MIN_144 = 140;
+/** A side of a trend under this many cells an hour is too thin to say how the band moves: the fit had none under 22. */
+export const TREND_LEAST = 10;
+/** The least and greatest T3 and T7 of any band in the fit's hours, rounded outward: one beyond is held there, not extrapolated. */
+export const TREND_T3 = [-1.0618, 1.6458] as const;
+export const TREND_T7 = [-0.9688, 0.6061] as const;
+
+/** A band's two trends, [T3, T7]. */
+export type Trend = readonly [number, number];
+
+/** How many cells (area and entity, every area) were heard on each band in an hour, from its keys. */
+export function bandPairs(keys: Iterable<number>): number[] {
+  const out = new Array<number>(NOW_BANDS.length).fill(0);
+  for (const k of keys) out[keyParts(k).band]!++;
+  return out;
+}
+
+/**
+ * Each band's trends for the hour after `end`, from bandPairs by hour end: null for a band with a side
+ * too thin, and for them all with too few hours measured. An hour that is not there, or not a measure (it
+ * has no counts), is left out of the averages, as in the fit.
+ */
+export function bandTrends(pairs: ReadonlyMap<number, readonly number[]>, end: number): (Trend | null)[] | null {
+  const week = Array.from({ length: TREND_HOURS }, (_, k) => pairs.get(end - k * HOUR_MS));
+  const measured = (from: number, to: number) => week.slice(from, to).filter((p) => p?.length === NOW_BANDS.length) as (readonly number[])[];
+  const spans = [measured(0, 3), measured(24, 27), measured(0, 24), measured(24, TREND_HOURS)] as const;
+  if (spans[0].length < 3 || spans[1].length < 3 || spans[2].length < TREND_MIN_24 || spans[3].length < TREND_MIN_144) return null;
+  const trends = NOW_BANDS.map((_, b): Trend | null => {
+    const mean = (span: (readonly number[])[]) => span.reduce((sum, p) => sum + (typeof p[b] === "number" ? p[b]! : NaN), 0) / span.length;
+    const sides = [mean(spans[0]), mean(spans[1]), mean(spans[2]), mean(spans[3])] as const;
+    if (!sides.every((x) => Number.isFinite(x) && x >= TREND_LEAST)) return null;
+    const [now3, then3, now24, then144] = sides;
+    const trend = (now: number, then: number, [least, most]: Trend) => Math.min(most, Math.max(least, Math.log((now + TREND_ADDED) / (then + TREND_ADDED))));
+    return [trend(now3, then3, TREND_T3), trend(now24, then144, TREND_T7)];
+  });
+  return trends.some((t) => t) ? trends : null;
+}
+
+/** The trees' chance corrected for its band's trends; exactly the trees' own when there are none. */
+export function withTrend(p: number, trend: Trend | null | undefined): number {
+  if (!trend) return p;
+  const old = Math.min(1 - TREND_CLIP, Math.max(TREND_CLIP, p)), [a, b, c3, c7] = TREND.c;
+  const q = 1 / (1 + Math.exp(-(a + b * Math.log(old / (1 - old)) + c3 * trend[0] + c7 * trend[1])));
+  return Number.isFinite(q) ? q : p;
+}
+
 /** One field's stored figures: [band, entity, heard, next, usual, days] for each listed cell. */
 export interface FieldDoc {
   v: 1;
