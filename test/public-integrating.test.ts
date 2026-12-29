@@ -188,7 +188,7 @@ describe("INTEGRATING.md", () => {
     for (const name of [...cardSchema.properties.status.enum, ...Object.keys(cardSchema.properties), ...Object.keys(cardBandExample.bands[0]!).filter((k) => k !== "mode")])
       expect(task, name).toContain(`\`${name}\``);
     for (const said of [
-      `needs at least ${MINIMUMS.sending}`, `since then ${PROVISIONAL_RECEIVERS[0]} or more receivers`, `more than ${CARD_STALE_S / 3600} hours old`,
+      `needs at least ${MINIMUMS.sending}`, `${PROVISIONAL_RECEIVERS[0]} or more receivers have heard it so far`, `more than ${CARD_STALE_S / 3600} hours old`,
       `less than ${MINIMUMS.patternSpread} dB`, `under ${MINIMUMS.hourSwing} dB`, SECTORS.slice(0, -1).join(", "), "`Q1DX%2FP`",
     ]) expect(task).toContain(said);
     const cache = { match: async () => undefined, put: async () => {} };

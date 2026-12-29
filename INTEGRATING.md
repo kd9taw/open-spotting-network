@@ -673,8 +673,10 @@ sending figure on that card for FT8 and the band asked about (`sending.db`), as 
   forecast was fitted only with the figures of full cards.
 - It is never a guess, and never a figure for more power or another antenna: the server was not
   fitted for that.
-- Without it, the chances are for a station the server knows nothing about, and run high for one
-  that nobody has heard in the last day.
+- Without it, the chances are for a station the server knows nothing about. For stations that nobody
+  had reported for one to five days they were right on average. For those that nobody had reported
+  for more than five days they ran high: the chances averaged 15.7%, and 8.1% happened (graded on 19
+  to 26 December 2026).
 - Reading the card sends the operator's callsign, and `offset` sends a figure from it. The operator
   is told both first (see "The operator decides" above).
 
@@ -971,8 +973,9 @@ examples `examples/v0/card-reply.json`, of which this shows three of its four en
 - `v`: 1. `call`: the station's base callsign. `days`: always 7, the days the figures cover.
 - `status`: see the table below. It is about the whole card, also when `band` is given.
 - `asOf`: the end of the last full UTC day counted, in Unix seconds. On a card made between two daily
-  runs (see `provisional`), the end of the last quarter hour counted. Such a card covers only the hours
-  after the days of the last daily run, although `days` still says 7.
+  runs, for a station the last run did not see (`provisional`, but it can also be `thin` or
+  `withheld`), the end of the last quarter hour counted. Figures on such a card rest on reports that
+  are not in a daily card yet. These can cover much less than 7 days, although `days` still says 7.
 - `stale`: true when `asOf` is more than 36 hours old. The figures are still given. Say that they are
   out of date.
 - `band`: the band asked for. Absent when none was.
@@ -990,7 +993,7 @@ examples `examples/v0/card-reply.json`, of which this shows three of its four en
     - `receivers`: only on a provisional figure, how many stations have heard it so far.
   - `early`: only for FT8, and absent when there is none (never null): an early sending figure, for a
     station heard by 15 or more receivers in 3 or more fields but without a full figure on the band.
-    Either it had too few pair-hours in the last daily run, or that run had not seen it yet. `db` is
+    Either it had too few pair-hours in the last daily run, or that run did not see it. `db` is
     measured as in `sending`. `pm` is its own ±, always a number: of the early figures whose station
     had a full figure a week later, 8 in 10 were within it. `pairHours` and `receivers`: what it rests
     on.
@@ -1004,8 +1007,8 @@ examples `examples/v0/card-reply.json`, of which this shows three of its four en
 | `status` | What it means | Show |
 | --- | --- | --- |
 | `full` | The station has enough reports for a figure on some band. | The figures. All can still be null, when a daily check holds them back. |
-| `provisional` | The last daily run did not see the station; since then 10 or more receivers have heard it on some band. | The figures there are, marked "provisional": those in `early` with their ±, and those in `sending`, where the band has no `early`, with no ±. A later daily run replaces them. |
-| `thin` | The station is known, but has too few reports for a full figure on any band. | The early figures there are. Without any: "Heard, but not enough for a figure yet." |
+| `provisional` | The last daily run did not see the station: it is new, it came back after a week or more without reports, or the run missed it. On some band 10 or more receivers have heard it so far, in reports that are not in a daily card yet. | The figures there are, marked "provisional": those in `early` with their ±, and those in `sending`, where the band has no `early`, with no ±. A later daily run replaces them. |
+| `thin` | The station is known, but has too few reports for a full figure on any band. Or the last daily run did not see it, and on no band have 10 receivers heard it so far. | The early figures there are. Without any: "Heard, but not enough for a figure yet." |
 | `withheld` | The card is withheld at the station's request. `bands` is empty. | That it is withheld at the station's request. |
 | `none` | The daily run did not see the station in its 7 days. `bands` is empty. | That there is no card for the station. |
 
