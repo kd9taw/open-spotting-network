@@ -2,6 +2,8 @@
 declare module "node:sqlite" {
   export class DatabaseSync {
     constructor(path: string);
+    exec(sql: string): void;
+    function(name: string, options: { deterministic?: boolean }, f: (...args: never[]) => unknown): void;
     prepare(query: string): {
       all(...params: unknown[]): unknown[];
       get(...params: unknown[]): unknown;
