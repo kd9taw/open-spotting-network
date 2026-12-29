@@ -241,7 +241,8 @@ describe("the band-change rows stored before", () => {
         stats, programs, gate: JSON.stringify(result), scores: await get("/v0/scores"), stations: await get("/v0/stations"), chain: await get("/v0/fingerprints"),
         calls: JSON.stringify(rows.filter((r) => r.record.kind === "call")),
         callRows: JSON.stringify(db.prepare("SELECT * FROM outcome_rows WHERE record ->> 'kind' = 'call' ORDER BY id").all()),
-        rest: JSON.stringify(tables(["outcome_rows"])),
+        // score_looked holds how far the hourly sweeps have looked, a time that moves with each alarm.
+        rest: JSON.stringify(tables(["outcome_rows", "score_looked"])),
       };
     };
     const before = await seen();

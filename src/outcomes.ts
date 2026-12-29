@@ -70,6 +70,8 @@ export const SCORES_PAGE_CHARS = 8_000_000;
 const BAND_CHANGES_PER_ALARM = 1000;
 /** At most this many unfollowed copies are deleted by one alarm, oldest first. */
 const UNFOLLOWED_PER_ALARM = 5000;
+/** Score copies the hour's sweeps look at in one step, a second's work or less; other requests are answered between two. */
+const SWEEP_STEP = 500;
 /** An operator's number is drawn from the unused ones up to twice the count so far, and at least this. */
 const OPERATOR_NUMBERS_MIN = 100;
 /** An owner's call refused. */
@@ -171,6 +173,8 @@ export class Outcomes extends DurableObject<Env> {
   /** UNFOLLOWED_KEPT_MS and UNFOLLOWED_PER_ALARM; tests set them. */
   private unfollowedKeptMs = UNFOLLOWED_KEPT_MS;
   private unfollowedPerAlarm = UNFOLLOWED_PER_ALARM;
+  /** SWEEP_STEP; tests set it smaller. */
+  private sweepStep = SWEEP_STEP;
   /** Version 0's contact step: the CONTACT_CURVE setting, as before versions. */
   private contact: ReturnType<typeof parseContact>;
 
@@ -300,6 +304,16 @@ export class Outcomes extends DurableObject<Env> {
       sql.exec(`CREATE TRIGGER IF NOT EXISTS called_redo_on_${name} AFTER ${change} ON set_aside BEGIN INSERT OR IGNORE INTO called_redo (id)
         SELECT id FROM outcome_rows WHERE record ->> 'call' = ${row}.call AND record ->> 'kind' = 'call'; END`);
     }
+    // How far the hour's sweeps have looked at the score copies, by the time each was made (ms): every
+    // copy made before `trimmed` and still held was found followed (dropUnfollowed), so was every one
+    // before `swept` (dropScoresBefore), and every one before `cut` is cut (cutKeptScores). A followed
+    // copy stays so while its call is held, so none is looked at again until a call record is deleted,
+    // by whichever code: the database itself then has those past eight days looked at once more. (Only
+    // records set aside for 30 days are deleted, so no copy younger than that loses its call.)
+    sql.exec("CREATE TABLE IF NOT EXISTS score_looked (one INTEGER PRIMARY KEY, trimmed INTEGER NOT NULL, swept INTEGER NOT NULL, cut INTEGER NOT NULL)");
+    sql.exec("INSERT OR IGNORE INTO score_looked (one, trimmed, swept, cut) VALUES (1, 0, 0, 0)");
+    sql.exec(`CREATE TRIGGER IF NOT EXISTS score_looked_on_delete AFTER DELETE ON outcome_rows WHEN OLD.record ->> 'kind' = 'call'
+      BEGIN UPDATE score_looked SET swept = 0 WHERE swept > 0; END`);
     // The records stored at or after a request, which it does not yet hold: as a rule none.
     sql.exec("CREATE INDEX IF NOT EXISTS outcome_rows_at ON outcome_rows (at)");
 
@@ -337,11 +351,14 @@ export class Outcomes extends DurableObject<Env> {
         }
         return page;
       },
-      dropScoresBefore: (before, windowMs) =>
-        void sql.exec(
-          `DELETE FROM score_rows WHERE at < ? AND NOT EXISTS (SELECT 1 FROM outcome_rows o WHERE ${followed("score_rows", windowMs)})`,
-          before,
-        ),
+      // One step (SWEEP_STEP), from where the last one ended. Marked last: a step cut off is done again.
+      dropScoresBefore: (before, windowMs) => {
+        const from = this.looked().swept, to = this.stepEnd(from, before);
+        sql.exec(
+          `DELETE FROM score_rows WHERE at >= ? AND at < ? AND NOT EXISTS (SELECT 1 FROM outcome_rows o WHERE ${followed("score_rows", windowMs)})`,
+          from, to);
+        sql.exec("UPDATE score_looked SET swept = ?", to);
+      },
     };
     this.contact = parseContact(env.CONTACT_CURVE);
     this.intake = new Intake({ now: () => Date.now(), rows, contact: this.contact });
@@ -364,11 +381,18 @@ export class Outcomes extends DurableObject<Env> {
     }
     const waits = await this.beginHour(hour);
     this.dropBandChanges();
-    this.dropUnfollowed();
+    await this.dropUnfollowed();
     this.dropSetAside();
     this.ctx.storage.sql.exec("DELETE FROM program_days WHERE day < ?", utcDay(Date.now() - PROGRAM_DAYS_KEPT * DAY_MS));
+    const before = Date.now() - SCORES_KEPT_MS;
     const next = this.intake.sweep();
     this.cutKeptScores();
+    // One step does as a rule; the first look at all that is held, and one after a deletion, take many.
+    while (this.looked().swept < before) {
+      await this.betweenSteps();
+      this.intake.sweep();
+      this.cutKeptScores();
+    }
     if (!waits) await this.ctx.storage.setAlarm(next);
     // Built on the hour whether or not anyone asks, so no hour or week is missing for want of a visitor.
     this.today();
@@ -922,17 +946,18 @@ export class Outcomes extends DurableObject<Env> {
   /**
    * Decision 78: a copy past the eight days is kept only because calls followed it, so its
    * list is cut to the stations those calls went to, matched as the Gate 0 analysis
-   * matches them. A cut copy is marked in its note and not read again. The + keeps the
-   * grouping from walking every copy in id order, so that the index on `at` finds the old ones.
+   * matches them. A cut copy is marked in its note and not read again: only the copies the sweep
+   * has looked at since the last cut are. The + keeps the grouping from walking every copy in id
+   * order, so that the index on `at` finds them.
    */
   private cutKeptScores() {
-    const sql = this.ctx.storage.sql;
+    const sql = this.ctx.storage.sql, { cut: from, swept: to } = this.looked();
     const rows = sql.exec<{ id: number; note: string; dx: string }>(
       `SELECT s.id, s.note, json_group_array(o.record ->> 'dx') AS dx
        FROM score_rows s JOIN outcome_rows o ON ${followed("s", SCORE_USED_MS)}
-       WHERE s.at < ? AND s.note ->> 'cut' IS NULL
+       WHERE s.at >= ? AND s.at < ? AND s.note ->> 'cut' IS NULL
        GROUP BY +s.id`,
-      Date.now() - SCORES_KEPT_MS,
+      from, to,
     ).toArray();
     for (const r of rows) {
       const called = new Set((JSON.parse(r.dx) as string[]).map(base));
@@ -941,6 +966,25 @@ export class Outcomes extends DurableObject<Env> {
       if (note.inputs) cut.inputs = { ...note.inputs, of: Object.fromEntries(Object.entries(note.inputs.of).filter(([dx]) => called.has(dx))) };
       sql.exec("UPDATE score_rows SET note = ? WHERE id = ?", JSON.stringify(cut), r.id);
     }
+    if (to > from) sql.exec("UPDATE score_looked SET cut = ?", to);
+  }
+
+  /** How far the sweeps have looked at the score copies (score_looked). */
+  private looked() {
+    return this.ctx.storage.sql.exec<{ trimmed: number; swept: number; cut: number }>("SELECT trimmed, swept, cut FROM score_looked").one();
+  }
+
+  /** The time (ms) a step of the sweeps ends before, that looks at the copies made from `from`, at most `to`: SWEEP_STEP of them, or more made in one ms. */
+  private stepEnd(from: number, to: number): number {
+    const next = this.ctx.storage.sql
+      .exec<{ at: number }>("SELECT at FROM score_rows WHERE at >= ? AND at < ? ORDER BY at LIMIT 1 OFFSET ?", from, to, this.sweepStep).toArray()[0]?.at;
+    return next === undefined ? Math.max(from, to) : Math.max(next, from + 1);
+  }
+
+  /** Writes what a step of the sweeps did, so that a cut-off does not undo it, and lets the requests that wait be answered. */
+  private async betweenSteps() {
+    await this.ctx.storage.sync();
+    await new Promise((go) => setTimeout(go, 1));
   }
 
   /**
@@ -1153,18 +1197,28 @@ export class Outcomes extends DurableObject<Env> {
 
   /**
    * With UNFOLLOWED_KEPT_MS set, deletes the copies made between eight days and that long ago
-   * that no stored call record followed, at most a batch an alarm, oldest first. Older copies are
-   * the sweep's (dropScoresBefore), so the copies kept for their calls are not read every hour.
+   * that no stored call record followed, at most a batch an alarm, oldest first, SWEEP_STEP copies
+   * looked at in a step. Older copies are the sweep's (dropScoresBefore), and one found followed is
+   * not looked at again (score_looked), so the copies kept for their calls are not read every hour.
    * A fault is logged and left to the next alarm.
    */
-  private dropUnfollowed() {
+  private async dropUnfollowed() {
     if (this.unfollowedKeptMs === null) return;
-    const now = Date.now();
+    const now = Date.now(), before = now - this.unfollowedKeptMs;
     try {
-      this.ctx.storage.sql.exec(
-        `DELETE FROM score_rows WHERE id IN (SELECT id FROM score_rows WHERE at >= ? AND at < ?
-           AND NOT EXISTS (SELECT 1 FROM outcome_rows o WHERE ${followed("score_rows", SCORE_USED_MS)}) ORDER BY at LIMIT ?)`,
-        now - SCORES_KEPT_MS, now - this.unfollowedKeptMs, this.unfollowedPerAlarm);
+      for (let left = this.unfollowedPerAlarm; ;) {
+        const from = Math.max(this.looked().trimmed, now - SCORES_KEPT_MS), to = this.stepEnd(from, before);
+        const gone = this.ctx.storage.sql.exec<{ at: number }>(
+          `DELETE FROM score_rows WHERE id IN (SELECT id FROM score_rows WHERE at >= ? AND at < ?
+             AND NOT EXISTS (SELECT 1 FROM outcome_rows o WHERE ${followed("score_rows", SCORE_USED_MS)}) ORDER BY at LIMIT ?) RETURNING at`,
+          from, to, left).toArray();
+        left -= gone.length;
+        // At the batch's end, what was made after the last copy deleted is not yet looked at.
+        const done = left > 0 ? to : gone.reduce((last, r) => Math.max(last, r.at), from);
+        this.ctx.storage.sql.exec("UPDATE score_looked SET trimmed = ?", done);
+        if (left === 0 || done >= before) break;
+        await this.betweenSteps();
+      }
     } catch (e) {
       console.error("unfollowed copies: not deleted, the next alarm tries again:", e instanceof Error ? e.message : String(e));
     }
@@ -1183,6 +1237,8 @@ export class Outcomes extends DurableObject<Env> {
       sql.exec(`DELETE FROM ${table} WHERE EXISTS (SELECT 1 FROM set_aside s WHERE s.call = ${CALL[table]} AND ${table}.at <= s.at AND s.at < ?)`, cut);
     }
     if (due) sql.exec("DELETE FROM called_rows WHERE id NOT IN (SELECT id FROM outcome_rows)");
+    // The rows gone that still have their text, as a rule none: found without walking every row hashed.
+    sql.exec("CREATE INDEX IF NOT EXISTS chain_rows_gone ON chain_rows (hour, id) WHERE gone = 1 AND row IS NOT NULL");
     // Decision 118: a row deleted, or sent again into a later hour, keeps only its leaf.
     for (const t of ["chain_rows", "chain_withheld"]) {
       sql.exec(

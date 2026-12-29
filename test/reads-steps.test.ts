@@ -581,6 +581,8 @@ describe("while a midnight waits", () => {
     // Copies as they were before any sweep, for the next ones to take and cut.
     run("DELETE FROM score_rows");
     generate(rng(11), M14 - 2 * HOUR, 300);
+    // Copies of times the sweeps have passed, which are never stored so: to be looked at from the first.
+    run("UPDATE score_looked SET trimmed = 0, swept = 0, cut = 0");
     const want = oneGo(outcomes.versions()[0], M14);
     vi.setSystemTime(M14);
     const held = [copies()];
@@ -656,7 +658,7 @@ describe("the rows a count reads", () => {
       ["DELETE FROM ${t}", "the other of the two"],
       ["DELETE FROM ${table} WHERE EXISTS (SELECT 1 FROM set_aside s WHERE s.call =", "dropSetAside: records removed before the midnight are not counted; for a removal since, the count is begun again"],
       ["DELETE FROM outcome_rows WHERE id IN (SELECT id FROM outcome_rows WHERE", "dropBandChanges: band changes, which are no calls"],
-      ["DELETE FROM score_rows WHERE at < ? AND NOT EXISTS (SELECT 1 FROM outcome_rows", "dropScoresBefore: a copy no held call followed can be matched to none"],
+      ["DELETE FROM score_rows WHERE at >= ? AND at < ? AND NOT EXISTS (SELECT 1 FROM outcome_rows", "dropScoresBefore: a copy no held call followed can be matched to none"],
       ["DELETE FROM score_rows WHERE id IN (SELECT id FROM score_rows WHERE at >= ? AND at", "dropUnfollowed: the same"],
       ["DELETE FROM set_aside WHERE at < ? RETURNING call", "dropSetAside, with the records it set aside"],
       ["DELETE FROM set_aside WHERE call = ?", "undoSetAside, refused while a midnight waits"],

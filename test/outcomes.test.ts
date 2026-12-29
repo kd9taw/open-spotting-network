@@ -30,6 +30,8 @@ class FakeSql {
     } else if (query.startsWith("INSERT OR IGNORE INTO outcome_rows")) {
       this.senders.push(params[1]);
       out = [{ id: this.senders.length }];
+    } else if (query.startsWith("SELECT trimmed, swept, cut FROM score_looked")) {
+      out = [{ trimmed: 0, swept: 0, cut: 0 }];
     }
     return { toArray: () => out, one: () => out[0] };
   }
