@@ -122,6 +122,17 @@ describe("the cost of the hour's work", () => {
     expect(s.seen.plans.filter((p) => /^SCAN (o|s|c|outcome_rows|station_rows|score_rows|chain_rows|called_(rows|by|counts|totals))\b(?!.*(outcome_rows_qsy|chain_rows_gone))/.test(p))).toEqual([]);
   });
 
+  it("reads for a removal 30 days old only the copies that can be old enough", async () => {
+    const s = open(), before = NOW - 31 * DAY;
+    addCopy([s.db], before); // copy 1, the removal's
+    for (let i = 0; i < 50; i++) addCopy([s.db], NOW - 20 * DAY + i * HOUR);
+    s.db.exec(`INSERT INTO set_aside (call, at) VALUES ('Q0AA', ${before + 1000})`);
+    s.seen.notes.clear();
+    s.outcomes.dropSetAside();
+    expect([...s.seen.notes]).toEqual([1]);
+    expect(s.db.prepare("SELECT COUNT(*) AS n, MIN(id) AS first FROM score_rows").all()).toEqual([{ n: 50, first: 2 }]);
+  });
+
   it("goes on after a cut-off from the last step done, not from the beginning", async () => {
     const s = history(12);
     s.outcomes.sweepStep = 10;
@@ -259,6 +270,21 @@ describe("what the hour's work deletes, keeps and cuts", () => {
     }
     for (const [what, n] of Object.entries(met)) expect(n, what).toBeGreaterThan(10);
   }, 300_000);
+
+  it("leaves no copy at a step's edge, where many were made in the same millisecond", async () => {
+    for (const age of [3, 9]) { // the trim's, the sweep's
+      const s = open();
+      s.outcomes.unfollowedPerAlarm = 3;
+      s.outcomes.sweepStep = 2;
+      for (let i = 0; i < 7; i++) addCopy([s.db], NOW - age * DAY);
+      for (let i = 0; i < 7; i++) addCopy([s.db], NOW - age * DAY + 1);
+      for (let h = 0; h < 8; h++) {
+        vi.setSystemTime(NOW + h * HOUR);
+        await s.outcomes.alarm();
+      }
+      expect(s.db.prepare("SELECT id FROM score_rows").all(), `${age} days`).toEqual([]);
+    }
+  });
 
   it("deletes a kept copy once the one call that followed it is deleted, by whichever code", async () => {
     // A call stored before a removal (its sender's clock ahead), and its copy, made after: only the call is set aside.

@@ -1234,7 +1234,8 @@ export class Outcomes extends DurableObject<Env> {
     // the count half made is begun again without them, so that it is of one state of the rows, and names none of them.
     if (due && sql.exec("SELECT 1 FROM read_build WHERE midnight <= (SELECT MAX(at) FROM set_aside WHERE at < ?)", cut).toArray().length > 0) this.clearCount();
     for (const table of due ? TABLES : []) {
-      sql.exec(`DELETE FROM ${table} WHERE EXISTS (SELECT 1 FROM set_aside s WHERE s.call = ${CALL[table]} AND ${table}.at <= s.at AND s.at < ?)`, cut);
+      // `at < ?` changes no result (at <= s.at < cut): it keeps the callsign of every younger row from being read.
+      sql.exec(`DELETE FROM ${table} WHERE at < ? AND EXISTS (SELECT 1 FROM set_aside s WHERE s.call = ${CALL[table]} AND ${table}.at <= s.at AND s.at < ?)`, cut, cut);
     }
     if (due) sql.exec("DELETE FROM called_rows WHERE id NOT IN (SELECT id FROM outcome_rows)");
     // The rows gone that still have their text, as a rule none: found without walking every row hashed.
