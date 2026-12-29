@@ -674,9 +674,10 @@ sending figure on that card for FT8 and the band asked about (`sending.db`), as 
 - It is never a guess, and never a figure for more power or another antenna: the server was not
   fitted for that.
 - Without it, the chances are for a station the server knows nothing about. For stations that nobody
-  had reported for one to five days they were right on average. For those that nobody had reported
-  for more than five days they ran high: the chances averaged 15.7%, and 8.1% happened (graded on 19
-  to 26 December 2026).
+  had reported for a day or more, they were graded on 19 to 26 December 2026. With no sending figure
+  on the band (on the card of 14 December) they ran high: 18% on average, and 15% happened, after one
+  to five days without a report; 15%, and 6% happened, after more than five. With a figure there, but
+  not sent, they ran a little low: 19%, and 21% happened.
 - Reading the card sends the operator's callsign, and `offset` sends a figure from it. The operator
   is told both first (see "The operator decides" above).
 
@@ -1007,8 +1008,8 @@ examples `examples/v0/card-reply.json`, of which this shows three of its four en
 | `status` | What it means | Show |
 | --- | --- | --- |
 | `full` | The station has enough reports for a figure on some band. | The figures. All can still be null, when a daily check holds them back. |
-| `provisional` | The last daily run did not see the station: it is new, it came back after a week or more without reports, or the run missed it. On some band 10 or more receivers have heard it so far, in reports that are not in a daily card yet. | The figures there are, marked "provisional": those in `early` with their ±, and those in `sending`, where the band has no `early`, with no ±. A later daily run replaces them. |
-| `thin` | The station is known, but has too few reports for a full figure on any band. Or the last daily run did not see it, and on no band have 10 receivers heard it so far. | The early figures there are. Without any: "Heard, but not enough for a figure yet." |
+| `provisional` | The last daily run did not see the station: it is new, it came back after a week or more without reports, or the run missed it. On some band, in one mode, 10 or more receivers have heard it so far, in reports that are not in a daily card yet. | The figures there are, marked "provisional": those in `early` with their ±, and those in `sending`, where the band has no `early`, with no ±. A later daily run replaces them. Without any: "Heard, but no figure yet." |
+| `thin` | The station is known, but has too few reports for a full figure on any band. Or the last daily run did not see it, and on no band have 10 receivers heard it in one mode so far. | The early figures there are. Without any: "Heard, but not enough for a figure yet." |
 | `withheld` | The card is withheld at the station's request. `bands` is empty. | That it is withheld at the station's request. |
 | `none` | The daily run did not see the station in its 7 days. `bands` is empty. | That there is no card for the station. |
 
