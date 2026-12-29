@@ -656,7 +656,7 @@ describe("the rows a count reads", () => {
     const known: [write: string, why: string][] = [
       ["DELETE FROM ${t}", "clearCount's and restartStats' own tables, named beside it"],
       ["DELETE FROM ${t}", "the other of the two"],
-      ["DELETE FROM ${table} WHERE EXISTS (SELECT 1 FROM set_aside s WHERE s.call =", "dropSetAside: records removed before the midnight are not counted; for a removal since, the count is begun again"],
+      ["DELETE FROM ${table} WHERE at < ? AND EXISTS (SELECT 1 FROM set_aside s WHERE s.call =", "dropSetAside: records removed before the midnight are not counted; for a removal since, the count is begun again"],
       ["DELETE FROM outcome_rows WHERE id IN (SELECT id FROM outcome_rows WHERE", "dropBandChanges: band changes, which are no calls"],
       ["DELETE FROM score_rows WHERE at >= ? AND at < ? AND NOT EXISTS (SELECT 1 FROM outcome_rows", "dropScoresBefore: a copy no held call followed can be matched to none"],
       ["DELETE FROM score_rows WHERE id IN (SELECT id FROM score_rows WHERE at >= ? AND at", "dropUnfollowed: the same"],
