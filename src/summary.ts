@@ -50,6 +50,11 @@ export interface SummaryRow {
  * LEDGER_VERSION, since it breaks the series.
  */
 export const LEDGER_VERSION = 1;
+/**
+ * Decision 264: the open dataset's ledger has the same rule, and also a row for paths within one
+ * field that had both FLOOR senders and FLOOR receivers active. The daily record keeps version 1.
+ */
+export const DATASET_LEDGER_VERSION = 2;
 export const LEDGER_COLUMNS = ["v", "hour", "band", "mode", "from", "to", "open"] as const;
 export const LEDGER_MODES = ["FT8", "FT4"];
 
@@ -175,8 +180,8 @@ export class HourSummary {
     return out;
   }
 
-  /** The hour's ledger rows (LEDGER_VERSION): bands in wavelength order, then mode, sender's field, receiver's field. */
-  ledger(): LedgerRow[] {
+  /** The hour's ledger rows by the rule of version `v`: bands in wavelength order, then mode, sender's field, receiver's field. */
+  ledger(v: number = LEDGER_VERSION): LedgerRow[] {
     const out: LedgerRow[] = [];
     const groups = [...this.groups.values()]
       .filter((g) => g.band !== "other" && LEDGER_MODES.includes(g.mode))
@@ -190,9 +195,9 @@ export class HourSummary {
       }
       for (const from of [...senders].sort(cmp)) {
         for (const to of [...receivers].sort(cmp)) {
-          if (from === to) continue;
+          if (from === to && v !== DATASET_LEDGER_VERSION) continue;
           const c = g.cells.get(`${from} ${to}`);
-          out.push({ v: LEDGER_VERSION, hour: this.hour, band: g.band, mode: g.mode, from, to, open: c && enough(c) ? 1 : 0 });
+          out.push({ v, hour: this.hour, band: g.band, mode: g.mode, from, to, open: c && enough(c) ? 1 : 0 });
         }
       }
     }

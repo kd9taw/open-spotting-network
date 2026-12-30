@@ -170,8 +170,7 @@ def recount(spots):
             sending = {p[0] for p, xs in cells.items() if p and len({x[0] for x in xs}) >= 5}
             receiving = {p[1] for p, xs in cells.items() if p and len({x[1] for x in xs}) >= 5}
             for a, b in itertools.product(sending, receiving):
-                if a != b:
-                    ledger[(*key, a, b)] = int((a, b) in published)
+                ledger[(*key, a, b)] = int((a, b) in published)
     return rows, ledger
 
 
@@ -240,7 +239,7 @@ def main():
         cells += 1
         hours_in.add(int(r["hour"]))
         low += int(r["senders"]) < 5 or int(r["receivers"]) < 5
-        if r["from"] != "*" and r["from"] != r["to"] and r["band"] != "other":
+        if r["from"] != "*" and r["band"] != "other":
             published.add((r["hour"], r["band"], r["mode"], r["from"], r["to"]))
     say("3a floor of 5", not low, f"{cells} rows, {low} under it")
     say("3b hours", full <= hours_in and all(start <= h < end for h in hours_in), f"{len(hours_in)} hours have rows, {len(full - hours_in)} full hours have none")
@@ -258,7 +257,7 @@ def main():
             d = days[(*key[1:], int(r["hour"]) // 3600 % 24)]
             d[0] += 1
             d[1] += r["open"] == "1"
-    say("3c ledger", not orphan and opened == len(published), f"{opened} open and {closed} not; {len(published)} published cells between different fields; {orphan} disagree")
+    say("3c ledger", not orphan and opened == len(published), f"{opened} open and {closed} not; {len(published)} published cells; {orphan} disagree")
     z = statistics.NormalDist().inv_cdf(0.95)
     diff = n = 0
     span = (end - start) // 86400

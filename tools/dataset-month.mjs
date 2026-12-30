@@ -13,8 +13,9 @@
 // Each day is made once and kept under --days, in the layout the daily Summaries job gives a day
 // in the bucket (tools/summaries-daily.mjs): <day>/<HH>.csv.gz, ledger.csv.gz, done.json written
 // last, plus coverage.json, the times and report counts of the day's capture rows. A day already
-// there is checked and read, so a stopped run goes on where it was, and the job's own days can be
-// copied in: only a day without done.json is built from the capture, which takes minutes.
+// there is checked and read, so a stopped run goes on where it was: only a day without done.json is
+// built from the capture, which takes minutes. The job's own days are refused: their ledger has no
+// paths within one area (decision 264).
 //
 // Every row of every table must match its table's grammar (GRAMMAR), which no callsign and no
 // locator finer than a field can. Prints counts only.
@@ -27,7 +28,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { createGzip, gunzipSync, gzipSync } from "node:zlib";
 import { checkIssued } from "./check-issued.mjs";
-import { LEDGER_VERSION, SUMMARY_VERSION, ledgerCsv, summariseDir } from "./summarise-capture.mjs";
+import { DATASET_LEDGER_VERSION, SUMMARY_VERSION, ledgerCsv, summariseDir } from "./summarise-capture.mjs";
 
 // After summarise-capture.mjs, which lets Node find src/'s .ts files.
 const { MAX_GAP_MS, NOW_BANDS, QUARTER_MS, cellParts, fieldCode, isMeasure } = await import("../src/bands.ts");
@@ -66,7 +67,7 @@ const COLUMNS = {
 };
 const GRAMMAR = {
   hourly: `1,${N},${BAND},${MODE},(?:\\*,\\*|${FIELD},${FIELD}),${N},${N},${N},${N},${N},${SNR},${SNR},${SNR}`,
-  ledger: `1,${N},${BAND},${MODE},${FIELD},${FIELD},[01]`,
+  ledger: `${DATASET_LEDGER_VERSION},${N},${BAND},${MODE},${FIELD},${FIELD},[01]`,
   reliability: `1,\\d{4}-\\d\\d,${BAND},${MODE},${FIELD},${FIELD},${N},${N},${N},${SHARE},${SHARE}`,
   forecast_bands: `1,${N},${BAND},${FIELD},${FIELD},[01],[01]?,(?:[01](?:\\.\\d+)?)?,${N},${N},[01]?`,
   coverage: `${N},${N},${N},${N},${N},[01]`,
@@ -74,7 +75,7 @@ const GRAMMAR = {
 };
 for (const table of Object.keys(GRAMMAR)) GRAMMAR[table] = new RegExp(`^${GRAMMAR[table]}$`);
 /** Each table's rule version; coverage and space weather rows carry none, so the manifest does. */
-const RULE = { hourly: SUMMARY_VERSION, ledger: LEDGER_VERSION, reliability: 1, forecast_bands: 1, coverage: 1, spacewx: 1 };
+const RULE = { hourly: SUMMARY_VERSION, ledger: DATASET_LEDGER_VERSION, reliability: 1, forecast_bands: 1, coverage: 1, spacewx: 1 };
 
 /** Throws unless `line` is a row its table may hold. The row is not printed: it could hold a callsign. */
 export function checkRow(table, line) {
@@ -157,14 +158,14 @@ export function buildDay(day, capture, days) {
   if (!existsSync(join(dir, "coverage.json"))) write("coverage.json", JSON.stringify(captureRows(day, capture)));
   if (existsSync(join(dir, "done.json"))) return;
   for (const f of readdirSync(dir)) if (/^\d\d\.csv\.gz$/.test(f)) rmSync(join(dir, f)); // of a stopped run
-  const { hours } = summariseDir(day, capture);
+  const { hours } = summariseDir(day, capture, DATASET_LEDGER_VERSION);
   for (const h of hours) write(`${h.hour}.csv.gz`, h.gz);
   const rows = hours.flatMap((h) => h.ledger), ledger = gzipSync(ledgerCsv(rows));
   write("ledger.csv.gz", ledger);
   const sum = (k) => hours.reduce((a, h) => a + h[k], 0);
   write("done.json", JSON.stringify({
     v: 1, day, hours: hours.map((h) => h.hour), rows: sum("rows"), reports: sum("reports"),
-    ledger: { v: LEDGER_VERSION, rows: rows.length, open: rows.filter((r) => r.open).length, sha256: sha256(ledger) },
+    ledger: { v: DATASET_LEDGER_VERSION, rows: rows.length, open: rows.filter((r) => r.open).length, sha256: sha256(ledger) },
   }));
 }
 
@@ -174,7 +175,7 @@ export function readDay(dir, day) {
   const done = JSON.parse(readFileSync(join(dir, "done.json"), "utf8"));
   const captured = JSON.parse(readFileSync(join(dir, "coverage.json"), "utf8"));
   const ledgerGz = readFileSync(join(dir, "ledger.csv.gz"));
-  if (done.day !== day || done.ledger?.v !== LEDGER_VERSION || sha256(ledgerGz) !== done.ledger.sha256) throw bad("ledger is not the one its marker names");
+  if (done.day !== day || done.ledger?.v !== DATASET_LEDGER_VERSION || sha256(ledgerGz) !== done.ledger.sha256) throw bad("ledger is not the one its marker names");
   const hours = readdirSync(dir).filter((f) => /^\d\d\.csv\.gz$/.test(f)).map((f) => f.slice(0, 2)).sort();
   if (hours.join() !== [...done.hours].sort().join()) throw bad("hours are not those its marker names");
   const hourly = hours.flatMap((h) => linesOf(readFileSync(join(dir, `${h}.csv.gz`))));

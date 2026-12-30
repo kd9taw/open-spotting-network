@@ -18,16 +18,16 @@ register(
       return next(s, c);
     }`),
 );
-const { HourSummary, LEDGER_VERSION, SUMMARY_VERSION, ledgerCsv, summaryCsv } = await import("../src/summary.ts");
-export { LEDGER_VERSION, SUMMARY_VERSION, ledgerCsv };
+const { DATASET_LEDGER_VERSION, HourSummary, LEDGER_VERSION, SUMMARY_VERSION, ledgerCsv, summaryCsv } = await import("../src/summary.ts");
+export { DATASET_LEDGER_VERSION, LEDGER_VERSION, SUMMARY_VERSION, ledgerCsv };
 const GRACE_MS = 10 * 60_000;
 
 /**
  * The day's summary from the capture files in `dir`: its hours in order, each with its
- * gzipped CSV (`gz`), its ledger rows (`ledger`, decision 208) and counts, and the day's
+ * gzipped CSV (`gz`), its ledger rows (`ledger`, decision 208, by the rule of version `ledgerV`) and counts, and the day's
  * aggregates. Only hours with reports are made.
  */
-export function summariseDir(day, dir) {
+export function summariseDir(day, dir, ledgerV = LEDGER_VERSION) {
   const start = Date.parse(`${day}T00:00:00Z`), end = start + 86_400_000;
 
   const files = readdirSync(dir)
@@ -53,7 +53,7 @@ export function summariseDir(day, dir) {
     hours.push({
       hour: iso.slice(11, 13), rows: rows.length, cells: cells.length, worldRows: world.length,
       reports: total, inCells: cells.reduce((a, r) => a + r.reports, 0),
-      csvBytes: Buffer.byteLength(csv), gzBytes: gz.length, gz, ledger: s.ledger(),
+      csvBytes: Buffer.byteLength(csv), gzBytes: gz.length, gz, ledger: s.ledger(ledgerV),
     });
   };
 

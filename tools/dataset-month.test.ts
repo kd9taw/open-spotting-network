@@ -43,7 +43,7 @@ describe("coverage: whether our copy of the feed held a whole hour", () => {
 
 describe("reliability: days open of days measured", () => {
   const day = (d: number, h: number) => Date.parse(`2026-12-0${d}T00:00:00Z`) / 1000 + h * 3600;
-  const row = (hour: number, open: 0 | 1, to = "FN") => `1,${hour},20m,FT8,JO,${to},${open}`;
+  const row = (hour: number, open: 0 | 1, to = "FN") => `2,${hour},20m,FT8,JO,${to},${open}`;
 
   it("counts full hours only, and gives no row to a pair with none", () => {
     const table = reliability("2026-12");
@@ -111,7 +111,8 @@ describe("the scan of every row", () => {
     expect(() => checkRow("hourly", good)).not.toThrow();
     for (const bad of [good.replace("FT8", "Q0TEST"), good.replace("DM", "DM42"), good.replace("CM", "CM87ab"), good.replace("160m", "Q1ABC"), `${good},Q0TEST`, good.replace(",22,5", ",FN42,5")])
       expect(() => checkRow("hourly", bad), bad).toThrow(/hourly/);
-    expect(() => checkRow("ledger", "1,1797724800,160m,FT8,DM,Q0TEST,1")).toThrow(/ledger/);
+    expect(() => checkRow("ledger", "2,1797724800,160m,FT8,DM,DM,1")).not.toThrow();
+    expect(() => checkRow("ledger", "2,1797724800,160m,FT8,DM,Q0TEST,1")).toThrow(/ledger/);
     expect(() => checkRow("spacewx", "2026-12-20T00:00:00Z,kp,Q0TEST,x,y")).toThrow(/spacewx/);
   });
   it("does not print the value it stopped at", () => {
@@ -157,6 +158,46 @@ function inputs(name: string, mode = "FT8") {
 const quiet = { log: () => {}, jobs: 0, first: "2026-12-30", chained: false };
 const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
 const text = (dir: string, f: string) => (f.endsWith(".gz") ? gunzipSync(readFileSync(join(dir, f))) : readFileSync(join(dir, f))).toString();
+
+// Decision 264: the dataset's ledger also counts paths within one area; the private daily one (tools/summaries-daily.test.ts) does not.
+describe("paths within one area", () => {
+  const DAY = "2026-12-20", H = Date.parse(`${DAY}T00:00:00Z`);
+  const heard = (h: number, from: string, to: string, ns: number, nr: number) => Array.from({ length: ns * nr }, (_, i) => JSON.stringify({
+    band: "20m", mode: "FT8", snrDb: -10, rxTime: (H + h * HOUR) / 1000 + 60, senderCall: `Q0${from}${i % ns}`, senderGrid: `${from}52`, receiverCall: `Q1${to}${Math.floor(i / ns)}`, receiverGrid: `${to}31`,
+  }));
+  const made = (() => {
+    const root = join(work, "within"), capture = join(root, "capture");
+    mkdirSync(capture, { recursive: true });
+    const hours = [
+      heard(0, "FM", "FM", 5, 5), // the area active both ways, its own cell passes: open
+      [...heard(1, "FM", "EM", 5, 5), ...heard(1, "EN", "FM", 5, 5), ...heard(1, "FM", "FM", 2, 2)], // active both ways, its own cell too thin: measured, not open
+      heard(2, "FM", "EM", 5, 5), // FM only sends, EM only receives: neither is measured within itself
+    ];
+    for (const [h, lines] of hours.entries()) writeFileSync(join(capture, `${H + h * HOUR + 30 * 60_000}.gz`), gzipSync(lines.join("\n")));
+    buildDay(DAY, capture, join(root, "days"));
+    return join(root, "days", DAY);
+  })();
+  const at = (h: number) => H / 1000 + h * 3600;
+
+  it("has a row where the area had both 5 senders and 5 receivers active, open or not", () => {
+    expect(gunzipSync(readFileSync(join(made, "ledger.csv.gz"))).toString().trim().split("\n")).toEqual([
+      "v,hour,band,mode,from,to,open",
+      `2,${at(0)},20m,FT8,FM,FM,1`,
+      `2,${at(1)},20m,FT8,EN,EM,0`,
+      `2,${at(1)},20m,FT8,EN,FM,1`,
+      `2,${at(1)},20m,FT8,FM,EM,1`,
+      `2,${at(1)},20m,FT8,FM,FM,0`,
+      `2,${at(2)},20m,FT8,FM,EM,1`,
+    ]);
+  });
+
+  it("refuses a kept day whose ledger was made by the daily job's rule", () => {
+    const done = JSON.parse(readFileSync(join(made, "done.json"), "utf8"));
+    expect(done.ledger).toMatchObject({ v: 2, rows: 6, open: 4 });
+    writeFileSync(join(made, "done.json"), JSON.stringify({ ...done, ledger: { ...done.ledger, v: 1 } }));
+    expect(() => readDay(made, DAY)).toThrow(/ledger/);
+  });
+});
 
 describe("a month's version folder", () => {
   const src = inputs("month");
