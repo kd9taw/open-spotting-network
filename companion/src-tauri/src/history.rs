@@ -22,6 +22,10 @@
 //!   with its length and checksum, the callsigns the operator ticked and the locators the
 //!   operator gave. A part listed with the same checksum is never sent again; a part that grew is
 //!   sent again and the server keeps the longer.
+//! - **Prefixes** (decision 270). A day whose transmissions show a callsign with a prefix
+//!   (KH1/Q0DX) is listed under it as sent, whole, also where the day shows the plain callsign
+//!   too: one part a day is kept for a callsign. It is stored under the plain callsign
+//!   (decision 98), and takes no locator the plain callsign showed.
 //! - **Locators** (decision 270). A day whose locator would come from today's settings is not
 //!   sent until the operator has confirmed or typed one for it.
 
@@ -33,7 +37,7 @@ use std::path::{Path, PathBuf};
 
 use flate2::write::GzEncoder;
 use flate2::{Compression, Crc};
-use osn_wsjtx::{GridBook, HistoryCounts, HistoryDay, HistoryDays, HistoryLine, HistoryReader};
+use osn_wsjtx::{DayPart, GridBook, HistoryCounts, HistoryDay, HistoryDays, HistoryLine, HistoryReader, Today};
 use serde::{Deserialize, Serialize};
 
 use crate::files::Program;
@@ -101,6 +105,40 @@ pub struct Group {
     pub to: String,
 }
 
+/// Whether `call`, as sent, has a prefix before the plain callsign: KH1/Q0DX, not Q0DX/P.
+fn prefixed(call: &str) -> bool {
+    call.contains('/') && call.split('/').next() != Some(osn_outcome::base_call(call).as_str())
+}
+
+/// What each callsign of one day is listed under, by plain callsign, given every callsign the
+/// day's transmissions show as sent: the form or forms with a prefix if any, else itself.
+fn listed(sent_as: BTreeSet<String>) -> BTreeMap<String, String> {
+    let mut forms: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for call in sent_as {
+        let with_prefix = forms.entry(osn_outcome::base_call(&call)).or_default();
+        if prefixed(&call) {
+            with_prefix.push(call);
+        }
+    }
+    forms.into_iter().map(|(plain, f)| if f.is_empty() { (plain.clone(), plain) } else { (plain, f.join(", ")) }).collect()
+}
+
+/// `day` as parts, one per callsign: `osn_wsjtx::day_parts`, but that a callsign the day shows
+/// with a prefix is listed so, to be ticked, and with no locator from its plain form.
+pub fn day_parts(day: &HistoryDay, scan: &Scan, today: Today, app: &str, before: u64, tx_text: bool) -> Vec<DayPart> {
+    let parts = |book: &GridBook| osn_wsjtx::day_parts(day, book, today, app, before, tx_text);
+    let as_sent = |p: &DayPart| scan.prefixed.get(&(day.day, p.group.clone()));
+    let mut out = parts(&scan.book);
+    if out.iter().any(|p| as_sent(p).is_some()) {
+        for (p, bare) in out.iter_mut().zip(parts(&GridBook::new())) {
+            if let Some(group) = as_sent(p) {
+                *p = DayPart { group: group.clone(), other_call: true, ..bare };
+            }
+        }
+    }
+    out
+}
+
 /// What the first reading found.
 pub struct Scan {
     pub files: u64,
@@ -109,6 +147,8 @@ pub struct Scan {
     pub from: String,
     pub book: GridBook,
     pub groups: Vec<Group>,
+    /// By day and plain callsign: the callsign as sent, where that day shows it with a prefix.
+    pub prefixed: BTreeMap<(u64, String), String>,
     /// The files holding lines stamped at or after `before`, which are not sent.
     pub past_before: BTreeSet<PathBuf>,
 }
@@ -146,15 +186,18 @@ pub fn scan(files: &[PathBuf], my_call: &str, before: u64, go: &dyn Fn() -> bool
         }
     }
     let mut groups: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
+    let mut prefixed = BTreeMap::new();
     for (day, shown) in calls {
-        let others = if shown.is_empty() { vec![String::new()] } else { osn_wsjtx::day_groups(shown).into_values().collect() };
+        let listed = listed(shown);
+        let others = if listed.is_empty() { vec![String::new()] } else { listed.values().cloned().collect() };
+        prefixed.extend(listed.into_iter().filter(|(plain, group)| plain != group).map(|(plain, group)| ((day, plain), group)));
         for g in others.into_iter().filter(|c| *c != mine) {
             let e = groups.entry(g).or_insert((0, day, day));
             *e = (e.0 + 1, e.1.min(day), e.2.max(day));
         }
     }
     let groups = groups.into_iter().map(|(group, (days, from, to))| Group { group, days, from: date(from), to: date(to) }).collect();
-    Ok(Scan { files: files.len() as u64, bytes, from: first.map(date).unwrap_or_default(), book, groups, past_before })
+    Ok(Scan { files: files.len() as u64, bytes, from: first.map(date).unwrap_or_default(), book, groups, prefixed, past_before })
 }
 
 /// `Interrupted` when `go` says the run is no longer on.

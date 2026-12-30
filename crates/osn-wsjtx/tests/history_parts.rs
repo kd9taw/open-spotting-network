@@ -486,30 +486,3 @@ fn a_day_with_decodes_left_out_says_how_many_on_each_batch() {
     let left: Vec<Vec<Value>> = p.iter().map(|p| json(&p.batches).iter().map(|b| b["left"].clone()).collect()).collect();
     assert_eq!(left, vec![vec![json!(2)], vec![Value::Null]]);
 }
-
-// Decision 270: a day whose transmissions show my callsign with a prefix is listed by the
-// callsign as sent, to be ticked, and stored under the plain one (decision 98). WSJT-X's messages
-// with such a callsign show no locator, and the one my plain callsign shows is home's: not used.
-#[test]
-fn a_day_under_a_callsign_with_a_prefix_is_listed_as_sent_and_takes_no_locator_from_home() {
-    let home = [tx("230930", "120000", "CQ Q0AAA EN52"), tx("231002", "120000", "CQ Q0AAA EN52")];
-    for shown in ["CQ KH1/Q0AAA", "Q0XYZ <KH1/Q0AAA> R-07"] {
-        let mut text = home.to_vec();
-        text.extend([rx("231001", "120000", "CQ Q0XYZ FN42"), tx("231001", "120015", shown)]);
-        let p = parts(&text, LATER);
-        let trip = p.iter().find(|p| p.date == "2023-10-01").unwrap();
-        assert_eq!((trip.call.as_str(), trip.group.as_str(), trip.other_call, trip.settings), ("Q0AAA", "KH1/Q0AAA", true, true), "{shown}");
-        assert!(p.iter().filter(|p| p.date != "2023-10-01").all(|p| (p.group.as_str(), p.other_call, p.settings) == ("Q0AAA", false, false)));
-    }
-    // A suffix is the plain callsign's day, as before.
-    let p = parts(&[rx("231001", "120000", "CQ Q0XYZ FN42"), tx("231001", "120015", "CQ Q0AAA/P EN52")], LATER);
-    assert_eq!((p[0].group.as_str(), p[0].other_call, p[0].settings), ("Q0AAA", false, false));
-}
-
-// One part a day is kept for a callsign, so a day showing both forms is one part, listed apart.
-#[test]
-fn a_day_showing_the_plain_and_the_prefixed_callsign_is_one_part_to_be_ticked() {
-    let p = parts(&[tx("231001", "080000", "CQ Q0AAA EN52"), rx("231001", "080015", "Q0AAA Q0XYZ -05"), tx("231001", "200000", "CQ KH1/Q0AAA"), rx("231001", "200015", "CQ Q0BBB FN42")], LATER);
-    assert_eq!(p.len(), 1);
-    assert_eq!((p[0].call.as_str(), p[0].group.as_str(), p[0].other_call, p[0].settings, p[0].decodes), ("Q0AAA", "KH1/Q0AAA", true, true, 2));
-}

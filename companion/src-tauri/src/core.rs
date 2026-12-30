@@ -1754,7 +1754,7 @@ pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn F
         // Decision 212 (answer 3): my transmissions' text only while outcomes are sent, asked
         // again before every request: turned off, the rest of the day is made again without it.
         let mut tx_text = core.lock().unwrap().settings().sends_outcomes();
-        let mut parts = osn_wsjtx::day_parts(&day, &scan.book, today, APP, job.before, tx_text);
+        let mut parts = history::day_parts(&day, &scan, today, APP, job.before, tx_text);
         let mut next = 0;
         'parts: while let Some(part) = parts.get(next) {
             next += 1;
@@ -1815,7 +1815,7 @@ pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn F
                 if tx_text && !core.lock().unwrap().settings().sends_outcomes() {
                     // The same parts in the same order, without what was sent: this one again.
                     tx_text = false;
-                    parts = osn_wsjtx::day_parts(&day, &scan.book, today, APP, job.before, false);
+                    parts = history::day_parts(&day, &scan, today, APP, job.before, false);
                     next -= 1;
                     continue 'parts;
                 }

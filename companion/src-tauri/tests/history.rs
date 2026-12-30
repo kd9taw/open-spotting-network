@@ -1256,8 +1256,9 @@ fn days_can_be_given_different_locators() {
 #[test]
 fn days_under_my_callsign_with_a_prefix_are_listed_apart_and_sent_only_if_ticked() {
     let s = Station::new();
-    append(&s.folder.join("ALL.TXT"), &trip());
-    assert_eq!(filed(&press(&s)), vec![part("Q0RX", 0, "EN52"), part("Q0RX", 1, "EN52")]);
+    // Before it a day as Q0RX/P: a suffix is the plain callsign's day, as before.
+    append(&s.folder.join("ALL.TXT"), &(tx(D1 + 3 * DAY + 15, "CQ Q0RX/P EN53") + &rx(D1 + 3 * DAY + 30, "CQ Q0XYZ FN42") + &trip()));
+    assert_eq!(filed(&press(&s)), vec![part("Q0RX", 0, "EN52"), part("Q0RX", 1, "EN52"), part("Q0RX", 3, "EN53")]);
     let groups: Vec<(String, String, bool)> = s.view().groups.into_iter().map(|g| (g.group, g.label, g.ticked)).collect();
     assert_eq!(groups[0], ("KH1/Q0RX".to_string(), words::group("KH1/Q0RX", 5, &day(4), &day(8)), false));
     assert!(s.view().locate.is_empty(), "nothing is asked about days not ticked");

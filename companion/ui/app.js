@@ -264,7 +264,7 @@ function show(view) {
       line.className = "row";
       const field = (type, name, value) => {
         const label = line.appendChild(document.createElement("label"));
-        label.append(`${name} `);
+        label.append(name, " ");
         const input = label.appendChild(document.createElement("input"));
         input.type = type;
         input.value = value;
