@@ -1,4 +1,4 @@
-//! The Tauri shell: a window, eleven commands, and the seven background threads.
+//! The Tauri shell: a window, thirteen commands, and the seven background threads.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -157,6 +157,22 @@ fn history_tick(shared: State<Shared>, group: String, on: bool) -> Result<View, 
     Ok(core.view(now()))
 }
 
+/// The locator confirmed or typed for days that show none (decision 270).
+#[tauri::command]
+fn history_locate(shared: State<Shared>, call: String, given: String, from: String, to: String, typed: String) -> Result<View, String> {
+    let mut core = shared.core.lock().unwrap();
+    core.history_locate(&call, &given, &from, &to, &typed)?;
+    Ok(core.view(now()))
+}
+
+/// A folder of ALL.TXT files to read beside the usual ones, or none (decision 270).
+#[tauri::command]
+fn history_folder(shared: State<Shared>, typed: String) -> Result<View, String> {
+    let mut core = shared.core.lock().unwrap();
+    core.history_folder(&typed)?;
+    Ok(core.view(now()))
+}
+
 #[tauri::command]
 fn upgrade_notice_seen(shared: State<Shared>) -> Result<View, String> {
     let mut core = shared.core.lock().unwrap();
@@ -269,7 +285,7 @@ pub fn run() {
             std::thread::spawn(move || watch_wsjtx(&handle));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![state, save_settings, delete_unsent, answer_first_run, save_station, install_update, upgrade_notice_seen, heard_notice_seen, history_send, history_pause, history_tick])
+        .invoke_handler(tauri::generate_handler![state, save_settings, delete_unsent, answer_first_run, save_station, install_update, upgrade_notice_seen, heard_notice_seen, history_send, history_pause, history_tick, history_locate, history_folder])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");
 }

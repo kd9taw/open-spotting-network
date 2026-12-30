@@ -29,6 +29,18 @@ pub const UNAVAILABLE: &str = "To send your decode history, turn on \"Take part 
 /// Over the list of days under other callsigns.
 pub const GROUPS_HEADING: &str = "Days under another callsign, sent only if ticked:";
 
+/// DRAFT (decision 270): over the days whose own transmissions show no locator, and under it.
+pub const LOCATE_HEADING: &str = "Days that do not show where you were:";
+pub const LOCATE_TEXT: &str = "On these days your transmissions show no locator. Nothing of them is sent until you give it. Each box starts with the locator set in WSJT-X or JTDX now: correct it if you were somewhere else, change the dates if you moved, and press \"Use this locator\". Then press \"Send history\" again. Once a day has been sent, its locator cannot be changed here.";
+pub const LOCATE_FROM: &str = "From";
+pub const LOCATE_TO: &str = "to";
+pub const LOCATE_GRID: &str = "Locator";
+pub const LOCATE_BUTTON: &str = "Use this locator";
+
+/// DRAFT (decision 270): the folder the operator can choose.
+pub const FOLDER_TEXT: &str = "Files from another computer: copy them into a folder on this computer and give the folder's path here. The WSJT-X and JTDX ALL.TXT files in it, and in the folders directly inside it, are read together with the usual ones when you press \"Send history\". Keep the files' names as they are. The files are only read, never changed. The folder is forgotten when this program closes. Leave the box empty to read only the usual files.";
+pub const FOLDER_BUTTON: &str = "Use this folder";
+
 /// DRAFT (decision 212, answer 5): above the button, for an install that pressed "Send history"
 /// under 0.4.0, while "Send contact outcomes" is on, until "Send history" is pressed again.
 pub const NOTICE: &str = "New in this version: \"Send history\" also sends the text of your own past transmissions, so the server can work out which stations you called. Days already sent are sent again and take the place of the earlier copy. Nothing is sent until you press \"Send history\".";
@@ -57,6 +69,32 @@ pub fn note_unreadable_file(why: &str) -> String {
     format!("The files could not be read: {why}")
 }
 
+/// DRAFT (decision 270): what was typed is not a locator.
+pub fn not_a_locator(typed: &str) -> String {
+    format!("\"{typed}\" is not a locator. Type two letters from A to R and two digits, such as FN31.")
+}
+
+/// DRAFT (decision 270): no listed day is between the two dates.
+pub const NO_SUCH_DAYS: &str = "None of the days listed is between those dates.";
+
+/// DRAFT (decision 270): the folder typed is not there, or holds no file to read.
+pub fn no_folder(path: &str) -> String {
+    format!("There is no folder at {path}.")
+}
+pub fn no_files_in(path: &str) -> String {
+    format!("No ALL.TXT file of WSJT-X or JTDX was found in {path}, or in the folders directly inside it. The files must have the names the programs give them, such as ALL.TXT, 2026-11-ALL.TXT or 202611_ALL.TXT.")
+}
+
+/// DRAFT (decision 270): the folder chosen.
+pub fn folder_now(path: &str) -> String {
+    format!("Also read when you press \"Send history\": {path}")
+}
+
+/// DRAFT (decision 270): lines in the folder are later than where history stops (`date`).
+pub fn note_live_began(date: &str) -> String {
+    format!("The folder you chose holds lines from after this computer began sending what its radio decodes ({date}). \"Send history\" stops there, so those lines are not sent.")
+}
+
 /// What a run has done so far.
 pub struct Counts<'a> {
     pub files: u64,
@@ -65,6 +103,8 @@ pub struct Counts<'a> {
     pub sent: u64,
     pub held: u64,
     pub skipped: u64,
+    /// Days not sent because the operator has not given their locator.
+    pub waiting: u64,
     pub settings: u64,
     pub refused: u64,
     pub unreadable: u64,
@@ -72,9 +112,9 @@ pub struct Counts<'a> {
 
 /// What a run has done, in one line.
 pub fn progress(c: &Counts) -> String {
-    let Counts { files, megabytes, from, sent, held, skipped, settings, refused, unreadable } = c;
+    let Counts { files, megabytes, from, sent, held, skipped, waiting, settings, refused, unreadable } = c;
     format!(
-        "Found {files} file(s), {megabytes} MB, from {from}. Days sent: {sent}; already there: {held}; under another callsign, not ticked: {skipped}; sent with your callsign and locator as set now: {settings}; refused by the server: {refused}. Lines that could not be read: {unreadable}."
+        "Found {files} file(s), {megabytes} MB, from {from}. Days sent: {sent}; already there: {held}; under another callsign, not ticked: {skipped}; waiting for their locator: {waiting}; sent with the locator you gave: {settings}; refused by the server: {refused}. Lines that could not be read: {unreadable}."
     )
 }
 
@@ -82,6 +122,17 @@ pub fn progress(c: &Counts) -> String {
 pub fn group(call: &str, days: u64, from: &str, to: &str) -> String {
     let who = if call.is_empty() { "No callsign in the transmissions" } else { call };
     format!("{who}: {days} day(s), {from} to {to}")
+}
+
+/// One callsign's days that show no locator, beside their boxes; `grid`: the locator the
+/// operator gave them, or empty.
+pub fn locate(call: &str, days: u64, from: &str, to: &str, grid: &str) -> String {
+    let waiting = group(call, days, from, to);
+    if grid.is_empty() {
+        waiting
+    } else {
+        format!("{waiting}, locator {grid}, not sent yet")
+    }
 }
 
 /// The static words, as the window is given them.
@@ -94,6 +145,30 @@ pub struct Words {
     pub unavailable: &'static str,
     pub groups_heading: &'static str,
     pub notice: &'static str,
+    pub locate_heading: &'static str,
+    pub locate_text: &'static str,
+    pub locate_from: &'static str,
+    pub locate_to: &'static str,
+    pub locate_grid: &'static str,
+    pub locate_button: &'static str,
+    pub folder_text: &'static str,
+    pub folder_button: &'static str,
 }
 
-pub const WORDS: Words = Words { title: TITLE, text: TEXT, button: BUTTON, pause: PAUSE, unavailable: UNAVAILABLE, groups_heading: GROUPS_HEADING, notice: NOTICE };
+pub const WORDS: Words = Words {
+    title: TITLE,
+    text: TEXT,
+    button: BUTTON,
+    pause: PAUSE,
+    unavailable: UNAVAILABLE,
+    groups_heading: GROUPS_HEADING,
+    notice: NOTICE,
+    locate_heading: LOCATE_HEADING,
+    locate_text: LOCATE_TEXT,
+    locate_from: LOCATE_FROM,
+    locate_to: LOCATE_TO,
+    locate_grid: LOCATE_GRID,
+    locate_button: LOCATE_BUTTON,
+    folder_text: FOLDER_TEXT,
+    folder_button: FOLDER_BUTTON,
+};

@@ -1,7 +1,7 @@
 //! The program without its window: what it holds, what it does with each WSJT-X message,
 //! when it asks the server for scores, and when it sends what the operator has agreed to.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -129,6 +129,10 @@ pub struct HistoryView {
     pub line: String,
     pub note: String,
     pub groups: Vec<HistoryGroup>,
+    /// Days whose own transmissions show no locator, and are not sent yet: empty during a run.
+    pub locate: Vec<HistoryLocate>,
+    /// The folder chosen, in words. Empty for none.
+    pub folder: String,
     pub unreadable: u64,
     pub refused: u64,
     /// The one-time notice asking an install that sent history under 0.4.0 to send it again.
@@ -141,6 +145,20 @@ pub struct HistoryGroup {
     pub group: String,
     pub label: String,
     pub ticked: bool,
+}
+
+/// Some of one callsign's days that show no locator: those with the same answer so far.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HistoryLocate {
+    /// The callsign as listed, or empty for days whose transmissions show none.
+    pub call: String,
+    pub label: String,
+    pub from: String,
+    pub to: String,
+    /// The locator given for them, or empty.
+    pub given: String,
+    /// What the box starts with: `given`, or the locator set in the decoding program now.
+    pub grid: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -163,12 +181,20 @@ struct HistoryRun {
     note: String,
     ledger: Ledger,
     groups: Vec<Group>,
+    /// Days that show no locator and are not sent yet: the callsign as listed, and the day.
+    /// Kept from run to run, so that an answer can be put right until its day is sent.
+    unlocated: BTreeSet<(String, String)>,
+    /// The folder the operator chose, read beside the usual ones. Never kept on disk.
+    folder: Option<PathBuf>,
+    /// The locator set in the decoding program when the run started.
+    grid: String,
     files: u64,
     bytes: u64,
     from: String,
     sent: u64,
     held: u64,
     skipped: u64,
+    waiting: u64,
     settings: u64,
     refused: u64,
     unreadable: u64,
@@ -183,6 +209,7 @@ pub struct HistoryJob {
     pub grid: String,
     /// Nothing stamped at or after this is sent: live `heard` holds it.
     pub before: u64,
+    pub folder: Option<PathBuf>,
 }
 
 /// What became of one request of the history upload.
@@ -702,6 +729,61 @@ impl Core {
         Ok(())
     }
 
+    /// The operator confirmed or typed a locator for `call`'s days from `from` to `to`, of
+    /// those listed with the answer `given` so far (decision 270). It sends nothing.
+    pub fn history_locate(&mut self, call: &str, given: &str, from: &str, to: &str, typed: &str) -> Result<(), String> {
+        let grid = history::four_characters(typed).ok_or_else(|| history_words::not_a_locator(typed))?;
+        let days: Vec<String> = self
+            .history
+            .unlocated
+            .iter()
+            .filter(|(c, day)| c == call && (from..=to).contains(&day.as_str()) && self.history_grid(c, day).unwrap_or_default() == given)
+            .map(|(c, day)| format!("{c}/{day}"))
+            .collect();
+        if days.is_empty() {
+            return Err(history_words::NO_SUCH_DAYS.to_string());
+        }
+        let mut ledger = self.history.ledger.clone();
+        ledger.grids.extend(days.into_iter().map(|d| (d, grid.clone())));
+        ledger.save(&self.data_dir).map_err(|e| format!("The choice could not be saved: {e}"))?;
+        self.history.ledger = ledger;
+        Ok(())
+    }
+
+    /// The locator the operator gave `call`'s day, which shows none itself.
+    pub fn history_grid(&self, call: &str, day: &str) -> Option<String> {
+        self.history.ledger.grids.get(&format!("{call}/{day}")).cloned()
+    }
+
+    /// Whether `call`'s day, which shows no locator, is still to be sent.
+    pub fn history_unlocated(&mut self, call: &str, day: &str, still: bool) {
+        let key = (call.to_string(), day.to_string());
+        if still {
+            self.history.unlocated.insert(key);
+        } else {
+            self.history.unlocated.remove(&key);
+        }
+    }
+
+    /// The operator chose a folder to read beside the usual ones, or none (decision 270). Its
+    /// files are read only once "Send history" is pressed.
+    pub fn history_folder(&mut self, typed: &str) -> Result<(), String> {
+        // Windows' "Copy as path" puts the path in quotes.
+        let path = typed.trim().trim_matches('"');
+        let folder = (!path.is_empty()).then(|| PathBuf::from(path));
+        if let Some(dir) = &folder {
+            if !dir.is_dir() {
+                return Err(history_words::no_folder(path));
+            }
+            if history::all_txt_files(&history::chosen_folders(dir)).is_empty() {
+                return Err(history_words::no_files_in(path));
+            }
+        }
+        self.history.folder = folder;
+        self.history.unlocated.clear();
+        Ok(())
+    }
+
     /// A pass to make now, if the button was pressed and none is under way: where to post,
     /// today's station, and where live sending began.
     pub fn history_job(&mut self, now: u64) -> Option<HistoryJob> {
@@ -738,9 +820,10 @@ impl Core {
             self.history.note = history_words::NOTE_NO_STATION.to_string();
             return None;
         };
-        let ledger = std::mem::take(&mut self.history.ledger);
-        self.history = HistoryRun { phase: Phase::Reading, busy: true, ledger, ..HistoryRun::default() };
-        Some(HistoryJob { url: history_url, key, call, grid: grid.chars().take(4).collect(), before: self.settings.heard_from.unwrap_or(now) })
+        let grid: String = grid.chars().take(4).collect();
+        let HistoryRun { ledger, unlocated, folder, .. } = std::mem::take(&mut self.history);
+        self.history = HistoryRun { phase: Phase::Reading, busy: true, ledger, unlocated, folder: folder.clone(), grid: grid.to_ascii_uppercase(), ..HistoryRun::default() };
+        Some(HistoryJob { url: history_url, key, call, grid, before: self.settings.heard_from.unwrap_or(now), folder })
     }
 
     /// The first reading is done.
@@ -749,6 +832,12 @@ impl Core {
         (h.files, h.bytes, h.from, h.groups) = (scan.files, scan.bytes, scan.from.clone(), scan.groups.clone());
         if h.phase == Phase::Reading {
             h.phase = Phase::Sending;
+            // The usual files always hold lines live has sent; a chosen folder's may be a whole trip.
+            if let Some((folder, live)) = h.folder.as_ref().zip(self.settings.heard_from) {
+                if scan.past_before.iter().any(|f| f.starts_with(folder)) {
+                    h.note = history_words::note_live_began(&history::date(live / 86_400));
+                }
+            }
         }
     }
 
@@ -759,6 +848,11 @@ impl Core {
     /// The part `key` with this content was answered for before.
     pub fn history_has(&self, key: &str, hash: &str) -> bool {
         self.history.ledger.has(key, hash)
+    }
+
+    /// The part `key` was taken before, with this content but for its locator.
+    pub fn history_has_length(&self, key: &str, hash: &str) -> bool {
+        self.history.ledger.has_length(key, hash)
     }
 
     /// Whether the run is still on: reading or sending, not paused, and both switches on.
@@ -818,6 +912,11 @@ impl Core {
         }
     }
 
+    /// One callsign's day not sent, as the operator has not given its locator.
+    pub fn history_waits(&mut self) {
+        self.history.waiting += 1;
+    }
+
     /// The pass ended: `done` when every file was read to its end, with `unreadable` lines.
     pub fn history_end(&mut self, done: bool, unreadable: u64, note: Option<String>) {
         let h = &mut self.history;
@@ -843,11 +942,34 @@ impl Core {
                 sent: h.sent,
                 held: h.held,
                 skipped: h.skipped,
+                waiting: h.waiting,
                 settings: h.settings,
                 refused: h.refused,
                 unreadable: h.unreadable,
             }),
         };
+        // Listed between runs only, so that no box changes under the operator's hands. A callsign
+        // to be ticked is asked about once it is.
+        let running = matches!(h.phase, Phase::Reading | Phase::Sending);
+        let asked = |call: &str| !h.groups.iter().any(|g| g.group == call) || h.ledger.ticked.contains(call);
+        let mut rows: BTreeMap<(&str, String), Vec<&str>> = BTreeMap::new();
+        for (call, day) in h.unlocated.iter().filter(|(call, _)| !running && asked(call)) {
+            rows.entry((call, self.history_grid(call, day).unwrap_or_default())).or_default().push(day);
+        }
+        let locate = rows
+            .into_iter()
+            .map(|((call, given), days)| {
+                let (from, to) = (days[0], days[days.len() - 1]);
+                HistoryLocate {
+                    call: call.to_string(),
+                    label: history_words::locate(call, days.len() as u64, from, to, &given),
+                    from: from.to_string(),
+                    to: to.to_string(),
+                    grid: if given.is_empty() { h.grid.clone() } else { given.clone() },
+                    given,
+                }
+            })
+            .collect();
         HistoryView {
             available: self.history_available(),
             phase: match h.phase {
@@ -861,6 +983,8 @@ impl Core {
             line,
             note: h.note.clone(),
             groups: h.groups.iter().map(|g| HistoryGroup { group: g.group.clone(), label: history_words::group(&g.group, g.days, &g.from, &g.to), ticked: h.ledger.ticked.contains(&g.group) }).collect(),
+            locate,
+            folder: h.folder.as_ref().map_or_else(String::new, |f| history_words::folder_now(&f.display().to_string())),
             unreadable: h.unreadable,
             refused: h.refused,
             // It says the text of my transmissions is sent: only while it is.
@@ -1592,15 +1716,18 @@ pub fn save_station(core: &Mutex<Core>, http: &dyn Http, settings: Settings, now
 /// one request each `history::PACE_S` seconds (`wait` is how it waits), and stops at once
 /// when paused or switched off, the reading of the files included. A JTDX whose settings say
 /// it writes only the decodes that hold my callsign is not read, as live sends nothing from
-/// it. The core is never held while a file is read or a request is on its way.
+/// it. The files in the folder the operator chose, if any, are read with them. A day whose
+/// locator would come from the settings waits for the operator's (decision 270). The core is
+/// never held while a file is read or a request is on its way.
 pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn Fn() -> Vec<(Program, PathBuf)>, wait: &mut dyn FnMut(u64)) {
     let Some(job) = core.lock().unwrap().history_job(now) else { return };
     let end = |done: bool, unreadable: u64, note: Option<String>| core.lock().unwrap().history_end(done, unreadable, note);
     let go = || core.lock().unwrap().history_going();
     // A pause or a switch turned off while reading: the note is already set.
     let failed = |e: io::Error, unreadable: u64| end(false, unreadable, (e.kind() != io::ErrorKind::Interrupted).then(|| history_words::note_unreadable_file(&e.to_string())));
-    let found: Vec<(Program, PathBuf)> =
+    let mut found: Vec<(Program, PathBuf)> =
         found().into_iter().filter(|(p, dir)| !(*p == Program::Jtdx && core.lock().unwrap().jtdx_writes_only_mine(&crate::files::instance(dir)))).collect();
+    found.extend(job.folder.iter().flat_map(|dir| history::chosen_folders(dir)));
     let files = history::all_txt_files(&found);
     if files.is_empty() {
         return end(false, 0, Some(history_words::NOTE_NO_FILES.to_string()));
@@ -1631,23 +1758,52 @@ pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn F
         let mut next = 0;
         'parts: while let Some(part) = parts.get(next) {
             next += 1;
-            if part.other_call && !core.lock().unwrap().history_ticked(&part.group) {
+            let skipped = part.other_call && !core.lock().unwrap().history_ticked(&part.group);
+            // A day not ticked is made only to know whether to ask for its locator.
+            if skipped && (!part.settings || part.batches.is_empty()) {
                 core.lock().unwrap().history_counted(HistoryOutcome::Stop, false);
                 continue;
             }
-            left_out += part.mine_only;
+            if !skipped {
+                left_out += part.mine_only;
+            }
             if part.batches.is_empty() {
                 continue;
             }
-            let lines: Vec<String> = part.batches.iter().map(|b| serde_json::to_string(b).expect("batches are plain data")).collect();
+            // What the day is listed under: today's callsign for a day with no transmission.
+            let listed = if part.other_call { &part.group } else { &part.call };
+            let given = if part.settings { core.lock().unwrap().history_grid(listed, &part.date) } else { None };
+            let mut batches = part.batches.clone();
+            if let Some(grid) = &given {
+                batches.iter_mut().for_each(|b| b.batch.me = grid.clone());
+            }
+            let lines: Vec<String> = batches.iter().map(|b| serde_json::to_string(b).expect("batches are plain data")).collect();
             let Some(pieces) = history::pack(&lines, history::MAX_PART_GZ) else {
-                core.lock().unwrap().history_counted(HistoryOutcome::Refused, false);
+                core.lock().unwrap().history_counted(if skipped { HistoryOutcome::Stop } else { HistoryOutcome::Refused }, false);
                 continue;
             };
+            let key_of = |piece: &history::Piece| format!("{}/{}.{}of{}", part.call, part.date, piece.part, piece.of);
+            // Sent before, for a day that shows no locator whichever one it went with.
+            let sent_before = |piece: &history::Piece| {
+                let (core, key) = (core.lock().unwrap(), key_of(piece));
+                core.history_has(&key, &piece.hash) || part.settings && core.history_has_length(&key, &piece.hash)
+            };
+            if part.settings {
+                let still = !pieces.iter().all(sent_before);
+                core.lock().unwrap().history_unlocated(listed, &part.date, still);
+                if still && given.is_none() && !skipped {
+                    core.lock().unwrap().history_waits();
+                    continue;
+                }
+            }
+            if skipped {
+                core.lock().unwrap().history_counted(HistoryOutcome::Stop, false);
+                continue;
+            }
             let mut outcome = HistoryOutcome::Held;
             for piece in pieces {
-                let key = format!("{}/{}.{}of{}", part.call, part.date, piece.part, piece.of);
-                if core.lock().unwrap().history_has(&key, &piece.hash) {
+                let key = key_of(&piece);
+                if sent_before(&piece) {
                     continue;
                 }
                 if sent_one {
@@ -1675,7 +1831,9 @@ pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn F
                     _ => {}
                 }
             }
-            core.lock().unwrap().history_counted(outcome, part.settings);
+            let mut core = core.lock().unwrap();
+            core.history_unlocated(listed, &part.date, false);
+            core.history_counted(outcome, part.settings);
         }
     }
     end(true, days.unreadable() + left_out, None);

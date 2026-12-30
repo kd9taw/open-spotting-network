@@ -82,8 +82,18 @@ struct Station {
 }
 
 impl Station {
-    /// Passed the first screen, both switches on, with WSJT-X's folder holding history.
+    /// As `unlocated`, with the locator of the days that show none confirmed already.
     fn new() -> Station {
+        let mut s = Station::unlocated();
+        let grids: serde_json::Map<_, _> = (0..10).map(|d| (format!("Q0RX/{}", history::date(D1 / DAY + d)), "EN52".into())).collect();
+        fs::create_dir_all(s.dir.join("data")).unwrap();
+        fs::write(s.dir.join("data").join("history.json"), serde_json::json!({ "grids": grids }).to_string()).unwrap();
+        s.reopen();
+        s
+    }
+
+    /// Passed the first screen, both switches on, with WSJT-X's folder holding history.
+    fn unlocated() -> Station {
         let dir = Dir::new("history");
         let path = dir.path().to_path_buf();
         let folder = path.join("WSJT-X");
@@ -1145,4 +1155,243 @@ fn a_day_with_decodes_left_out_says_how_many() {
     let left: Vec<(u64, Vec<serde_json::Value>)> = requests(&http).into_iter().map(|(_, l)| (day_of(&l), l.iter().map(|b| b["left"].clone()).collect())).collect();
     assert_eq!(left, vec![(D1 / DAY, vec![serde_json::Value::Null]), (D1 / DAY + 1, vec![serde_json::Value::Null]), (D1 / DAY + 3, vec![serde_json::json!(2)])]);
     assert!(!all_sent(&http).contains("Q0OLD"));
+}
+
+// ---- Decision 270: logging offline, uploading later -----------------------------------------
+
+/// Presses "Send history" and gives what one pass sent, every request answered "stored".
+fn press(s: &Station) -> Vec<Vec<serde_json::Value>> {
+    let http = stored(20);
+    s.core().history_press().unwrap();
+    s.pass(&http, &mut Vec::new());
+    assert_eq!(s.view().phase, "done");
+    requests(&http).into_iter().map(|(_, l)| l).collect()
+}
+
+/// The callsign, day and locator of each part.
+fn filed(sent: &[Vec<serde_json::Value>]) -> Vec<(String, u64, String)> {
+    let word = |v: &serde_json::Value| v.as_str().unwrap().to_string();
+    sent.iter()
+        .map(|l| {
+            assert!(l.iter().all(|b| b["me"] == l[0]["me"] && b["call"] == l[0]["call"]));
+            (word(&l[0]["call"]), day_of(l) - D1 / DAY, word(&l[0]["me"]))
+        })
+        .collect()
+}
+
+fn part(call: &str, day: u64, grid: &str) -> (String, u64, String) {
+    (call.to_string(), day, grid.to_string())
+}
+
+fn day(d: u64) -> String {
+    history::date(D1 / DAY + d)
+}
+
+/// Five days as KH1/Q0RX, as WSJT-X writes them: no message shows a locator.
+fn trip() -> String {
+    (4..9).map(|d| rx(D1 + d * DAY, "CQ Q0XYZ FN42") + &tx(D1 + d * DAY + 15, "CQ KH1/Q0RX") + &rx(D1 + d * DAY + 30, "<KH1/Q0RX> Q0XYZ -05") + &tx(D1 + d * DAY + 45, "Q0XYZ <KH1/Q0RX> R-07")).collect()
+}
+
+// Promise 1: a day whose locator would come from the settings waits for the operator.
+#[test]
+fn a_day_that_shows_no_locator_is_not_sent_until_the_operator_confirms_one() {
+    let mut s = Station::unlocated();
+    assert_eq!(filed(&press(&s)), vec![part("Q0RX", 0, "EN52")], "only the day whose transmission shows its locator");
+    assert!(s.view().line.contains("waiting for their locator: 1;"), "{}", s.view().line);
+    let rows = s.view().locate;
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].call.as_str(), rows[0].from.clone(), rows[0].to.clone(), rows[0].given.as_str(), rows[0].grid.as_str()), ("Q0RX", day(1), day(1), "", "EN52"));
+    assert_eq!(rows[0].label, words::locate("Q0RX", 1, &day(1), &day(1), ""));
+    // Pressed again unanswered: still nothing of it.
+    assert!(press(&s).is_empty());
+
+    s.core().history_locate("Q0RX", "", &day(1), &day(1), "EN52").unwrap();
+    // The answer sends nothing by itself, not even after a restart.
+    let http = Fake::default();
+    s.pass(&http, &mut Vec::new());
+    assert!(http.gz_requests().is_empty());
+    s.reopen();
+    let sent = press(&s);
+    assert_eq!(filed(&sent), vec![part("Q0RX", 1, "EN52")]);
+    assert!(sent[0].iter().all(|b| b["settings"] == true), "its own transmissions did not show it");
+    assert!(s.view().line.contains("sent with the locator you gave: 1;"), "{}", s.view().line);
+    assert!(s.view().locate.is_empty());
+    assert!(press(&s).is_empty());
+}
+
+#[test]
+fn a_locator_typed_is_cut_to_four_characters_and_a_wrong_one_is_refused() {
+    let s = Station::unlocated();
+    press(&s);
+    for wrong in ["", "AJ1", "ZZ10", "AJ1X", "AJ10x", "AJ10zz", "AJ10ab12", "Midway"] {
+        assert_eq!(s.core().history_locate("Q0RX", "", &day(1), &day(1), wrong), Err(words::not_a_locator(wrong)), "{wrong}");
+    }
+    assert_eq!(s.core().history_locate("Q0RX", "", &day(5), &day(6), "AJ10"), Err(words::NO_SUCH_DAYS.to_string()));
+    assert!(press(&s).is_empty(), "a refused locator sent the day");
+    s.core().history_locate("Q0RX", "", &day(1), &day(1), " aj10KX ").unwrap();
+    assert_eq!(s.view().locate[0].given, "AJ10");
+    // Until it is sent it can be put right.
+    s.core().history_locate("Q0RX", "AJ10", &day(1), &day(1), "AK01").unwrap();
+    let sent = press(&s);
+    assert_eq!(filed(&sent), vec![part("Q0RX", 1, "AK01")]);
+    assert!(!serde_json::to_string(&sent).unwrap().to_uppercase().contains("AJ10KX"));
+}
+
+// Promise 1 for a station that moved: each run of days its own locator, the others untouched.
+#[test]
+fn days_can_be_given_different_locators() {
+    let s = Station::unlocated();
+    append(&s.folder.join("ALL.TXT"), &(3..8).map(|d| rx(D1 + d * DAY, "CQ Q0XYZ FN42")).collect::<String>());
+    press(&s);
+    s.core().history_locate("Q0RX", "", &day(4), &day(5), "AJ10").unwrap();
+    // The rest of the span keeps no answer, and giving it one leaves days 4 and 5 alone.
+    let rows: Vec<(String, String, String)> = s.view().locate.into_iter().map(|r| (r.from, r.to, r.given)).collect();
+    assert_eq!(rows, vec![(day(1), day(7), String::new()), (day(4), day(5), "AJ10".to_string())]);
+    s.core().history_locate("Q0RX", "", &day(3), &day(7), "EN52").unwrap();
+    assert_eq!(filed(&press(&s)), vec![part("Q0RX", 3, "EN52"), part("Q0RX", 4, "AJ10"), part("Q0RX", 5, "AJ10"), part("Q0RX", 6, "EN52"), part("Q0RX", 7, "EN52")]);
+}
+
+// Promise 2: a prefix-style callsign's days are listed as sent, go only if ticked, never with
+// the locator my plain callsign showed at home, and are stored under the plain callsign.
+#[test]
+fn days_under_my_callsign_with_a_prefix_are_listed_apart_and_sent_only_if_ticked() {
+    let s = Station::new();
+    append(&s.folder.join("ALL.TXT"), &trip());
+    assert_eq!(filed(&press(&s)), vec![part("Q0RX", 0, "EN52"), part("Q0RX", 1, "EN52")]);
+    let groups: Vec<(String, String, bool)> = s.view().groups.into_iter().map(|g| (g.group, g.label, g.ticked)).collect();
+    assert_eq!(groups[0], ("KH1/Q0RX".to_string(), words::group("KH1/Q0RX", 5, &day(4), &day(8)), false));
+    assert!(s.view().locate.is_empty(), "nothing is asked about days not ticked");
+
+    s.core().history_tick("KH1/Q0RX", true).unwrap();
+    assert_eq!(s.view().locate.len(), 1, "asked as soon as it is ticked");
+    assert!(press(&s).is_empty(), "ticked, but its locator is not given");
+    s.core().history_locate("KH1/Q0RX", "", &day(4), &day(8), "AJ10").unwrap();
+    assert_eq!(filed(&press(&s)), (4..9).map(|d| part("Q0RX", d, "AJ10")).collect::<Vec<_>>());
+}
+
+// The day of arrival: home in the morning, the trip in the evening. The server keeps one part
+// a day for the plain callsign, so the whole day is listed under the prefix, never half of it.
+#[test]
+fn a_day_with_the_plain_and_the_prefixed_callsign_goes_whole_and_only_if_ticked() {
+    let s = Station::new();
+    append(&s.folder.join("ALL.TXT"), &(tx(D1 + 3 * DAY + 15, "CQ Q0RX EN52") + &rx(D1 + 3 * DAY + 30, "Q0RX Q0XYZ -05") + &tx(D1 + 3 * DAY + 50_010, "CQ KH1/Q0RX") + &rx(D1 + 3 * DAY + 50_025, "CQ Q0BBB FN42")));
+    assert_eq!(filed(&press(&s)).len(), 2, "the two days before it");
+    s.core().history_tick("KH1/Q0RX", true).unwrap();
+    s.core().history_locate("KH1/Q0RX", "", &day(3), &day(3), "AJ10").unwrap();
+    let sent = press(&s);
+    assert_eq!(filed(&sent), vec![part("Q0RX", 3, "AJ10")]);
+    assert_eq!(sent[0].iter().flat_map(|b| b["slots"].as_array().unwrap()).count(), 4);
+}
+
+/// Every file and folder under `dir`, with its text and when it was written.
+fn held(dir: &Path) -> Vec<(PathBuf, String, std::time::SystemTime)> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+        out.push((e.clone(), fs::read_to_string(&e).unwrap_or_default(), fs::metadata(&e).unwrap().modified().unwrap()));
+        if e.is_dir() {
+            out.extend(held(&e));
+        }
+    }
+    out.sort();
+    out
+}
+
+// Promise 3: the ALL.TXT files of both programs in a folder the operator chooses, and in the
+// folders directly in it (one for each computer), are read with the usual ones, and only read.
+#[test]
+fn the_files_in_a_chosen_folder_are_read_as_the_usual_ones_and_never_written() {
+    let s = Station::new();
+    let chosen = s.dir.join("from the trip");
+    let (a, b) = (chosen.join("laptop A"), chosen.join("laptop B"));
+    fs::create_dir_all(b.join("deeper")).unwrap();
+    fs::create_dir_all(&a).unwrap();
+    append(&chosen.join("2026-11-ALL.TXT"), &rx(D1 + 5 * DAY, "CQ Q0ONE FN42"));
+    append(&a.join("ALL.TXT"), &rx(D1 + 5 * DAY + 15, "CQ Q0TWO FN42"));
+    append(&b.join("202611_ALL.TXT"), &jtdx_rx(D1 + 5 * DAY + 30, "CQ Q0THR FN42"));
+    append(&chosen.join("notes.txt"), &rx(D1 + 5 * DAY, "CQ Q0NOT FN42"));
+    append(&b.join("deeper").join("ALL.TXT"), &rx(D1 + 5 * DAY, "CQ Q0NOT FN42"));
+    let before = held(&chosen);
+
+    // Not chosen: as ever.
+    assert_eq!(filed(&press(&s)).len(), 2);
+    // A path as Windows copies it, in quotes. Choosing sends nothing.
+    s.core().history_folder(&format!(" \"{}\" ", chosen.display())).unwrap();
+    assert_eq!(s.view().folder, words::folder_now(chosen.to_str().unwrap()));
+    let http = Fake::default();
+    s.pass(&http, &mut Vec::new());
+    assert!(http.gz_requests().is_empty());
+
+    append(&s.folder.join("ALL.TXT"), &rx(D1 + 5 * DAY + 45, "CQ Q0USU FN42"));
+    let sent = press(&s);
+    assert_eq!(filed(&sent), vec![part("Q0RX", 5, "EN52")], "one part for the day, whichever files hold it");
+    let text = serde_json::to_string(&sent).unwrap();
+    for call in ["Q0ONE", "Q0TWO", "Q0THR", "Q0USU"] {
+        assert!(text.contains(call), "{call}: {text}");
+    }
+    assert!(!text.contains("Q0NOT"), "{text}");
+    assert_eq!(held(&chosen), before, "the chosen folder was written to");
+
+    s.core().history_folder("").unwrap();
+    assert_eq!(s.view().folder, "");
+}
+
+#[test]
+fn a_folder_that_is_not_there_or_holds_no_file_to_read_is_refused() {
+    let s = Station::new();
+    let gone = s.dir.join("gone").display().to_string();
+    assert_eq!(s.core().history_folder(&gone), Err(words::no_folder(&gone)));
+    let empty = s.dir.join("empty");
+    fs::create_dir(&empty).unwrap();
+    let empty = empty.display().to_string();
+    assert_eq!(s.core().history_folder(&empty), Err(words::no_files_in(&empty)));
+    assert_eq!(s.view().folder, "");
+}
+
+/// History stops where live sending began (promise 5 above), for a chosen folder too: a trip
+/// after that is not sent, and the window says so.
+#[test]
+fn a_chosen_folder_with_lines_after_live_began_says_they_are_not_sent() {
+    let s = Station::new();
+    let live = D1 + 3 * DAY + 3600;
+    let mut reader = Reader::new(&s.dir.join("data"));
+    s.core().poll_files(&mut reader, live, &s.found());
+    append(&s.folder.join("ALL.TXT"), &rx(live, "CQ Q0LIV FN42"));
+    s.core().poll_files(&mut reader, live + 14, &s.found());
+    press(&s);
+    assert_eq!(s.view().note, "", "the usual files always hold live's lines");
+    let chosen = s.dir.join("trip");
+    fs::create_dir(&chosen).unwrap();
+    append(&chosen.join("ALL.TXT"), &trip());
+    s.core().history_folder(chosen.to_str().unwrap()).unwrap();
+    assert!(press(&s).is_empty());
+    assert_eq!(s.view().note, words::note_live_began(&day(3)));
+}
+
+// Promise 4: a history begun with 0.5.1 goes on. Its ledger has no locators; the days it sent
+// are not sent again and not asked about, though the locator set now is another.
+#[test]
+fn a_history_begun_with_0_5_1_goes_on_and_no_day_sent_is_sent_again_or_asked_about() {
+    let mut s = Station::unlocated();
+    append(&s.folder.join("ALL.TXT"), &rx(D1 + 3 * DAY, "CQ Q0DDD FN31"));
+    // What 0.5.1 kept after sending the first two days, the second with the locator then set.
+    let ledger = |grid: &str| {
+        let t = Station::unlocated();
+        press(&t);
+        t.core().history_locate("Q0RX", "", &day(1), &day(1), grid).unwrap();
+        press(&t);
+        let mut v: serde_json::Value = serde_json::from_str(&fs::read_to_string(t.dir.join("data").join("history.json")).unwrap()).unwrap();
+        v.as_object_mut().unwrap().remove("grids");
+        assert_eq!(v["done"].as_object().unwrap().len(), 2);
+        v
+    };
+    for then in ["EN52", "FN31"] {
+        fs::create_dir_all(s.dir.join("data")).unwrap();
+        fs::write(s.dir.join("data").join("history.json"), ledger(then).to_string()).unwrap();
+        s.reopen();
+        assert!(press(&s).is_empty(), "{then}");
+        let rows: Vec<(String, String)> = s.view().locate.into_iter().map(|r| (r.from, r.to)).collect();
+        assert_eq!(rows, vec![(day(3), day(3))], "{then}: only the day not sent yet");
+    }
+    s.core().history_locate("Q0RX", "", &day(3), &day(3), "EN52").unwrap();
+    assert_eq!(filed(&press(&s)), vec![part("Q0RX", 3, "EN52")]);
 }

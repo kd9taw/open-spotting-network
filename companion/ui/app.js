@@ -222,6 +222,10 @@ function show(view) {
     $("history-pause").textContent = hw.pause;
     $("history-groups-head").textContent = hw.groups_heading;
     $("history-notice").textContent = hw.notice;
+    $("history-locate-head").textContent = hw.locate_heading;
+    $("history-locate-text").textContent = hw.locate_text;
+    $("history-folder-text").textContent = hw.folder_text;
+    $("history-folder-use").textContent = hw.folder_button;
   }
   const running = hist.phase === "reading" || hist.phase === "sending";
   // Usable only while the main switch and the decodes switch are both on.
@@ -248,6 +252,39 @@ function show(view) {
       return li;
     }));
   }
+  // Days that show no locator (decision 270): the program lists them between runs only.
+  $("history-locate").hidden = hist.locate.length === 0;
+  const locate = JSON.stringify(hist.locate);
+  if ($("history-locate-rows").dataset.rows !== locate) {
+    $("history-locate-rows").dataset.rows = locate;
+    $("history-locate-rows").replaceChildren(...hist.locate.map((r) => {
+      const form = document.createElement("form");
+      form.appendChild(document.createElement("p")).textContent = r.label;
+      const line = form.appendChild(document.createElement("p"));
+      line.className = "row";
+      const field = (type, name, value) => {
+        const label = line.appendChild(document.createElement("label"));
+        label.append(`${name} `);
+        const input = label.appendChild(document.createElement("input"));
+        input.type = type;
+        input.value = value;
+        return input;
+      };
+      const from = field("date", hw.locate_from, r.from);
+      const to = field("date", hw.locate_to, r.to);
+      const grid = field("text", hw.locate_grid, r.grid);
+      const use = line.appendChild(document.createElement("button"));
+      use.type = "submit";
+      use.textContent = hw.locate_button;
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        return act("history_locate", { call: r.call, given: r.given, from: from.value, to: to.value, typed: grid.value });
+      });
+      return form;
+    }));
+  }
+  $("history-folder-use").disabled = running;
+  $("history-folder-now").textContent = hist.folder;
 }
 
 // A command whose answer is the new view; a failure is told where it was started from.
@@ -349,6 +386,10 @@ $("heard-ok").addEventListener("click", async () => {
 
 $("history-send").addEventListener("click", () => act("history_send"));
 $("history-pause").addEventListener("click", () => act("history_pause"));
+$("history-folder-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  return act("history_folder", { typed: $("history-folder").value });
+});
 
 $("delete-unsent").addEventListener("click", async () => {
   const where = here();

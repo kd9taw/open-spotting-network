@@ -130,10 +130,13 @@ button:disabled { color: var(--muted); cursor: default; }
 .fields label { display: block; margin: 4px 0; }
 .fields label.inline { margin: 0; }
 .fields small { display: block; font-size: 11.5px; line-height: 1.35; }
-input[type=text], input[type=number], input[type=url], select { display: block; width: 100%; max-width: 22rem; margin-top: 2px; padding: 4px 7px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; }
+input[type=text], input[type=number], input[type=url], input[type=date], select { display: block; width: 100%; max-width: 22rem; margin-top: 2px; padding: 4px 7px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .row input[type=number] { max-width: 8rem; }
 .row select { width: auto; }
+.history .row label { display: flex; gap: 6px; align-items: center; }
+.history .row input { width: auto; margin-top: 0; }
+#history-folder { flex: 1; }
 .fields .row { margin-top: 2px; }
 .fields .row input, .fields .row select { margin-top: 0; }
 fieldset { border: 0; padding: 0; margin: 4px 0; }

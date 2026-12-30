@@ -29,11 +29,29 @@ fn the_draft_wording_is_exactly_this() {
     assert_eq!(note_stopped("the server answered 503"), "Paused: the server answered 503. Press \"Send history\" to go on.");
     assert_eq!(note_unreadable_file("denied"), "The files could not be read: denied");
     assert_eq!(
-        progress(&Counts { files: 3, megabytes: 412, from: "2022-03-01", sent: 10, held: 2, skipped: 4, settings: 1, refused: 0, unreadable: 7 }),
-        "Found 3 file(s), 412 MB, from 2022-03-01. Days sent: 10; already there: 2; under another callsign, not ticked: 4; sent with your callsign and locator as set now: 1; refused by the server: 0. Lines that could not be read: 7."
+        progress(&Counts { files: 3, megabytes: 412, from: "2022-03-01", sent: 10, held: 2, skipped: 4, waiting: 5, settings: 1, refused: 0, unreadable: 7 }),
+        "Found 3 file(s), 412 MB, from 2022-03-01. Days sent: 10; already there: 2; under another callsign, not ticked: 4; waiting for their locator: 5; sent with the locator you gave: 1; refused by the server: 0. Lines that could not be read: 7."
     );
     assert_eq!(group("Q0OLD", 2, "2021-01-01", "2021-01-02"), "Q0OLD: 2 day(s), 2021-01-01 to 2021-01-02");
     assert_eq!(group("", 1, "2021-01-01", "2021-01-01"), "No callsign in the transmissions: 1 day(s), 2021-01-01 to 2021-01-01");
+}
+
+/// DRAFT (decision 270): days that show no locator, and the folder the operator can choose.
+#[test]
+fn the_draft_wording_of_decision_270_is_exactly_this() {
+    assert_eq!(LOCATE_HEADING, "Days that do not show where you were:");
+    assert_eq!(LOCATE_TEXT, "On these days your transmissions show no locator. Nothing of them is sent until you give it. Each box starts with the locator set in WSJT-X or JTDX now: correct it if you were somewhere else, change the dates if you moved, and press \"Use this locator\". Then press \"Send history\" again. Once a day has been sent, its locator cannot be changed here.");
+    assert_eq!((LOCATE_FROM, LOCATE_TO, LOCATE_GRID, LOCATE_BUTTON), ("From", "to", "Locator", "Use this locator"));
+    assert_eq!(locate("KH1/Q0DX", 5, "2026-11-01", "2026-11-05", ""), "KH1/Q0DX: 5 day(s), 2026-11-01 to 2026-11-05");
+    assert_eq!(locate("KH1/Q0DX", 5, "2026-11-01", "2026-11-05", "AJ10"), "KH1/Q0DX: 5 day(s), 2026-11-01 to 2026-11-05, locator AJ10, not sent yet");
+    assert_eq!(not_a_locator("AJ1"), "\"AJ1\" is not a locator. Type two letters from A to R and two digits, such as FN31.");
+    assert_eq!(NO_SUCH_DAYS, "None of the days listed is between those dates.");
+    assert_eq!(FOLDER_TEXT, "Files from another computer: copy them into a folder on this computer and give the folder's path here. The WSJT-X and JTDX ALL.TXT files in it, and in the folders directly inside it, are read together with the usual ones when you press \"Send history\". Keep the files' names as they are. The files are only read, never changed. The folder is forgotten when this program closes. Leave the box empty to read only the usual files.");
+    assert_eq!(FOLDER_BUTTON, "Use this folder");
+    assert_eq!(folder_now("/trip"), "Also read when you press \"Send history\": /trip");
+    assert_eq!(no_folder("/trip"), "There is no folder at /trip.");
+    assert_eq!(no_files_in("/trip"), "No ALL.TXT file of WSJT-X or JTDX was found in /trip, or in the folders directly inside it. The files must have the names the programs give them, such as ALL.TXT, 2026-11-ALL.TXT or 202611_ALL.TXT.");
+    assert_eq!(note_live_began("2026-12-14"), "The folder you chose holds lines from after this computer began sending what its radio decodes (2026-12-14). \"Send history\" stops there, so those lines are not sent.");
 }
 
 /// The rules the owner set (decisions 165 and 167 e) are said where the button is.

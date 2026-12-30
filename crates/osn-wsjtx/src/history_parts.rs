@@ -7,8 +7,12 @@
 //!   more than one, each decode goes with the transmission nearest it in time. The locator is
 //!   the one shown by the nearest transmission under that callsign, on any day. A day with no
 //!   transmission, or none showing a callsign, uses today's settings and is marked `settings`.
+//! - **Prefixes** (decision 270). A day whose transmissions show a callsign with a prefix
+//!   (KH1/Q0DX) is listed under it as sent, whole, also where the day shows the plain callsign
+//!   too: one part a day is kept for a callsign. It is stored under the plain callsign
+//!   (decision 98), and takes no locator the plain callsign showed.
 //! - **Earlier callsigns.** A part under a callsign other than today's, or a day whose
-//!   transmissions show none, is flagged `other_call`: sent only if the operator ticks it.
+//!   transmissions show none, or show a prefix, is flagged `other_call`: sent only if the operator ticks it.
 //! - **Live wins.** Nothing stamped at or after `before`, the moment live `heard` began, is in
 //!   a part.
 //! - **The same batches as live.** Slots, empty-slot inference and every check the server
@@ -18,7 +22,7 @@
 //!   skips a JTDX whose settings say so now; here, JTDX's share of a callsign's day is left out
 //!   when every decode in it holds that callsign, and its lines counted in `mine_only`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use osn_outcome::base_call;
 use osn_outcome::heard::{HeardBuilder, HeardDecode, HistoryBatch, TxSent};
@@ -37,7 +41,26 @@ pub struct Today<'a> {
     pub grid: &'a str,
 }
 
-/// Every locator the operator's transmissions showed, by base callsign and time.
+/// Whether `call`, as sent, has a prefix before the plain callsign: KH1/Q0DX, not Q0DX/P.
+fn prefixed(call: &str) -> bool {
+    call.contains('/') && call.split('/').next() != Some(base_call(call).as_str())
+}
+
+/// What each callsign of one day is listed under, by plain callsign, given every callsign the
+/// day's transmissions show as sent: the form or forms with a prefix if any, else itself.
+pub fn day_groups(sent_as: impl IntoIterator<Item = String>) -> BTreeMap<String, String> {
+    let mut forms: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for call in sent_as {
+        let with_prefix = forms.entry(base_call(&call)).or_default();
+        if prefixed(&call) {
+            with_prefix.insert(call);
+        }
+    }
+    forms.into_iter().map(|(base, f)| if f.is_empty() { (base.clone(), base) } else { (base, f.into_iter().collect::<Vec<_>>().join(", ")) }).collect()
+}
+
+/// Every locator the operator's transmissions showed, by callsign and time: the plain callsign,
+/// or as sent where it has a prefix.
 #[derive(Debug, Default)]
 pub struct GridBook {
     by_call: HashMap<String, BTreeMap<u64, String>>,
@@ -51,7 +74,8 @@ impl GridBook {
     /// Notes the locator `tx` shows, if it shows one and a callsign.
     pub fn add(&mut self, tx: &HistoryTx) {
         if let (Some(call), Some(grid)) = (sender(&tx.message), own_grid(&tx.message)) {
-            self.by_call.entry(base_call(&call)).or_default().insert(tx.t, grid);
+            let call = if prefixed(&call) { call } else { base_call(&call) };
+            self.by_call.entry(call).or_default().insert(tx.t, grid);
         }
     }
 
@@ -78,10 +102,12 @@ pub struct DayPart {
     pub date: String,
     /// Days since 1970.
     pub day: u64,
-    /// What the operator ticks to send a flagged part: its callsign, or empty when the day's
+    /// What the operator ticks to send a flagged part: its callsign, as sent where it has a
+    /// prefix, or empty when the day's
     /// transmissions show none.
     pub group: String,
-    /// Skipped unless ticked: a callsign other than today's, or none that could be read.
+    /// Skipped unless ticked: a callsign other than today's, one with a prefix, or none that
+    /// could be read.
     pub other_call: bool,
     /// The callsign or locator is today's setting, not what that day's transmissions showed.
     pub settings: bool,
@@ -108,7 +134,9 @@ pub fn day_parts(day: &HistoryDay, book: &GridBook, today: Today, app: &str, bef
         DayStation::Mixed(calls) => calls.iter().any(|x| x == c),
         DayStation::Unknown | DayStation::NoTransmissions => false,
     };
-    let mut senders: Vec<(u64, String)> = day.tx.iter().filter_map(|x| sender_known(&x.message, &shown).map(|c| (x.t, base_call(&c)))).collect();
+    let sent_as: Vec<(u64, String)> = day.tx.iter().filter_map(|x| sender_known(&x.message, &shown).map(|c| (x.t, c))).collect();
+    let listed = day_groups(sent_as.iter().map(|(_, c)| c.clone()));
+    let mut senders: Vec<(u64, String)> = sent_as.into_iter().map(|(t, c)| (t, base_call(&c))).collect();
     // Each station decoded sending, by base call: the slots it was heard in. The station my
     // message calls is the call being worked when it was heard in the `WORKED_HEARD_S` before
     // (decision 210), as live.
@@ -146,7 +174,10 @@ pub fn day_parts(day: &HistoryDay, book: &GridBook, today: Today, app: &str, bef
         .map(|(who, (decodes, txs))| {
             let first = decodes.iter().map(|d| d.slot_start).chain(txs.iter().map(|x| x.t)).min().unwrap_or(day.day * DAY);
             let (call, group, other_call) = match &who {
-                Some(c) => (c.clone(), c.clone(), *c != mine),
+                Some(c) => {
+                    let group = listed.get(c).unwrap_or(c);
+                    (c.clone(), group.clone(), *group != mine)
+                }
                 None => (mine.clone(), String::new(), day.station == DayStation::Unknown),
             };
             // JTDX with "decoded messages" off writes only the decodes that hold my callsign
@@ -162,7 +193,7 @@ pub fn day_parts(day: &HistoryDay, book: &GridBook, today: Today, app: &str, bef
             } else {
                 (decodes, txs, 0)
             };
-            let grid = who.as_ref().and_then(|c| book.nearest(c, first));
+            let grid = who.as_ref().and_then(|_| book.nearest(&group, first));
             let settings = grid.is_none();
             let grid = grid.unwrap_or(today.grid);
             let mut builders: BTreeMap<&'static str, HeardBuilder> = BTreeMap::new();

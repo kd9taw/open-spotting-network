@@ -176,7 +176,7 @@ pub fn usual_locator(s: &str) -> String {
     s.chars().enumerate().map(|(i, c)| if i < 4 { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }).collect()
 }
 
-fn is_locator(s: &str) -> bool {
+pub(crate) fn is_locator(s: &str) -> bool {
     let b = s.as_bytes();
     let field = |c: &u8| c.to_ascii_uppercase().is_ascii_uppercase() && c.to_ascii_uppercase() <= b'R';
     let sub = |c: &u8| c.to_ascii_uppercase().is_ascii_uppercase() && c.to_ascii_uppercase() <= b'X';

@@ -38,9 +38,12 @@ class El {
   appendChild(child: El) {
     return child;
   }
+  children: El[] = [];
   append() {}
   add() {}
-  replaceChildren() {}
+  replaceChildren(...children: El[]) {
+    this.children = children;
+  }
   setAttribute() {}
   removeAttribute() {}
   closest() {
@@ -57,7 +60,8 @@ function newInstall(): Saved {
 
 type Group = { group: string; label: string; ticked: boolean };
 let calls: string[] = [];
-let history: { phase: string; groups: Group[] } = { phase: "idle", groups: [] };
+type Locate = { call: string; label: string; from: string; to: string; given: string; grid: string };
+let history: { phase: string; groups: Group[]; locate?: Locate[] } = { phase: "idle", groups: [] };
 
 async function openWindow(saved: Saved, more: Record<string, unknown> = {}) {
   calls = [];
@@ -94,11 +98,11 @@ async function openWindow(saved: Saved, more: Record<string, unknown> = {}) {
       note: "",
       words: {},
     },
-    history: { available: saved.first_run_seen && saved.take_part !== false && saved.send_heard === true, phase: history.phase, line: "", note: "", groups: history.groups, unreadable: 0, refused: 0, words: {} },
+    history: { available: saved.first_run_seen && saved.take_part !== false && saved.send_heard === true, phase: history.phase, line: "", note: "", groups: history.groups, locate: history.locate ?? [], folder: "", unreadable: 0, refused: 0, words: {} },
     ...more,
   });
-  const invoke = async (cmd: string, args: { settings?: Saved; stop?: boolean; heard?: boolean; group?: string; on?: boolean }) => {
-    calls.push(cmd === "history_tick" ? `${cmd} ${args.group} ${args.on}` : cmd);
+  const invoke = async (cmd: string, args: { settings?: Saved; stop?: boolean; heard?: boolean; group?: string; on?: boolean; [k: string]: unknown }) => {
+    calls.push(cmd === "history_tick" ? `${cmd} ${args.group} ${args.on}` : ["history_locate", "history_folder"].includes(cmd) ? `${cmd} ${JSON.stringify(args)}` : cmd);
     if (cmd === "history_send") history.phase = "sending";
     if (cmd === "history_pause") history.phase = "paused";
     if (cmd === "history_tick") history.groups = history.groups.map((g) => (g.group === args.group ? { ...g, ticked: Boolean(args.on) } : g));
@@ -165,6 +169,33 @@ describe("the history button (decisions 165 and 167 e)", () => {
     await $("history-pause").fire("click");
     expect(calls.at(-1)).toBe("history_pause");
     expect($("history-send").disabled).toBe(false);
+  });
+});
+
+// Decision 270.
+describe("the days that show no locator, and the folder", () => {
+  const answered = (): Saved => ({ ...newInstall(), first_run_seen: true, take_part: true, send_heard: true });
+
+  it("gives the locator and dates as typed, and sends nothing by itself", async () => {
+    const row = { call: "KH1/Q0DX", label: "", from: "2026-11-01", to: "2026-11-05", given: "", grid: "FN31" };
+    history = { phase: "done", groups: [], locate: [row] };
+    const $ = await openWindow(answered());
+    expect($("history-locate").hidden).toBe(false);
+    const form = $("history-locate-rows").children[0]!;
+    await form.fire("submit");
+    expect(calls).toEqual(["state", `history_locate ${JSON.stringify({ call: "KH1/Q0DX", given: "", from: "2026-11-01", to: "2026-11-05", typed: "FN31" })}`]);
+    history = { phase: "idle", groups: [] };
+    expect((await openWindow(answered()))("history-locate").hidden).toBe(true);
+  });
+
+  it("gives the folder as typed, and none while a run is on", async () => {
+    history = { phase: "idle", groups: [] };
+    const $ = await openWindow(answered());
+    $("history-folder").value = "/trip";
+    await $("history-folder-form").fire("submit");
+    expect(calls).toEqual(["state", `history_folder ${JSON.stringify({ typed: "/trip" })}`]);
+    history = { phase: "sending", groups: [] };
+    expect((await openWindow(answered()))("history-folder-use").disabled).toBe(true);
   });
 });
 

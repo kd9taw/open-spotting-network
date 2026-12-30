@@ -19,9 +19,11 @@
 //!   the fewest runs of equal count (the k-th run starts at batch k·len/n) whose every gzip
 //!   fits, numbered 1 to n of n. The same batches always make the same parts.
 //! - **The ledger.** `history.json` beside the outbox lists each part the server answered for,
-//!   with its length and checksum, and the callsigns the operator ticked. A part listed with the
-//!   same checksum is never sent again; a part that grew is sent again and the server keeps the
-//!   longer.
+//!   with its length and checksum, the callsigns the operator ticked and the locators the
+//!   operator gave. A part listed with the same checksum is never sent again; a part that grew is
+//!   sent again and the server keeps the longer.
+//! - **Locators** (decision 270). A day whose locator would come from today's settings is not
+//!   sent until the operator has confirmed or typed one for it.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::ErrorKind;
@@ -70,13 +72,29 @@ pub fn all_txt_files(found: &[(Program, PathBuf)]) -> Vec<PathBuf> {
         })
         .collect();
     out.sort();
+    // The chosen folder may be one of the usual ones.
+    out.dedup();
     out
+}
+
+/// The folder the operator chose and the folders directly in it, each read for the files of
+/// both programs (decision 270).
+pub fn chosen_folders(dir: &Path) -> Vec<(Program, PathBuf)> {
+    let inside = std::fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_dir());
+    std::iter::once(dir.to_path_buf()).chain(inside).flat_map(|d| Program::ALL.map(|p| (p, d.clone()))).collect()
+}
+
+/// A locator the operator typed, as it is sent: four characters. `None` when it is not a
+/// locator of four or six.
+pub fn four_characters(typed: &str) -> Option<String> {
+    let typed = typed.trim();
+    crate::settings::is_locator(typed).then(|| typed[..4].to_ascii_uppercase())
 }
 
 /// One callsign whose days are skipped unless ticked.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Group {
-    /// The callsign, or empty for days whose transmissions show none.
+    /// The callsign, as sent where it has a prefix, or empty for days whose transmissions show none.
     pub group: String,
     pub days: u64,
     pub from: String,
@@ -91,6 +109,8 @@ pub struct Scan {
     pub from: String,
     pub book: GridBook,
     pub groups: Vec<Group>,
+    /// The files holding lines stamped at or after `before`, which are not sent.
+    pub past_before: BTreeSet<PathBuf>,
 }
 
 /// The first reading: every transmission in `files`, before `before`, for the callsigns and
@@ -98,13 +118,14 @@ pub struct Scan {
 /// transmissions show are kept, not the transmissions. `go` is asked before every line.
 pub fn scan(files: &[PathBuf], my_call: &str, before: u64, go: &dyn Fn() -> bool) -> io::Result<Scan> {
     let mut book = GridBook::new();
-    // By day, the base callsigns its transmissions show; empty for a day whose show none.
+    // By day, the callsigns its transmissions show, as sent; empty for a day whose show none.
     let mut calls: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
     // A locator-shaped sender beside a plain word 1 (decision 210: RP80AB is a callsign, "Q2DX
     // JO22OI" tells a locator) is read as the reader's days read it: a callsign the day shows
     // by its place, which is already in its set, or today's.
     let mine = osn_outcome::base_call(my_call);
     let mut first: Option<u64> = None;
+    let mut past_before = BTreeSet::new();
     let mut bytes = 0;
     for path in files {
         bytes += std::fs::metadata(path)?.len();
@@ -113,26 +134,27 @@ pub fn scan(files: &[PathBuf], my_call: &str, before: u64, go: &dyn Fn() -> bool
             asked(go)?;
             let t = time_of(&line);
             if t >= before {
+                past_before.insert(path.clone());
                 continue;
             }
             first = Some(first.map_or(t / DAY, |f| f.min(t / DAY)));
             if let HistoryLine::Tx(x) = &line {
                 book.add(x);
                 let day = calls.entry(t / DAY).or_default();
-                day.extend(osn_wsjtx::tx_sender_known(&x.message, &|c| c == mine).map(|c| osn_outcome::base_call(&c)));
+                day.extend(osn_wsjtx::tx_sender_known(&x.message, &|c| c == mine));
             }
         }
     }
     let mut groups: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
     for (day, shown) in calls {
-        let others = if shown.is_empty() { vec![String::new()] } else { shown.into_iter().collect() };
+        let others = if shown.is_empty() { vec![String::new()] } else { osn_wsjtx::day_groups(shown).into_values().collect() };
         for g in others.into_iter().filter(|c| *c != mine) {
             let e = groups.entry(g).or_insert((0, day, day));
             *e = (e.0 + 1, e.1.min(day), e.2.max(day));
         }
     }
     let groups = groups.into_iter().map(|(group, (days, from, to))| Group { group, days, from: date(from), to: date(to) }).collect();
-    Ok(Scan { files: files.len() as u64, bytes, from: first.map(date).unwrap_or_default(), book, groups })
+    Ok(Scan { files: files.len() as u64, bytes, from: first.map(date).unwrap_or_default(), book, groups, past_before })
 }
 
 /// `Interrupted` when `go` says the run is no longer on.
@@ -329,6 +351,8 @@ pub struct Ledger {
     /// refused it for what it holds.
     pub done: BTreeMap<String, String>,
     pub ticked: BTreeSet<String>,
+    /// By `<callsign as listed>/<day>`: the locator the operator gave a day that shows none.
+    pub grids: BTreeMap<String, String>,
 }
 
 impl Ledger {
@@ -352,5 +376,11 @@ impl Ledger {
     /// The part was answered for with this content: sent, held already, or refused.
     pub fn has(&self, key: &str, hash: &str) -> bool {
         self.done.get(key).is_some_and(|h| h == hash || h.strip_prefix("refused:") == Some(hash))
+    }
+
+    /// The part was taken with this length: the same day under another locator, as every
+    /// locator has four characters. The server keeps the one it holds, so it is not sent again.
+    pub fn has_length(&self, key: &str, hash: &str) -> bool {
+        self.done.get(key).is_some_and(|h| h.split(':').next() == hash.split(':').next())
     }
 }
