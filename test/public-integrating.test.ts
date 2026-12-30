@@ -18,12 +18,14 @@ import heardExample from "../examples/v0/dxcc-heard-reply.json";
 import bandsExample from "../examples/v0/bands-now-reply.json";
 import cardExample from "../examples/v0/card-reply.json";
 import cardBandExample from "../examples/v0/card-band-reply.json";
+import cardProvisionalExample from "../examples/v0/card-provisional-reply.json";
 import bandsSchema from "../schema/v0/bands-now-reply.schema.json";
 import reachSchema from "../schema/v0/reach-reply.schema.json";
 import dxccSchema from "../schema/v0/dxcc-next-reply.schema.json";
 import heardSchema from "../schema/v0/dxcc-heard-reply.schema.json";
-import { dxccHeard } from "../src/dxcc-heard";
+import { HEARD_HELD_S, dxccHeard } from "../src/dxcc-heard";
 import { HEARD_WINDOW_S } from "../src/dxcc";
+import { LIMITS as PROVISIONAL_LIMITS } from "../src/provisional";
 import cardSchema from "../schema/v0/card-reply.schema.json";
 import { HEARD_BANDS_AT_ONCE, HEARD_CALL_PER_HOUR, HEARD_IP_PER_HOUR, HEARD_MAX_BATCHES } from "../src/heard";
 import { valid } from "./json-schema";
@@ -270,7 +272,7 @@ describe("INTEGRATING.md", () => {
     const llms = readFileSync("llms.txt", "utf8");
     for (const text of [flat, llms]) expect(text).not.toContain("still a DRAFT");
     expect(flat).not.toContain("report card (DRAFT)");
-    expect(flat).toContain("as of 2026-12-26 (rev 66 of `api-changes.json`");
+    expect(flat).toContain("as of 2026-12-30 (rev 76 of `api-changes.json`");
     expect(flat).toContain("A `GET` of Tasks H to L carries the same `User-Agent` and no `app`");
     expect(flat).toContain("A fourth, optional: sending what the radio decodes, `POST /v0/heard` (rev 37 of `api-changes.json`).");
     expect(llms).toContain("programs send contact-outcome records and, with the operator's consent, what the radio decoded, and read figures built from public reception reports");
@@ -281,5 +283,71 @@ describe("INTEGRATING.md", () => {
   it("names the card's status value that rules out offset", () => {
     expect(cardSchema.properties.status.enum).toContain("provisional");
     expect(guide.replace(/\s+/g, " ")).toContain("If the card's `status` is `provisional`, leave `offset` out");
+  });
+
+  // How long a program may go on with what the operator's own card said (the owner, 2026-12-30):
+  // the figure up to the oldest card the gain was measured with, `none` for a short while only.
+  const CARD_FIGURE_DAYS = 12, NONE_MINUTES = 15;
+  const words = (text: string) => text.replace(/\s+/g, " ");
+  const llmsReach = () => readFileSync("llms.txt", "utf8").split("\n").find((l) => l.includes("GET /v0/reach?"))!;
+  const task = (from: string, to: string) => words(guide).split(`### Task ${from}.`)[1]!.split(`### Task ${to}.`)[0]!;
+
+  it("says how old the card behind offset may be, and that no program asks for the card by itself", () => {
+    const h = task("H", "I");
+    expect(h).toContain(`The figure may be used until the card it came from is ${CARD_FIGURE_DAYS} days old, counted from the card's \`asOf\`, also when its \`stale\` is true. After that, leave \`offset\` out.`);
+    expect(h).toContain("It is renewed when the operator opens their card again: what the new card says then takes its place. A program never asks for the card by itself for this.");
+    expect(llmsReach()).toContain(`use the figure until its card is ${CARD_FIGURE_DAYS} days old, counted from the card's asOf, and never read the card by itself to renew it`);
+  });
+
+  it("gives offset=none one meaning in the guide, the schema and llms.txt: the operator's own card, just read, has the status none", () => {
+    expect(cardSchema.properties.status.enum).toContain("none");
+    const h = task("H", "I"), schema = reachSchema.properties.offset.description;
+    expect(h).toContain(`Send \`offset=none\` only when the operator's own card, just read, has the \`status\` \`none\`: for ${NONE_MINUTES} minutes after that reply and no longer.`);
+    expect(h).toContain("Leaving `offset` out is always allowed.");
+    expect(h).toContain(`Such a card is not proof of silence: the server follows at most ${PROVISIONAL_LIMITS.newcomers.toLocaleString("en-US")} stations that have no daily card, and counts new reports once a quarter hour.`);
+    expect(schema).toContain("the word none when the program sent none, which is only for a station whose own card, just read, has the status none");
+    expect(schema).toContain("run high for one nobody has heard for more than five days");
+    expect(llmsReach()).toContain(`offset=none is only for when that card, just read, has the status none, for ${NONE_MINUTES} minutes after that reply; leaving offset out is always allowed`);
+    for (const text of [h, schema, llmsReach()]) expect(text).not.toMatch(/no sending figure on the band; or|also knows that nobody|in the last day/);
+  });
+
+  it("has Task H's check cover offset with the published cards", () => {
+    const sending = (band: string) => cardExample.bands.find((b) => b.mode === "FT8" && b.band === band)!;
+    expect([cardExample.status, sending("20m").sending?.db, sending("15m").sending, sending("15m").early?.db]).toEqual(["full", 2.1, null, -1.8]);
+    expect(cardProvisionalExample.status).toBe("provisional");
+    // The example's own time is too long past for the rule: the check has to move it.
+    expect(Date.now() / 1000 - cardExample.asOf).toBeGreaterThan(CARD_FIGURE_DAYS * 86400);
+    const check = task("H", "I").split("**Check.**")[1]!;
+    for (const said of [
+      "With `examples/v0/card-reply.json` as the operator's own card, its `asOf` moved to the last midnight UTC: the request for 20m carries `offset=2.1`, the one for 15m carries no `offset`, and none carries -1.8.",
+      `With that \`asOf\` ${CARD_FIGURE_DAYS + 1} days ago, no request carries \`offset\`, and the program does not ask for the card.`,
+      "With `examples/v0/card-provisional-reply.json`, its `asOf` moved to the latest quarter hour, no request carries `offset`.",
+      `With a card whose \`status\` is \`none\`, no request carries \`offset=none\` later than ${NONE_MINUTES} minutes after that reply.`,
+    ]) expect(check).toContain(said);
+  });
+
+  it("says to send the card's figure unrounded, how the server rounds it, and what to do past the range", () => {
+    const h = task("H", "I");
+    expect(h).toContain("Send `sending.db` as the card gives it; do not round it.");
+    expect(h).toContain("The server rounds it to a whole dB, a half upwards (2.5 to 3, -2.5 to -2)"); // test/reach.test.ts
+    expect(h).toContain(`A figure beyond -${MAX_OFFSET} or ${MAX_OFFSET} is refused with 400: leave \`offset\` out.`);
+  });
+
+  it("says when a held line of Task J is dropped, and how a time ahead of the clock is shown", () => {
+    const j = task("J", "K"), italy = heardExample.entities.find((e) => e.id === 248)!.bands[0]!.last;
+    expect(j).toContain("Drop a line once its `last` is more than `window` minutes before the present time.");
+    expect(j).toContain('A time later than the present is shown as "just now"');
+    const minutes = Math.ceil((italy + HEARD_WINDOW_S - heardExample.asOf) / 60);
+    expect(j).toContain(`With the mock stopped after that reply, Italy on 15m is gone ${minutes} minutes later and every line after ${HEARD_WINDOW_S / 60}.`);
+  });
+
+  it("gives Task J a shortest time between two requests, whatever nextAsOf says", () => {
+    expect(task("J", "K")).toContain(`never send the same request again sooner than ${HEARD_HELD_S} seconds after the last one, whatever \`nextAsOf\` says`);
+    expect(guide).toContain("| `GET /v0/dxcc/heard` | at most once a minute | `nextAsOf`, and 1 minute after the last request |");
+  });
+
+  it("says in the schemas of reach and dxcc/heard what an error carries", () => {
+    for (const schema of [reachSchema, heardSchema])
+      expect(schema.description).toContain('Errors are a 400 with {"why": ...}, a 503 with {"why": ..., "asOf": ...} or a 405 in plain text: go by the status; why is for display only, and the body may be missing.');
   });
 });

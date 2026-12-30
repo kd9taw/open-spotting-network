@@ -8,7 +8,7 @@ what it built.
 
 - Give the agent this whole file, not a part of it. Section 1 holds the rules it must not break.
   Section 3 is the list you check the result against.
-- It describes version 0 of the public API as of 2026-12-26 (rev 66 of `api-changes.json`, the
+- It describes version 0 of the public API as of 2026-12-30 (rev 76 of `api-changes.json`, the
   record of changes). OSN is in a trial and no notice period is promised: a change may take effect
   on the day the server is deployed. Note the rev you built against and read the entries after it.
 - It is a practical guide, not a standard. Where it and the server disagree, the server is right.
@@ -557,7 +557,7 @@ goes off it stops at once. Hold each reply, and ask again only once new figures 
 | --- | --- | --- |
 | `GET /v0/reach` | every 15 minutes | `nextAsOf` and 1 minute |
 | `GET /v0/dxcc/next` | once an hour | `nextAsOf` and 9 minutes |
-| `GET /v0/dxcc/heard` | at most once a minute | `nextAsOf` |
+| `GET /v0/dxcc/heard` | at most once a minute | `nextAsOf`, and 1 minute after the last request |
 | `GET /v0/bands/now` | every 15 minutes | `nextAsOf` and 1 minute |
 | `GET /v0/stations/{call}/card` | once a day | 1 hour later (see Task L) |
 
@@ -661,12 +661,19 @@ of `schema/v0/card-reply.schema.json`. If you use it, `offset` is the operator's
 sending figure on that card for FT8 and the band asked about (`sending.db`), as in
 `GET /v0/reach?square=EN52&band=20m&offset=3`.
 
-- It is a number of dB from -30 to 30, with at most one decimal and no plus sign. The server rounds
-  it to a whole dB.
-- When the card has no sending figure for FT8 on the band, leave `offset` out. Send `offset=none`
-  only when the program also knows that nobody has reported the station for an hour or more: for
-  a station that is being reported, `none` makes the chances worse (graded on 21 to 26 December
-  2026: about 13% more error). The three choices give different chances.
+- It is a number of dB from -30 to 30, with at most one decimal and no plus sign. Send `sending.db` as
+  the card gives it; do not round it. The server rounds it to a whole dB, a half upwards (2.5 to 3,
+  -2.5 to -2). A figure beyond -30 or 30 is refused with 400: leave `offset` out.
+- The figure may be used until the card it came from is 12 days old, counted from the card's `asOf`,
+  also when its `stale` is true. After that, leave `offset` out. It is renewed when the operator opens
+  their card again: what the new card says then takes its place. A program never asks for the card by
+  itself for this.
+- When the card has no sending figure for FT8 on the band, leave `offset` out. Leaving `offset` out is
+  always allowed. Send `offset=none` only when the operator's own card, just read, has the `status`
+  `none`: for 15 minutes after that reply and no longer. Such a card is not proof of silence: the
+  server follows at most 20,000 stations that have no daily card, and counts new reports once a
+  quarter hour. For a station that is being reported, `none` makes the chances worse (graded on 21 to
+  26 December 2026: about 13% more error). The three choices give different chances.
 - Never send the `db` of `early` (Task L): it is not a full sending figure, and the server was not
   fitted for it.
 - If the card's `status` is `provisional`, leave `offset` out, whatever `sending` holds: the server's
@@ -692,6 +699,14 @@ With the example's own times, which are long past, no figures appear. Against on
 `chance` is null, or `fields` is empty, the screen says "no figures" and no percentage appears.
 Against a mock that always answers 503, no figures are shown and the waits are 60, 120, 240, 480,
 600, 600 seconds. With the mock stopped from the start, they are 120, 240, 480, 600, 600.
+
+If the program uses `offset`, check this too. With `examples/v0/card-reply.json` as the operator's
+own card, its `asOf` moved to the last midnight UTC: the request for 20m carries `offset=2.1`, the
+one for 15m carries no `offset`, and none carries -1.8. With that `asOf` 13 days ago, no request
+carries `offset`, and the program does not ask for the card. With
+`examples/v0/card-provisional-reply.json`, its `asOf` moved to the latest quarter hour, no request
+carries `offset`. With a card whose `status` is `none`, no request carries `offset=none` later than
+15 minutes after that reply.
 
 ### Task I. Show the DXCC entities likely heard next hour (optional)
 
@@ -818,7 +833,9 @@ show.
   - `bands`: the entity's listed bands, from 160m to 6m, each with the two figures below.
   - `last`: the Unix time when a receiver in the field last heard a station of the entity on the
     band, as the receiver's report gives it; never after `asOf`. Count the minutes ago from the
-    present time, not from `asOf`. It is the time of the last report, not proof that the entity has
+    present time, not from `asOf`. A time later than the present is shown as "just now": the
+    computer's clock is behind. Drop a line once its `last` is more than `window` minutes before the
+    present time. It is the time of the last report, not proof that the entity has
     stopped since: a report can take minutes to arrive.
   - `receivers`: `one` or `several`, whether the window's reports came from one receiving station in
     the field or from more. One is weaker evidence: a single receiver's false decode looks the same.
@@ -830,6 +847,8 @@ show.
 never in the background, but for the 90 seconds that "When to ask" under Tasks H to L allows after
 they are closed, and not for a notice. Hold each reply, and ask again no sooner than
 `nextAsOf`: the server makes new figures at most once a minute and gives the held ones until then.
+Also never send the same request again sooner than 60 seconds after the last one, whatever `nextAsOf`
+says: when the computer's clock is ahead, `nextAsOf` is already past when the reply comes.
 Go by `nextAsOf`, not by the `cache-control` header: a kept reply can arrive with a longer `max-age`
 than the server gave it.
 
@@ -850,7 +869,8 @@ left out, as senders and as receivers, within about two minutes of the removal.
   than CW or phone needs.
 
 **Check.** Against a mock that answers the example with every time moved by the same amount, so that
-`asOf` is the present: Italy on 15m shows as last heard about 19 minutes ago, by one receiver.
+`asOf` is the present: Italy on 15m shows as last heard about 19 minutes ago, by one receiver. With
+the mock stopped after that reply, Italy on 15m is gone 7 minutes later and every line after 25.
 Against one with an empty `entities`, nothing reads as "closed", "nobody" or "nothing heard". Against
 one with `since` equal to `asOf`, the screen says that an entity can be missing.
 
@@ -955,7 +975,8 @@ gives no list and no ranking of stations; do not build one.
 
 **Reply.** Status 200, also for a station that has no card. Schema `schema/v0/card-reply.schema.json`,
 examples `examples/v0/card-reply.json`, of which this shows three of its four entries, and with `band`
-`examples/v0/card-band-reply.json`. The values are made up.
+`examples/v0/card-band-reply.json`; a provisional card is `examples/v0/card-provisional-reply.json`.
+The values are made up.
 
 ```json
 {"v":1,"call":"Q1DX","status":"full","asOf":1796428800,"stale":false,"days":7,

@@ -161,7 +161,7 @@ describe("the request: only a square, a band and an offset are read", () => {
     expect((await json(r)).why).toBe(`band: must be one of ${B.NOW_BANDS.join(", ")}`);
   });
 
-  it.each([["3", 3], ["3.4", 3], ["-2.6", -3], ["30", 30], ["-30", -30], ["0", 0], ["none", "none"]])("takes offset=%s and echoes %s", async (q, want) => {
+  it.each([["3", 3], ["3.4", 3], ["-2.6", -3], ["2.5", 3], ["-2.5", -2], ["30", 30], ["-30", -30], ["0", 0], ["none", "none"]])("takes offset=%s and echoes %s", async (q, want) => {
     expect((await json(await ask(`?square=EN52&band=20m&offset=${q}`))).offset).toBe(want);
   });
 
