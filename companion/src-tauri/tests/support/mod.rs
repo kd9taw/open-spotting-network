@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
-use osn_companion::http::{Http, Reply};
+use osn_companion::http::{Http, NoReply, Reply};
 
 #[path = "../../../../crates/osn-wsjtx/tests/common/mod.rs"]
 pub mod wsjtx;
@@ -75,9 +75,9 @@ impl Fake {
 }
 
 impl Http for Fake {
-    fn post_json(&self, url: &str, body: &str) -> Result<Reply, String> {
+    fn post_json(&self, url: &str, body: &str) -> Result<Reply, NoReply> {
         self.seen.lock().unwrap().push((url.to_string(), body.to_string()));
-        self.replies.lock().unwrap().pop_front().expect("a request the test did not expect")
+        Ok(self.replies.lock().unwrap().pop_front().expect("a request the test did not expect")?)
     }
     fn post_gzip(&self, url: &str, key: &str, body: &[u8]) -> Result<Reply, String> {
         self.seen_gz.lock().unwrap().push((url.to_string(), body.to_vec()));

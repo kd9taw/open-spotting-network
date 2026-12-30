@@ -78,3 +78,39 @@ fn a_redirect_is_not_followed_with_the_install_key() {
         assert!(heard.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "{status} was followed");
     }
 }
+
+// Decision 273: only a request that certainly never left lets its hours out of the note.
+#[test]
+fn a_request_that_never_left_is_told_from_a_reply_lost() {
+    let never_left = |url: &str| Ureq::default().post_json(url, "{}").err().map(|e| e.never_left);
+    // Refused: nobody listens on a port just closed. Not found: a name reserved never to exist.
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    assert_eq!(never_left(&format!("http://{closed}/")), Some(true));
+    assert_eq!(never_left("http://no-such-host.invalid/"), Some(true));
+    // Taken and never answered, and answered with something that is not HTTP.
+    assert_eq!(never_left(&serve_once("")), Some(false));
+    assert_eq!(never_left(&serve_once("nonsense\r\n\r\n")), Some(false));
+}
+
+// A connection kept from an earlier request: the second request leaves on it without a new one.
+#[test]
+fn a_request_lost_on_a_kept_connection_did_leave() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 4096];
+        let mut seen = Vec::new();
+        while !seen.ends_with(b"\r\n\r\n{}") {
+            let n = stream.read(&mut buf).unwrap();
+            seen.extend_from_slice(&buf[..n]);
+        }
+        stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}").unwrap();
+        // The second request arrives here, and the connection closes without a reply.
+        let _ = stream.read(&mut buf);
+    });
+    let http = Ureq::default();
+    let url = format!("http://{addr}/");
+    http.post_json(&url, "{}").unwrap();
+    assert!(!http.post_json(&url, "{}").err().unwrap().never_left);
+}

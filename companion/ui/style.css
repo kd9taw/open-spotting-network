@@ -137,6 +137,8 @@ input[type=text], input[type=number], input[type=url], input[type=date], select 
 .history .row label { display: flex; gap: 6px; align-items: center; }
 .history .row input { width: auto; margin-top: 0; }
 #history-folder { flex: 1; }
+#history-locate-rows form + form { margin-top: 16px; }
+.history form .row, .history form .note { margin-top: 6px; }
 .fields .row { margin-top: 2px; }
 .fields .row input, .fields .row select { margin-top: 0; }
 fieldset { border: 0; padding: 0; margin: 4px 0; }

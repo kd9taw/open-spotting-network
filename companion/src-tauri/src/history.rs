@@ -49,6 +49,7 @@ use osn_wsjtx::{DayPart, GridBook, HistoryCounts, HistoryDay, HistoryDays, Histo
 use serde::{Deserialize, Serialize};
 
 use crate::files::Program;
+use crate::history_words;
 use crate::live_hours::Noted;
 
 /// The format every part is sent as (`?fmt=`, rev 56, decision 212): the server holds a part
@@ -148,6 +149,34 @@ pub struct Trip {
     pub last: u64,
 }
 
+/// The longest trip, in days.
+const TRIP_DAYS: u64 = 366;
+
+/// The folder the operator typed, with the first and last UTC day of the trip (decision 273), or
+/// none for an empty box. Its files are only looked for here, not read.
+pub fn trip(typed: &str, first: &str, last: &str) -> Result<Option<Trip>, String> {
+    // Windows' "Copy as path" puts the path in quotes.
+    let path = typed.trim().trim_matches('"');
+    if path.is_empty() {
+        return Ok(None);
+    }
+    let dir = PathBuf::from(path);
+    if !dir.is_dir() {
+        return Err(history_words::no_folder(path));
+    }
+    if all_txt_files(&chosen_folders(&dir)).is_empty() {
+        return Err(history_words::no_files_in(path));
+    }
+    let (first, last) = day_of(first.trim()).zip(day_of(last.trim())).ok_or(history_words::NEED_DATES)?;
+    if first > last {
+        return Err(history_words::DATES_REVERSED.to_string());
+    }
+    if last - first >= TRIP_DAYS {
+        return Err(history_words::TRIP_TOO_LONG.to_string());
+    }
+    Ok(Some(Trip { dir, first, last }))
+}
+
 /// The newest lines of a trip are left for a later press: live may be about to send them.
 const LIVE_MAY_YET_S: u64 = 3600;
 
@@ -197,6 +226,10 @@ impl Sift {
         let usual = self.usual.contains(&line_key(line));
         if t < self.before {
             return if usual { Verdict::Usual } else { Verdict::Taken };
+        }
+        let (half, band) = slot_of(line);
+        if self.noted.never_sent.contains(&(half, band.to_string())) {
+            return Verdict::Taken;
         }
         let sent = self.noted.hours.contains(&(t / 3600));
         if sent || t < self.noted.unsure_until {
@@ -303,7 +336,7 @@ pub fn scan(files: &[PathBuf], mut trip: Option<(&[PathBuf], &mut Sift)>, my_cal
     let mut found = |t: u64| first = Some(first.map_or(t / DAY, |f| f.min(t / DAY)));
     let (mut hours_after, mut begins) = (BTreeSet::new(), BTreeSet::new());
     for path in files {
-        let mut cursor = Cursor::open(path)?;
+        let mut cursor = Cursor::open(path, false)?;
         begins.extend(cursor.next.as_ref().map(|l| time_of(l) / 3600));
         while let Some(line) = cursor.take()? {
             asked(go)?;
@@ -323,7 +356,7 @@ pub fn scan(files: &[PathBuf], mut trip: Option<(&[PathBuf], &mut Sift)>, my_cal
     if let Some((files, sift)) = trip {
         sift.whole = hours_after.difference(&begins).copied().collect();
         for path in files {
-            let mut cursor = Cursor::open(path)?;
+            let mut cursor = Cursor::open(path, true)?;
             while let Some(line) = cursor.take()? {
                 asked(go)?;
                 let verdict = sift.judge(&line);
@@ -403,11 +436,13 @@ struct Cursor {
     /// Lines the reader gave that are not yet taken, in order.
     ready: VecDeque<HistoryLine>,
     next: Option<HistoryLine>,
+    /// A copy, which may end in the middle of a line: a last line without its end is dropped.
+    copy: bool,
 }
 
 impl Cursor {
-    fn open(path: &Path) -> io::Result<Cursor> {
-        let mut c = Cursor { file: BufReader::new(File::open(path)?), reader: HistoryReader::new(), buf: Vec::new(), ready: VecDeque::new(), next: None };
+    fn open(path: &Path, copy: bool) -> io::Result<Cursor> {
+        let mut c = Cursor { file: BufReader::new(File::open(path)?), reader: HistoryReader::new(), buf: Vec::new(), ready: VecDeque::new(), next: None, copy };
         c.advance()?;
         Ok(c)
     }
@@ -420,7 +455,7 @@ impl Cursor {
                 return Ok(());
             }
             self.buf.clear();
-            if self.file.read_until(b'\n', &mut self.buf)? == 0 {
+            if self.file.read_until(b'\n', &mut self.buf)? == 0 || self.copy && self.buf.last() != Some(&b'\n') {
                 return Ok(());
             }
             self.ready.extend(self.reader.read(&self.buf));
@@ -461,13 +496,17 @@ pub struct Days<'a> {
 
 impl<'a> Days<'a> {
     pub fn open(files: &[PathBuf], my_call: &str, before: u64, now: u64) -> io::Result<Days<'a>> {
-        let cursors = files.iter().map(|p| Cursor::open(p)).collect::<io::Result<_>>()?;
+        Days::of(files, false, my_call, before, now)
+    }
+
+    fn of(files: &[PathBuf], copies: bool, my_call: &str, before: u64, now: u64) -> io::Result<Days<'a>> {
+        let cursors = files.iter().map(|p| Cursor::open(p, copies)).collect::<io::Result<_>>()?;
         Ok(Days { cursors, sift: None, left: HashSet::new(), my_call: my_call.to_string(), before, now, last: None, late: 0, carried: Vec::new() })
     }
 
     /// The days of a trip's files, holding only the lines `sift` takes.
     pub fn of_trip(files: &[PathBuf], sift: &'a Sift, my_call: &str, now: u64) -> io::Result<Days<'a>> {
-        Ok(Days { sift: Some(sift), ..Days::open(files, my_call, u64::MAX, now)? })
+        Ok(Days { sift: Some(sift), ..Days::of(files, true, my_call, u64::MAX, now)? })
     }
 
     /// The next day, every file's lines of it together, or `None` at the end of them all.
@@ -609,9 +648,38 @@ pub struct Kept {
     pub damaged: bool,
 }
 
+/// A kept day is deleted this long after it was last sent.
+pub const KEEP_COPY_S: u64 = 30 * DAY;
+
+fn copies_in(data_dir: &Path) -> PathBuf {
+    data_dir.join("history-trips")
+}
+
+/// Deletes the kept days last sent [`KEEP_COPY_S`] or longer before `now`, by the ledger's times.
+/// The ledger then says of each only that the server may hold it with a trip's lines. Says whether
+/// the ledger changed.
+pub fn forget_old_copies(data_dir: &Path, ledger: &mut Ledger, now: u64) -> bool {
+    let mut changed = false;
+    for path in std::fs::read_dir(copies_in(data_dir)).into_iter().flatten().filter_map(Result::ok).map(|e| e.path()) {
+        // `<callsign>-<yyyy-MM-dd>.gz`, or `.new` for one whose writing was cut off.
+        let named = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.split_at_checked(s.len().checked_sub(11)?));
+        let Some(day) = named.map(|(call, date)| format!("{call}/{}", &date[1..])) else { continue };
+        if !ledger.copies.contains_key(&day) {
+            // The ledger was lost: its thirty days begin now.
+            ledger.copies.insert(day.clone(), now);
+            changed = true;
+        }
+        if now >= ledger.copies[&day] + KEEP_COPY_S && std::fs::remove_file(&path).is_ok() {
+            ledger.trips.entry(day).or_default();
+            changed = true;
+        }
+    }
+    changed
+}
+
 impl Kept {
     pub fn open(data_dir: &Path, call: &str, date: &str) -> Kept {
-        let path = data_dir.join("history-trips").join(format!("{}-{date}.gz", call.replace('/', "_")));
+        let path = copies_in(data_dir).join(format!("{}-{date}.gz", call.replace('/', "_")));
         let mut text = String::new();
         let read = File::open(&path).and_then(|f| GzDecoder::new(f).read_to_string(&mut text));
         let damaged = read.is_err_and(|e| e.kind() != ErrorKind::NotFound);
@@ -690,6 +758,8 @@ pub struct Ledger {
     /// By `<callsign>/<day>`: the hash of the whole day as last answered for, where it was sent
     /// with a trip's lines ([`Kept`]).
     pub trips: BTreeMap<String, String>,
+    /// By the same: when the copy kept of it was last sent, Unix seconds.
+    pub copies: BTreeMap<String, u64>,
 }
 
 impl Ledger {

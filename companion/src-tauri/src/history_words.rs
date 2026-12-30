@@ -38,7 +38,9 @@ pub const LOCATE_GRID: &str = "Locator";
 pub const LOCATE_BUTTON: &str = "Use this locator";
 
 /// DRAFT (decision 270): the folder the operator can choose.
-pub const FOLDER_TEXT: &str = "Files from another computer: copy them into a folder on this computer and give the folder's path here, with the first and last day of the trip as UTC dates. Nothing outside those dates is taken from it. The WSJT-X and JTDX ALL.TXT files in it, and in the folders directly inside it, are read together with the usual ones when you press \"Send history\". Keep the files' names as they are. What this program already sent as it was heard is left out. The files are only read, never changed. The folder is forgotten when this program closes. Leave the box empty to read only the usual files.";
+pub const FOLDER_SUMMARY: &str = "Files from a trip or another computer";
+pub const FOLDER_TEXT: &str = "Copy the ALL.TXT files, names unchanged, into one folder here, or folders directly inside it. Give its path and the first and last day of the trip (UTC). Lines already sent are left out. A copy of each day sent is kept here, and deleted when this program runs 30 days after that or later.";
+pub const FOLDER_NOT_USED: &str = "Nothing was sent: what is in these boxes is not in use yet. Press \"Use this folder\", then \"Send history\" again.";
 pub const FOLDER_FIRST: &str = "First day";
 pub const FOLDER_LAST: &str = "Last day";
 pub const FOLDER_BUTTON: &str = "Use this folder";
@@ -91,13 +93,15 @@ pub fn no_files_in(path: &str) -> String {
 pub const NEED_DATES: &str = "Give the first and the last day of the trip, as UTC dates. Without both, nothing in the folder is read.";
 pub const DATES_REVERSED: &str = "The first day of the trip is after the last. Put them in order.";
 
+pub const TRIP_TOO_LONG: &str = "A trip can be at most 366 days long. Send a longer one in parts.";
+
 /// DRAFT (decisions 270 and 273): the folder chosen.
 pub fn folder_now(path: &str, first: &str, last: &str) -> String {
-    format!("Also read when you press \"Send history\": {path}, from {first} to {last}")
+    format!("Also read when you press \"Send history\", until this program is closed: {path}, from {first} to {last}")
 }
 
 /// DRAFT (decision 273): the note of the hours sent live was lost.
-pub const NOTE_HOURS_LOST: &str = "This program's note of the hours it sent as they were heard was lost. For the time before that, a line in the folder is left out wherever it may have been sent already.";
+pub const NOTE_HOURS_LOST: &str = "This program's note of the hours it sent as they were heard was lost or cannot be read. For the time before that, a line in the folder is left out wherever it may have been sent already.";
 
 /// DRAFT (decision 273): why a run stopped before a day with the trip's lines, the middle of
 /// [`note_stopped`].
@@ -113,7 +117,7 @@ pub fn note_left_as_held(days: u64) -> String {
 
 /// DRAFT (decision 273): whole days in the usual files that were never sent.
 pub fn note_not_sent_live(days: u64) -> String {
-    format!("The files on this computer hold {days} day(s) that were not sent, because this program was closed or not sending then. To send them, give the folder they are in and the first and last day below.")
+    format!("The files on this computer hold {days} day(s) that were not sent, because this program was closed or not sending then. To send them, give the folder they are in and the first and last day under \"{FOLDER_SUMMARY}\".")
 }
 
 /// What a run has done so far.
@@ -181,7 +185,9 @@ pub struct Words {
     pub locate_to: &'static str,
     pub locate_grid: &'static str,
     pub locate_button: &'static str,
+    pub folder_summary: &'static str,
     pub folder_text: &'static str,
+    pub folder_not_used: &'static str,
     pub folder_first: &'static str,
     pub folder_last: &'static str,
     pub folder_button: &'static str,
@@ -201,7 +207,9 @@ pub const WORDS: Words = Words {
     locate_to: LOCATE_TO,
     locate_grid: LOCATE_GRID,
     locate_button: LOCATE_BUTTON,
+    folder_summary: FOLDER_SUMMARY,
     folder_text: FOLDER_TEXT,
+    folder_not_used: FOLDER_NOT_USED,
     folder_first: FOLDER_FIRST,
     folder_last: FOLDER_LAST,
     folder_button: FOLDER_BUTTON,

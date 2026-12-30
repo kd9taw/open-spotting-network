@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use crate::history::{self, Group, Kept as KeptDay, Ledger, Trip};
 use crate::history_words as history_words;
-use crate::live_hours::{hours_of, LiveHours, Noted};
+use crate::live_hours::{hours_of, LiveHours, Noted, HOLD_S};
 
 use crate::files::{Event, FileState, Program, Reader};
 use crate::heard_outbox::{HeardOutbox, Kept, Settled};
@@ -402,7 +402,7 @@ impl Core {
         // so an install that had sent some is asked, once, to send it again. Decided on the
         // first opening after the first screen, from the ledger 0.4.0 left; kept at once.
         let ledger = Ledger::load(data_dir);
-        let live_hours = LiveHours::open(config_dir, settings.hours_from);
+        let live_hours = LiveHours::open(config_dir, data_dir, settings.hours_from);
         if settings.first_run_seen && settings.history_notice.is_none() {
             settings.history_notice = Some(!ledger.done.is_empty());
             let _ = settings.save(&settings_path);
@@ -582,7 +582,7 @@ impl Core {
                 let _ = self.settings.save(&self.settings_path);
             }
             // If the note cannot be written now, it is tried again before anything is sent.
-            let _ = self.note_live_hours(now, &[]);
+            let _ = self.live_hours.begin(now).map(|()| self.keep_hours_from());
             self.let_heard_go();
             let builder = HeardBuilder::new(&key.0, &key.1, APP, key.2);
             let reader = if key.3 { HeardReader::from_udp(builder) } else { HeardReader::new(builder) };
@@ -620,7 +620,11 @@ impl Core {
         if batch.is_empty() {
             return None;
         }
-        if let Err(e) = self.note_live_hours(now, &batch) {
+        // An hour that cannot be noted waits, a day after it was heard at most, or until no more can
+        // wait: then it goes, and is noted at the next write that works.
+        let noted = self.note_live_hours(now, &batch);
+        if let Err(e) = noted.or_else(|e| if self.heard_outbox.full() || self.heard_outbox.oldest().is_some_and(|t| now >= t + HOLD_S) { Ok(()) } else { Err(e) }) {
+            self.live_hours.never_left();
             let wait = self.heard_waits();
             self.next_heard_at = now + wait;
             self.heard_note = words::note_failed(&words::hour_not_noted(&e.to_string()), wait.div_ceil(60));
@@ -631,15 +635,19 @@ impl Core {
         Some((url(&self.settings.server, "/v0/heard"), batch))
     }
 
-    /// Notes the hours of `batch`, about to be sent, and that the noting has begun.
+    /// Notes `batch`, about to be sent, and that the noting has begun.
     fn note_live_hours(&mut self, now: u64, batch: &[String]) -> io::Result<()> {
-        self.live_hours.note(now, &hours_of(batch.iter().map(String::as_str)))?;
+        self.live_hours.note(now, batch)?;
+        self.keep_hours_from();
+        Ok(())
+    }
+
+    fn keep_hours_from(&mut self) {
         if self.settings.hours_from.is_none() {
             self.settings.hours_from = self.live_hours.noted().from;
             // If it cannot be kept, it is tried again at the next start.
             let _ = self.settings.save(&self.settings_path);
         }
-        Ok(())
     }
 
     /// The wait after another failure to send: twice the last, up to a bound.
@@ -659,6 +667,10 @@ impl Core {
         match self.heard_outbox.trim(now) {
             Ok(n) => self.heard_counts.dropped += n,
             Err(e) => self.heard_note = words::note_unwritten(&e.to_string()),
+        }
+        let dropped = self.heard_outbox.take_dropped();
+        if !dropped.is_empty() {
+            self.live_hours.dropped(&dropped, &self.heard_outbox.text());
         }
     }
 
@@ -798,31 +810,11 @@ impl Core {
         }
     }
 
-    /// The operator chose a folder to read beside the usual ones, with the first and last UTC
-    /// day of the trip (decision 273), or none. Its files are read only once "Send history" is
-    /// pressed, and only those days of them are used.
-    pub fn history_folder(&mut self, typed: &str, first: &str, last: &str) -> Result<(), String> {
-        // Windows' "Copy as path" puts the path in quotes.
-        let path = typed.trim().trim_matches('"');
-        let mut folder = None;
-        if !path.is_empty() {
-            let dir = PathBuf::from(path);
-            if !dir.is_dir() {
-                return Err(history_words::no_folder(path));
-            }
-            if history::all_txt_files(&history::chosen_folders(&dir)).is_empty() {
-                return Err(history_words::no_files_in(path));
-            }
-            let days = history::day_of(first.trim()).zip(history::day_of(last.trim()));
-            let (first, last) = days.ok_or(history_words::NEED_DATES)?;
-            if first > last {
-                return Err(history_words::DATES_REVERSED.to_string());
-            }
-            folder = Some(Trip { dir, first, last });
-        }
-        self.history.folder = folder;
+    /// The folder and days the operator chose, or none (`history::trip`). Its files are read only
+    /// once "Send history" is pressed, and only those days of them are used.
+    fn history_trip(&mut self, trip: Option<Trip>) {
+        self.history.folder = trip;
         self.history.unlocated.clear();
-        Ok(())
     }
 
     /// A pass to make now, if the button was pressed and none is under way: where to post,
@@ -865,7 +857,7 @@ impl Core {
         let HistoryRun { ledger, unlocated, folder, .. } = std::mem::take(&mut self.history);
         self.history = HistoryRun { phase: Phase::Reading, busy: true, ledger, unlocated, folder: folder.clone(), grid: grid.to_ascii_uppercase(), ..HistoryRun::default() };
         // The hours are read together with what waits: a batch is noted before it leaves.
-        let mut noted = self.live_hours.noted().clone();
+        let mut noted = self.live_hours.noted();
         noted.hours.extend(hours_of(self.heard_outbox.text().lines()));
         Some(HistoryJob { url: history_url, key, call, grid, before: self.settings.heard_from.unwrap_or(now), folder, noted, data_dir: self.data_dir.clone() })
     }
@@ -940,6 +932,19 @@ impl Core {
         match self.history.ledger.save(&self.data_dir) {
             Ok(()) => HistoryOutcome::Stored,
             Err(e) => self.history_stop(&format!("what was sent could not be noted on this computer ({e})")),
+        }
+    }
+
+    /// The copy of `day` is about to be written, and the day sent.
+    fn history_copied(&mut self, day: &str, now: u64) -> io::Result<()> {
+        self.history.ledger.copies.insert(day.to_string(), now);
+        self.history.ledger.save(&self.data_dir)
+    }
+
+    fn forget_old_copies(&mut self, now: u64) {
+        if !self.history.busy && history::forget_old_copies(&self.data_dir, &mut self.history.ledger, now) {
+            // Not written, the same is found again.
+            let _ = self.history.ledger.save(&self.data_dir);
         }
     }
 
@@ -1714,12 +1719,12 @@ pub fn network_pass(core: &Mutex<Core>, http: &dyn Http, now: u64) {
     let request = core.lock().unwrap().score_request(now);
     if let Some((url, body)) = request {
         let result = http.post_json(&url, &body);
-        core.lock().unwrap().score_done(now, result);
+        core.lock().unwrap().score_done(now, result.map_err(|e| e.why));
     }
     let request = core.lock().unwrap().upload_request(now);
     if let Some((url, batch)) = request {
         let result = http.post_json(&url, &crate::outbox::body(&batch));
-        core.lock().unwrap().upload_done(now, &batch, result);
+        core.lock().unwrap().upload_done(now, &batch, result.map_err(|e| e.why));
     }
 }
 
@@ -1735,11 +1740,23 @@ pub fn heard_pass(core: &Mutex<Core>, http: &dyn Http, now: u64) {
 /// Posts the batch `heard_request` gave, unless sending was turned off since: "off" may be
 /// pressed while the lock is not held. Checked under the lock right before the post.
 pub fn heard_send(core: &Mutex<Core>, http: &dyn Http, now: u64, (url, batch): (String, Vec<String>)) {
-    if !core.lock().unwrap().heard_may_send() {
-        return;
+    {
+        let mut core = core.lock().unwrap();
+        if !core.heard_may_send() {
+            return core.live_hours.never_left();
+        }
     }
     let result = http.post_json(&url, &crate::heard_outbox::body(&batch));
-    core.lock().unwrap().heard_done(now, &batch, result);
+    let mut core = core.lock().unwrap();
+    match &result {
+        Err(e) if e.never_left => core.live_hours.never_left(),
+        // Off, or held back for a limit.
+        Ok(r) if r.status == 503 || r.status == 429 => core.live_hours.not_taken(),
+        Ok(r) if r.status < 500 => core.live_hours.answered(&batch),
+        // It may have been taken: it stays noted as posted.
+        _ => {}
+    }
+    core.heard_done(now, &batch, result.map_err(|e| e.why));
 }
 
 /// "Save" on "Station details": keeps the settings on this computer and then, if sending is
@@ -1773,8 +1790,23 @@ pub fn save_station(core: &Mutex<Core>, http: &dyn Http, settings: Settings, now
             }
             not_sent(&format!("T{}. Nothing was saved there.", &r.refusal()[1..]), false)
         }
-        Err(e) => not_sent(&format!("The server could not be reached ({e})."), false),
+        Err(e) => not_sent(&format!("The server could not be reached ({}).", e.why), false),
     }
+}
+
+/// Deletes the copies of days sent from a folder that were last sent `history::KEEP_COPY_S` ago.
+/// Such a day is then left as the server holds it.
+pub fn forget_old_copies(core: &Mutex<Core>, now: u64) {
+    core.lock().unwrap().forget_old_copies(now);
+}
+
+/// The operator chose a folder, with the first and last UTC day of the trip (decision 273), or
+/// none.
+pub fn history_folder(core: &Mutex<Core>, typed: &str, first: &str, last: &str) -> Result<(), String> {
+    // Looked at before the core is held: a network path that is gone can take long to say so.
+    let trip = history::trip(typed, first, last)?;
+    core.lock().unwrap().history_trip(trip);
+    Ok(())
 }
 
 /// One pass of the history thread (decisions 165 and 167 e). Does nothing unless "Send
@@ -1796,6 +1828,10 @@ pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn F
         found().into_iter().filter(|(p, dir)| !(*p == Program::Jtdx && core.lock().unwrap().jtdx_writes_only_mine(&crate::files::instance(dir)))).collect();
     let files = history::all_txt_files(&found);
     let trip_files = job.folder.as_ref().map(|t| history::all_txt_files(&history::chosen_folders(&t.dir))).unwrap_or_default();
+    if let Some(t) = job.folder.as_ref().filter(|_| trip_files.is_empty()) {
+        let path = t.dir.display().to_string();
+        return end(false, 0, Some(if t.dir.is_dir() { history_words::no_files_in(&path) } else { history_words::no_folder(&path) }));
+    }
     if files.is_empty() && trip_files.is_empty() {
         return end(false, 0, Some(history_words::NOTE_NO_FILES.to_string()));
     }
@@ -2000,7 +2036,8 @@ pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn F
                 }
                 if !noted {
                     // Before it goes: if the reply is lost, the server may hold it.
-                    if let Err(e) = kept.save(&lines) {
+                    let copied = core.lock().unwrap().history_copied(&day_key, now);
+                    if let Err(e) = copied.and_then(|()| kept.save(&lines)) {
                         return end(false, unreadable(&days, &trip_days, left_out), Some(history_words::note_stopped(&history_words::day_not_kept(&e.to_string()))));
                     }
                     noted = true;

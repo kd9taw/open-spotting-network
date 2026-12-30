@@ -63,6 +63,9 @@ let calls: string[] = [];
 type Locate = { call: string; label: string; from: string; to: string; given: string; grid: string };
 let history: { phase: string; groups: Group[]; locate?: Locate[] } = { phase: "idle", groups: [] };
 
+let msg = new El();
+let refused = (_: string) => {};
+
 async function openWindow(saved: Saved, more: Record<string, unknown> = {}) {
   calls = [];
   const els = new Map<string, El>();
@@ -70,7 +73,7 @@ async function openWindow(saved: Saved, more: Record<string, unknown> = {}) {
     if (!els.has(id)) els.set(id, new El());
     return els.get(id) as El;
   };
-  const msg = new El();
+  msg = new El();
   const document = {
     getElementById: $,
     querySelector: (sel: string) => (sel.endsWith(".msg") ? msg : null),
@@ -98,11 +101,13 @@ async function openWindow(saved: Saved, more: Record<string, unknown> = {}) {
       note: "",
       words: {},
     },
-    history: { available: saved.first_run_seen && saved.take_part !== false && saved.send_heard === true, phase: history.phase, line: "", note: "", groups: history.groups, locate: history.locate ?? [], folder: "", unreadable: 0, refused: 0, words: {} },
+    history: { available: saved.first_run_seen && saved.take_part !== false && saved.send_heard === true, phase: history.phase, line: "", note: "", groups: history.groups, locate: history.locate ?? [], folder: "", unreadable: 0, refused: 0, words: { folder_not_used: "not in use" } },
     ...more,
   });
+  let refuse = "";
   const invoke = async (cmd: string, args: { settings?: Saved; stop?: boolean; heard?: boolean; group?: string; on?: boolean; [k: string]: unknown }) => {
     calls.push(cmd === "history_tick" ? `${cmd} ${args.group} ${args.on}` : ["history_locate", "history_folder"].includes(cmd) ? `${cmd} ${JSON.stringify(args)}` : cmd);
+    if (refuse && cmd !== "state") throw refuse;
     if (cmd === "history_send") history.phase = "sending";
     if (cmd === "history_pause") history.phase = "paused";
     if (cmd === "history_tick") history.groups = history.groups.map((g) => (g.group === args.group ? { ...g, ticked: Boolean(args.on) } : g));
@@ -110,6 +115,7 @@ async function openWindow(saved: Saved, more: Record<string, unknown> = {}) {
     if (cmd === "answer_first_run") Object.assign(saved, { first_run_seen: true, take_part: !args.stop, send_heard: args.heard });
     return view();
   };
+  refused = (why) => { refuse = why; };
   const window = { __TAURI__: { core: { invoke } } };
   const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor as new (...a: string[]) => (...v: unknown[]) => Promise<void>;
   const run = new AsyncFunction("window", "document", "Option", "addEventListener", "setInterval", readFileSync("companion/ui/app.js", "utf8"));
@@ -198,6 +204,41 @@ describe("the days that show no locator, and the folder", () => {
     expect(calls).toEqual(["state", `history_folder ${JSON.stringify({ typed: "/trip", first: "2026-11-08", last: "2026-11-12" })}`]);
     history = { phase: "sending", groups: [] };
     expect((await openWindow(answered()))("history-folder-use").disabled).toBe(true);
+  });
+
+  it("keeps the folder form closed at first, the folder in use outside it, and each date with its box", () => {
+    const html = readFileSync("companion/ui/index.html", "utf8");
+    const fold = html.slice(html.indexOf('<details id="history-folder-fold">'), html.indexOf('id="history-folder-now"'));
+    expect(fold).toMatch(/^<details id="history-folder-fold">\s*<summary id="history-folder-summary"><\/summary>\s*<form id="history-folder-form">[^]*<\/form>\s*<\/details>/);
+    for (const box of ["first", "last"]) expect(fold).toMatch(new RegExp(`<label><span id="history-folder-${box}-label"></span> <input id="history-folder-${box}" type="date"></label>`));
+  });
+
+  it("says a refusal under the folder form, not at the side, until a folder is accepted", async () => {
+    history = { phase: "idle", groups: [] };
+    const $ = await openWindow(answered());
+    refused("no dates");
+    await $("history-folder-form").fire("submit");
+    expect([$("history-folder-note").textContent, msg.textContent]).toEqual(["no dates", ""]);
+    refused("");
+    await $("history-folder-form").fire("submit");
+    expect($("history-folder-note").textContent).toBe("");
+  });
+
+  it("sends nothing while the boxes hold a folder or dates not in use, and says so under them", async () => {
+    history = { phase: "idle", groups: [] };
+    const $ = await openWindow(answered());
+    $("history-folder").value = "/trip";
+    await $("history-send").fire("click");
+    expect(calls).toEqual(["state"]);
+    expect([$("history-folder-note").textContent, ($("history-folder-fold") as unknown as { open: boolean }).open]).toEqual(["not in use", true]);
+    await $("history-folder-form").fire("submit");
+    $("history-folder-last").value = "2026-11-12";
+    await $("history-send").fire("click");
+    expect(calls).not.toContain("history_send");
+    await $("history-folder-form").fire("submit");
+    await $("history-send").fire("click");
+    expect(calls).toContain("history_send");
+    expect($("history-folder-note").textContent).toBe("");
   });
 });
 

@@ -165,12 +165,13 @@ fn history_locate(shared: State<Shared>, call: String, given: String, from: Stri
     Ok(core.view(now()))
 }
 
-/// A folder of ALL.TXT files to read beside the usual ones, or none (decision 270).
+/// A folder of ALL.TXT files to read beside the usual ones, or none (decision 270). Looked at off
+/// the window's thread, without the core: a network path that is gone can take long to say so.
 #[tauri::command]
-fn history_folder(shared: State<Shared>, typed: String, first: String, last: String) -> Result<View, String> {
-    let mut core = shared.core.lock().unwrap();
-    core.history_folder(&typed, &first, &last)?;
-    Ok(core.view(now()))
+async fn history_folder(shared: State<'_, Shared>, typed: String, first: String, last: String) -> Result<View, String> {
+    let core = shared.core.clone();
+    tauri::async_runtime::spawn_blocking(move || core::history_folder(&core, &typed, &first, &last)).await.map_err(|e| e.to_string())??;
+    Ok(shared.core.lock().unwrap().view(now()))
 }
 
 #[tauri::command]
@@ -271,7 +272,12 @@ pub fn run() {
             // The history upload: idle until "Send history" is pressed; the files are looked for
             // and read only then.
             let (core, http) = (shared.core.clone(), shared.http.clone());
+            let mut copies_seen_at = 0;
             std::thread::spawn(move || loop {
+                if now() >= copies_seen_at + 3600 {
+                    copies_seen_at = now();
+                    core::forget_old_copies(&core, copies_seen_at);
+                }
                 core::history_pass(&core, &*http, now(), &files::found, &mut |s| std::thread::sleep(Duration::from_secs(s)));
                 std::thread::sleep(Duration::from_secs(1));
             });

@@ -53,6 +53,8 @@ pub struct HeardOutbox {
     waiting: u64,
     /// How many times everything waiting was deleted.
     clears: u64,
+    /// Batches `trim` dropped since last asked.
+    dropped: Vec<String>,
 }
 
 /// The request body for a batch: the lines themselves, not a re-encoding of them.
@@ -83,13 +85,28 @@ impl HeardOutbox {
     /// Opens the file in `dir`. A last line cut off part-way is ended, so that the next
     /// batch added starts a line of its own; `trim` removes the damaged line.
     pub fn new(dir: &Path) -> Self {
-        let mut out = Self { file: dir.join("heard.jsonl"), waiting: 0, clears: 0 };
+        let mut out = Self { file: dir.join("heard.jsonl"), waiting: 0, clears: 0, dropped: Vec::new() };
         let text = out.text();
         if !text.is_empty() && !text.ends_with('\n') {
             let _ = std::fs::OpenOptions::new().append(true).open(&out.file).and_then(|mut f| f.write_all(b"\n"));
         }
         out.waiting = slots_in(text.lines());
         out
+    }
+
+    /// The batches dropped since last asked.
+    pub fn take_dropped(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.dropped)
+    }
+
+    /// One batch more, and the oldest is dropped.
+    pub fn full(&self) -> bool {
+        self.text().lines().count() >= MAX_BATCHES
+    }
+
+    /// The oldest period waiting, Unix seconds.
+    pub fn oldest(&self) -> Option<u64> {
+        self.text().lines().filter_map(|l| contents(l).2).reduce(f64::min).map(|t| t as u64)
     }
 
     /// The file exactly as it is on disk.
@@ -134,7 +151,9 @@ impl HeardOutbox {
         let keep = &fresh[fresh.len().saturating_sub(MAX_BATCHES)..];
         let dropped = lines.len() - keep.len();
         if dropped > 0 {
+            let gone: Vec<String> = lines.iter().filter(|l| !keep.contains(l)).map(|l| l.to_string()).collect();
             self.write(keep)?;
+            self.dropped.extend(gone);
         }
         Ok(dropped as u64)
     }

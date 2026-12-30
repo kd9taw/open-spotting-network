@@ -178,12 +178,16 @@
             <p id="history-locate-text" class="consent"></p>
             <div id="history-locate-rows"></div>
           </div>
-          <form id="history-folder-form">
-            <p id="history-folder-text" class="consent"></p>
-            <p class="row"><input id="history-folder" type="text" aria-labelledby="history-folder-text" spellcheck="false" autocomplete="off"></p>
-            <p class="row"><label for="history-folder-first" id="history-folder-first-label"></label> <input id="history-folder-first" type="date"> <label for="history-folder-last" id="history-folder-last-label"></label> <input id="history-folder-last" type="date"> <button type="submit" id="history-folder-use"></button></p>
-            <p id="history-folder-now" class="consent"></p>
-          </form>
+          <details id="history-folder-fold">
+            <summary id="history-folder-summary"></summary>
+            <form id="history-folder-form">
+              <p id="history-folder-text" class="consent"></p>
+              <p class="row"><input id="history-folder" type="text" aria-labelledby="history-folder-text" spellcheck="false" autocomplete="off"></p>
+              <p class="row"><label><span id="history-folder-first-label"></span> <input id="history-folder-first" type="date"></label> <label><span id="history-folder-last-label"></span> <input id="history-folder-last" type="date"></label> <button type="submit" id="history-folder-use"></button></p>
+              <p id="history-folder-note" class="note" role="status"></p>
+            </form>
+          </details>
+          <p id="history-folder-now" class="consent"></p>
         </div>
         </details>
         <p class="consent">About once a day this program also asks GitHub whether a newer version

@@ -5,6 +5,7 @@ const { invoke } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
 
 let settings = null;
+let historyWords = {};
 let unitTouched = false;
 
 // The message line of the first-run screen or the section shown at the moment of the call.
@@ -214,7 +215,7 @@ function show(view) {
 
   // The history upload. Every word of it comes from the program (src/history_words.rs).
   const hist = view.history;
-  const hw = hist.words;
+  const hw = historyWords = hist.words;
   if (first) {
     $("history-title").textContent = hw.title;
     $("history-text").textContent = hw.text;
@@ -224,6 +225,7 @@ function show(view) {
     $("history-notice").textContent = hw.notice;
     $("history-locate-head").textContent = hw.locate_heading;
     $("history-locate-text").textContent = hw.locate_text;
+    $("history-folder-summary").textContent = hw.folder_summary;
     $("history-folder-text").textContent = hw.folder_text;
     $("history-folder-first-label").textContent = hw.folder_first;
     $("history-folder-last-label").textContent = hw.folder_last;
@@ -278,9 +280,12 @@ function show(view) {
       const use = line.appendChild(document.createElement("button"));
       use.type = "submit";
       use.textContent = hw.locate_button;
+      const said = form.appendChild(document.createElement("p"));
+      said.className = "note";
       form.addEventListener("submit", (e) => {
         e.preventDefault();
-        return act("history_locate", { call: r.call, given: r.given, from: from.value, to: to.value, typed: grid.value });
+        note(said, "");
+        return act("history_locate", { call: r.call, given: r.given, from: from.value, to: to.value, typed: grid.value }, said);
       });
       return form;
     }));
@@ -289,14 +294,16 @@ function show(view) {
   $("history-folder-now").textContent = hist.folder;
 }
 
-// A command whose answer is the new view; a failure is told where it was started from.
-async function act(cmd, args = {}) {
-  const where = here();
+// A command whose answer is the new view; a failure is told where it was started from. Says
+// whether it worked.
+async function act(cmd, args = {}, where = here()) {
   try {
     show(await invoke(cmd, args));
+    return true;
   } catch (e) {
     note(where, String(e));
     await refresh();
+    return false;
   }
 }
 
@@ -386,11 +393,22 @@ $("heard-ok").addEventListener("click", async () => {
   }
 });
 
-$("history-send").addEventListener("click", () => act("history_send"));
+// The folder form as typed, and as last accepted: until both are the same, nothing is sent.
+const folderTyped = () => ({ typed: $("history-folder").value, first: $("history-folder-first").value, last: $("history-folder-last").value });
+let folderUsed = JSON.stringify(folderTyped());
+$("history-send").addEventListener("click", () => {
+  const typed = folderTyped();
+  const unused = Object.values(typed).some(Boolean) && JSON.stringify(typed) !== folderUsed;
+  note($("history-folder-note"), unused ? historyWords.folder_not_used : "");
+  if (!unused) return act("history_send");
+  $("history-folder-fold").open = true;
+});
 $("history-pause").addEventListener("click", () => act("history_pause"));
-$("history-folder-form").addEventListener("submit", (e) => {
+$("history-folder-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  return act("history_folder", { typed: $("history-folder").value, first: $("history-folder-first").value, last: $("history-folder-last").value });
+  const typed = folderTyped();
+  note($("history-folder-note"), "");
+  if (await act("history_folder", typed, $("history-folder-note"))) folderUsed = JSON.stringify(typed);
 });
 
 $("delete-unsent").addEventListener("click", async () => {

@@ -147,7 +147,7 @@ impl Outbox {
             return Ok(Sent::Nothing);
         }
         let result = http.post_json(&crate::core::url(server, "/v0/outcome"), &body(&batch));
-        self.finish(&batch, result)
+        self.finish(&batch, result.map_err(|e| e.why))
     }
 
     /// What a reply means for the batch it answers.

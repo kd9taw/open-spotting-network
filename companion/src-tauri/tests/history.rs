@@ -1316,7 +1316,7 @@ fn the_files_in_a_chosen_folder_are_read_as_the_usual_ones_and_never_written() {
     // Not chosen: as ever.
     assert_eq!(filed(&press(&s)).len(), 2);
     // A path as Windows copies it, in quotes. Choosing sends nothing.
-    s.core().history_folder(&format!(" \"{}\" ", chosen.display()), &day(4), &day(6)).unwrap();
+    core::history_folder(&s.core, &format!(" \"{}\" ", chosen.display()), &day(4), &day(6)).unwrap();
     assert_eq!(s.view().folder, words::folder_now(chosen.to_str().unwrap(), &day(4), &day(6)));
     let http = Fake::default();
     s.pass(&http, &mut Vec::new());
@@ -1336,7 +1336,7 @@ fn the_files_in_a_chosen_folder_are_read_as_the_usual_ones_and_never_written() {
     assert!(!text.contains("Q0NOT"), "{text}");
     assert_eq!(held(&chosen), before, "the chosen folder was written to");
 
-    s.core().history_folder("", "", "").unwrap();
+    core::history_folder(&s.core, "", "", "").unwrap();
     assert_eq!(s.view().folder, "");
 }
 
@@ -1344,11 +1344,11 @@ fn the_files_in_a_chosen_folder_are_read_as_the_usual_ones_and_never_written() {
 fn a_folder_that_is_not_there_or_holds_no_file_to_read_is_refused() {
     let s = Station::new();
     let gone = s.dir.join("gone").display().to_string();
-    assert_eq!(s.core().history_folder(&gone, &day(4), &day(6)), Err(words::no_folder(&gone)));
+    assert_eq!(core::history_folder(&s.core, &gone, &day(4), &day(6)), Err(words::no_folder(&gone)));
     let empty = s.dir.join("empty");
     fs::create_dir(&empty).unwrap();
     let empty = empty.display().to_string();
-    assert_eq!(s.core().history_folder(&empty, &day(4), &day(6)), Err(words::no_files_in(&empty)));
+    assert_eq!(core::history_folder(&s.core, &empty, &day(4), &day(6)), Err(words::no_files_in(&empty)));
     assert_eq!(s.view().folder, "");
 }
 
@@ -1385,7 +1385,7 @@ fn a_history_begun_with_0_5_1_goes_on_and_no_day_sent_is_sent_again_or_asked_abo
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use osn_companion::http::Http;
+use osn_companion::http::{Http, NoReply};
 
 /// The parts held of a day, by how many it was split into and their number.
 type Parts = BTreeMap<(u32, u32), String>;
@@ -1394,7 +1394,10 @@ type Parts = BTreeMap<(u32, u32), String>;
 /// replaced only by a longer one of its number, and a complete split retires a shorter one.
 #[derive(Default)]
 struct Server {
+    /// No internet: nothing leaves the computer.
     down: std::sync::atomic::AtomicBool,
+    /// Takes what is posted live, and the reply is lost.
+    deaf: std::sync::atomic::AtomicBool,
     live: Mutex<Vec<serde_json::Value>>,
     history: Mutex<BTreeMap<String, Parts>>,
     /// Every history text posted, taken or not.
@@ -1449,12 +1452,15 @@ impl Server {
 }
 
 impl Http for Server {
-    fn post_json(&self, _: &str, body: &str) -> Result<Reply, String> {
+    fn post_json(&self, _: &str, body: &str) -> Result<Reply, NoReply> {
         if self.is_down() {
-            return Err("no route".into());
+            return Err(NoReply { why: "host not found".into(), never_left: true });
         }
         let v: serde_json::Value = serde_json::from_str(body).unwrap();
         self.live.lock().unwrap().extend(v["batches"].as_array().unwrap().clone());
+        if self.deaf.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("timeout: global".into());
+        }
         Ok(Reply { status: 200, body: r#"{"refused":[]}"#.into(), retry_after: None })
     }
     fn post_gzip(&self, url: &str, _: &str, body: &[u8]) -> Result<Reply, String> {
@@ -1529,7 +1535,7 @@ impl Trip {
     }
 
     fn choose(&self, first: u64, last: u64) {
-        self.s.core().history_folder(self.chosen.to_str().unwrap(), &day(first), &day(last)).unwrap();
+        core::history_folder(&self.s.core, self.chosen.to_str().unwrap(), &day(first), &day(last)).unwrap();
     }
 
     fn press(&self) {
@@ -1584,9 +1590,9 @@ fn a_folder_without_both_dates_in_order_is_refused_and_nothing_of_it_is_read() {
     t.live(LIVE_FROM);
     let dir = t.chosen.display().to_string();
     for (first, last) in [("", ""), (day(4).as_str(), ""), ("", day(8).as_str()), ("2026-02-30", day(8).as_str()), ("4 Nov", "8 Nov")] {
-        assert_eq!(t.s.core().history_folder(&dir, first, last), Err(words::NEED_DATES.to_string()), "{first} {last}");
+        assert_eq!(core::history_folder(&t.s.core, &dir, first, last), Err(words::NEED_DATES.to_string()), "{first} {last}");
     }
-    assert_eq!(t.s.core().history_folder(&dir, &day(8), &day(4)), Err(words::DATES_REVERSED.to_string()));
+    assert_eq!(core::history_folder(&t.s.core, &dir, &day(8), &day(4)), Err(words::DATES_REVERSED.to_string()));
     assert_eq!(t.s.view().folder, "");
     t.press();
     assert!(t.proof().is_empty());
@@ -1611,7 +1617,7 @@ fn a_trip_goes_whole_and_once_with_the_home_station_left_on() {
     // Pressed again, with the folder and without: nothing goes.
     let posts = t.server.posts();
     t.press();
-    t.s.core().history_folder("", "", "").unwrap();
+    core::history_folder(&t.s.core, "", "", "").unwrap();
     t.press();
     assert_eq!(t.server.posts(), posts);
 }
@@ -1679,7 +1685,7 @@ fn a_trip_logged_on_this_computer_with_the_companion_closed_goes() {
     assert!(t.proof().is_empty());
     assert_eq!(t.s.view().note, words::note_not_sent_live(5));
     let usual = t.s.folder.display().to_string();
-    t.s.core().history_folder(&usual, &day(4), &day(8)).unwrap();
+    core::history_folder(&t.s.core, &usual, &day(4), &day(8)).unwrap();
     t.press();
     assert_eq!(t.proof(), whole_trip());
 }
@@ -1753,22 +1759,346 @@ fn a_lost_or_damaged_note_counts_every_hour_as_sent_live_and_says_so() {
     }
 }
 
-/// An hour that cannot be noted is not sent live: its batches wait, and the window says why.
+fn blocked(t: &Trip) -> [PathBuf; 2] {
+    [t.s.dir.join("config").join("live-hours.json.new"), t.s.dir.join("data").join("live-hours-spare.json.new")]
+}
+
+/// The note cannot be written where it belongs: the hours go to a second file beside the outbox,
+/// and live sending goes on at once. They are known after a restart, and when the note works
+/// again it holds them all.
 #[test]
-fn a_note_that_cannot_be_written_holds_the_live_batches_back() {
+fn a_note_that_cannot_be_written_is_kept_in_a_second_place_and_live_goes_on() {
+    let mut t = Trip::new();
+    t.live(2);
+    let [note, _] = blocked(&t);
+    fs::create_dir(&note).unwrap();
+    for d in 3..8 {
+        t.live(d);
+        t.s.reopen();
+        t.reader = Reader::new(&t.s.dir.join("data"));
+    }
+    assert_eq!(t.server.live_lines().len(), 12);
+    // The usual files gone: only the note tells what was sent.
+    t.own_copy();
+    fs::write(t.s.folder.join("ALL.TXT"), "").unwrap();
+    t.choose(4, 8);
+    t.press();
+    assert!(t.proof().iter().all(|l| l.0 % DAY != 3 * 3600 || l.0 / DAY == D1 / DAY + 8));
+    assert_ne!(t.s.view().note, words::NOTE_HOURS_LOST, "nothing is unsure");
+    fs::remove_dir(&note).unwrap();
+    t.live(9);
+    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(t.s.dir.join("config").join("live-hours.json")).unwrap()).unwrap();
+    assert_eq!(v["hours"].as_array().unwrap().len(), 7, "{v}");
+    assert!(!t.s.dir.join("data").join("live-hours-spare.json").exists());
+}
+
+/// Neither place can be written: live waits, but never longer than a day, however often the
+/// program is started again meanwhile. What went then is noted at the next write that works.
+#[test]
+fn with_no_place_for_the_note_live_waits_a_day_at_most_also_over_restarts() {
     let mut t = Trip::new();
     t.live(2);
     let sent = t.server.live_lines().len();
-    assert!(sent > 0);
-    let blocked = t.s.dir.join("config").join("live-hours.json.new");
-    fs::create_dir(&blocked).unwrap();
+    for path in blocked(&t) {
+        fs::create_dir(path).unwrap();
+    }
     t.live(3);
-    assert_eq!(t.server.live_lines().len(), sent);
     let note = t.s.core().view(at(3) + 300).heard.note;
     assert!(note.starts_with("Decodes not sent: the hour they are from could not be noted"), "{note}");
-    fs::remove_dir(&blocked).unwrap();
-    core::heard_pass(&t.s.core, &t.server, at(3) + 5000);
+    for hours in [6, 12, 18, 23] {
+        t.s.reopen();
+        core::heard_pass(&t.s.core, &t.server, at(3) + hours * 3600);
+        assert_eq!(t.server.live_lines().len(), sent, "{hours} hours");
+    }
+    t.s.reopen();
+    core::heard_pass(&t.s.core, &t.server, at(3) + DAY + 60);
     assert_eq!(t.server.live_lines().len(), 2 * sent);
+    for path in blocked(&t) {
+        fs::remove_dir(path).unwrap();
+    }
+    t.reader = Reader::new(&t.s.dir.join("data"));
+    t.live(5);
+    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(t.s.dir.join("config").join("live-hours.json")).unwrap()).unwrap();
+    assert_eq!(v["hours"], serde_json::json!([at(2) / 3600, at(3) / 3600, at(5) / 3600]));
+}
+
+/// Several receivers fill the outbox in less than a day: it is sent then too, not dropped.
+#[test]
+fn with_no_place_for_the_note_a_full_outbox_goes_before_the_day_is_over() {
+    let mut t = Trip::new();
+    t.live(2);
+    let sent = t.server.live_lines().len();
+    for path in blocked(&t) {
+        fs::create_dir(path).unwrap();
+    }
+    let slot = |n: u64| format!(r#"{{"band":"20m","slots":[{{"t":{},"dec":[]}}]}}"#, at(3) + 15 * n);
+    let outbox = t.s.dir.join("data").join("heard.jsonl");
+    let fill = |n: u64| fs::write(&outbox, (0..n).map(|i| slot(i) + "\n").collect::<String>()).unwrap();
+    let now = at(3) + 15 * 2000;
+    let waiting = || fs::read_to_string(&outbox).unwrap().lines().count();
+    fill(1999);
+    t.s.reopen();
+    core::heard_pass(&t.s.core, &t.server, now);
+    assert_eq!(waiting(), 1999);
+    fill(2000);
+    t.s.reopen();
+    core::heard_pass(&t.s.core, &t.server, now);
+    assert!(waiting() < 2000);
+    assert_eq!(t.server.live_lines().len(), sent);
+}
+
+/// The note is there but cannot be opened for a moment when the program starts: it is not lost,
+/// and it is not written over.
+#[cfg(unix)]
+#[test]
+fn a_note_that_cannot_be_opened_for_a_moment_is_read_later_and_not_written_over() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = Trip::new();
+    for d in 2..5 {
+        t.live(d);
+    }
+    let path = t.s.dir.join("config").join("live-hours.json");
+    let mode = |m| fs::set_permissions(&path, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    if fs::read(&path).is_ok() {
+        return; // Run as root: nothing is closed to it.
+    }
+    t.s.reopen();
+    t.reader = Reader::new(&t.s.dir.join("data"));
+    t.live(5);
+    mode(0o644);
+    let hours = |path: &Path| serde_json::from_str::<serde_json::Value>(&fs::read_to_string(path).unwrap()).unwrap()["hours"].clone();
+    assert_eq!(hours(&path), serde_json::json!([at(2) / 3600, at(3) / 3600, at(4) / 3600]), "as it was");
+    t.live(6);
+    assert_eq!(hours(&path), serde_json::json!([2, 3, 4, 5, 6].map(|d| at(d) / 3600)));
+    t.own_copy();
+    t.choose(4, 8);
+    t.press();
+    assert_eq!(t.s.view().note, "");
+}
+
+/// Home (or the trip's own computer) hears one line a minute from `from`, for `minutes`.
+fn hear(t: &mut Trip, from: u64, minutes: u64) -> BTreeSet<Line> {
+    let found = t.s.found();
+    let mut wrote = BTreeSet::new();
+    // Started before the first period: one already running then is never sent live.
+    t.s.core().poll_files(&mut t.reader, from - 5, &found);
+    for m in 0..minutes {
+        let slot = from + 60 * m;
+        t.s.core().poll_files(&mut t.reader, slot + 1, &found);
+        let l = |x: u64| (b'A' + (x % 26) as u8) as char;
+        let msg = format!("CQ Q0A{}{} FN42", l(m / 26), l(m));
+        append(&t.s.folder.join("ALL.TXT"), &rx(slot, &msg));
+        wrote.insert((slot, "20m".to_string(), msg));
+        t.s.core().poll_files(&mut t.reader, slot + 20, &found);
+        t.s.core().tick(slot + 50);
+        core::heard_pass(&t.s.core, &t.server, slot + 55);
+    }
+    wrote
+}
+
+/// The trip's own computer, the Companion left open, 40 hours without internet: more than it
+/// keeps waiting. The line drops in the middle of an hour partly sent live. Back home, the rest
+/// goes live and what was dropped goes from the folder: every line once.
+#[test]
+fn a_trip_with_the_companion_open_and_no_internet_goes_whole_and_once() {
+    let mut t = Trip::new();
+    // The noting began before the trip.
+    t.live(2);
+    let start = at(3) / 3600 * 3600 + 40 * 60;
+    let mut wrote = hear(&mut t, start - 20 * 60, 20);
+    t.server.set_down(true);
+    // The computer is off at night: the program is started again, also within the first hour.
+    let mut from = start;
+    for minutes in [10, 14 * 60, 26 * 60 - 10] {
+        wrote.extend(hear(&mut t, from, minutes));
+        from += 60 * minutes;
+        t.s.reopen();
+        t.reader = Reader::new(&t.s.dir.join("data"));
+    }
+    t.server.set_down(false);
+    for k in 0..400 {
+        core::heard_pass(&t.s.core, &t.server, start + 2 * DAY + 61 * k);
+    }
+    let live: BTreeSet<Line> = t.server.live_lines().into_iter().collect();
+    assert!(live.len() > 1900 && live.len() < 2200, "{}", live.len());
+    core::history_folder(&t.s.core, t.s.folder.to_str().unwrap(), &day(3), &day(8)).unwrap();
+    t.press();
+    for row in t.s.view().locate {
+        t.s.core().history_locate(&row.call, "", &row.from, &row.to, "AJ10").unwrap();
+    }
+    t.press();
+    let held: BTreeSet<Line> = t.server.all_held().into_iter().filter(|l| l.0 >= start - 20 * 60).collect();
+    assert_eq!(live.intersection(&held).count(), 0, "both ways");
+    let arrived: BTreeSet<Line> = live.union(&held).cloned().collect();
+    let missing: Vec<&Line> = wrote.difference(&arrived).collect();
+    assert!(missing.is_empty(), "{} never sent, first {:?}", missing.len(), missing.first());
+}
+
+/// The hour of a request that never left is not noted, but one noted for a request that did
+/// leave stays, however often the next one fails to.
+#[test]
+fn an_hour_never_sent_comes_out_of_the_note_and_one_sent_stays() {
+    let mut t = Trip::new();
+    t.live(2);
+    t.server.set_down(true);
+    t.live(4);
+    let hours = |t: &Trip| serde_json::from_str::<serde_json::Value>(&fs::read_to_string(t.s.dir.join("config").join("live-hours.json")).unwrap()).unwrap()["hours"].clone();
+    assert_eq!(hours(&t), serde_json::json!([at(2) / 3600]));
+    t.server.set_down(false);
+    t.server.deaf.store(true, std::sync::atomic::Ordering::Relaxed);
+    core::heard_pass(&t.s.core, &t.server, at(4) + 4000);
+    t.server.set_down(true);
+    core::heard_pass(&t.s.core, &t.server, at(4) + 8000);
+    assert_eq!(hours(&t), serde_json::json!([at(2) / 3600, at(4) / 3600]));
+}
+
+/// A reply lost is not "never left": the hour stays noted, and nothing of it goes again, also
+/// when the batch is dropped later.
+#[test]
+fn a_live_reply_lost_keeps_its_hour_noted() {
+    let mut t = Trip::new();
+    // The noting began before the trip.
+    t.live(2);
+    t.server.deaf.store(true, std::sync::atomic::Ordering::Relaxed);
+    t.live(4);
+    t.s.reopen();
+    t.server.deaf.store(false, std::sync::atomic::Ordering::Relaxed);
+    t.server.set_down(true);
+    // Eight days on, the batch is too old and is dropped.
+    core::heard_pass(&t.s.core, &t.server, at(12));
+    t.own_copy();
+    t.choose(4, 8);
+    t.press();
+    t.proof();
+    t.server.set_down(false);
+    t.press();
+    assert_eq!(t.proof(), whole_trip());
+}
+
+/// A folder gone or emptied when the button is pressed is said, never passed over as done.
+#[test]
+fn a_folder_gone_or_empty_at_the_press_is_said() {
+    let t = Trip::new();
+    t.choose(4, 8);
+    let away = t.s.dir.join("pulled");
+    fs::rename(&t.chosen, &away).unwrap();
+    t.press();
+    let path = t.chosen.display().to_string();
+    assert_eq!((t.s.view().phase.as_str(), t.s.view().note), ("paused", words::no_folder(&path)));
+    fs::create_dir(&t.chosen).unwrap();
+    t.press();
+    assert_eq!((t.s.view().phase.as_str(), t.s.view().note), ("paused", words::no_files_in(&path)));
+    fs::remove_dir(&t.chosen).unwrap();
+    fs::rename(&away, &t.chosen).unwrap();
+    t.press();
+    assert_eq!((t.s.view().phase.as_str(), t.proof()), ("done", whole_trip()));
+}
+
+/// The copy kept of a day sent from a folder goes 30 days after the day was last sent. The day is
+/// then left as the server holds it.
+#[test]
+fn the_copy_of_a_trip_day_is_deleted_after_thirty_days() {
+    let t = Trip::new();
+    t.choose(4, 8);
+    t.press();
+    let copies = || fs::read_dir(t.s.dir.join("data").join("history-trips")).unwrap().count();
+    assert_eq!(copies(), 5);
+    core::forget_old_copies(&t.s.core, T0 + 30 * DAY - 1);
+    assert_eq!(copies(), 5);
+    // Day 5 is sent again with a line added: its thirty days begin again.
+    append(&t.chosen.join("own").join("ALL.TXT"), &rx(at(5) + 60_000, "CQ Q2NEW FN42"));
+    t.s.core().history_press().unwrap();
+    let found = || t.s.found();
+    core::history_pass(&t.s.core, &t.server, T0 + 10 * DAY, &found, &mut |_| {});
+    core::forget_old_copies(&t.s.core, T0 + 30 * DAY);
+    assert_eq!(copies(), 1);
+    core::forget_old_copies(&t.s.core, T0 + 40 * DAY);
+    assert_eq!(copies(), 0);
+    let before = t.server.held("Q0RX/6");
+    append(&t.chosen.join("own").join("ALL.TXT"), &rx(at(6) + 60_000, "CQ Q2NEW FN42"));
+    t.press();
+    assert_eq!(t.server.held("Q0RX/6"), before);
+    assert_eq!(t.s.view().note, words::note_left_as_held(5));
+}
+
+/// A copy whose sending was never answered goes too, and the day still counts as perhaps held.
+#[test]
+fn a_copy_never_answered_for_is_deleted_and_the_day_is_not_sent_over() {
+    let t = Trip::new();
+    fs::write(t.s.folder.join("ALL.TXT"), "").unwrap();
+    t.choose(5, 5);
+    t.server.set_down(true);
+    t.press();
+    core::forget_old_copies(&t.s.core, T0 + 30 * DAY);
+    t.server.set_down(false);
+    t.press();
+    assert_eq!((t.server.posts(), t.s.view().note), (0, words::note_left_as_held(1)));
+}
+
+/// A copy cut in the middle of its last line: the stump is not sent as a message.
+#[test]
+fn the_last_line_of_a_copy_without_its_end_is_dropped() {
+    let t = Trip::new();
+    let whole = laptop(5);
+    fs::write(t.chosen.join("laptop").join("ALL.TXT"), &whole[..whole.len() - 4]).unwrap();
+    t.choose(4, 8);
+    t.press();
+    assert_eq!(t.server.held("Q0RX/5").len(), 2, "{:?}", t.server.held("Q0RX/5"));
+}
+
+/// The last hour before the press is left for a later one: live may be about to send it.
+#[test]
+fn the_last_hour_before_the_press_is_left_for_later() {
+    let t = Trip::new();
+    let lines = tx(T0 - 5400, "CQ Q0RX AJ10") + &rx(T0 - 3660, "CQ Q2OLD FN42") + &rx(T0 - 1800, "CQ Q2NEW FN42");
+    fs::write(t.chosen.join("laptop").join("ALL.TXT"), lines).unwrap();
+    t.choose(29, 30);
+    t.press();
+    let sent: Vec<String> = t.server.all_held().into_iter().map(|l| l.2).filter(|m| m.contains("Q2")).collect();
+    assert_eq!(sent, ["CQ Q2OLD FN42"]);
+}
+
+/// By the ledger: a split day that grew goes in another number of parts; one stopped part-way
+/// goes on in the same.
+#[test]
+fn a_split_day_goes_on_in_the_same_parts_and_grows_into_others() {
+    let mut lines: Vec<String> = (0..400).map(|i| format!(r#"{{"n":{i},"pad":"{}"}}"#, "x".repeat(i % 37))).collect();
+    let cap = history::pack(&lines, usize::MAX).unwrap()[0].gz.len() * 2 / 3;
+    let first = history::pack(&lines, cap).unwrap();
+    assert_eq!(first.len(), 2);
+    let mut ledger = history::Ledger::default();
+    for p in &first {
+        ledger.done.insert(format!("Q0RX/2026-11-08.{}of2", p.part), p.hash.clone());
+    }
+    let again = |lines: &[String]| history::pack_unless(lines, cap, &|p| ledger.split_so("Q0RX/2026-11-08", p)).unwrap();
+    assert_eq!(again(&lines), first);
+    lines.push(r#"{"n":400}"#.into());
+    assert_eq!(history::pack(&lines, cap).unwrap().len(), 2);
+    assert_eq!(again(&lines).len(), 3);
+}
+
+/// A folder on a dead network path can take long to look at: the core is not held meanwhile.
+#[test]
+fn the_folder_is_looked_at_without_holding_the_core() {
+    let s = Station::new();
+    let held = s.core();
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let core = &s.core;
+        scope.spawn(move || done.send(core::history_folder(core, "/no/such/folder", &day(4), &day(8))).unwrap());
+        let got = answer.recv_timeout(std::time::Duration::from_secs(10));
+        drop(held);
+        assert_eq!(got, Ok(Err(words::no_folder("/no/such/folder"))));
+    });
+}
+
+#[test]
+fn a_trip_longer_than_a_year_is_refused() {
+    let t = Trip::new();
+    let dir = t.chosen.display().to_string();
+    assert_eq!(core::history_folder(&t.s.core, &dir, "2025-01-01", "2026-01-02"), Err(words::TRIP_TOO_LONG.to_string()));
+    assert_eq!(core::history_folder(&t.s.core, &dir, "2025-01-01", "2026-01-01"), Ok(()));
 }
 
 // Promise 6 and the days sent again. The server keeps the longer of two versions of a day,
@@ -1789,7 +2119,7 @@ fn a_day_sent_before_keeps_every_line_when_the_folder_adds_to_it() {
     let second = t.s.dir.join("second");
     fs::create_dir(&second).unwrap();
     append(&second.join("ALL.TXT"), &(tx(at(5) + 7200, "CQ Q0RX AJ10") + &(1..60).map(|k| rx(at(5) + 7200 + 30 * k, "CQ Q2XYZ FN42")).collect::<String>()));
-    t.s.core().history_folder(second.to_str().unwrap(), &day(4), &day(8)).unwrap();
+    core::history_folder(&t.s.core, second.to_str().unwrap(), &day(4), &day(8)).unwrap();
     t.press();
     let last: BTreeSet<Line> = t.server.held("Q0RX/5").into_iter().collect();
     assert!(after.is_subset(&last) && last.len() == 65, "{}", last.len());
@@ -1884,7 +2214,7 @@ fn a_slot_whose_line_is_left_out_is_not_sent_as_silent() {
 fn a_trip_day_whose_reply_was_lost_loses_nothing_when_more_is_added() {
     struct Deaf(Server);
     impl Http for Deaf {
-        fn post_json(&self, u: &str, b: &str) -> Result<Reply, String> {
+        fn post_json(&self, u: &str, b: &str) -> Result<Reply, NoReply> {
             self.0.post_json(u, b)
         }
         fn post_gzip(&self, u: &str, k: &str, b: &[u8]) -> Result<Reply, String> {

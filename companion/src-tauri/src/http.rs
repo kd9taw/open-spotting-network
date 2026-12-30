@@ -3,6 +3,11 @@
 
 use std::time::Duration;
 
+use ureq::http::Uri;
+// Not under ureq's version promise: a minor version may change these two traits.
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport};
+
 pub struct Reply {
     pub status: u16,
     pub body: String,
@@ -44,6 +49,21 @@ impl Reply {
     }
 }
 
+/// Why there is no reply, in words, and whether the request certainly never left this computer:
+/// the server was not found, or no connection to it was made. After anything else, a reply lost
+/// or late, the server may have taken it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoReply {
+    pub why: String,
+    pub never_left: bool,
+}
+
+impl<S: Into<String>> From<S> for NoReply {
+    fn from(why: S) -> NoReply {
+        NoReply { why: why.into(), never_left: false }
+    }
+}
+
 /// The only server the install key goes to, and only over HTTPS: it is the credential for a
 /// callsign's history (decision 175).
 const KEY_HOST: &str = "api.openspotting.org";
@@ -57,12 +77,48 @@ pub fn key_may_go_to(url: &str) -> bool {
 
 pub trait Http: Send + Sync {
     /// `Err` means no reply at all: no network, no such host, a timeout.
-    fn post_json(&self, url: &str, body: &str) -> Result<Reply, String>;
+    fn post_json(&self, url: &str, body: &str) -> Result<Reply, NoReply>;
     /// A gzip file as the body: one part of the history upload, with this install's key.
     fn post_gzip(&self, url: &str, key: &str, body: &[u8]) -> Result<Reply, String>;
 }
 
 pub struct Ureq(ureq::Agent);
+
+/// Finding the server and connecting to it, as ureq does by itself, with any failure marked: no
+/// byte of the request had left then. The kind of an error cannot tell that later on, as a
+/// connection lost after the request went can fail the same way.
+#[derive(Debug, Default)]
+struct Before<T>(T);
+
+/// A failure before the connection stood.
+#[derive(Debug)]
+struct NeverLeft(ureq::Error);
+
+impl std::fmt::Display for NeverLeft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for NeverLeft {}
+
+fn never_left(e: ureq::Error) -> ureq::Error {
+    ureq::Error::Other(Box::new(NeverLeft(e)))
+}
+
+impl Resolver for Before<DefaultResolver> {
+    fn resolve(&self, uri: &Uri, config: &ureq::config::Config, timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        self.0.resolve(uri, config, timeout).map_err(never_left)
+    }
+}
+
+impl Connector for Before<DefaultConnector> {
+    type Out = Box<dyn Transport>;
+
+    fn connect(&self, details: &ConnectionDetails, chained: Option<()>) -> Result<Option<Self::Out>, ureq::Error> {
+        self.0.connect(details, chained).map_err(never_left)
+    }
+}
 
 impl Default for Ureq {
     fn default() -> Self {
@@ -71,13 +127,15 @@ impl Default for Ureq {
             .http_status_as_error(false)
             .user_agent(crate::core::APP)
             .build();
-        Ureq(config.into())
+        Ureq(ureq::Agent::with_parts(config, Before::<DefaultConnector>::default(), Before::<DefaultResolver>::default()))
     }
 }
 
 impl Http for Ureq {
-    fn post_json(&self, url: &str, body: &str) -> Result<Reply, String> {
-        reply(self.0.post(url).header("content-type", "application/json").send(body))
+    fn post_json(&self, url: &str, body: &str) -> Result<Reply, NoReply> {
+        let sent = self.0.post(url).header("content-type", "application/json").send(body);
+        let never_left = matches!(&sent, Err(ureq::Error::Other(e)) if e.is::<NeverLeft>());
+        reply(sent).map_err(|why| NoReply { why, never_left })
     }
 
     fn post_gzip(&self, url: &str, key: &str, body: &[u8]) -> Result<Reply, String> {
