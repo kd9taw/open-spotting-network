@@ -608,7 +608,7 @@ fn pause_stops_the_reading_of_the_files() {
         asked.set(asked.get() + 1);
         asked.get() < 3
     };
-    assert_eq!(history::scan(&files, "Q0RX", T0, &go).err().map(|e| e.kind()), Some(std::io::ErrorKind::Interrupted));
+    assert_eq!(history::scan(&files, None, "Q0RX", T0, &go).err().map(|e| e.kind()), Some(std::io::ErrorKind::Interrupted));
     assert_eq!(asked.get(), 3);
     let mut days = history::Days::open(&files, "Q0RX", T0, T0).unwrap();
     assert!(days.next_day(&|| true).unwrap().is_some());
@@ -962,7 +962,7 @@ fn the_first_reading_takes_todays_callsign_shaped_as_a_locator_for_mine() {
     let s = Station::new();
     append(&s.folder.join("ALL.TXT"), &(rx(D1 + 4 * DAY, "CQ Q2DX FN42") + &tx(D1 + 4 * DAY + 15, "Q2DX RA27AA -05")));
     let files = history::all_txt_files(&s.found());
-    let groups: Vec<String> = history::scan(&files, "RA27AA", T0, &|| true).unwrap().groups.into_iter().map(|g| g.group).collect();
+    let groups: Vec<String> = history::scan(&files, None, "RA27AA", T0, &|| true).unwrap().groups.into_iter().map(|g| g.group).collect();
     assert_eq!(groups, vec!["Q0OLD".to_string(), "Q0RX".to_string()]);
 }
 
@@ -1316,15 +1316,19 @@ fn the_files_in_a_chosen_folder_are_read_as_the_usual_ones_and_never_written() {
     // Not chosen: as ever.
     assert_eq!(filed(&press(&s)).len(), 2);
     // A path as Windows copies it, in quotes. Choosing sends nothing.
-    s.core().history_folder(&format!(" \"{}\" ", chosen.display())).unwrap();
-    assert_eq!(s.view().folder, words::folder_now(chosen.to_str().unwrap()));
+    s.core().history_folder(&format!(" \"{}\" ", chosen.display()), &day(4), &day(6)).unwrap();
+    assert_eq!(s.view().folder, words::folder_now(chosen.to_str().unwrap(), &day(4), &day(6)));
     let http = Fake::default();
     s.pass(&http, &mut Vec::new());
     assert!(http.gz_requests().is_empty());
 
     append(&s.folder.join("ALL.TXT"), &rx(D1 + 5 * DAY + 45, "CQ Q0USU FN42"));
+    press(&s);
+    let row = s.view().locate.remove(0);
+    s.core().history_locate(&row.call, "", &row.from, &row.to, "AJ10").unwrap();
     let sent = press(&s);
-    assert_eq!(filed(&sent), vec![part("Q0RX", 5, "EN52")], "one part for the day, whichever files hold it");
+    assert_eq!(sent.len(), 1, "one part for the day, whichever files hold it");
+    assert_eq!(sent[0].iter().map(|b| b["me"].as_str().unwrap()).collect::<std::collections::BTreeSet<_>>(), ["AJ10", "EN52"].into(), "each with its own locator");
     let text = serde_json::to_string(&sent).unwrap();
     for call in ["Q0ONE", "Q0TWO", "Q0THR", "Q0USU"] {
         assert!(text.contains(call), "{call}: {text}");
@@ -1332,7 +1336,7 @@ fn the_files_in_a_chosen_folder_are_read_as_the_usual_ones_and_never_written() {
     assert!(!text.contains("Q0NOT"), "{text}");
     assert_eq!(held(&chosen), before, "the chosen folder was written to");
 
-    s.core().history_folder("").unwrap();
+    s.core().history_folder("", "", "").unwrap();
     assert_eq!(s.view().folder, "");
 }
 
@@ -1340,32 +1344,12 @@ fn the_files_in_a_chosen_folder_are_read_as_the_usual_ones_and_never_written() {
 fn a_folder_that_is_not_there_or_holds_no_file_to_read_is_refused() {
     let s = Station::new();
     let gone = s.dir.join("gone").display().to_string();
-    assert_eq!(s.core().history_folder(&gone), Err(words::no_folder(&gone)));
+    assert_eq!(s.core().history_folder(&gone, &day(4), &day(6)), Err(words::no_folder(&gone)));
     let empty = s.dir.join("empty");
     fs::create_dir(&empty).unwrap();
     let empty = empty.display().to_string();
-    assert_eq!(s.core().history_folder(&empty), Err(words::no_files_in(&empty)));
+    assert_eq!(s.core().history_folder(&empty, &day(4), &day(6)), Err(words::no_files_in(&empty)));
     assert_eq!(s.view().folder, "");
-}
-
-/// History stops where live sending began (promise 5 above), for a chosen folder too: a trip
-/// after that is not sent, and the window says so.
-#[test]
-fn a_chosen_folder_with_lines_after_live_began_says_they_are_not_sent() {
-    let s = Station::new();
-    let live = D1 + 3 * DAY + 3600;
-    let mut reader = Reader::new(&s.dir.join("data"));
-    s.core().poll_files(&mut reader, live, &s.found());
-    append(&s.folder.join("ALL.TXT"), &rx(live, "CQ Q0LIV FN42"));
-    s.core().poll_files(&mut reader, live + 14, &s.found());
-    press(&s);
-    assert_eq!(s.view().note, "", "the usual files always hold live's lines");
-    let chosen = s.dir.join("trip");
-    fs::create_dir(&chosen).unwrap();
-    append(&chosen.join("ALL.TXT"), &trip());
-    s.core().history_folder(chosen.to_str().unwrap()).unwrap();
-    assert!(press(&s).is_empty());
-    assert_eq!(s.view().note, words::note_live_began(&day(3)));
 }
 
 // Promise 4: a history begun with 0.5.1 goes on. Its ledger has no locators; the days it sent
@@ -1395,4 +1379,607 @@ fn a_history_begun_with_0_5_1_goes_on_and_no_day_sent_is_sent_again_or_asked_abo
     }
     s.core().history_locate("Q0RX", "", &day(3), &day(3), "EN52").unwrap();
     assert_eq!(filed(&press(&s)), vec![part("Q0RX", 3, "EN52")]);
+}
+
+// ---- Decision 273: a trip's files at an install that already sends live ----------------------
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use osn_companion::http::Http;
+
+/// A server that keeps what it is sent by the rules of `src/heard-object.ts`: a history part is
+/// replaced only by a longer one of its number, and a complete split retires a shorter one.
+#[derive(Default)]
+struct Server {
+    down: std::sync::atomic::AtomicBool,
+    live: Mutex<Vec<serde_json::Value>>,
+    history: Mutex<BTreeMap<String, BTreeMap<(u32, u32), String>>>,
+    /// Every history text posted, taken or not.
+    posted: Mutex<Vec<String>>,
+}
+
+/// A line as the proof compares it: slot, band, message.
+type Line = (u64, String, String);
+
+fn lines_of(batches: &[serde_json::Value]) -> Vec<Line> {
+    let mut out = Vec::new();
+    for b in batches {
+        for s in b["slots"].as_array().unwrap() {
+            let (t, band) = (s["t"].as_f64().unwrap() as u64, b["band"].as_str().unwrap().to_string());
+            out.extend(s["dec"].as_array().into_iter().flatten().map(|d| (t, band.clone(), d["msg"].as_str().unwrap().to_string())));
+            out.extend(s["msg"].as_str().map(|m| (t, band.clone(), m.to_string())));
+        }
+    }
+    out
+}
+
+fn parsed(text: &str) -> Vec<serde_json::Value> {
+    text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+impl Server {
+    fn is_down(&self) -> bool {
+        self.down.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    fn set_down(&self, down: bool) {
+        self.down.store(down, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn live_lines(&self) -> Vec<Line> {
+        lines_of(&self.live.lock().unwrap())
+    }
+    /// What a reader takes as the history of `call`'s day.
+    fn held(&self, key: &str) -> Vec<Line> {
+        let held = self.history.lock().unwrap();
+        let Some(day) = held.get(key) else { return Vec::new() };
+        let ofs: BTreeSet<u32> = day.keys().map(|k| k.0).collect();
+        let complete = ofs.into_iter().filter(|of| day.keys().filter(|k| k.0 == *of).count() == *of as usize);
+        let of = complete.max_by_key(|of| day.iter().filter(|(k, _)| k.0 == *of).map(|(_, t)| t.len()).sum::<usize>());
+        day.iter().filter(|(k, _)| Some(k.0) == of).flat_map(|(_, t)| lines_of(&parsed(t))).collect()
+    }
+    fn all_held(&self) -> Vec<Line> {
+        let keys: Vec<String> = self.history.lock().unwrap().keys().cloned().collect();
+        keys.iter().flat_map(|k| self.held(k)).collect()
+    }
+    fn posts(&self) -> usize {
+        self.posted.lock().unwrap().len()
+    }
+}
+
+impl Http for Server {
+    fn post_json(&self, _: &str, body: &str) -> Result<Reply, String> {
+        if self.is_down() {
+            return Err("no route".into());
+        }
+        let v: serde_json::Value = serde_json::from_str(body).unwrap();
+        self.live.lock().unwrap().extend(v["batches"].as_array().unwrap().clone());
+        Ok(Reply { status: 200, body: r#"{"refused":[]}"#.into(), retry_after: None })
+    }
+    fn post_gzip(&self, url: &str, _: &str, body: &[u8]) -> Result<Reply, String> {
+        if self.is_down() {
+            return Err("no route".into());
+        }
+        let text = gunzip(body);
+        let number = |name: &str| url.split(name).nth(1).unwrap().split('&').next().unwrap().parse::<u32>().unwrap();
+        let (part, of) = (number("part="), number("&of="));
+        let first = &parsed(&text)[0];
+        let key = format!("{}/{}", first["call"].as_str().unwrap(), first["slots"][0]["t"].as_f64().unwrap() as u64 / DAY - D1 / DAY);
+        self.posted.lock().unwrap().push(text.clone());
+        let mut held = self.history.lock().unwrap();
+        let day = held.entry(key).or_default();
+        let result = match day.get(&(of, part)) {
+            Some(mine) if *mine == text => return ok("have it"),
+            Some(mine) if mine.len() >= text.len() => return ok("longer held"),
+            Some(_) => "replaced",
+            None => "stored",
+        };
+        day.insert((of, part), text);
+        let size = |of: u32| day.iter().filter(|(k, _)| k.0 == of).map(|(_, t)| t.len()).sum::<usize>();
+        if day.keys().filter(|k| k.0 == of).count() == of as usize {
+            let stale: Vec<_> = day.keys().filter(|k| k.0 != of && size(k.0) < size(of)).copied().collect();
+            stale.iter().for_each(|k| {
+                day.remove(k);
+            });
+        }
+        ok(result)
+    }
+}
+
+/// A home install that sends live, day after day, and a folder with a trip's files.
+struct Trip {
+    s: Station,
+    server: Server,
+    reader: Reader,
+    chosen: PathBuf,
+}
+
+const LIVE_FROM: u64 = 2;
+
+impl Trip {
+    fn new() -> Trip {
+        let s = Station::new();
+        let chosen = s.dir.join("trip");
+        fs::create_dir_all(chosen.join("laptop")).unwrap();
+        fs::create_dir_all(chosen.join("own")).unwrap();
+        // The laptop's file: days 3 to 9, one line in the hour home listens, one in another.
+        for d in 3..10 {
+            append(&chosen.join("laptop").join("ALL.TXT"), &(laptop(d)));
+        }
+        let reader = Reader::new(&s.dir.join("data"));
+        fs::write(s.folder.join("ALL.TXT"), home(1)).unwrap();
+        Trip { s, server: Server::default(), reader, chosen }
+    }
+
+    /// Home listens for a minute of day `d`, with the Companion on, and sends live.
+    fn live(&mut self, d: u64) {
+        let found = self.s.found();
+        let t = at(d);
+        self.s.core().poll_files(&mut self.reader, t - 5, &found);
+        append(&self.s.folder.join("ALL.TXT"), &home(d));
+        self.s.core().poll_files(&mut self.reader, t + 44, &found);
+        self.s.core().tick(t + 120);
+        self.s.core().tick(t + 200);
+        core::heard_pass(&self.s.core, &self.server, t + 201);
+    }
+
+    fn own_copy(&self) {
+        fs::copy(self.s.folder.join("ALL.TXT"), self.chosen.join("own").join("ALL.TXT")).unwrap();
+    }
+
+    fn choose(&self, first: u64, last: u64) {
+        self.s.core().history_folder(self.chosen.to_str().unwrap(), &day(first), &day(last)).unwrap();
+    }
+
+    fn press(&self) {
+        self.s.core().history_press().unwrap();
+        let found = || self.s.found();
+        core::history_pass(&self.s.core, &self.server, T0, &found, &mut |_| {});
+    }
+
+    /// No line both ways, none twice, and nothing of the laptop's outside days 4 to 8. Gives
+    /// the laptop's lines that arrived.
+    fn proof(&self) -> BTreeSet<Line> {
+        let (live, held) = (self.server.live_lines(), self.server.all_held());
+        let live_set: BTreeSet<&Line> = live.iter().collect();
+        assert_eq!(live.len(), live_set.len());
+        let set: BTreeSet<Line> = held.iter().cloned().collect();
+        assert_eq!(held.len(), set.len(), "a line twice in the history");
+        let both: Vec<&Line> = set.iter().filter(|l| live_set.contains(l)).collect();
+        assert!(both.is_empty(), "sent live and as history: {both:?}");
+        let laptop: BTreeSet<Line> = set.into_iter().filter(|l| l.2.contains("Q2") || l.2.contains("AJ10")).collect();
+        assert!(laptop.iter().all(|l| (4..9).contains(&(l.0 / DAY - D1 / DAY))), "{laptop:?}");
+        laptop
+    }
+}
+
+/// 03:00 of day `d`, when home listens.
+fn at(d: u64) -> u64 {
+    D1 + d * DAY + 3 * 3600
+}
+
+fn home(d: u64) -> String {
+    rx(at(d), &format!("CQ Q0H{} FN42", letter(d))) + &rx(at(d) + 30, "CQ Q0HHH FN42")
+}
+
+fn laptop(d: u64) -> String {
+    rx(at(d), &format!("CQ Q2L{} FN42", letter(d))) + &tx(at(d) + 9 * 3600 + 15, "CQ Q0RX AJ10") + &rx(at(d) + 9 * 3600 + 30, &format!("CQ Q2M{} FN42", letter(d)))
+}
+
+fn letter(d: u64) -> char {
+    (b'A' + d as u8) as char
+}
+
+/// Every line of the laptop's on days 4 to 8.
+fn whole_trip() -> BTreeSet<Line> {
+    let l = |t: u64, m: String| (t, "20m".to_string(), m);
+    (4..9).flat_map(|d| [l(at(d), format!("CQ Q2L{} FN42", letter(d))), l(at(d) + 9 * 3600 + 15, "CQ Q0RX AJ10".into()), l(at(d) + 9 * 3600 + 30, format!("CQ Q2M{} FN42", letter(d)))]).collect()
+}
+
+// Promise 1: both dates, in order, or nothing of the folder is read or sent.
+#[test]
+fn a_folder_without_both_dates_in_order_is_refused_and_nothing_of_it_is_read() {
+    let mut t = Trip::new();
+    t.live(LIVE_FROM);
+    let dir = t.chosen.display().to_string();
+    for (first, last) in [("", ""), (day(4).as_str(), ""), ("", day(8).as_str()), ("2026-02-30", day(8).as_str()), ("4 Nov", "8 Nov")] {
+        assert_eq!(t.s.core().history_folder(&dir, first, last), Err(words::NEED_DATES.to_string()), "{first} {last}");
+    }
+    assert_eq!(t.s.core().history_folder(&dir, &day(8), &day(4)), Err(words::DATES_REVERSED.to_string()));
+    assert_eq!(t.s.view().folder, "");
+    t.press();
+    assert!(t.proof().is_empty());
+}
+
+// Promises 2, 3 and 5: the proof test, home left on through the trip.
+#[test]
+fn a_trip_goes_whole_and_once_with_the_home_station_left_on() {
+    let mut t = Trip::new();
+    for d in LIVE_FROM..10 {
+        t.live(d);
+    }
+    t.own_copy();
+    t.choose(4, 8);
+    t.press();
+    assert_eq!(t.s.view().phase, "done", "{}", t.s.view().note);
+    assert_eq!(t.proof(), whole_trip());
+    // The usual files as before: day 1 only, up to where live began.
+    let usual: Vec<Line> = t.server.all_held().into_iter().filter(|l| l.2.contains("Q0H")).collect();
+    assert_eq!(usual.len(), 2, "{usual:?}");
+    assert!(usual.iter().all(|l| l.0 / DAY - D1 / DAY == 1));
+    // Pressed again, with the folder and without: nothing goes.
+    let posts = t.server.posts();
+    t.press();
+    t.s.core().history_folder("", "", "").unwrap();
+    t.press();
+    assert_eq!(t.server.posts(), posts);
+}
+
+#[test]
+fn a_trip_goes_whole_and_once_with_the_home_radio_off() {
+    let mut t = Trip::new();
+    for d in [2, 3, 9] {
+        t.live(d);
+    }
+    t.own_copy();
+    t.choose(4, 8);
+    t.press();
+    assert_eq!(t.proof(), whole_trip());
+}
+
+// The computer's own ALL.TXT erased, its copy in the folder: an hour sent live goes from no file.
+#[test]
+fn with_the_own_files_erased_no_line_sent_live_goes_again() {
+    let mut t = Trip::new();
+    for d in LIVE_FROM..10 {
+        t.live(d);
+    }
+    t.own_copy();
+    fs::write(t.s.folder.join("ALL.TXT"), "").unwrap();
+    t.choose(4, 8);
+    t.press();
+    let other_hours: BTreeSet<Line> = whole_trip().into_iter().filter(|l| l.0 % DAY != 3 * 3600).collect();
+    assert_eq!(t.proof(), other_hours);
+    assert!(t.s.view().line.contains("left out as sent when heard, or perhaps sent: 15."), "{}", t.s.view().line);
+}
+
+#[test]
+fn a_batch_still_waiting_goes_live_later_and_not_as_history() {
+    let mut t = Trip::new();
+    for d in LIVE_FROM..10 {
+        t.server.set_down(d >= 6);
+        t.live(d);
+    }
+    assert!(!t.server.live_lines().iter().any(|l| l.0 / DAY == D1 / DAY + 6));
+    t.server.set_down(false);
+    t.own_copy();
+    fs::write(t.s.folder.join("ALL.TXT"), "").unwrap();
+    t.choose(4, 8);
+    t.press();
+    // Now what waited goes, within the seven days.
+    for k in 0..5 {
+        core::heard_pass(&t.s.core, &t.server, at(9) + 5000 + 100 * k);
+    }
+    assert!(t.server.live_lines().iter().any(|l| l.0 / DAY == D1 / DAY + 6));
+    t.proof();
+}
+
+// A trip on this very computer, the Companion closed: its lines are in the usual files, no hour
+// of it was sent live, and they go. Lines from before the noting began do not.
+#[test]
+fn a_trip_logged_on_this_computer_with_the_companion_closed_goes() {
+    let mut t = Trip::new();
+    t.live(2);
+    t.live(3);
+    for d in 4..9 {
+        append(&t.s.folder.join("ALL.TXT"), &laptop(d));
+    }
+    t.press();
+    assert!(t.proof().is_empty());
+    assert_eq!(t.s.view().note, words::note_not_sent_live(5));
+    let usual = t.s.folder.display().to_string();
+    t.s.core().history_folder(&usual, &day(4), &day(8)).unwrap();
+    t.press();
+    assert_eq!(t.proof(), whole_trip());
+}
+
+#[test]
+fn lines_in_the_usual_files_from_before_the_noting_began_do_not_go() {
+    let t = Trip::new();
+    for d in 4..9 {
+        append(&t.s.folder.join("ALL.TXT"), &laptop(d));
+    }
+    // Live since day 2, by 0.5.1, which noted nothing.
+    let mut v: serde_json::Value = serde_json::from_str(&fs::read_to_string(t.s.dir.join("config").join("settings.json")).unwrap()).unwrap();
+    v["heard_from"] = at(2).into();
+    fs::write(t.s.dir.join("config").join("settings.json"), v.to_string()).unwrap();
+    let mut t = t;
+    t.s.reopen();
+    t.choose(4, 8);
+    t.press();
+    assert!(t.proof().is_empty());
+}
+
+// Promise 4: the note, and how it fails.
+#[test]
+fn the_hours_sent_live_are_noted_beside_the_settings_and_survive_a_restart() {
+    let mut t = Trip::new();
+    t.live(2);
+    t.live(3);
+    let noted = || -> serde_json::Value { serde_json::from_str(&fs::read_to_string(t.s.dir.join("config").join("live-hours.json")).unwrap()).unwrap() };
+    assert_eq!(noted()["hours"], serde_json::json!([at(2) / 3600, at(3) / 3600]));
+    t.s.reopen();
+    t.reader = Reader::new(&t.s.dir.join("data"));
+    t.live(4);
+    let path = t.s.dir.join("config").join("live-hours.json");
+    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(v["hours"], serde_json::json!([at(2) / 3600, at(3) / 3600, at(4) / 3600]));
+}
+
+/// Lost or damaged, every hour since live began counts as sent live, and the window says so:
+/// the laptop's lines still go while the usual files show home's own.
+#[test]
+fn a_lost_or_damaged_note_counts_every_hour_as_sent_live_and_says_so() {
+    for damage in [None, Some("{\"hours\":[")] {
+        for erased in [false, true] {
+            let mut t = Trip::new();
+            for d in LIVE_FROM..10 {
+                t.live(d);
+            }
+            t.own_copy();
+            if erased {
+                fs::write(t.s.folder.join("ALL.TXT"), "").unwrap();
+            }
+            let path = t.s.dir.join("config").join("live-hours.json");
+            match damage {
+                None => fs::remove_file(&path).unwrap(),
+                Some(text) => fs::write(&path, text).unwrap(),
+            }
+            t.s.reopen();
+            t.choose(4, 8);
+            t.press();
+            assert_eq!(t.s.view().note, words::NOTE_HOURS_LOST);
+            // The laptop's transmissions are among the lines left out: its locator is asked for.
+            for row in t.s.view().locate {
+                assert!(!erased && row.call == "Q0RX (from the folder)", "{row:?}");
+                t.s.core().history_locate(&row.call, "", &row.from, &row.to, "AJ10").unwrap();
+            }
+            t.press();
+            let sent = t.proof();
+            assert_eq!(sent.len(), if erased { 0 } else { 5 }, "{damage:?} {erased}: {sent:?}");
+            assert_eq!(t.s.view().note, words::NOTE_HOURS_LOST);
+        }
+    }
+}
+
+/// An hour that cannot be noted is not sent live: its batches wait, and the window says why.
+#[test]
+fn a_note_that_cannot_be_written_holds_the_live_batches_back() {
+    let mut t = Trip::new();
+    t.live(2);
+    let sent = t.server.live_lines().len();
+    assert!(sent > 0);
+    let blocked = t.s.dir.join("config").join("live-hours.json.new");
+    fs::create_dir(&blocked).unwrap();
+    t.live(3);
+    assert_eq!(t.server.live_lines().len(), sent);
+    let note = t.s.core().view(at(3) + 300).heard.note;
+    assert!(note.starts_with("Decodes not sent: the hour they are from could not be noted"), "{note}");
+    fs::remove_dir(&blocked).unwrap();
+    core::heard_pass(&t.s.core, &t.server, at(3) + 5000);
+    assert_eq!(t.server.live_lines().len(), 2 * sent);
+}
+
+// Promise 6 and the days sent again. The server keeps the longer of two versions of a day,
+// whatever they hold, so the Companion makes sure a longer one holds all of the shorter.
+#[test]
+fn a_day_sent_before_keeps_every_line_when_the_folder_adds_to_it() {
+    let t = Trip::new();
+    // Day 5 by 0.5.1, from the usual files; then the trip's.
+    append(&t.s.folder.join("ALL.TXT"), &home(5));
+    t.press();
+    let before = t.server.held("Q0RX/5");
+    assert_eq!(before.len(), 2);
+    t.choose(4, 8);
+    t.press();
+    let after: BTreeSet<Line> = t.server.held("Q0RX/5").into_iter().collect();
+    assert!(before.iter().all(|l| after.contains(l)) && after.len() == 5, "{after:?}");
+    // Then another laptop's files alone, longer than all of that: still nothing is lost.
+    let second = t.s.dir.join("second");
+    fs::create_dir(&second).unwrap();
+    append(&second.join("ALL.TXT"), &(tx(at(5) + 7200, "CQ Q0RX AJ10") + &(1..60).map(|k| rx(at(5) + 7200 + 30 * k, "CQ Q2XYZ FN42")).collect::<String>()));
+    t.s.core().history_folder(second.to_str().unwrap(), &day(4), &day(8)).unwrap();
+    t.press();
+    let last: BTreeSet<Line> = t.server.held("Q0RX/5").into_iter().collect();
+    assert!(after.is_subset(&last) && last.len() == 65, "{}", last.len());
+}
+
+/// What the server holds cannot be shown to be in the new version (here the usual files it came
+/// from are gone): the day is not sent, and the window says so.
+#[test]
+fn a_day_sent_before_from_files_now_gone_is_left_as_it_is() {
+    let t = Trip::new();
+    append(&t.s.folder.join("ALL.TXT"), &home(5));
+    t.press();
+    let before = t.server.held("Q0RX/5");
+    fs::write(t.s.folder.join("ALL.TXT"), home(1)).unwrap();
+    t.choose(4, 8);
+    t.press();
+    assert_eq!(t.server.held("Q0RX/5"), before);
+    assert_eq!(t.server.held("Q0RX/6").len(), 3, "the other days go");
+    assert_eq!(t.s.view().note, words::note_left_as_held(1));
+    // Shortened rather than gone: the server says it holds a longer one, and it is left too.
+    fs::write(t.s.folder.join("ALL.TXT"), home(1) + &rx(at(5), "CQ Q0HF FN42")).unwrap();
+    t.press();
+    assert_eq!(t.server.held("Q0RX/5"), before);
+}
+
+// Promise 3: a day the folder does not touch is sent byte for byte as without it, and home's
+// lines on a day it does touch keep home's locator.
+#[test]
+fn the_usual_files_go_as_before_beside_a_folder() {
+    let run = |folder: bool| {
+        let t = Trip::new();
+        append(&t.s.folder.join("ALL.TXT"), &(home(2) + &home(5)));
+        if folder {
+            t.choose(4, 8);
+        }
+        t.press();
+        let posted = t.server.posted.lock().unwrap().clone();
+        posted
+    };
+    let (without, with) = (run(false), run(true));
+    assert_eq!(with[..2], without[..2]);
+    let day5: Vec<&String> = with.iter().filter(|p| p.contains("Q2LF")).collect();
+    assert_eq!(day5.len(), 1);
+    for b in parsed(day5[0]) {
+        assert_eq!(b["me"], if lines_of(&[b.clone()]).iter().any(|l| l.2.contains("Q0H")) { "EN52" } else { "AJ10" });
+    }
+}
+
+/// With "Send contact outcomes" off, a day that was sent with what I sent is not sent again.
+#[test]
+fn a_day_kept_with_my_transmissions_is_not_sent_again_while_outcomes_are_off() {
+    let t = Trip::new();
+    t.choose(4, 8);
+    t.press();
+    t.s.set(|s| s.send_outcomes = false);
+    append(&t.chosen.join("laptop").join("ALL.TXT"), &rx(at(9) + 40_000, "CQ Q2NEW FN42"));
+    fs::write(t.chosen.join("own").join("ALL.TXT"), rx(at(5) + 60, "CQ Q2NEW FN42")).unwrap();
+    let posts = t.server.posts();
+    t.press();
+    assert!(t.server.posted.lock().unwrap()[posts..].iter().all(|p| !p.contains("\"msg\":\"CQ Q0RX AJ10\"")));
+    assert_eq!(t.s.view().note, words::note_left_as_held(1));
+}
+
+/// A split day is never sent again with the number of parts held, but with one more: the server
+/// compares part by part, and could keep some of each.
+#[test]
+fn a_day_split_before_is_split_another_way_when_it_grows() {
+    let lines: Vec<String> = (0..400).map(|i| format!(r#"{{"n":{i},"pad":"{}"}}"#, "x".repeat(i % 37))).collect();
+    let cap = history::pack(&lines, usize::MAX).unwrap()[0].gz.len() / 2;
+    let n = history::pack(&lines, cap).unwrap().len();
+    let other = history::pack_unless(&lines, cap, &|p| p[0].of as usize == n).unwrap();
+    assert_eq!(other.len(), n + 1);
+}
+
+/// A slot whose only line the usual files hold too is not said to be silent in the folder.
+#[test]
+fn a_slot_whose_line_is_left_out_is_not_sent_as_silent() {
+    let t = Trip::new();
+    append(&t.s.folder.join("ALL.TXT"), &rx(at(5) + 15, "CQ Q0HF FN42"));
+    let lines = tx(at(5) - 15, "CQ Q0RX AJ10") + &rx(at(5), "CQ Q2NEW FN42") + &rx(at(5) + 15, "CQ Q0HF FN42") + &rx(at(5) + 45, "CQ Q2NEW FN42");
+    fs::write(t.chosen.join("laptop").join("ALL.TXT"), lines).unwrap();
+    t.choose(5, 5);
+    t.press();
+    let day5 = t.server.posted.lock().unwrap().last().unwrap().clone();
+    let empty: Vec<u64> = parsed(&day5).iter().filter(|b| b["me"] == "AJ10").flat_map(|b| b["slots"].as_array().unwrap().clone()).filter(|s| s["dec"] == serde_json::json!([])).map(|s| s["t"].as_f64().unwrap() as u64).collect();
+    assert_eq!(empty, [at(5) + 30], "{day5}");
+}
+
+/// A reply lost: the server took a trip's day, this program does not know it. The next press,
+/// with more in the folder, still holds all of it.
+#[test]
+fn a_trip_day_whose_reply_was_lost_loses_nothing_when_more_is_added() {
+    struct Deaf(Server);
+    impl Http for Deaf {
+        fn post_json(&self, u: &str, b: &str) -> Result<Reply, String> {
+            self.0.post_json(u, b)
+        }
+        fn post_gzip(&self, u: &str, k: &str, b: &[u8]) -> Result<Reply, String> {
+            let _ = self.0.post_gzip(u, k, b);
+            Err("timed out".into())
+        }
+    }
+    let mut t = Trip::new();
+    t.choose(5, 5);
+    fs::write(t.s.folder.join("ALL.TXT"), "").unwrap();
+    let deaf = Deaf(std::mem::take(&mut t.server));
+    t.s.core().history_press().unwrap();
+    let found = || t.s.found();
+    core::history_pass(&t.s.core, &deaf, T0, &found, &mut |_| {});
+    t.server = deaf.0;
+    let before: BTreeSet<Line> = t.server.held("Q0RX/5").into_iter().collect();
+    assert_eq!(before.len(), 3);
+    // The laptop's copy is replaced by another file, longer than what went.
+    fs::write(t.chosen.join("laptop").join("ALL.TXT"), (1..60).map(|k| rx(at(5) + 7200 + 30 * k, "CQ Q2XYZ FN42")).collect::<String>() + &tx(at(5) + 9000 + 15, "CQ Q0RX AJ10")).unwrap();
+    t.press();
+    let after: BTreeSet<Line> = t.server.held("Q0RX/5").into_iter().collect();
+    assert!(before.is_subset(&after) && after.len() == 63, "{}", after.len());
+}
+
+/// The usual files hold a version of a day this program did not send as it is now (an earlier
+/// version's): it goes first, as it would without the folder, and then the trip's lines.
+#[test]
+fn a_day_that_grew_since_it_was_sent_goes_first_and_the_trip_after_it() {
+    let t = Trip::new();
+    append(&t.s.folder.join("ALL.TXT"), &home(5));
+    t.press();
+    append(&t.s.folder.join("ALL.TXT"), &rx(at(5) + 60, "CQ Q0HNEW FN42"));
+    t.choose(4, 8);
+    t.press();
+    assert_eq!(t.server.held("Q0RX/5").len(), 6);
+    assert_eq!(t.s.view().note, "");
+}
+
+/// The file erased in the middle of an hour sent live: its first hour is not whole, so nothing
+/// of it goes from the folder's copy.
+#[test]
+fn an_hour_the_own_file_was_erased_in_is_not_taken() {
+    let mut t = Trip::new();
+    for d in LIVE_FROM..10 {
+        t.live(d);
+        if d == 5 {
+            t.own_copy();
+            fs::write(t.s.folder.join("ALL.TXT"), rx(at(5) + 1800, "CQ Q0HAF FN42")).unwrap();
+        }
+    }
+    t.choose(5, 5);
+    t.press();
+    assert!(t.proof().iter().all(|l| l.0 % DAY != 3 * 3600));
+}
+
+/// 0.5.1 kept a shorter version as if the server had taken it. From now on the ledger says so.
+#[test]
+fn a_version_the_server_did_not_take_is_never_taken_for_what_it_holds() {
+    let t = Trip::new();
+    append(&t.s.folder.join("ALL.TXT"), &home(5));
+    t.press();
+    fs::write(t.s.folder.join("ALL.TXT"), home(1) + &rx(at(5), "CQ Q0HF FN42")).unwrap();
+    t.press();
+    let before = t.server.held("Q0RX/5");
+    assert_eq!(before.len(), 2);
+    t.choose(5, 5);
+    t.press();
+    assert_eq!(t.server.held("Q0RX/5"), before);
+    assert_eq!(t.s.view().note, words::note_left_as_held(1));
+}
+
+/// A batch that waits and was never tried: its hour is not noted yet, but it counts.
+#[test]
+fn a_batch_waiting_and_never_tried_does_not_go_as_history() {
+    let mut t = Trip::new();
+    t.live(2);
+    let found = t.s.found();
+    t.s.core().poll_files(&mut t.reader, at(5) - 5, &found);
+    append(&t.s.folder.join("ALL.TXT"), &home(5));
+    t.s.core().poll_files(&mut t.reader, at(5) + 44, &found);
+    t.s.core().tick(at(5) + 200);
+    t.own_copy();
+    t.choose(5, 5);
+    t.press();
+    assert_eq!(t.server.held("Q0RX/5").len(), 3, "the laptop's");
+    core::heard_pass(&t.s.core, &t.server, at(5) + 5000);
+    assert!(t.server.live_lines().iter().any(|l| l.0 / DAY == D1 / DAY + 5));
+    t.proof();
+}
+
+/// Lines from before live began that the folder and the usual files both hold go once.
+#[test]
+fn a_copy_of_the_usual_files_in_the_folder_adds_nothing_to_them() {
+    let t = Trip::new();
+    append(&t.s.folder.join("ALL.TXT"), &(home(4) + &home(5)));
+    t.own_copy();
+    t.choose(4, 8);
+    t.press();
+    assert_eq!(t.proof(), whole_trip());
+    assert_eq!(t.server.held("Q0RX/5").len(), 5);
 }

@@ -38,6 +38,7 @@ fn the_draft_wording_is_exactly_this() {
     );
     assert_eq!(note_off(2), "The server is not collecting decodes now. They are kept and will be tried again in 2 minutes.");
     assert_eq!(note_failed("the server answered 500", 4), "Decodes not sent: the server answered 500. They are kept and will be tried again in 4 minutes.");
+    assert_eq!(note_failed(&hour_not_noted("disk full"), 2), "Decodes not sent: the hour they are from could not be noted on this computer (disk full). They are kept and will be tried again in 2 minutes.");
     assert_eq!(note_refused(3, 400), "The server refused 3 batch(es) of decodes as invalid (400). They were removed.");
     assert_eq!(note_unwritten("disk full"), "Decodes could not be kept for sending: disk full");
 }

@@ -59,6 +59,12 @@ pub fn note_failed(why: &str, minutes: u64) -> String {
     format!("Decodes not sent: {why}. They are kept and will be tried again in {minutes} minutes.")
 }
 
+/// DRAFT (decision 273): why batches wait when the hour they are from cannot be noted; the
+/// middle of [`note_failed`].
+pub fn hour_not_noted(why: &str) -> String {
+    format!("the hour they are from could not be noted on this computer ({why})")
+}
+
 pub fn note_refused(batches: usize, status: u16) -> String {
     format!("The server refused {batches} batch(es) of decodes as invalid ({status}). They were removed.")
 }

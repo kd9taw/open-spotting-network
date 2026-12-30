@@ -167,9 +167,9 @@ fn history_locate(shared: State<Shared>, call: String, given: String, from: Stri
 
 /// A folder of ALL.TXT files to read beside the usual ones, or none (decision 270).
 #[tauri::command]
-fn history_folder(shared: State<Shared>, typed: String) -> Result<View, String> {
+fn history_folder(shared: State<Shared>, typed: String, first: String, last: String) -> Result<View, String> {
     let mut core = shared.core.lock().unwrap();
-    core.history_folder(&typed)?;
+    core.history_folder(&typed, &first, &last)?;
     Ok(core.view(now()))
 }
 

@@ -188,12 +188,14 @@ describe("the days that show no locator, and the folder", () => {
     expect((await openWindow(answered()))("history-locate").hidden).toBe(true);
   });
 
-  it("gives the folder as typed, and none while a run is on", async () => {
+  it("gives the folder and the trip's dates as typed, and none while a run is on", async () => {
     history = { phase: "idle", groups: [] };
     const $ = await openWindow(answered());
     $("history-folder").value = "/trip";
+    $("history-folder-first").value = "2026-11-08";
+    $("history-folder-last").value = "2026-11-12";
     await $("history-folder-form").fire("submit");
-    expect(calls).toEqual(["state", `history_folder ${JSON.stringify({ typed: "/trip" })}`]);
+    expect(calls).toEqual(["state", `history_folder ${JSON.stringify({ typed: "/trip", first: "2026-11-08", last: "2026-11-12" })}`]);
     history = { phase: "sending", groups: [] };
     expect((await openWindow(answered()))("history-folder-use").disabled).toBe(true);
   });

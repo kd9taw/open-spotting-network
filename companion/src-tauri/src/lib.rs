@@ -15,6 +15,7 @@ pub mod history;
 pub mod history_words;
 pub mod http;
 pub mod listener;
+pub mod live_hours;
 pub mod outbox;
 pub mod score;
 pub mod settings;

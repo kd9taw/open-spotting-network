@@ -14,8 +14,9 @@ use osn_wsjtx::HeardReader;
 use osn_wsjtx::{Message, ProgramSettings, Session};
 use serde::Serialize;
 
-use crate::history::{self, Group, Ledger};
+use crate::history::{self, Group, Kept as KeptDay, Ledger, Trip};
 use crate::history_words as history_words;
+use crate::live_hours::{hours_of, LiveHours, Noted};
 
 use crate::files::{Event, FileState, Program, Reader};
 use crate::heard_outbox::{HeardOutbox, Kept, Settled};
@@ -185,7 +186,7 @@ struct HistoryRun {
     /// Kept from run to run, so that an answer can be put right until its day is sent.
     unlocated: BTreeSet<(String, String)>,
     /// The folder the operator chose, read beside the usual ones. Never kept on disk.
-    folder: Option<PathBuf>,
+    folder: Option<Trip>,
     /// The locator set in the decoding program when the run started.
     grid: String,
     files: u64,
@@ -198,6 +199,8 @@ struct HistoryRun {
     settings: u64,
     refused: u64,
     unreadable: u64,
+    /// Lines of the folder left out as sent live, or perhaps; none without a folder.
+    left_out: Option<u64>,
 }
 
 /// What a history pass needs from the core when it starts.
@@ -209,7 +212,10 @@ pub struct HistoryJob {
     pub grid: String,
     /// Nothing stamped at or after this is sent: live `heard` holds it.
     pub before: u64,
-    pub folder: Option<PathBuf>,
+    pub folder: Option<Trip>,
+    /// The hours sent live, with those waiting to be.
+    pub noted: Noted,
+    pub data_dir: PathBuf,
 }
 
 /// What became of one request of the history upload.
@@ -322,6 +328,8 @@ pub struct Core {
     /// When a decode last came over UDP.
     last_udp_decode: Option<u64>,
     heard_outbox: HeardOutbox,
+    /// The hours whose decodes were sent live (decision 273).
+    live_hours: LiveHours,
     /// Builds the `heard` batches while sending them is on, for one station, decoding
     /// program and source at a time.
     heard: Option<(HeardKey, HeardReader)>,
@@ -394,6 +402,7 @@ impl Core {
         // so an install that had sent some is asked, once, to send it again. Decided on the
         // first opening after the first screen, from the ledger 0.4.0 left; kept at once.
         let ledger = Ledger::load(data_dir);
+        let live_hours = LiveHours::open(config_dir, settings.hours_from);
         if settings.first_run_seen && settings.history_notice.is_none() {
             settings.history_notice = Some(!ledger.done.is_empty());
             let _ = settings.save(&settings_path);
@@ -439,6 +448,7 @@ impl Core {
             programs: HashMap::new(),
             last_udp_decode: None,
             heard_outbox: HeardOutbox::new(data_dir),
+            live_hours,
             heard: None,
             heard_counts: HeardCounts::default(),
             heard_note: String::new(),
@@ -466,6 +476,7 @@ impl Core {
         new.upgrade_notice = self.settings.upgrade_notice;
         new.heard_notice = self.settings.heard_notice;
         new.heard_from = self.settings.heard_from;
+        new.hours_from = self.settings.hours_from;
         new.history_notice = self.settings.history_notice;
         new.validate()?;
         new.save(&self.settings_path).map_err(|e| format!("The settings could not be saved: {e}"))?;
@@ -570,6 +581,8 @@ impl Core {
                 self.settings.heard_from = Some((now / 60 * 60).saturating_sub(60));
                 let _ = self.settings.save(&self.settings_path);
             }
+            // If the note cannot be written now, it is tried again before anything is sent.
+            let _ = self.note_live_hours(now, &[]);
             self.let_heard_go();
             let builder = HeardBuilder::new(&key.0, &key.1, APP, key.2);
             let reader = if key.3 { HeardReader::from_udp(builder) } else { HeardReader::new(builder) };
@@ -607,9 +620,32 @@ impl Core {
         if batch.is_empty() {
             return None;
         }
+        if let Err(e) = self.note_live_hours(now, &batch) {
+            let wait = self.heard_waits();
+            self.next_heard_at = now + wait;
+            self.heard_note = words::note_failed(&words::hour_not_noted(&e.to_string()), wait.div_ceil(60));
+            return None;
+        }
         self.next_heard_at = now + HEARD_EVERY_S;
         self.heard_taken_at = self.heard_outbox.clears();
         Some((url(&self.settings.server, "/v0/heard"), batch))
+    }
+
+    /// Notes the hours of `batch`, about to be sent, and that the noting has begun.
+    fn note_live_hours(&mut self, now: u64, batch: &[String]) -> io::Result<()> {
+        self.live_hours.note(now, &hours_of(batch.iter().map(String::as_str)))?;
+        if self.settings.hours_from.is_none() {
+            self.settings.hours_from = self.live_hours.noted().from;
+            // If it cannot be kept, it is tried again at the next start.
+            let _ = self.settings.save(&self.settings_path);
+        }
+        Ok(())
+    }
+
+    /// The wait after another failure to send: twice the last, up to a bound.
+    fn heard_waits(&mut self) -> u64 {
+        self.heard_wait = if self.heard_wait == 0 { HEARD_FIRST_WAIT_S } else { (self.heard_wait * 2).min(HEARD_LONGEST_WAIT_S) };
+        self.heard_wait
     }
 
     /// Whether the batch `heard_request` last gave may still be posted: sending is on, and
@@ -644,10 +680,7 @@ impl Core {
                 count(&mut self.heard_counts, &settled);
                 let wait = match &kept {
                     Kept::Limited(after, _) => after.unwrap_or(HEARD_EVERY_S).max(HEARD_EVERY_S),
-                    Kept::Off | Kept::Failed(_) => {
-                        self.heard_wait = if self.heard_wait == 0 { HEARD_FIRST_WAIT_S } else { (self.heard_wait * 2).min(HEARD_LONGEST_WAIT_S) };
-                        self.heard_wait
-                    }
+                    Kept::Off | Kept::Failed(_) => self.heard_waits(),
                 };
                 self.next_heard_at = now + wait;
                 let minutes = wait.div_ceil(60);
@@ -765,19 +798,27 @@ impl Core {
         }
     }
 
-    /// The operator chose a folder to read beside the usual ones, or none (decision 270). Its
-    /// files are read only once "Send history" is pressed.
-    pub fn history_folder(&mut self, typed: &str) -> Result<(), String> {
+    /// The operator chose a folder to read beside the usual ones, with the first and last UTC
+    /// day of the trip (decision 273), or none. Its files are read only once "Send history" is
+    /// pressed, and only those days of them are used.
+    pub fn history_folder(&mut self, typed: &str, first: &str, last: &str) -> Result<(), String> {
         // Windows' "Copy as path" puts the path in quotes.
         let path = typed.trim().trim_matches('"');
-        let folder = (!path.is_empty()).then(|| PathBuf::from(path));
-        if let Some(dir) = &folder {
+        let mut folder = None;
+        if !path.is_empty() {
+            let dir = PathBuf::from(path);
             if !dir.is_dir() {
                 return Err(history_words::no_folder(path));
             }
-            if history::all_txt_files(&history::chosen_folders(dir)).is_empty() {
+            if history::all_txt_files(&history::chosen_folders(&dir)).is_empty() {
                 return Err(history_words::no_files_in(path));
             }
+            let days = history::day_of(first.trim()).zip(history::day_of(last.trim()));
+            let (first, last) = days.ok_or(history_words::NEED_DATES)?;
+            if first > last {
+                return Err(history_words::DATES_REVERSED.to_string());
+            }
+            folder = Some(Trip { dir, first, last });
         }
         self.history.folder = folder;
         self.history.unlocated.clear();
@@ -823,21 +864,19 @@ impl Core {
         let grid: String = grid.chars().take(4).collect();
         let HistoryRun { ledger, unlocated, folder, .. } = std::mem::take(&mut self.history);
         self.history = HistoryRun { phase: Phase::Reading, busy: true, ledger, unlocated, folder: folder.clone(), grid: grid.to_ascii_uppercase(), ..HistoryRun::default() };
-        Some(HistoryJob { url: history_url, key, call, grid, before: self.settings.heard_from.unwrap_or(now), folder })
+        // The hours are read together with what waits: a batch is noted before it leaves.
+        let mut noted = self.live_hours.noted().clone();
+        noted.hours.extend(hours_of(self.heard_outbox.text().lines()));
+        Some(HistoryJob { url: history_url, key, call, grid, before: self.settings.heard_from.unwrap_or(now), folder, noted, data_dir: self.data_dir.clone() })
     }
 
     /// The first reading is done.
     pub fn history_scanned(&mut self, scan: &history::Scan) {
         let h = &mut self.history;
         (h.files, h.bytes, h.from, h.groups) = (scan.files, scan.bytes, scan.from.clone(), scan.groups.clone());
+        h.left_out = h.folder.as_ref().map(|_| scan.left_out);
         if h.phase == Phase::Reading {
             h.phase = Phase::Sending;
-            // The usual files always hold lines live has sent; a chosen folder's may be a whole trip.
-            if let Some((folder, live)) = h.folder.as_ref().zip(self.settings.heard_from) {
-                if scan.past_before.iter().any(|f| f.starts_with(folder)) {
-                    h.note = history_words::note_live_began(&history::date(live / 86_400));
-                }
-            }
         }
     }
 
@@ -875,10 +914,12 @@ impl Core {
     /// it holds is listed in the ledger and never sent again; anything else stops the run.
     pub fn history_result(&mut self, key: &str, hash: &str, result: Result<Reply, String>) -> HistoryOutcome {
         let (outcome, kept) = match result {
-            Ok(r) if r.ok() => {
-                let held = serde_json::from_str::<serde_json::Value>(&r.body).ok().and_then(|v| v["result"].as_str().map(|s| s != "stored" && s != "replaced")).unwrap_or(false);
-                (if held { HistoryOutcome::Held } else { HistoryOutcome::Stored }, hash.to_string())
-            }
+            Ok(r) if r.ok() => match serde_json::from_str::<serde_json::Value>(&r.body).ok().as_ref().and_then(|v| v["result"].as_str()) {
+                Some("have it") => (HistoryOutcome::Held, hash.to_string()),
+                None | Some("stored" | "replaced") => (HistoryOutcome::Stored, hash.to_string()),
+                // It holds another version: which one is not known here.
+                Some(_) => (HistoryOutcome::Held, format!("longer:{hash}")),
+            },
             Ok(r) if r.status == 400 || r.status == 413 => (HistoryOutcome::Refused, format!("refused:{hash}")),
             Ok(r) => return self.history_stop(&r.refusal()),
             Err(e) => return self.history_stop(&format!("the server could not be reached ({e})")),
@@ -890,6 +931,20 @@ impl Core {
         }
         self.history.ledger = ledger;
         outcome
+    }
+
+    /// The server answered for every part of `day` (`<callsign>/<day>`), sent as `lines` with a
+    /// trip's among them.
+    pub fn history_trip_sent(&mut self, day: &str, lines: &[String]) -> HistoryOutcome {
+        self.history.ledger.trip_sent(day, lines);
+        match self.history.ledger.save(&self.data_dir) {
+            Ok(()) => HistoryOutcome::Stored,
+            Err(e) => self.history_stop(&format!("what was sent could not be noted on this computer ({e})")),
+        }
+    }
+
+    pub fn history_ledger(&self) -> &Ledger {
+        &self.history.ledger
     }
 
     fn history_stop(&mut self, why: &str) -> HistoryOutcome {
@@ -930,6 +985,13 @@ impl Core {
         }
     }
 
+    /// What the operator should know of a run read to its end.
+    pub fn history_remarks(&mut self, remarks: &[String]) {
+        if self.history.phase == Phase::Done {
+            self.history.note = remarks.join(" ");
+        }
+    }
+
     fn history_view(&self) -> HistoryView {
         let h = &self.history;
         let line = match h.phase {
@@ -946,12 +1008,16 @@ impl Core {
                 settings: h.settings,
                 refused: h.refused,
                 unreadable: h.unreadable,
+                left_out: h.left_out,
             }),
         };
         // Listed between runs only, so that no box changes under the operator's hands. A callsign
         // to be ticked is asked about once it is.
         let running = matches!(h.phase, Phase::Reading | Phase::Sending);
-        let asked = |call: &str| !h.groups.iter().any(|g| g.group == call) || h.ledger.ticked.contains(call);
+        let asked = |call: &str| {
+            let call = call.strip_suffix(history_words::FROM_FOLDER).unwrap_or(call);
+            !h.groups.iter().any(|g| g.group == call) || h.ledger.ticked.contains(call)
+        };
         let mut rows: BTreeMap<(&str, String), Vec<&str>> = BTreeMap::new();
         for (call, day) in h.unlocated.iter().filter(|(call, _)| !running && asked(call)) {
             rows.entry((call, self.history_grid(call, day).unwrap_or_default())).or_default().push(day);
@@ -984,7 +1050,7 @@ impl Core {
             note: h.note.clone(),
             groups: h.groups.iter().map(|g| HistoryGroup { group: g.group.clone(), label: history_words::group(&g.group, g.days, &g.from, &g.to), ticked: h.ledger.ticked.contains(&g.group) }).collect(),
             locate,
-            folder: h.folder.as_ref().map_or_else(String::new, |f| history_words::folder_now(&f.display().to_string())),
+            folder: h.folder.as_ref().map_or_else(String::new, |t| history_words::folder_now(&t.dir.display().to_string(), &history::date(t.first), &history::date(t.last))),
             unreadable: h.unreadable,
             refused: h.refused,
             // It says the text of my transmissions is sent: only while it is.
@@ -1716,28 +1782,32 @@ pub fn save_station(core: &Mutex<Core>, http: &dyn Http, settings: Settings, now
 /// one request each `history::PACE_S` seconds (`wait` is how it waits), and stops at once
 /// when paused or switched off, the reading of the files included. A JTDX whose settings say
 /// it writes only the decodes that hold my callsign is not read, as live sends nothing from
-/// it. The files in the folder the operator chose, if any, are read with them. A day whose
-/// locator would come from the settings waits for the operator's (decision 270). The core is
-/// never held while a file is read or a request is on its way.
+/// it. The files in the folder the operator chose, if any, are read beside them, for the days
+/// of the trip (decision 273). A day whose locator would come from the settings waits for the
+/// operator's (decision 270). The core is never held while a file is read or a request is on
+/// its way.
 pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn Fn() -> Vec<(Program, PathBuf)>, wait: &mut dyn FnMut(u64)) {
     let Some(job) = core.lock().unwrap().history_job(now) else { return };
     let end = |done: bool, unreadable: u64, note: Option<String>| core.lock().unwrap().history_end(done, unreadable, note);
     let go = || core.lock().unwrap().history_going();
     // A pause or a switch turned off while reading: the note is already set.
     let failed = |e: io::Error, unreadable: u64| end(false, unreadable, (e.kind() != io::ErrorKind::Interrupted).then(|| history_words::note_unreadable_file(&e.to_string())));
-    let mut found: Vec<(Program, PathBuf)> =
+    let found: Vec<(Program, PathBuf)> =
         found().into_iter().filter(|(p, dir)| !(*p == Program::Jtdx && core.lock().unwrap().jtdx_writes_only_mine(&crate::files::instance(dir)))).collect();
-    found.extend(job.folder.iter().flat_map(|dir| history::chosen_folders(dir)));
     let files = history::all_txt_files(&found);
-    if files.is_empty() {
+    let trip_files = job.folder.as_ref().map(|t| history::all_txt_files(&history::chosen_folders(&t.dir))).unwrap_or_default();
+    if files.is_empty() && trip_files.is_empty() {
         return end(false, 0, Some(history_words::NOTE_NO_FILES.to_string()));
     }
-    let scan = match history::scan(&files, &job.call, job.before, &go) {
+    let mut sift = job.folder.as_ref().map(|t| history::Sift::new(t, job.before, job.noted.clone(), now));
+    let scan = match history::scan(&files, sift.as_mut().map(|s| (&trip_files[..], s)), &job.call, job.before, &go) {
         Ok(scan) => scan,
         Err(e) => return failed(e, 0),
     };
     core.lock().unwrap().history_scanned(&scan);
-    let mut days = match history::Days::open(&files, &job.call, job.before, now) {
+    let opened = history::Days::open(&files, &job.call, job.before, now)
+        .and_then(|usual| Ok((usual, sift.as_ref().map(|s| history::Days::of_trip(&trip_files, s, &job.call, now)).transpose()?)));
+    let (mut days, mut trip_days) = match opened {
         Ok(days) => days,
         Err(e) => return failed(e, 0),
     };
@@ -1745,79 +1815,195 @@ pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn F
     let mut sent_one = false;
     // JTDX lines left out as written with "decoded messages" off, counted with those not used.
     let mut left_out = 0;
+    // Days of the trip not sent, as the server holds a version that cannot be added to.
+    let mut left_as_held = 0;
+    // The next day of each, read and not yet sent; `true` once its files are at their end.
+    let (mut usual_next, mut usual_end) = (None, false);
+    let (mut trip_next, mut trip_end) = (None, trip_days.is_none());
     loop {
-        let day = match days.next_day(&go) {
-            Ok(Some(day)) => day,
-            Ok(None) => break,
-            Err(e) => return failed(e, days.unreadable() + left_out),
+        let unreadable = |days: &history::Days, trip: &Option<history::Days>, left_out: u64| days.unreadable() + trip.as_ref().map_or(0, history::Days::unreadable) + left_out;
+        if usual_next.is_none() && !usual_end {
+            match days.next_day(&go) {
+                Ok(day) => (usual_end, usual_next) = (day.is_none(), day),
+                Err(e) => return failed(e, unreadable(&days, &trip_days, left_out)),
+            }
+        }
+        if let Some(of_trip) = trip_days.as_mut().filter(|_| trip_next.is_none() && !trip_end) {
+            match of_trip.next_day(&go) {
+                Ok(day) => (trip_end, trip_next) = (day.is_none(), day.map(|d| (d, of_trip.left.clone()))),
+                Err(e) => return failed(e, unreadable(&days, &trip_days, left_out)),
+            }
+        }
+        let Some(at) = usual_next.iter().map(|d| d.day).chain(trip_next.iter().map(|(d, _)| d.day)).min() else { break };
+        let usual_day = usual_next.take_if(|d| d.day == at);
+        let trip_day = trip_next.take_if(|(d, _)| d.day == at);
+        // The day's shares by callsign: the usual files', and the trip's (`true`).
+        let make = |tx_text: bool| {
+            let mut calls: BTreeMap<String, Vec<(osn_wsjtx::DayPart, bool)>> = BTreeMap::new();
+            for part in usual_day.iter().flat_map(|d| history::day_parts(d, &scan.usual, today, APP, job.before, tx_text)) {
+                calls.entry(part.call.clone()).or_default().push((part, false));
+            }
+            if let Some((day, heard)) = &trip_day {
+                for mut part in history::day_parts(day, &scan.trip, today, APP, now, tx_text) {
+                    history::without_false_silence(&mut part.batches, heard);
+                    calls.entry(part.call.clone()).or_default().push((part, true));
+                }
+            }
+            calls.into_iter().collect::<Vec<_>>()
         };
         // Decision 212 (answer 3): my transmissions' text only while outcomes are sent, asked
         // again before every request: turned off, the rest of the day is made again without it.
         let mut tx_text = core.lock().unwrap().settings().sends_outcomes();
-        let mut parts = history::day_parts(&day, &scan, today, APP, job.before, tx_text);
+        let mut calls = make(tx_text);
         let mut next = 0;
-        'parts: while let Some(part) = parts.get(next) {
+        // The first time a callsign's day is taken: its shares are counted once.
+        let mut counted = 0;
+        'calls: while let Some((call, shares)) = calls.get(next) {
             next += 1;
-            let skipped = part.other_call && !core.lock().unwrap().history_ticked(&part.group);
-            // A day not ticked is made only to know whether to ask for its locator.
-            if skipped && (!part.settings || part.batches.is_empty()) {
-                core.lock().unwrap().history_counted(HistoryOutcome::Stop, false);
-                continue;
-            }
-            if !skipped {
-                left_out += part.mine_only;
-            }
-            if part.batches.is_empty() {
-                continue;
-            }
-            // What the day is listed under: today's callsign for a day with no transmission.
-            let listed = if part.other_call { &part.group } else { &part.call };
-            let given = if part.settings { core.lock().unwrap().history_grid(listed, &part.date) } else { None };
-            let mut batches = part.batches.clone();
-            if let Some(grid) = &given {
-                batches.iter_mut().for_each(|b| b.batch.me = grid.clone());
-            }
-            let lines: Vec<String> = batches.iter().map(|b| serde_json::to_string(b).expect("batches are plain data")).collect();
-            let Some(pieces) = history::pack(&lines, history::MAX_PART_GZ) else {
-                core.lock().unwrap().history_counted(if skipped { HistoryOutcome::Stop } else { HistoryOutcome::Refused }, false);
-                continue;
+            let first_time = next > counted;
+            counted = counted.max(next);
+            let date = history::date(at);
+            let day_key = format!("{call}/{date}");
+            let key_of = |piece: &history::Piece| format!("{day_key}.{}of{}", piece.part, piece.of);
+            let kept = KeptDay::open(&job.data_dir, call, &date);
+            let was_trip = !kept.lines.is_empty() || kept.damaged || core.lock().unwrap().history_ledger().trips.contains_key(&day_key);
+            let count = |outcome| {
+                if first_time {
+                    core.lock().unwrap().history_counted(outcome, false);
+                }
             };
-            let key_of = |piece: &history::Piece| format!("{}/{}.{}of{}", part.call, part.date, piece.part, piece.of);
-            // Sent before, for a day that shows no locator whichever one it went with.
-            let sent_before = |piece: &history::Piece| {
-                let (core, key) = (core.lock().unwrap(), key_of(piece));
-                core.history_has(&key, &piece.hash) || part.settings && core.history_has_length(&key, &piece.hash)
-            };
-            if part.settings {
-                let still = !pieces.iter().all(sent_before);
-                core.lock().unwrap().history_unlocated(listed, &part.date, still);
-                if still && given.is_none() && !skipped {
-                    core.lock().unwrap().history_waits();
+            // The batches ready to go, the usual files' and the trip's; the days whose locator
+            // came from the operator or the settings, as listed.
+            let (mut usual, mut of_trip) = (Vec::new(), Vec::new());
+            let mut located: Vec<String> = Vec::new();
+            for (part, from_trip) in shares {
+                let skipped = part.other_call && !core.lock().unwrap().history_ticked(&part.group);
+                // A day not ticked is made only to know whether to ask for its locator.
+                if skipped && (!part.settings || part.batches.is_empty()) {
+                    count(HistoryOutcome::Stop);
+                    continue;
+                }
+                if !skipped && first_time {
+                    left_out += part.mine_only;
+                }
+                if part.batches.is_empty() {
+                    continue;
+                }
+                // What the day is listed under: today's callsign for a day with no transmission.
+                let listed = format!("{}{}", if part.other_call { &part.group } else { &part.call }, if *from_trip { history_words::FROM_FOLDER } else { "" });
+                let given = if part.settings { core.lock().unwrap().history_grid(&listed, &part.date) } else { None };
+                let mut batches = part.batches.clone();
+                if let Some(grid) = &given {
+                    batches.iter_mut().for_each(|b| b.batch.me = grid.clone());
+                }
+                if part.settings {
+                    // Sent before, whichever locator it went with.
+                    let still = if was_trip {
+                        !kept.not_held(&batches).is_empty()
+                    } else if *from_trip {
+                        true
+                    } else {
+                        let Some(pieces) = history::pack(&history::json_lines(&batches), history::MAX_PART_GZ) else {
+                            count(if skipped { HistoryOutcome::Stop } else { HistoryOutcome::Refused });
+                            continue;
+                        };
+                        let core = core.lock().unwrap();
+                        !pieces.iter().all(|p| core.history_has(&key_of(p), &p.hash) || core.history_has_length(&key_of(p), &p.hash))
+                    };
+                    core.lock().unwrap().history_unlocated(&listed, &part.date, still);
+                    if still && given.is_none() && !skipped {
+                        if first_time {
+                            core.lock().unwrap().history_waits();
+                        }
+                        continue;
+                    }
+                    located.push(listed);
+                }
+                if skipped {
+                    count(HistoryOutcome::Stop);
+                    continue;
+                }
+                if *from_trip { of_trip.extend(batches) } else { usual.extend(batches) }
+            }
+            if usual.is_empty() && of_trip.is_empty() {
+                continue;
+            }
+            let settings = !located.is_empty();
+            // The version of the day to send. With no line of a trip in it, now or before, it is
+            // the usual files' as ever. Otherwise the server may keep it over what it holds, so
+            // it must hold all of that: it is what was sent, with lines added.
+            let mut trip = was_trip || !of_trip.is_empty();
+            let mut lines = history::json_lines(&usual);
+            if trip {
+                let mut leave = kept.damaged || was_trip && kept.lines.is_empty();
+                if !kept.lines.is_empty() {
+                    let added = [kept.not_held(&usual), kept.not_held(&of_trip)].concat();
+                    if added.is_empty() && core.lock().unwrap().history_ledger().has_trip(&day_key, &kept.lines) {
+                        count(HistoryOutcome::Held);
+                        continue;
+                    }
+                    // What was sent with the text of my transmissions is not sent again while
+                    // "Send contact outcomes" is off.
+                    leave = !tx_text && kept.holds_text();
+                    lines = [kept.lines.clone(), history::json_lines(&added)].concat();
+                } else if !leave {
+                    let pieces = history::pack(&lines, history::MAX_PART_GZ).unwrap_or_default();
+                    let core = core.lock().unwrap();
+                    if core.history_ledger().holds_only(&day_key, &pieces, settings) {
+                        lines.extend(history::json_lines(&of_trip));
+                    } else if !pieces.is_empty() && !pieces.iter().all(|p| core.history_has(&key_of(p), &p.hash)) {
+                        // Held in a version not known here: the usual files' goes first, as it
+                        // would without the folder, and the trip's lines after it.
+                        trip = false;
+                    } else {
+                        leave = true;
+                    }
+                }
+                if leave {
+                    left_as_held += u64::from(!of_trip.is_empty());
                     continue;
                 }
             }
-            if skipped {
-                core.lock().unwrap().history_counted(HistoryOutcome::Stop, false);
+            let packed = if trip {
+                let core = core.lock().unwrap();
+                history::pack_unless(&lines, history::MAX_PART_GZ, &|p| core.history_ledger().split_so(&day_key, p))
+            } else {
+                history::pack(&lines, history::MAX_PART_GZ)
+            };
+            let Some(pieces) = packed else {
+                count(HistoryOutcome::Refused);
                 continue;
-            }
+            };
             let mut outcome = HistoryOutcome::Held;
+            let mut noted = !trip;
             for piece in pieces {
                 let key = key_of(&piece);
-                if sent_before(&piece) {
+                let sent_before = {
+                    let core = core.lock().unwrap();
+                    core.history_has(&key, &piece.hash) || !trip && settings && core.history_has_length(&key, &piece.hash)
+                };
+                if sent_before {
                     continue;
                 }
                 if sent_one {
                     wait(history::PACE_S);
                 }
                 if !core.lock().unwrap().history_may_send() {
-                    return end(false, days.unreadable() + left_out, None);
+                    return end(false, unreadable(&days, &trip_days, left_out), None);
                 }
                 if tx_text && !core.lock().unwrap().settings().sends_outcomes() {
                     // The same parts in the same order, without what was sent: this one again.
                     tx_text = false;
-                    parts = history::day_parts(&day, &scan, today, APP, job.before, false);
+                    calls = make(false);
                     next -= 1;
-                    continue 'parts;
+                    continue 'calls;
+                }
+                if !noted {
+                    // Before it goes: if the reply is lost, the server may hold it.
+                    if let Err(e) = kept.save(&lines) {
+                        return end(false, unreadable(&days, &trip_days, left_out), Some(history_words::note_stopped(&history_words::day_not_kept(&e.to_string()))));
+                    }
+                    noted = true;
                 }
                 sent_one = true;
                 let url = format!("{}?part={}&of={}&fmt={}", job.url, piece.part, piece.of, history::FORMAT);
@@ -1825,16 +2011,39 @@ pub fn history_pass(core: &Mutex<Core>, http: &dyn Http, now: u64, found: &dyn F
                 // Bound first: a guard in the match itself would still be held in `end`.
                 let answered = core.lock().unwrap().history_result(&key, &piece.hash, result);
                 match answered {
-                    HistoryOutcome::Stop => return end(false, days.unreadable() + left_out, None),
+                    HistoryOutcome::Stop => return end(false, unreadable(&days, &trip_days, left_out), None),
                     HistoryOutcome::Refused => outcome = HistoryOutcome::Refused,
                     HistoryOutcome::Stored if outcome == HistoryOutcome::Held => outcome = HistoryOutcome::Stored,
                     _ => {}
                 }
             }
+            if trip && core.lock().unwrap().history_trip_sent(&day_key, &lines) == HistoryOutcome::Stop {
+                return end(false, unreadable(&days, &trip_days, left_out), None);
+            }
+            if !trip && !of_trip.is_empty() {
+                // The usual files' are there now: the day again, with the trip's lines.
+                next -= 1;
+                continue;
+            }
             let mut core = core.lock().unwrap();
-            core.history_unlocated(listed, &part.date, false);
-            core.history_counted(outcome, part.settings);
+            for listed in located {
+                core.history_unlocated(&listed, &date, false);
+            }
+            core.history_counted(outcome, settings);
         }
     }
-    end(true, days.unreadable() + left_out, None);
+    let unreadable = days.unreadable() + trip_days.as_ref().map_or(0, history::Days::unreadable) + left_out;
+    let mut core = core.lock().unwrap();
+    core.history_end(true, unreadable, None);
+    let not_live = history::days_not_live(&scan.hours_after, &job.noted, now).into_iter().filter(|day| {
+        let date = format!("/{}", history::date(*day));
+        !core.history_ledger().trips.keys().any(|k| k.ends_with(&date))
+    });
+    let not_live = not_live.count() as u64;
+    let remarks = [
+        scan.unsure.then(|| history_words::NOTE_HOURS_LOST.to_string()),
+        (left_as_held > 0).then(|| history_words::note_left_as_held(left_as_held)),
+        (not_live > 0).then(|| history_words::note_not_sent_live(not_live)),
+    ];
+    core.history_remarks(&remarks.into_iter().flatten().collect::<Vec<_>>());
 }

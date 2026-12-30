@@ -38,7 +38,9 @@ pub const LOCATE_GRID: &str = "Locator";
 pub const LOCATE_BUTTON: &str = "Use this locator";
 
 /// DRAFT (decision 270): the folder the operator can choose.
-pub const FOLDER_TEXT: &str = "Files from another computer: copy them into a folder on this computer and give the folder's path here. The WSJT-X and JTDX ALL.TXT files in it, and in the folders directly inside it, are read together with the usual ones when you press \"Send history\". Keep the files' names as they are. The files are only read, never changed. The folder is forgotten when this program closes. Leave the box empty to read only the usual files.";
+pub const FOLDER_TEXT: &str = "Files from another computer: copy them into a folder on this computer and give the folder's path here, with the first and last day of the trip as UTC dates. Nothing outside those dates is taken from it. The WSJT-X and JTDX ALL.TXT files in it, and in the folders directly inside it, are read together with the usual ones when you press \"Send history\". Keep the files' names as they are. What this program already sent as it was heard is left out. The files are only read, never changed. The folder is forgotten when this program closes. Leave the box empty to read only the usual files.";
+pub const FOLDER_FIRST: &str = "First day";
+pub const FOLDER_LAST: &str = "Last day";
 pub const FOLDER_BUTTON: &str = "Use this folder";
 
 /// DRAFT (decision 212, answer 5): above the button, for an install that pressed "Send history"
@@ -85,14 +87,33 @@ pub fn no_files_in(path: &str) -> String {
     format!("No ALL.TXT file of WSJT-X or JTDX was found in {path}, or in the folders directly inside it. The files must have the names the programs give them, such as ALL.TXT, 2026-11-ALL.TXT or 202611_ALL.TXT.")
 }
 
-/// DRAFT (decision 270): the folder chosen.
-pub fn folder_now(path: &str) -> String {
-    format!("Also read when you press \"Send history\": {path}")
+/// DRAFT (decision 273): the trip's dates.
+pub const NEED_DATES: &str = "Give the first and the last day of the trip, as UTC dates. Without both, nothing in the folder is read.";
+pub const DATES_REVERSED: &str = "The first day of the trip is after the last. Put them in order.";
+
+/// DRAFT (decisions 270 and 273): the folder chosen.
+pub fn folder_now(path: &str, first: &str, last: &str) -> String {
+    format!("Also read when you press \"Send history\": {path}, from {first} to {last}")
 }
 
-/// DRAFT (decision 270): lines in the folder are later than where history stops (`date`).
-pub fn note_live_began(date: &str) -> String {
-    format!("The folder you chose holds lines from after this computer began sending what its radio decodes ({date}). \"Send history\" stops there, so those lines are not sent.")
+/// DRAFT (decision 273): the note of the hours sent live was lost.
+pub const NOTE_HOURS_LOST: &str = "This program's note of the hours it sent as they were heard was lost. For the time before that, a line in the folder is left out wherever it may have been sent already.";
+
+/// DRAFT (decision 273): why a run stopped before a day with the trip's lines, the middle of
+/// [`note_stopped`].
+pub fn day_not_kept(why: &str) -> String {
+    format!("a copy of the day could not be kept on this computer ({why})")
+}
+
+/// DRAFT (decision 273): days of a trip the server already holds in part, and which cannot be
+/// added to without the risk of losing some of that.
+pub fn note_left_as_held(days: u64) -> String {
+    format!("{days} day(s) of the trip were not sent. The server already holds a part of them that this program can no longer check, or must not send again while \"Send contact outcomes\" is off. What it holds is left as it is.")
+}
+
+/// DRAFT (decision 273): whole days in the usual files that were never sent.
+pub fn note_not_sent_live(days: u64) -> String {
+    format!("The files on this computer hold {days} day(s) that were not sent, because this program was closed or not sending then. To send them, give the folder they are in and the first and last day below.")
 }
 
 /// What a run has done so far.
@@ -108,14 +129,20 @@ pub struct Counts<'a> {
     pub settings: u64,
     pub refused: u64,
     pub unreadable: u64,
+    /// Lines of the chosen folder left out as sent live, or perhaps; none without a folder.
+    pub left_out: Option<u64>,
 }
 
 /// What a run has done, in one line.
 pub fn progress(c: &Counts) -> String {
-    let Counts { files, megabytes, from, sent, held, skipped, waiting, settings, refused, unreadable } = c;
-    format!(
+    let Counts { files, megabytes, from, sent, held, skipped, waiting, settings, refused, unreadable, left_out } = c;
+    let line = format!(
         "Found {files} file(s), {megabytes} MB, from {from}. Days sent: {sent}; already there: {held}; under another callsign, not ticked: {skipped}; waiting for their locator: {waiting}; sent with the locator you gave: {settings}; refused by the server: {refused}. Lines that could not be read: {unreadable}."
-    )
+    );
+    match left_out {
+        None => line,
+        Some(n) => format!("{line} Lines in the folder left out as sent when heard, or perhaps sent: {n}."),
+    }
 }
 
 /// One callsign's days, beside its box.
@@ -135,6 +162,9 @@ pub fn locate(call: &str, days: u64, from: &str, to: &str, grid: &str) -> String
     }
 }
 
+/// DRAFT (decision 273): added to a callsign whose days are from the chosen folder.
+pub const FROM_FOLDER: &str = " (from the folder)";
+
 /// The static words, as the window is given them.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Words {
@@ -152,6 +182,8 @@ pub struct Words {
     pub locate_grid: &'static str,
     pub locate_button: &'static str,
     pub folder_text: &'static str,
+    pub folder_first: &'static str,
+    pub folder_last: &'static str,
     pub folder_button: &'static str,
 }
 
@@ -170,5 +202,7 @@ pub const WORDS: Words = Words {
     locate_grid: LOCATE_GRID,
     locate_button: LOCATE_BUTTON,
     folder_text: FOLDER_TEXT,
+    folder_first: FOLDER_FIRST,
+    folder_last: FOLDER_LAST,
     folder_button: FOLDER_BUTTON,
 };

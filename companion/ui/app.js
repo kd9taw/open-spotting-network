@@ -225,6 +225,8 @@ function show(view) {
     $("history-locate-head").textContent = hw.locate_heading;
     $("history-locate-text").textContent = hw.locate_text;
     $("history-folder-text").textContent = hw.folder_text;
+    $("history-folder-first-label").textContent = hw.folder_first;
+    $("history-folder-last-label").textContent = hw.folder_last;
     $("history-folder-use").textContent = hw.folder_button;
   }
   const running = hist.phase === "reading" || hist.phase === "sending";
@@ -388,7 +390,7 @@ $("history-send").addEventListener("click", () => act("history_send"));
 $("history-pause").addEventListener("click", () => act("history_pause"));
 $("history-folder-form").addEventListener("submit", (e) => {
   e.preventDefault();
-  return act("history_folder", { typed: $("history-folder").value });
+  return act("history_folder", { typed: $("history-folder").value, first: $("history-folder-first").value, last: $("history-folder-last").value });
 });
 
 $("delete-unsent").addEventListener("click", async () => {

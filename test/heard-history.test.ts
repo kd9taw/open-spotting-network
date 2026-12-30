@@ -115,6 +115,18 @@ describe("a part is stored once per callsign and day", () => {
     expect((await unzip(`heard/v1/history/Q0TEST/${A}/${DAY}.gz`)).split("\n").filter(Boolean)).toHaveLength(2);
   });
 
+  // Decision 273: the server replaces by length alone, so the Companion only ever sends a held day
+  // again with batches added after those it holds (companion/src-tauri/tests/history.rs).
+  it("a day sent again with a trip's batches after its own keeps every line, also of one slot heard in two places", async () => {
+    const home = [batch({ settings: true })];
+    const trip = batch({ me: "AJ10", slots: [{ t: DAY_S + 3600, dec: [decode("CQ Q0XYZ FN42")] }, { t: DAY_S + 3615, dec: [decode("CQ Q0XYZ FN42")] }] });
+    await post(part(home), "?part=1&of=1&fmt=2");
+    expect((await post(part([...home, trip]), "?part=1&of=1&fmt=2")).body.result).toBe("replaced");
+    expect(await unzip(`heard/v1/history/Q0TEST/${A}/${DAY}.gz`)).toBe([...home, trip].map((l) => JSON.stringify(l)).join("\n") + "\n");
+    // What the Companion must never send: a longer part without them takes their place.
+    expect((await post(part([trip, batch({ band: "40m", dial: 7_074_000 }), batch({ band: "15m", dial: 21_074_000 })]), "?part=1&of=1&fmt=2")).body.result).toBe("replaced");
+  });
+
   it("a day split in parts stores each part under its number", async () => {
     expect((await post(part([batch()]), "?part=2&of=3")).status).toBe(200);
     expect([...objects.keys()]).toEqual([`heard/v1/history/Q0TEST/${A}/${DAY}.2of3.gz`]);

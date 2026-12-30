@@ -29,7 +29,7 @@ fn the_draft_wording_is_exactly_this() {
     assert_eq!(note_stopped("the server answered 503"), "Paused: the server answered 503. Press \"Send history\" to go on.");
     assert_eq!(note_unreadable_file("denied"), "The files could not be read: denied");
     assert_eq!(
-        progress(&Counts { files: 3, megabytes: 412, from: "2022-03-01", sent: 10, held: 2, skipped: 4, waiting: 5, settings: 1, refused: 0, unreadable: 7 }),
+        progress(&Counts { files: 3, megabytes: 412, from: "2022-03-01", sent: 10, held: 2, skipped: 4, waiting: 5, settings: 1, refused: 0, unreadable: 7, left_out: None }),
         "Found 3 file(s), 412 MB, from 2022-03-01. Days sent: 10; already there: 2; under another callsign, not ticked: 4; waiting for their locator: 5; sent with the locator you gave: 1; refused by the server: 0. Lines that could not be read: 7."
     );
     assert_eq!(group("Q0OLD", 2, "2021-01-01", "2021-01-02"), "Q0OLD: 2 day(s), 2021-01-01 to 2021-01-02");
@@ -46,12 +46,20 @@ fn the_draft_wording_of_decision_270_is_exactly_this() {
     assert_eq!(locate("KH1/Q0DX", 5, "2026-11-01", "2026-11-05", "AJ10"), "KH1/Q0DX: 5 day(s), 2026-11-01 to 2026-11-05, locator AJ10, not sent yet");
     assert_eq!(not_a_locator("AJ1"), "\"AJ1\" is not a locator. Type two letters from A to R and two digits, such as FN31.");
     assert_eq!(NO_SUCH_DAYS, "None of the days listed is between those dates.");
-    assert_eq!(FOLDER_TEXT, "Files from another computer: copy them into a folder on this computer and give the folder's path here. The WSJT-X and JTDX ALL.TXT files in it, and in the folders directly inside it, are read together with the usual ones when you press \"Send history\". Keep the files' names as they are. The files are only read, never changed. The folder is forgotten when this program closes. Leave the box empty to read only the usual files.");
+    assert_eq!(FOLDER_TEXT, "Files from another computer: copy them into a folder on this computer and give the folder's path here, with the first and last day of the trip as UTC dates. Nothing outside those dates is taken from it. The WSJT-X and JTDX ALL.TXT files in it, and in the folders directly inside it, are read together with the usual ones when you press \"Send history\". Keep the files' names as they are. What this program already sent as it was heard is left out. The files are only read, never changed. The folder is forgotten when this program closes. Leave the box empty to read only the usual files.");
     assert_eq!(FOLDER_BUTTON, "Use this folder");
-    assert_eq!(folder_now("/trip"), "Also read when you press \"Send history\": /trip");
+    assert_eq!(folder_now("/trip", "2026-11-08", "2026-11-12"), "Also read when you press \"Send history\": /trip, from 2026-11-08 to 2026-11-12");
     assert_eq!(no_folder("/trip"), "There is no folder at /trip.");
     assert_eq!(no_files_in("/trip"), "No ALL.TXT file of WSJT-X or JTDX was found in /trip, or in the folders directly inside it. The files must have the names the programs give them, such as ALL.TXT, 2026-11-ALL.TXT or 202611_ALL.TXT.");
-    assert_eq!(note_live_began("2026-12-14"), "The folder you chose holds lines from after this computer began sending what its radio decodes (2026-12-14). \"Send history\" stops there, so those lines are not sent.");
+    assert_eq!(NEED_DATES, "Give the first and the last day of the trip, as UTC dates. Without both, nothing in the folder is read.");
+    assert_eq!(DATES_REVERSED, "The first day of the trip is after the last. Put them in order.");
+    assert_eq!((FOLDER_FIRST, FOLDER_LAST, FROM_FOLDER), ("First day", "Last day", " (from the folder)"));
+    assert!(progress(&Counts { files: 1, megabytes: 1, from: "2026-11-08", sent: 1, held: 0, skipped: 0, waiting: 0, settings: 0, refused: 0, unreadable: 0, left_out: Some(15) })
+        .ends_with(" Lines in the folder left out as sent when heard, or perhaps sent: 15."));
+    assert_eq!(NOTE_HOURS_LOST, "This program's note of the hours it sent as they were heard was lost. For the time before that, a line in the folder is left out wherever it may have been sent already.");
+    assert_eq!(note_left_as_held(2), "2 day(s) of the trip were not sent. The server already holds a part of them that this program can no longer check, or must not send again while \"Send contact outcomes\" is off. What it holds is left as it is.");
+    assert_eq!(note_not_sent_live(5), "The files on this computer hold 5 day(s) that were not sent, because this program was closed or not sending then. To send them, give the folder they are in and the first and last day below.");
+    assert_eq!(note_stopped(&day_not_kept("disk full")), "Paused: a copy of the day could not be kept on this computer (disk full). Press \"Send history\" to go on.");
 }
 
 /// The rules the owner set (decisions 165 and 167 e) are said where the button is.
