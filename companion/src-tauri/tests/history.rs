@@ -1387,13 +1387,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use osn_companion::http::Http;
 
+/// The parts held of a day, by how many it was split into and their number.
+type Parts = BTreeMap<(u32, u32), String>;
+
 /// A server that keeps what it is sent by the rules of `src/heard-object.ts`: a history part is
 /// replaced only by a longer one of its number, and a complete split retires a shorter one.
 #[derive(Default)]
 struct Server {
     down: std::sync::atomic::AtomicBool,
     live: Mutex<Vec<serde_json::Value>>,
-    history: Mutex<BTreeMap<String, BTreeMap<(u32, u32), String>>>,
+    history: Mutex<BTreeMap<String, Parts>>,
     /// Every history text posted, taken or not.
     posted: Mutex<Vec<String>>,
 }
@@ -1831,7 +1834,7 @@ fn the_usual_files_go_as_before_beside_a_folder() {
     let day5: Vec<&String> = with.iter().filter(|p| p.contains("Q2LF")).collect();
     assert_eq!(day5.len(), 1);
     for b in parsed(day5[0]) {
-        assert_eq!(b["me"], if lines_of(&[b.clone()]).iter().any(|l| l.2.contains("Q0H")) { "EN52" } else { "AJ10" });
+        assert_eq!(b["me"], if lines_of(std::slice::from_ref(&b)).iter().any(|l| l.2.contains("Q0H")) { "EN52" } else { "AJ10" });
     }
 }
 
