@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { BandCard, Shard, StoredStation } from "../src/cards";
+import type { ProvisionalDoc } from "../src/provisional";
 
 vi.mock("cloudflare:workers", () => ({
   DurableObject: class {
@@ -17,11 +18,13 @@ const C = await import("../src/cards");
 const { default: worker } = await import("../src/index");
 const { ATTRIBUTION, PUBLIC } = await import("../src/intake");
 const { valid } = await import("./json-schema");
+const { PROVISIONAL_KEY } = await import("../src/provisional");
 const { default: cardSchema } = await import("../schema/v0/card-reply.schema.json");
 const { default: atSchema } = await import("../schema/v0/card-at-reply.schema.json");
 const { default: checkSchema } = await import("../schema/v0/cards-check-reply.schema.json");
 const { default: cardExample } = await import("../examples/v0/card-reply.json");
 const { default: bandExample } = await import("../examples/v0/card-band-reply.json");
+const { default: provisionalExample } = await import("../examples/v0/card-provisional-reply.json");
 const { default: atExample } = await import("../examples/v0/card-at-reply.json");
 const { default: checkExample } = await import("../examples/v0/cards-check-reply.json");
 
@@ -367,6 +370,20 @@ describe("promise 3: the three GETs answer per their schemas, with credit, CORS 
     expect((await json("/v0/stations/Q1DX/card?band=20m")).body).toEqual(bandExample);
     expect((await json("/v0/stations/Q1DX/at/Q2DX?band=20m&snr=-10")).body).toEqual(atExample);
     expect((await json("/v0/cards/check")).body).toEqual(checkExample);
+  });
+
+  it("the provisional example is the reply for a station with no daily card: a figure in sending that is not for offset", async () => {
+    expect(valid(cardSchema, provisionalExample)).toBe(true);
+    const doc: ProvisionalDoc = { v: 1, asOf: provisionalExample.asOf, stations: { Q1DX: { FT8: {
+      "40m": { db: 0.7, pairHours: 14, receivers: 12, why: C.TEXT.tooFew },
+      "20m": { db: 1.6, pairHours: 58, receivers: 34, early: { pm: 2.5, show: true } },
+    } } } };
+    const { Q1DX: _, ...others } = STATIONS;
+    for (const [k, v] of shardFiles(others)) bucket.held.set(k, v);
+    bucket.held.set(PROVISIONAL_KEY, JSON.stringify(doc));
+    expect((await json("/v0/stations/Q1DX/card")).body).toEqual(provisionalExample);
+    expect(provisionalExample.status).toBe("provisional");
+    expect(provisionalExample.bands.some((b) => b.sending !== null)).toBe(true);
   });
 
   it("is no longer a DRAFT (owner, 2026-12-16), but the RBN check still is", () => {

@@ -147,11 +147,12 @@ INTEGRATING.md, Task K, explains every field.
 curl "https://api.openspotting.org/v0/bands/now?field=EN"
 ```
 
-## card-reply.json and card-band-reply.json
+## card-reply.json, card-band-reply.json and card-provisional-reply.json
 
 `GET /v0/stations/{call}/card`: how strongly one station is heard and how well it hears, by
 mode and band, in dB against the middle station of its area. The second file is the reply
-with `?band=20m`, one band in full. The values are made up. The reply is 200 for any
+with `?band=20m`, one band in full. The third is the card of a station the last daily run did not
+see: its `sending` has no ± and is never the `offset` of `GET /v0/reach`. The values are made up. The reply is 200 for any
 callsign: `status` says whether there is a card. A null part has its reason in `why` and is
 not 0 dB. A band without a full sending figure can have `early`, an early figure with a range of
 its own. Show the ±, `pm`, with each figure, and every sentence of `limits`. By hand, ask

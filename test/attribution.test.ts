@@ -35,7 +35,7 @@ describe("the attribution text", () => {
   });
 
   it("is the same in every card reply's example: the card, one band's card, the pair and the daily check", () => {
-    for (const f of ["card-reply.json", "card-band-reply.json", "card-at-reply.json", "cards-check-reply.json"]) {
+    for (const f of ["card-reply.json", "card-band-reply.json", "card-provisional-reply.json", "card-at-reply.json", "cards-check-reply.json"]) {
       const body = JSON.parse(readFileSync(`examples/v0/${f}`, "utf8")) as { attribution?: string };
       credits(body.attribution ?? "");
     }
