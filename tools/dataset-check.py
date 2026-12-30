@@ -214,6 +214,11 @@ def main():
     claimed = {f["table"]: f.get("licence") for f in manifest["files"]}
     right = {t: "public domain (NOAA)" if t == "spacewx" else "CC BY 4.0" for t in ("hourly", "ledger", "reliability", "forecast_bands", "coverage", "spacewx")}
     say("1c licences", claimed == right, f"{len(claimed)} tables, {sum(claimed.get(t) != right.get(t) for t in claimed | right)} not as they should be")
+    # The ledger's rule 2 counts paths within one area too; 1 is the private daily record's.
+    rules = {"hourly": 1, "ledger": 2, "reliability": 1, "forecast_bands": 1, "coverage": 1, "spacewx": 1}
+    off = sum(r["v"] != str(rules[t]) for t in ("hourly", "ledger", "reliability", "forecast_bands") for r in rows_of(a.folder, name[t]))
+    said = {f["table"]: f.get("rule") for f in manifest["files"]}
+    say("1d versions", said == rules and not off, f"{sum(said.get(t) != rules[t] for t in rules)} tables and {off} rows of another rule")
     start, end = unix(manifest["from"]), unix(manifest["to"])
     names = sorted(n for n in os.listdir(a.capture) if re.fullmatch(r"\d+\.gz", n))
 
@@ -245,8 +250,11 @@ def main():
     say("3b hours", full <= hours_in and all(start <= h < end for h in hours_in), f"{len(hours_in)} hours have rows, {len(full - hours_in)} full hours have none")
     opened = orphan = closed = 0
     days = defaultdict(lambda: [0, 0])
+    groups = defaultdict(lambda: (set(), set(), set()))
     for r in rows_of(a.folder, name["ledger"]):
         key = (r["hour"], r["band"], r["mode"], r["from"], r["to"])
+        for held, x in zip(groups[key[:3]], (key[3], key[4], key[3:])):
+            held.add(x)
         if r["open"] == "1":
             opened += 1
             orphan += key not in published
@@ -258,6 +266,9 @@ def main():
             d[0] += 1
             d[1] += r["open"] == "1"
     say("3c ledger", not orphan and opened == len(published), f"{opened} open and {closed} not; {len(published)} published cells; {orphan} disagree")
+    # Every sending area of an hour, band and mode with every receiving one, itself included.
+    gaps = sum(len(s) * len(t) != len(both) for s, t, both in groups.values())
+    say("3d every pair", not gaps, f"{len(groups)} hours of a band and mode, {gaps} without a row for every pair")
     z = statistics.NormalDist().inv_cdf(0.95)
     diff = n = 0
     span = (end - start) // 86400

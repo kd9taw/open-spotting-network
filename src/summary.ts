@@ -181,7 +181,7 @@ export class HourSummary {
   }
 
   /** The hour's ledger rows by the rule of version `v`: bands in wavelength order, then mode, sender's field, receiver's field. */
-  ledger(v: number = LEDGER_VERSION): LedgerRow[] {
+  ledger(v: typeof LEDGER_VERSION | typeof DATASET_LEDGER_VERSION = LEDGER_VERSION): LedgerRow[] {
     const out: LedgerRow[] = [];
     const groups = [...this.groups.values()]
       .filter((g) => g.band !== "other" && LEDGER_MODES.includes(g.mode))

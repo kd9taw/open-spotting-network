@@ -113,6 +113,7 @@ describe("the scan of every row", () => {
       expect(() => checkRow("hourly", bad), bad).toThrow(/hourly/);
     expect(() => checkRow("ledger", "2,1797724800,160m,FT8,DM,DM,1")).not.toThrow();
     expect(() => checkRow("ledger", "2,1797724800,160m,FT8,DM,Q0TEST,1")).toThrow(/ledger/);
+    expect(() => checkRow("ledger", "1,1797724800,160m,FT8,DM,DM,1")).toThrow(/ledger/); // the daily rule's
     expect(() => checkRow("spacewx", "2026-12-20T00:00:00Z,kp,Q0TEST,x,y")).toThrow(/spacewx/);
   });
   it("does not print the value it stopped at", () => {
@@ -127,6 +128,8 @@ const FROM = Date.parse("2026-12-30T00:00:00Z"), END = Date.parse("2027-01-01T00
 const spots = (h: number, mode: string) => Array.from({ length: 25 }, (_, i) => JSON.stringify({
   band: "20m", mode, snrDb: -10, rxTime: h / 1000 + 60, senderCall: `Q0${i % 5}S`, senderGrid: "EN52", receiverCall: `Q1${Math.floor(i / 5)}R`, receiverGrid: "JO31",
 })).join("\n");
+/** 25 reports in the hour `h`, five senders in `from` each heard by five receivers in `to`. */
+const other = (h: number, mode: string, from: string, to: string) => spots(h, mode).replace(/EN52/g, `${from}52`).replace(/JO31/g, `${to}31`);
 /** A capture file as the bridge stores it (src/feed-bridge.ts): a report a line, and no newline after the last. */
 const stored = (h: number, mode: string, times: number) => gzipSync(Array.from({ length: times }, () => spots(h, mode)).join("\n"));
 /** The kept forecasts: 20 m, EN to JO, open in the quarter hours of 12Z and 19Z only. */
@@ -141,6 +144,10 @@ function inputs(name: string, mode = "FT8") {
   for (let t = FROM; t < END; t += HOUR) {
     for (let m = 4; m < 60; m += 4) put(t + m * 60_000, stored(t, mode, new Date(t).getUTCHours() === 12 ? 220 : 1));
   }
+  // At 12Z JO also sends to EN, so both areas are active both ways: paths within each are measured. On the 31st JO to JO is open.
+  const noon = [FROM + 12 * HOUR, FROM + 36 * HOUR];
+  put(noon[0]! + 30 * 60_000, gzipSync(other(noon[0]!, mode, "JO", "EN")));
+  put(noon[1]! + 30 * 60_000, gzipSync([other(noon[1]!, mode, "JO", "EN"), other(noon[1]!, mode, "JO", "JO")].join("\n")));
   put(END + 11 * 60_000, stored(END, mode, 1));
   for (let t = FORECASTS_FROM; t <= END + HOUR; t += HOUR / 4) {
     const day = new Date(t).toISOString().slice(0, 10);
@@ -206,7 +213,7 @@ describe("a month's version folder", () => {
   it("is the same bytes when built twice, the second time from the kept days", async () => {
     await buildMonth(MONTH, a, { ...src, ...quiet });
     const kept = readFileSync(join(src.days, "2026-12-31/done.json"), "utf8");
-    rmSync(join(src.days, "2026-12-31/coverage.json")); // as the daily job's own days come, without it
+    rmSync(join(src.days, "2026-12-31/coverage.json")); // made again from the capture
     await buildMonth(MONTH, b, { ...src, ...quiet });
     expect(readFileSync(join(src.days, "2026-12-31/done.json"), "utf8")).toBe(kept); // not built again
     const c = join(work, "out-c");
@@ -253,12 +260,15 @@ describe("a month's version folder", () => {
   it("holds the days end to end, under one header", () => {
     const coverage = text(a, "coverage_2026-12.csv").trim().split("\n");
     expect(coverage.length).toBe(49);
-    // Every report counts, the last of a file too: 14 files of 5,500, and 14 of 25.
-    expect([coverage[13], coverage[14]].map((l) => l!.split(",")[4])).toEqual(["77000", "350"]);
+    // Every report counts, the last of a file too: 14 files of 5,500 and one of 25, and 14 of 25.
+    expect([coverage[13], coverage[14]].map((l) => l!.split(",")[4])).toEqual(["77025", "350"]);
     const hourly = text(a, "hourly_2026-12.csv.gz").trim().split("\n");
     expect(hourly.filter((l) => l.startsWith("v,"))).toHaveLength(1);
     expect(hourly.filter((l) => l.includes(",EN,JO,"))).toHaveLength(48);
-    expect(text(a, "reliability_2026-12.csv.gz").split("\n")[1]).toMatch(/^1,2026-12,20m,FT8,EN,JO,12,2,2,/);
+    // EN is measured within itself and never open; JO is open on one of the two days (decision 264).
+    expect(text(a, "reliability_2026-12.csv.gz").trim().split("\n").slice(1).map((l) => l.split(",").slice(0, 9).join())).toEqual([
+      "1,2026-12,20m,FT8,EN,EN,12,2,0", "1,2026-12,20m,FT8,EN,JO,12,2,2", "1,2026-12,20m,FT8,JO,EN,12,2,2", "1,2026-12,20m,FT8,JO,JO,12,2,1",
+    ]);
     const forecasts = text(a, "forecast_bands_2026-12.csv.gz").trim().split("\n").slice(1).map((l) => l.split(","));
     expect(forecasts).toHaveLength(192 - 11);
     // What the forecast issued 60 minutes later said, not one between.
@@ -283,7 +293,14 @@ describe("a month's version folder", () => {
     writeFileSync(file, gzipSync(text(a, "forecast_bands_2026-12.csv.gz").replace(new RegExp(`^(1,${at},.*),1$`, "m"), "$1,0")));
     const listed = join(wrong, "manifest.json");
     writeFileSync(listed, readFileSync(listed, "utf8").replace("public domain (NOAA)", "CC BY 4.0"));
+    // One closed row within an area lost from the 30th, a day not recounted, and another row under the daily rule's version.
+    const within = `2,${(FROM + 12 * HOUR) / 1000},20m,FT8`;
+    const ledger = text(a, "ledger_2026-12.csv.gz");
+    expect(ledger).toContain(`${within},JO,JO,0\n`);
+    writeFileSync(join(wrong, "ledger_2026-12.csv.gz"), gzipSync(ledger.replace(`${within},JO,JO,0\n`, "").replace(`${within},EN,EN`, `1${within.slice(1)},EN,EN`)));
     const bad = await check(wrong);
+    expect(bad.out).toMatch(/FAIL {2}1d versions/);
+    expect(bad.out).toMatch(/FAIL {2}3d every pair/);
     expect(bad.out).toMatch(/FAIL {2}1c licences/);
     expect(bad.out).toMatch(/FAIL {2}5a/);
     expect(bad.code).toBe(1);

@@ -57,9 +57,14 @@ So a missing row means "too few stations to publish", never "nothing was heard".
 A row exists only where both ends were active in that hour, on that band and mode: 5 or more
 stations of the sending area were heard in one single area (any one, their own included), and
 5 or more stations of the receiving area heard one single area. Five senders spread over
-several receiving areas do not count. `from` and `to` can be the same area: paths within it, by the
-same rule. `open` is 1 when the pair's own cell passed the rule above, else 0.
-Three states, and they are different:
+several receiving areas do not count. `open` is 1 when the pair's own cell passed the rule above, else 0.
+
+`from` and `to` can be the same area. Paths within one area have a single row, covering both
+directions, and a station that both sent and received counts on both sides. The row includes
+stations close to each other, heard without any help from the ionosphere, so it is open far more
+often than a row between two areas: count the two kinds apart. The same holds in `reliability`.
+
+`open` has three states, and they are different:
 
 - `open` = 1: heard, by enough stations.
 - `open` = 0: both ends were active and the pair did not pass the rule. Measured, not open. It
@@ -124,8 +129,11 @@ not corrected later; for science use NOAA's own archive.
 
 - **It measures the crowd as well as the path.** "Open" means enough FT8 or FT4 stations
   were on the air at both ends, and enough of those in the first area were heard in the second. The
-  other direction is a row of its own; paths within one area have one row, for all of them. A band nobody was using is "no measure".
+  other direction is a row of its own. A band nobody was using is "no measure".
 {{GAPS}}
+- **Within one area, "open" can mean local.** An area is about 1,100 km from south to north and up
+  to 2,200 km from west to east, and its row does not tell stations in the same town from a path by
+  the ionosphere. This matters most on 10 m and the shorter bands.
 - Receivers' clocks are trusted. A report is counted in the hour its receiver gave.
 - Reports that reached us more than 10 minutes after their hour ended are left out (about 0.01%
   on a whole day).
