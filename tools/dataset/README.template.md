@@ -61,8 +61,9 @@ several receiving areas do not count. `open` is 1 when the pair's own cell passe
 
 `from` and `to` can be the same area. Paths within one area have a single row, covering both
 directions, and a station that both sent and received counts on both sides. The row includes
-stations close to each other, heard without any help from the ionosphere, so it is open far more
-often than a row between two areas: count the two kinds apart. The same holds in `reliability`.
+stations close to each other, heard without any help from the ionosphere, which is one reason it is
+open far more often than a row between two areas: count the two kinds apart. The same holds in
+`hourly` and `reliability`.
 
 `open` has three states, and they are different:
 

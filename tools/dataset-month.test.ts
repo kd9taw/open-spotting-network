@@ -299,11 +299,18 @@ describe("a month's version folder", () => {
     expect(ledger).toContain(`${within},JO,JO,0\n`);
     writeFileSync(join(wrong, "ledger_2026-12.csv.gz"), gzipSync(ledger.replace(`${within},JO,JO,0\n`, "").replace(`${within},EN,EN`, `1${within.slice(1)},EN,EN`)));
     const bad = await check(wrong);
-    expect(bad.out).toMatch(/FAIL {2}1d versions/);
+    expect(bad.out).toMatch(/FAIL {2}1d versions: 0 tables and 1 rows/);
     expect(bad.out).toMatch(/FAIL {2}3d every pair/);
     expect(bad.out).toMatch(/FAIL {2}1c licences/);
     expect(bad.out).toMatch(/FAIL {2}5a/);
     expect(bad.code).toBe(1);
+    // The manifest's own word on a table's rule, wrong with every row right.
+    const rule = join(work, "out-rule");
+    cpSync(a, rule, { recursive: true });
+    const m = JSON.parse(readFileSync(join(rule, "manifest.json"), "utf8"));
+    m.files.find((f: { table: string }) => f.table === "ledger").rule = 1;
+    writeFileSync(join(rule, "manifest.json"), JSON.stringify(m));
+    expect((await check(rule)).out).toMatch(/FAIL {2}1d versions: 1 tables and 0 rows/);
   }, 120_000);
 
   it("refuses kept forecasts that do not match a daily fingerprint", async () => {
