@@ -7,7 +7,7 @@ import { fieldIndex } from "./bands";
 import type { HeardTally } from "./dxcc";
 import { HEARD_HELD_S, heardSnapshot, type FieldHeard } from "./dxcc-heard";
 import { keepIssued } from "./issued";
-import { putOnceMore } from "./r2-retry";
+import { passing, putOnceMore } from "./r2-retry";
 import { removals } from "./dxcc-next";
 import type { Curves } from "./live-score";
 import { CURVES, SCORED_BANDS, SCORED_MODES } from "./score-curves";
@@ -28,9 +28,18 @@ const CAPTURE_MAX_BYTES = 8_500_000_000;
 const STATS_HELD_MS = 300_000;
 /** Other-mode batches on their way to the bucket at once (decision 204); past it a batch is dropped. */
 export const MAX_ARCHIVE_PUTS = 2;
+/**
+ * Other-mode batches the bucket refused that are held for another try (decision 266); past it the
+ * oldest is given up. A full batch (MAX_ARCHIVE_BATCH) is about 280 KB of gzip, so all of them are 3 MB.
+ */
+export const MAX_HELD_BATCHES = 10;
 
 /** The most score requests that may wait for a reload for their copies' inputs: a burst brings 31 in 5 seconds (19 December 2026). */
 const INPUTS_WAITING_MAX = 100;
+/** A file's name in the bucket: one folder a UTC day, by the time the file was made and not the time it is put. */
+const fileKey = (folder: string, at: number) => `${folder}/${new Date(at).toISOString().slice(0, 10)}/${at}.gz`;
+/** An other-mode batch as it goes to the bucket: always the same bytes under the same name, so a try after one that landed unseen changes nothing. */
+type OthersFile = { key: string; data: Uint8Array; spots: number };
 const isScored = (q: { band: string; mode: string }) => SCORED_BANDS.has(q.band) && SCORED_MODES.has(q.mode);
 
 export class FeedBridge extends DurableObject<Env> {
@@ -51,12 +60,17 @@ export class FeedBridge extends DurableObject<Env> {
   private tickAt = 0;
   private batchSpots = 0;
   private lastStore?: { spots: number; waitMs: number; addMs: number; gateMs: number | null };
-  /** Other-mode batches not yet in the bucket; whether a drop, or a failure, has been said since one last went in. */
+  /** Other-mode batches on their way to the bucket; whether a drop, a hold, or a failure, has been said since one last went in. */
   private archiving = 0;
   private saidBehind = false;
+  private saidHeld = false;
   private saidFailing = false;
-  /** Other-mode spots lost after the bridge held them: dropped while puts were on their way, or in a put that failed. */
+  /** Other-mode spots lost after the bridge held them: dropped while puts were on their way, or given up after a put that failed. */
   private archiveLost = { behind: 0, failed: 0 };
+  /** Other-mode batches the bucket refused with 10001, oldest first. In memory only, so a restart loses them. */
+  private held: OthersFile[] = [];
+  /** Whether files refused earlier are being put again. */
+  private retrying = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -82,8 +96,20 @@ export class FeedBridge extends DurableObject<Env> {
     };
     // The capture here holds seven days. Each row also goes to the bucket, one folder a
     // day, where it stays (decision 52). Not waited for; a row refused with 10001 is put once
-    // more a second later (src/r2-retry.ts).
-    const archive = (at: number, data: Uint8Array) => putOnceMore(() => env.ARCHIVE.put(`capture/${new Date(at).toISOString().slice(0, 10)}/${at}.gz`, data));
+    // more a second later (src/r2-retry.ts). Refused again, its time is noted here and
+    // retryRefused copies it from the capture (decision 266), also after a restart.
+    sql.exec("CREATE TABLE IF NOT EXISTS uncopied (at INTEGER PRIMARY KEY)");
+    const archive = (at: number, data: Uint8Array) =>
+      putOnceMore(() => env.ARCHIVE.put(fileKey("capture", at), data)).then(
+        () => void this.retryRefused(),
+        (e) => {
+          if (passing(e)) {
+            this.writes++;
+            sql.exec("INSERT OR IGNORE INTO uncopied (at) VALUES (?)", at);
+          }
+          throw e;
+        },
+      );
     // The place table, saved every 5 minutes so a reload reads 30 minutes of rows, not two
     // hours: one row, about 150 KB at the busiest hour seen.
     sql.exec("CREATE TABLE IF NOT EXISTS place_snapshot (id INTEGER PRIMARY KEY, data BLOB)");
@@ -208,7 +234,7 @@ export class FeedBridge extends DurableObject<Env> {
    * Other modes (decision 204): one gzip object a tick in the bucket, under `other-modes/`, one
    * folder a day, in the capture's own format. Never in the capture, the memory or the counts
    * the products read. Not waited for; at most MAX_ARCHIVE_PUTS at once, so a slow bucket
-   * costs batches, not memory.
+   * costs batches, not memory. A batch the bucket refuses is held for retryRefused.
    */
   private archiveOthers(spots: Spot[]): void {
     if (this.archiving >= MAX_ARCHIVE_PUTS) {
@@ -221,17 +247,75 @@ export class FeedBridge extends DurableObject<Env> {
     // The count, not the spots: the array is let go once encoded.
     const at = Date.now(), n = spots.length;
     gzip(new TextEncoder().encode(spots.map((s) => JSON.stringify(s)).join("\n")))
-      // A retried batch keeps its slot through the wait (src/r2-retry.ts).
-      .then((data) => putOnceMore(() => this.env.ARCHIVE.put(`other-modes/${new Date(at).toISOString().slice(0, 10)}/${at}.gz`, data)))
-      .then(
-        () => void (this.saidBehind = this.saidFailing = false),
-        (e) => {
-          this.archiveLost.failed += n;
-          if (!this.saidFailing) this.event("archive-failed", `other modes: ${e instanceof Error ? e.message : String(e)}`);
-          this.saidFailing = true;
-        },
-      )
+      .then((data) => {
+        const file = { key: fileKey("other-modes", at), data, spots: n };
+        // A retried batch keeps its slot through the wait (src/r2-retry.ts).
+        return putOnceMore(() => this.env.ARCHIVE.put(file.key, data)).then(
+          () => {
+            this.saidBehind = this.saidHeld = this.saidFailing = false;
+            void this.retryRefused();
+          },
+          (e) => {
+            this.held.push(file);
+            this.refused(file, e);
+          },
+        );
+      })
+      .catch((e) => this.givenUp(n, e))
       .finally(() => void this.archiving--);
+  }
+
+  /** After a put of `file`, which is in `held`, failed: it stays there for a passing error, and past MAX_HELD_BATCHES the oldest goes. */
+  private refused(file: OthersFile, e: unknown): void {
+    if (passing(e) && !this.saidHeld) {
+      this.event("archive-held", `other modes: ${(e as Error).message}`);
+      this.saidHeld = true;
+    }
+    const gone = !passing(e) ? file : this.held.length > MAX_HELD_BATCHES ? this.held[0]! : undefined;
+    if (!gone) return;
+    this.held.splice(this.held.indexOf(gone), 1);
+    this.givenUp(gone.spots, e);
+  }
+
+  private givenUp(spots: number, e: unknown): void {
+    this.archiveLost.failed += spots;
+    if (!this.saidFailing) this.event("archive-failed", `other modes: ${e instanceof Error ? e.message : String(e)}`);
+    this.saidFailing = true;
+  }
+
+  /**
+   * Puts the files the bucket refused earlier once more (decision 266): the other-mode batches
+   * held, then the capture rows noted in `uncopied`, oldest first. Begun when a new file has gone
+   * in, so a bucket that refuses everything is asked no more than before; ended by the first
+   * refusal. One file at a time and one run at a time: at most one more put on its way and one
+   * capture row in memory. Never waited for, and never rejects.
+   */
+  private async retryRefused(): Promise<void> {
+    if (this.retrying) return;
+    this.retrying = true;
+    try {
+      // Out of the list while its put is on its way, so it cannot be given up and then land.
+      for (let file; (file = this.held.shift()); ) {
+        try {
+          await this.env.ARCHIVE.put(file.key, file.data);
+        } catch (e) {
+          this.held.unshift(file);
+          return this.refused(file, e);
+        }
+      }
+      const sql = this.ctx.storage.sql;
+      for (let row; (row = sql.exec<{ at: number }>("SELECT at FROM uncopied ORDER BY at LIMIT 1").toArray()[0]); ) {
+        const data = this.captureGet(row.at);
+        // Null once the capture has let the row go, after its seven days: nothing is left to copy.
+        if (data) await this.env.ARCHIVE.put(fileKey("capture", row.at), data);
+        this.writes++;
+        sql.exec("DELETE FROM uncopied WHERE at = ?", row.at);
+      }
+    } catch {
+      // The row stays noted, for the next time a file goes in.
+    } finally {
+      this.retrying = false;
+    }
   }
 
   /** Adds a batch to the hour it was handed on in, and writes the hour's row, as `minute` does. */
@@ -469,11 +553,11 @@ export class FeedBridge extends DurableObject<Env> {
     };
   }
 
-  /** The bridge's own status, with the other-mode spots lost on the way to the bucket beside those it held. */
+  /** The bridge's own status, with the other-mode spots lost on the way to the bucket, and the batches held for another try, beside those it held. */
   private liveStatus() {
     const live = this.bridge?.status();
     if (!live) return null;
-    return { ...live, archive: live.archive && { ...live.archive, ...this.archiveLost } };
+    return { ...live, archive: live.archive && { ...live.archive, ...this.archiveLost, held: this.held.length } };
   }
 
   /** Counts, gaps and the connection log. No spots. */
@@ -517,8 +601,11 @@ export class FeedBridge extends DurableObject<Env> {
       configured: !!this.bridge,
       live: this.liveStatus(),
       // databaseBytes is what the object really holds, indexes and free pages included;
-      // captureBytes is only the capture's own data.
-      store: { loading: this.loading, databaseBytes: sql.databaseSize, ...this.store.stats() },
+      // captureBytes is only the capture's own data. uncopiedRows: capture rows the bucket refused, still to be copied.
+      store: {
+        loading: this.loading, databaseBytes: sql.databaseSize, ...this.store.stats(),
+        uncopiedRows: sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM uncopied").one().n,
+      },
       window: {
         from: iso(first),
         minutes: span / MINUTE,

@@ -20,7 +20,8 @@ export const PUTS_GIVEN_UP = 20;
  */
 export const PUTS_DEADLINE_MS = 5 * 60_000;
 
-const passing = (e: unknown) => e instanceof Error && e.message.endsWith("(10001)");
+/** Whether an error is the one above, which a later try may not meet. */
+export const passing = (e: unknown) => e instanceof Error && e.message.endsWith("(10001)");
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function putAfter<T>(put: () => Promise<T>, waits: number[]): Promise<T> {
