@@ -272,7 +272,7 @@ describe("INTEGRATING.md", () => {
     const llms = readFileSync("llms.txt", "utf8");
     for (const text of [flat, llms]) expect(text).not.toContain("still a DRAFT");
     expect(flat).not.toContain("report card (DRAFT)");
-    expect(flat).toContain("as of 2026-12-30 (rev 76 of `api-changes.json`");
+    expect(flat).toContain("as of 2026-12-31 (rev 77 of `api-changes.json`");
     expect(flat).toContain("A `GET` of Tasks H to L carries the same `User-Agent` and no `app`");
     expect(flat).toContain("A fourth, optional: sending what the radio decodes, `POST /v0/heard` (rev 37 of `api-changes.json`).");
     expect(llms).toContain("programs send contact-outcome records and, with the operator's consent, what the radio decoded, and read figures built from public reception reports");
@@ -344,10 +344,14 @@ describe("INTEGRATING.md", () => {
   it("gives Task J a shortest time between two requests, whatever nextAsOf says", () => {
     expect(task("J", "K")).toContain(`never send the same request again sooner than ${HEARD_HELD_S} seconds after the last one, whatever \`nextAsOf\` says`);
     expect(guide).toContain("| `GET /v0/dxcc/heard` | at most once a minute | `nextAsOf`, and 1 minute after the last request |");
+    expect(guide.replace(/\s+/g, " ")).toContain(`(Task J: \`nextAsOf\`, and ${HEARD_HELD_S} seconds after the last request)`);
+    const line = readFileSync("llms.txt", "utf8").split("\n").find((l) => l.startsWith("- DXCC heard in the last minutes:"));
+    expect(line).toContain(`never sooner than ${HEARD_HELD_S} seconds after the last request`);
+    expect(line).toContain(`Drop a line once its last is more than ${HEARD_WINDOW_S / 60} minutes before the present time.`);
   });
 
-  it("says in the schemas of reach and dxcc/heard what an error carries", () => {
-    for (const schema of [reachSchema, heardSchema])
+  it("says in the schemas of the four area figures what an error carries", () => {
+    for (const schema of [reachSchema, heardSchema, dxccSchema, bandsSchema])
       expect(schema.description).toContain('Errors are a 400 with {"why": ...}, a 503 with {"why": ..., "asOf": ...} or a 405 in plain text: go by the status; why is for display only, and the body may be missing.');
   });
 });

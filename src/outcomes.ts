@@ -1228,7 +1228,7 @@ export class Outcomes extends DurableObject<Env> {
   private dropSetAside() {
     const sql = this.ctx.storage.sql;
     const cut = Date.now() - SET_ASIDE_KEPT_MS, standing = this.asideNow();
-    // Looked up first: the deletes read every row held, and most hours no request is due.
+    // Looked up first: the deletes read every row older than `cut`, and all of station_rows and called_rows, and most hours no request is due.
     const due = sql.exec("SELECT 1 FROM set_aside WHERE at < ? LIMIT 1", cut).toArray().length > 0;
     // A midnight that has waited so long for its count counts the records of a removal made since it:
     // the count half made is begun again without them, so that it is of one state of the rows, and names none of them.
