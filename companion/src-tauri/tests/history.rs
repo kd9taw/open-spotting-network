@@ -3334,3 +3334,72 @@ fn of_the_two_files_the_later_loss_counts() {
         assert_eq!(note.noted().unsure_until, at(5), "{main} {spare}");
     }
 }
+
+/// Days 2 to 4 sent live and noted, then day 5 by 0.5.1, which notes nothing and drops from the
+/// settings what it does not know.
+fn day_5_sent_by_0_5_1() -> Trip {
+    let mut t = Trip::new();
+    for d in 2..5 {
+        t.live(d);
+    }
+    let noted = fs::read(note_path(&t)).unwrap();
+    t.live(5);
+    fs::write(note_path(&t), noted).unwrap();
+    let path = t.s.dir.join("config").join("settings.json");
+    let mut settings: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(settings.as_object_mut().unwrap().remove("hours_from").is_some());
+    fs::write(&path, settings.to_string()).unwrap();
+    t
+}
+
+/// The program updated, back to 0.5.1 and updated again: what 0.5.1 sent is not in the note, so all
+/// before now counts as perhaps sent.
+#[test]
+fn what_0_5_1_sent_after_the_note_began_is_not_sent_again() {
+    nothing_twice_and_said(&mut day_5_sent_by_0_5_1());
+}
+
+/// The same with a note that cannot be opened as the program starts, and can be later.
+#[cfg(unix)]
+#[test]
+fn what_0_5_1_sent_is_not_sent_again_also_when_the_note_opens_late() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = day_5_sent_by_0_5_1();
+    if !closed(&note_path(&t)) {
+        return;
+    }
+    t.s.reopen();
+    fs::set_permissions(note_path(&t), fs::Permissions::from_mode(0o644)).unwrap();
+    t.own_copy();
+    fs::write(t.s.folder.join("ALL.TXT"), "").unwrap();
+    t.choose(3, 8);
+    t.press();
+    t.proof();
+    assert_eq!(t.s.view().note, words::NOTE_HOURS_LOST);
+}
+
+/// A note without its setting, as 0.5.1 leaves it or a first start stopped between the two: unsure
+/// only until live is noted again. Then the setting is back, and a restart makes nothing unsure.
+#[test]
+fn a_note_without_its_setting_is_unsure_until_live_goes_on_and_no_longer() {
+    let mut t = day_5_sent_by_0_5_1();
+    let whole = |t: &Trip| fs::read_to_string(note_path(t)).unwrap();
+    let head = |t: &Trip| serde_json::from_str::<serde_json::Value>(whole(t).lines().next().unwrap()).unwrap();
+    let from = head(&t)["from"].clone();
+    let mut until = None;
+    for d in [7, 9] {
+        t.s.reopen();
+        t.reader = Reader::new(&t.s.dir.join("data"));
+        t.live(d);
+        assert_eq!(t.s.core().settings().hours_from, from.as_u64());
+        let now = head(&t)["unsure_until"].as_u64().unwrap();
+        assert!((at(7) - 5..=at(7) + 201).contains(&now), "{now}");
+        assert_eq!(*until.get_or_insert(now), now, "day {d}");
+        assert!(!whole(&t).contains(&u64::MAX.to_string()));
+    }
+    t.own_copy();
+    fs::write(t.s.folder.join("ALL.TXT"), "").unwrap();
+    t.choose(3, 8);
+    t.press();
+    assert_eq!(t.proof(), whole_trip().into_iter().filter(|l| l.0 > at(7) + 60).collect());
+}

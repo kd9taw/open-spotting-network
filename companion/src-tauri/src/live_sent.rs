@@ -17,8 +17,9 @@
 //!   the outbox until it can, and live sending goes on. With neither, live sending waits, but no
 //!   longer than [`HOLD_S`] after what waits was heard; that needs nothing kept over a restart.
 //! - `settings.json` holds when the noting began (`Settings::hours_from`). With that there and
-//!   the note missing or damaged, everything up to the next noting counts as perhaps sent. A note
-//!   that is there but cannot be opened is read again later, and never written over.
+//!   the note missing or damaged, everything up to the next noting counts as perhaps sent. The same
+//!   with the note there and that gone. A note that is there but cannot be opened is read again
+//!   later, and never written over.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
@@ -279,6 +280,10 @@ impl LiveSent {
             Found::Note(n, _) => (_, kept) = (noted.join(n), None),
             Found::Missing => {}
             Found::Closed => (_, kept) = (noted.join(lost), None),
+        }
+        // A note, and no setting: 0.5.1 ran since and dropped it, sending live and noting nothing.
+        if began.is_none() && (closed || noted.from.is_some()) {
+            noted.unsure_until = u64::MAX;
         }
         LiveSent { path, spare, noted, kept, spared: false, closed, new: Runs::default() }
     }
