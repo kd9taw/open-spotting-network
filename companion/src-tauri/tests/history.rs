@@ -1873,7 +1873,7 @@ fn with_no_place_for_the_note_live_waits_a_day_at_most_also_over_restarts() {
     close_to_writing(&t);
     t.live(3);
     let note = t.s.core().view(at(3) + 300).heard.note;
-    assert!(note.starts_with("Decodes not sent: the hour they are from could not be noted"), "{note}");
+    assert!(note.starts_with("Decodes not sent: the times they are from could not be noted"), "{note}");
     for hours in [6, 12, 18, 23] {
         t.s.reopen();
         core::heard_pass(&t.s.core, &t.server, at(3) + hours * 3600);

@@ -103,8 +103,8 @@ pub fn folder_now(path: &str, first: &str, last: &str) -> String {
     format!("Also read when you press \"Send history\", until this program is closed: {path}, from {first} to {last}")
 }
 
-/// Approved (decisions 273 and 275): the note of the hours sent live was lost.
-pub const NOTE_HOURS_LOST: &str = "This program's note of the hours it sent as they were heard was lost or cannot be read. For the time before that, a line in the folder is left out wherever it may have been sent already.";
+/// Approved (decisions 273, 275 and 286): the note of what was sent live was lost.
+pub const NOTE_HOURS_LOST: &str = "This program's note of what it sent as it was heard was lost or cannot be read. For the time before that, a line in the folder is left out wherever it may have been sent already.";
 
 /// Approved (decisions 273 and 275): why a run stopped before a day with the trip's lines, the middle of
 /// [`note_stopped`].

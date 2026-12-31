@@ -59,7 +59,7 @@ fn the_wording_approved_with_decision_275_is_exactly_this() {
     assert_eq!((FOLDER_FIRST, FOLDER_LAST, FROM_FOLDER), ("First day", "Last day", " (from the folder)"));
     assert!(progress(&Counts { files: 1, megabytes: 1, from: "2026-11-08", sent: 1, held: 0, skipped: 0, waiting: 0, settings: 0, refused: 0, unreadable: 0, left_out: Some(15) })
         .ends_with(" Lines in the folder left out as sent when heard, or perhaps sent: 15."));
-    assert_eq!(NOTE_HOURS_LOST, "This program's note of the hours it sent as they were heard was lost or cannot be read. For the time before that, a line in the folder is left out wherever it may have been sent already.");
+    assert_eq!(NOTE_HOURS_LOST, "This program's note of what it sent as it was heard was lost or cannot be read. For the time before that, a line in the folder is left out wherever it may have been sent already.");
     assert_eq!(note_left_as_held(2), "2 day(s) of the trip were not sent. The server already holds a part of them that this program can no longer check, or must not send again while \"Send contact outcomes\" is off. What it holds is left as it is.");
     assert_eq!(note_not_sent_live(5), "The files on this computer hold 5 day(s) that were not sent, because this program was closed or not sending then. To send them, give the folder they are in and the first and last day under \"Files from a trip or another computer\".");
     assert_eq!(note_stopped(&day_not_kept("disk full")), "Paused: a copy of the day could not be kept on this computer (disk full). Press \"Send history\" to go on.");
