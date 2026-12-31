@@ -1169,10 +1169,10 @@ only some of Tasks H to L ticks items 1 to 4 and 25 to 28.
     seconds after the last request), or for the same card and band within the hour (15
     minutes when provisional), unless the last one failed; the operator is told that the square or field
     and the band are sent, that a report card's request sends the callsign it is about and, if `offset`
-    is used, the figure from the card. If `offset` is used, no figure from a card more than 12 days old
-    is sent, and `none` only in the 15 minutes after the operator's own card said `none`. A site or
-    server with many users: one kept copy of each reply serves them all, and only places its
-    users ask about are fetched, never every area on a timer.
+    is used, the figure from the card. If `offset` is used: no figure from a card more than 12 days old,
+    counted from its `asOf`, and no `offset=none` later than 15 minutes after the reply with the `status`
+    `none`. A site or server with many users: one kept copy of each reply serves them all, and only
+    places its users ask about are fetched, never every area on a timer.
 26. Tasks H to L, if built: the attribution, the modes and the time of the figures are beside them.
     With a mock answering null figures, an empty `fields`, `entities`, `regions` or `bands`,
     `"measured": false` or 503, no percentage appears and nothing reads as "0%", "0 dB", "closed",

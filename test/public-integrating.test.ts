@@ -296,7 +296,7 @@ describe("INTEGRATING.md", () => {
     const h = task("H", "I");
     expect(h).toContain(`The figure may be used until the card it came from is ${CARD_FIGURE_DAYS} days old, counted from the card's \`asOf\`, also when its \`stale\` is true. After that, leave \`offset\` out.`);
     expect(h).toContain("It is renewed when the operator opens their card again: what the new card says then takes its place. A program never asks for the card by itself for this.");
-    expect(llmsReach()).toContain(`use the figure until its card is ${CARD_FIGURE_DAYS} days old, counted from the card's asOf; a program never reads the card on its own to renew it: the operator opens it;`);
+    expect(llmsReach()).toContain(`use the figure until its card is ${CARD_FIGURE_DAYS} days old, counted from the card's asOf; a program must not fetch the card on its own to renew the figure: it is renewed when the operator opens the card again;`);
   });
 
   it("gives offset=none one meaning in the guide, the schema and llms.txt: the operator's own card, just read, has the status none", () => {
@@ -304,7 +304,7 @@ describe("INTEGRATING.md", () => {
     const h = task("H", "I"), schema = reachSchema.properties.offset.description;
     expect(h).toContain(`Send \`offset=none\` only when the operator's own card, just read, has the \`status\` \`none\`: for ${NONE_MINUTES} minutes after that reply and no longer.`);
     expect(h).toContain("Leaving `offset` out is always allowed.");
-    expect(guide.replace(/\s+/g, " ")).toContain(`no figure from a card more than ${CARD_FIGURE_DAYS} days old is sent, and \`none\` only in the ${NONE_MINUTES} minutes after the operator's own card said \`none\``);
+    expect(guide.replace(/\s+/g, " ")).toContain(`no figure from a card more than ${CARD_FIGURE_DAYS} days old, counted from its \`asOf\`, and no \`offset=none\` later than ${NONE_MINUTES} minutes after the reply with the \`status\` \`none\``);
     expect(h).toContain(`Such a card is not proof of silence: the server follows at most ${PROVISIONAL_LIMITS.newcomers.toLocaleString("en-US")} stations that have no daily card, and counts new reports once a quarter hour.`);
     expect(schema).toContain("the word none when the program sent none, which is only for a station whose own card, just read, has the status none");
     expect(schema).toContain("run high for one nobody has heard for more than five days");

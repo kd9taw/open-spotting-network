@@ -308,7 +308,8 @@ describe("the bridge object with other modes on", () => {
     const ARCHIVE = {
       put: async (key: string, data: Uint8Array) => {
         if (key.startsWith("other-modes/")) attempts++;
-        if (key.startsWith("capture/") && (captureAttempts++, refuseCapture.length)) throw new Error(refuseCapture.shift());
+        const noCapture = key.startsWith("capture/") && (captureAttempts++, refuseCapture.shift());
+        if (noCapture) throw new Error(noCapture);
         if (failOthers && key.startsWith("other-modes/")) throw new Error("bucket down");
         const no = key.startsWith("other-modes/") && refuse.shift();
         if (no) throw new Error(no);
@@ -608,6 +609,29 @@ describe("the bridge object with other modes on", () => {
     expect(uncopied()).toBe(1);
     await ft8(1);
     expect(puts.map((p) => p.key)).toEqual([captureKey(1), captureKey(0)]);
+  });
+
+  it("a noted capture row refused again keeps its note, and is copied after a later batch", async () => {
+    await startAt(0);
+    refuseCapture = refusals(2);
+    await ft8(0);
+    refuseCapture = ["", INTERNAL]; // the new row goes in, the noted one does not
+    await ft8(1);
+    expect(puts.map((p) => p.key)).toEqual([captureKey(1)]);
+    expect([captureAttempts, uncopied()]).toEqual([4, 1]);
+    await ft8(2);
+    expect(puts.map((p) => p.key)).toEqual([1, 2, 0].map(captureKey));
+    expect(uncopied()).toBe(0);
+  });
+
+  it("a capture row refused with another error is said, not noted, and not tried again", async () => {
+    await startAt(0);
+    refuseCapture = ["put: no such bucket (10006)"];
+    void (inside().store as unknown as { add(spots: Spot[]): Promise<void> }).add([{ ...SPOT, mode: "FT8", band: "20m" }]);
+    await ended(() => events("archive-failed").length > 0);
+    expect([captureAttempts, uncopied()]).toEqual([1, 0]);
+    await ft8(1);
+    expect(puts.map((p) => p.key)).toEqual([captureKey(1)]);
   });
 
   it("a refused capture row that has left the object's own store is let go, and the next is copied", async () => {
