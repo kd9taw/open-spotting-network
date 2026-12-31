@@ -155,15 +155,11 @@ pub struct LiveHours {
     new: (BTreeSet<u64>, BTreeSet<Period>),
 }
 
-/// The hours holding the periods of `heard` batches, one JSON object a line.
-fn hours_of<'a>(lines: impl IntoIterator<Item = &'a str>) -> BTreeSet<u64> {
-    periods_of(lines).iter().map(hour_of).collect()
-}
-
 fn hour_of((half, _): &Period) -> u64 {
     half / 7200
 }
 
+/// The periods of `heard` batches, one JSON object a line.
 fn periods_of<'a>(lines: impl IntoIterator<Item = &'a str>) -> BTreeSet<Period> {
     let batches = lines.into_iter().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok());
     batches
@@ -270,32 +266,34 @@ impl LiveHours {
             self.noted.hours = &self.noted.hours - &hours;
             self.changed();
         }
-        self.not_taken();
+        self.not_taken(&[]);
         // Not written, it is tried again at the next noting; until then more is noted, not less.
         let _ = self.save();
     }
 
-    /// The server said it did not take the request last noted.
-    pub fn not_taken(&mut self) {
-        let periods = std::mem::take(&mut self.new.1);
+    /// The server said it did not take the request last noted, but for the batches `gone`. What an
+    /// earlier post left listed stays so.
+    pub fn not_taken(&mut self, gone: &[String]) {
+        let periods = &std::mem::take(&mut self.new.1) - &periods_of(gone.iter().map(String::as_str));
         if !periods.is_empty() {
             self.noted.posted = &self.noted.posted - &periods;
             self.save_posted();
         }
     }
 
-    /// `batches` were dropped, with `waiting` still to go. A period the server may have all the
-    /// same is not counted as unsent.
-    pub fn dropped(&mut self, batches: &[String], waiting: &str) {
+    /// `batches` were dropped. A period the server may have all the same is not counted as unsent.
+    pub fn dropped(&mut self, batches: &[String]) {
         let periods = periods_of(batches.iter().map(String::as_str));
         let unsure = self.noted.unsure_until;
         let mut never_sent = self.noted.never_sent.clone();
-        never_sent.extend((&periods - &self.noted.posted).into_iter().filter(|(half, _)| half / 2 >= unsure));
-        // Of an hour of which nothing was or will be sent, nothing need be said; the newest, and the
-        // one before for a line read late, may still go on.
-        let waiting = hours_of(waiting.lines());
+        // A band's periods go oldest first. One well before the last posted comes from a clock since
+        // set back, and another of the same time may have gone.
+        let last = |band: &str| self.noted.posted.iter().rev().find(|p| p.1 == band).map_or(0, |p| p.0.saturating_sub(LATE_HALVES));
+        never_sent.extend((&periods - &self.noted.posted).into_iter().filter(|(half, band)| half / 2 >= unsure && *half >= last(band)));
+        // Of an hour of which nothing was sent, nothing need be said; the newest, and the one before
+        // for a line read late, may still go on.
         let newest = never_sent.last().map_or(0, hour_of);
-        never_sent.retain(|p| waiting.contains(&hour_of(p)) || self.noted.hours.contains(&hour_of(p)) || hour_of(p) + 1 >= newest);
+        never_sent.retain(|p| self.noted.hours.contains(&hour_of(p)) || hour_of(p) + 1 >= newest);
         if never_sent != self.noted.never_sent {
             self.noted.never_sent = never_sent;
             self.changed();

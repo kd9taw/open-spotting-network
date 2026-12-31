@@ -677,7 +677,7 @@ impl Core {
     fn note_dropped(&mut self) {
         let dropped = self.heard_outbox.take_dropped();
         if !dropped.is_empty() {
-            self.live_hours.dropped(&dropped, &self.heard_outbox.text());
+            self.live_hours.dropped(&dropped);
         }
     }
 
@@ -1755,15 +1755,18 @@ pub fn heard_send(core: &Mutex<Core>, http: &dyn Http, now: u64, (url, batch): (
     }
     let result = http.post_json(&url, &crate::heard_outbox::body(&batch));
     let mut core = core.lock().unwrap();
-    match &result {
-        Err(e) if e.never_left => core.live_hours.never_left(),
-        // Off, held back for a limit, refused or sent elsewhere: what an earlier post left noted as
-        // posted stays so.
-        Ok(r) if matches!(r.status, 300..=499 | 503) => core.live_hours.not_taken(),
-        // The server took it, or may have.
-        _ => {}
-    }
+    let never_left = matches!(&result, Err(e) if e.never_left);
+    // Off, held back for a limit, refused or sent elsewhere. After anything else it may have been taken.
+    let refused = matches!(&result, Ok(r) if matches!(r.status, 300..=499 | 503));
     core.heard_done(now, &batch, result.map_err(|e| e.why));
+    if never_left {
+        core.live_hours.never_left();
+    } else if refused {
+        // A 429 may hold back a part: what no longer waits was taken.
+        let waiting = core.heard_outbox.text();
+        let gone: Vec<String> = batch.into_iter().filter(|b| !waiting.lines().any(|l| l == b)).collect();
+        core.live_hours.not_taken(&gone);
+    }
 }
 
 /// "Save" on "Station details": keeps the settings on this computer and then, if sending is

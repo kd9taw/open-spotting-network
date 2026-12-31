@@ -2469,6 +2469,67 @@ fn a_period_sent_live_in_part_is_never_listed_as_unsent() {
     }
 }
 
+/// A server that takes what is on 20m and holds the rest back for a limit.
+struct Only20m<'a>(&'a Server);
+
+impl Http for Only20m<'_> {
+    fn post_json(&self, url: &str, body: &str) -> Result<Reply, NoReply> {
+        let v: serde_json::Value = serde_json::from_str(body).unwrap();
+        let (taken, held): (Vec<_>, Vec<_>) = v["batches"].as_array().unwrap().iter().enumerate().partition(|(_, b)| b["band"] == "20m");
+        let taken: Vec<_> = taken.into_iter().map(|(_, b)| b).collect();
+        self.0.post_json(url, &serde_json::json!({ "batches": taken }).to_string())?;
+        let refused: Vec<_> = held.iter().map(|(i, _)| serde_json::json!({ "i": i, "why": "limit: 4 bands at once" })).collect();
+        Ok(Reply { status: 429, body: serde_json::json!({ "refused": refused }).to_string(), retry_after: None })
+    }
+    fn post_gzip(&self, _: &str, _: &str, _: &[u8]) -> Result<Reply, String> {
+        unreachable!()
+    }
+}
+
+/// One request holds a period on 20m, taken, and the same on 40m, held back. The late line of the first
+/// is then refused and dropped: the first part does not go again. The one on 40m is known as unsent,
+/// also when 20m has gone on for twenty minutes.
+#[test]
+fn of_a_request_taken_in_part_only_what_waits_counts_as_unsent() {
+    for goes_on in [false, true] {
+        let mut p = Split::new();
+        p.read(0, FIRST, 50);
+        let other = format!(r#"{{"band":"40m","slots":[{{"t":{},"dec":[]}}]}}"#, p.slot);
+        append(&p.t.s.dir.join("data").join("heard.jsonl"), &(other + "\n"));
+        core::heard_pass(&p.t.s.core, &Only20m(&p.t.server), p.slot + 55);
+        if goes_on {
+            p.read(1200, "CQ Q0CCC FN42", 1250);
+            core::heard_pass(&p.t.s.core, &Only20m(&p.t.server), p.slot + 1255);
+            p.off_and_on();
+        } else {
+            p.off_and_on();
+            p.read(0, LATE, 60);
+            p.send(3600, 403);
+            p.off_and_on();
+        }
+        assert_eq!(note_of(&p.t)["never_sent"], serde_json::json!([[2 * p.slot, "40m"]]), "goes on: {goes_on}");
+        p.folder();
+        assert_eq!(p.sent(FIRST), (1, 0));
+    }
+}
+
+/// The clock was twenty minutes ahead and is put right: a period comes a second time, and that part is
+/// refused and dropped. What went live under the same time does not go again.
+#[test]
+fn a_period_stamped_twice_as_the_clock_was_set_back_does_not_go_twice() {
+    let mut p = Split::new();
+    p.read(0, FIRST, 50);
+    p.send(55, 0);
+    p.read(1200, "CQ Q0CCC FN42", 1250);
+    p.send(1255, 0);
+    p.t.s.reopen();
+    p.read(0, LATE, 50);
+    p.send(55, 403);
+    p.off_and_on();
+    p.folder();
+    assert_eq!(p.sent(FIRST), (1, 0));
+}
+
 /// Deleted by "off" while its hour had nothing sent, and then the hour goes on: what was deleted goes
 /// from the folder, also when older batches are dropped in between.
 #[test]
