@@ -5,11 +5,14 @@
 //! - An hour is noted before its batch is posted, never after: a batch the server took and
 //!   whose reply was lost is noted too. It comes out again only when the request certainly never
 //!   left ([`crate::http::NoReply`]).
-//! - Its periods are listed before it is posted, until something says what became of them, in
-//!   `live-posted.json` beside the outbox: that changes with every request, so it is a small file
-//!   of its own, and the note is written only when something in it changes, about once an hour.
+//! - Its periods are listed before it is posted, in `live-posted.json` beside the outbox: that
+//!   changes with every request, so it is a small file of its own, and the note is written only when
+//!   something in it changes, about once an hour. They come out if the server did not take them, or
+//!   once they no longer wait and are [`LATE_HALVES`] old, as a line read late makes a second batch
+//!   of a period after "off" and "on" or a restart.
 //! - A batch dropped unsent from an hour that is noted for others is listed by its periods
-//!   (`never_sent`), so a trip without internet loses nothing of the hours it begins and ends in.
+//!   (`never_sent`), so a trip without internet loses nothing of the hours it begins and ends in. A
+//!   period of which anything went live, or waits to, is not: it could go twice.
 //! - If the note cannot be written, or not opened just now, it is kept in a second file beside
 //!   the outbox until it can, and live sending goes on. With neither, live sending waits, but no
 //!   longer than [`HOLD_S`] after what waits was heard; that needs nothing kept over a restart.
@@ -25,6 +28,8 @@ use serde::{Deserialize, Serialize};
 
 /// The longest live sending waits for a note that cannot be written anywhere.
 pub const HOLD_S: u64 = 86_400;
+/// How long a period posted stays listed, in half seconds: as long as a `HeardBuilder` knows one.
+const LATE_HALVES: u64 = 1200;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Noted {
@@ -40,8 +45,8 @@ pub struct Noted {
     /// Periods of those hours dropped unsent.
     #[serde(default)]
     pub never_sent: BTreeSet<Period>,
-    /// Periods still waiting that the server may have all the same. Kept in a file of their own;
-    /// read here from a note of the first form.
+    /// Periods waiting, or posted lately, that the server may have. Kept in a file of their own; read
+    /// here from a note of the first form.
     #[serde(default, skip_serializing)]
     posted: BTreeSet<Period>,
 }
@@ -91,6 +96,13 @@ mod runs {
 type Period = (u64, String);
 
 impl Noted {
+    /// Counts what `lines` hold, still waiting to go live, as sent.
+    pub fn waiting(&mut self, lines: &str) {
+        let periods = periods_of(lines.lines());
+        self.never_sent = &self.never_sent - &periods;
+        self.hours.extend(periods.iter().map(hour_of));
+    }
+
     fn join(&mut self, other: Noted) {
         self.from = self.from.into_iter().chain(other.from).min();
         self.unsure_until = self.unsure_until.max(other.unsure_until);
@@ -144,7 +156,7 @@ pub struct LiveHours {
 }
 
 /// The hours holding the periods of `heard` batches, one JSON object a line.
-pub fn hours_of<'a>(lines: impl IntoIterator<Item = &'a str>) -> BTreeSet<u64> {
+fn hours_of<'a>(lines: impl IntoIterator<Item = &'a str>) -> BTreeSet<u64> {
     periods_of(lines).iter().map(hour_of).collect()
 }
 
@@ -236,10 +248,14 @@ impl LiveHours {
         let periods = periods_of(batch.iter().map(String::as_str));
         let hours: BTreeSet<u64> = periods.iter().map(hour_of).collect();
         self.new = (&hours - &self.noted.hours, &periods - &self.noted.posted);
-        if !self.new.0.is_empty() {
+        if !self.new.0.is_empty() || !self.noted.never_sent.is_disjoint(&periods) {
             self.changed();
         }
+        self.noted.never_sent = &self.noted.never_sent - &periods;
         self.noted.hours.extend(hours);
+        // What was posted and waits is in this batch: it is always the oldest that wait.
+        let late = periods.last().map_or(0, |(half, _)| half.saturating_sub(LATE_HALVES));
+        self.noted.posted.retain(|p| p.0 >= late || periods.contains(p));
         self.noted.posted.extend(periods);
         if !self.new.1.is_empty() {
             self.save_posted();
@@ -268,12 +284,6 @@ impl LiveHours {
         }
     }
 
-    /// The server answered for `batch`. The list is written with the next request: until then it
-    /// names periods that no longer wait.
-    pub fn answered(&mut self, batch: &[String]) {
-        self.noted.posted = &self.noted.posted - &periods_of(batch.iter().map(String::as_str));
-    }
-
     /// `batches` were dropped, with `waiting` still to go. A period the server may have all the
     /// same is not counted as unsent.
     pub fn dropped(&mut self, batches: &[String], waiting: &str) {
@@ -281,10 +291,11 @@ impl LiveHours {
         let unsure = self.noted.unsure_until;
         let mut never_sent = self.noted.never_sent.clone();
         never_sent.extend((&periods - &self.noted.posted).into_iter().filter(|(half, _)| half / 2 >= unsure));
-        self.noted.posted = &self.noted.posted - &periods;
-        // Of an hour of which nothing was or will be sent, nothing need be said.
+        // Of an hour of which nothing was or will be sent, nothing need be said; the newest, and the
+        // one before for a line read late, may still go on.
         let waiting = hours_of(waiting.lines());
-        never_sent.retain(|p| waiting.contains(&hour_of(p)) || self.noted.hours.contains(&hour_of(p)));
+        let newest = never_sent.last().map_or(0, hour_of);
+        never_sent.retain(|p| waiting.contains(&hour_of(p)) || self.noted.hours.contains(&hour_of(p)) || hour_of(p) + 1 >= newest);
         if never_sent != self.noted.never_sent {
             self.noted.never_sent = never_sent;
             self.changed();

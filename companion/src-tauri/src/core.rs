@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use crate::history::{self, Group, Kept as KeptDay, Ledger, Trip};
 use crate::history_words as history_words;
-use crate::live_hours::{hours_of, LiveHours, Noted, HOLD_S};
+use crate::live_hours::{LiveHours, Noted, HOLD_S};
 
 use crate::files::{Event, FileState, Program, Reader};
 use crate::heard_outbox::{HeardOutbox, Kept, Settled};
@@ -865,7 +865,7 @@ impl Core {
         self.history = HistoryRun { phase: Phase::Reading, busy: true, ledger, unlocated, folder: folder.clone(), grid: grid.to_ascii_uppercase(), ..HistoryRun::default() };
         // The hours are read together with what waits: a batch is noted before it leaves.
         let mut noted = self.live_hours.noted();
-        noted.hours.extend(hours_of(self.heard_outbox.text().lines()));
+        noted.waiting(&self.heard_outbox.text());
         Some(HistoryJob { url: history_url, key, call, grid, before: self.settings.heard_from.unwrap_or(now), folder, noted, data_dir: self.data_dir.clone() })
     }
 
@@ -1757,11 +1757,10 @@ pub fn heard_send(core: &Mutex<Core>, http: &dyn Http, now: u64, (url, batch): (
     let mut core = core.lock().unwrap();
     match &result {
         Err(e) if e.never_left => core.live_hours.never_left(),
-        Ok(r) if matches!(r.status, 200..=299 | 400 | 413 | 422) => core.live_hours.answered(&batch),
-        // Off, held back for a limit, or refused or sent elsewhere without a look at the batches:
-        // they wait on, and what an earlier post left noted as posted stays so.
+        // Off, held back for a limit, refused or sent elsewhere: what an earlier post left noted as
+        // posted stays so.
         Ok(r) if matches!(r.status, 300..=499 | 503) => core.live_hours.not_taken(),
-        // The server may have taken it.
+        // The server took it, or may have.
         _ => {}
     }
     core.heard_done(now, &batch, result.map_err(|e| e.why));

@@ -2360,6 +2360,176 @@ fn a_refusal_takes_back_only_what_its_own_request_added() {
     }
 }
 
+/// One period read in two parts, the second after its batch was made, with something in between that
+/// starts a new reader: `Split` gives the parts and sends what waits.
+struct Split {
+    t: Trip,
+    slot: u64,
+}
+
+impl Split {
+    fn new() -> Split {
+        let mut t = Trip::new();
+        t.live(2);
+        let (slot, found) = (at(5) / 3600 * 3600 + 600, t.s.found());
+        t.s.core().poll_files(&mut t.reader, slot - 5, &found);
+        Split { t, slot }
+    }
+
+    /// The line `msg` of the period `after` seconds on, read and made into a batch at `now` seconds.
+    fn read(&mut self, after: u64, msg: &str, now: u64) {
+        let found = self.t.s.found();
+        self.t.s.core().poll_files(&mut self.t.reader, self.slot + now - 2, &found);
+        append(&self.t.s.folder.join("ALL.TXT"), &rx(self.slot + after, msg));
+        self.t.s.core().poll_files(&mut self.t.reader, self.slot + now - 1, &found);
+        self.t.s.core().tick(self.slot + now);
+    }
+
+    fn off_and_on(&self) {
+        for on in [false, true] {
+            self.t.s.set(|s| s.send_heard = Some(on));
+        }
+    }
+
+    /// Sends what waits, answered with `status`; 0 for taken.
+    fn send(&self, now: u64, status: u16) {
+        self.t.server.says.store(status, std::sync::atomic::Ordering::Relaxed);
+        core::heard_pass(&self.t.s.core, &self.t.server, self.slot + now);
+        self.t.server.says.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn folder(&self) {
+        core::history_folder(&self.t.s.core, self.t.s.folder.to_str().unwrap(), &day(4), &day(8)).unwrap();
+        self.t.press();
+        for row in self.t.s.view().locate {
+            self.t.s.core().history_locate(&row.call, "", &row.from, &row.to, "AJ10").unwrap();
+        }
+        self.t.press();
+    }
+
+    /// How often `msg` went live, and from the folder.
+    fn sent(&self, msg: &str) -> (usize, usize) {
+        let count = |lines: Vec<Line>| lines.iter().filter(|l| l.2 == msg).count();
+        (count(self.t.server.live_lines()), count(self.t.server.all_held()))
+    }
+}
+
+const FIRST: &str = "CQ Q0AAA FN42";
+const LATE: &str = "CQ Q0BBB FN42";
+
+/// The first part deleted unsent by "off", the late line sent live after "on": the folder does not
+/// send it again.
+#[test]
+fn a_late_line_sent_live_of_a_period_deleted_by_off_does_not_go_twice() {
+    let mut p = Split::new();
+    p.read(0, FIRST, 50);
+    p.send(55, 403);
+    p.off_and_on();
+    p.read(0, LATE, 60);
+    p.send(3600, 0);
+    p.folder();
+    assert_eq!(p.sent(LATE), (1, 0));
+}
+
+/// The same, with the folder sent while the late line still waits to go live.
+#[test]
+fn a_late_line_waiting_to_go_live_is_not_taken_from_the_folder() {
+    let mut p = Split::new();
+    p.read(0, FIRST, 50);
+    p.send(55, 403);
+    p.off_and_on();
+    p.read(0, LATE, 60);
+    p.folder();
+    p.send(3600, 0);
+    assert_eq!(p.sent(LATE), (1, 0));
+}
+
+/// The other way round: the first part taken live, the late line refused and then dropped, by "off"
+/// or for its age. The first part does not go again from the folder.
+#[test]
+fn a_period_sent_live_in_part_is_never_listed_as_unsent() {
+    for (restart, aged) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut p = Split::new();
+        p.read(0, FIRST, 50);
+        p.send(55, 0);
+        if restart {
+            p.t.s.reopen();
+        } else {
+            p.off_and_on();
+        }
+        p.read(0, LATE, 60);
+        p.send(3600, 403);
+        if aged {
+            p.send(9 * DAY, 403);
+        } else {
+            p.off_and_on();
+        }
+        p.folder();
+        assert_eq!(p.sent(FIRST), (1, 0), "restart {restart}, aged {aged}");
+    }
+}
+
+/// Deleted by "off" while its hour had nothing sent, and then the hour goes on: what was deleted goes
+/// from the folder, also when older batches are dropped in between.
+#[test]
+fn what_off_deletes_of_an_hour_not_yet_sent_goes_from_the_folder() {
+    let mut p = Split::new();
+    p.read(0, FIRST, 50);
+    p.t.server.set_down(true);
+    p.send(55, 0);
+    p.t.server.set_down(false);
+    p.off_and_on();
+    let old = format!(r#"{{"band":"20m","slots":[{{"t":{},"dec":[]}}]}}"#, p.slot - 8 * DAY);
+    append(&p.t.s.dir.join("data").join("heard.jsonl"), &(old + "\n"));
+    p.read(300, LATE, 360);
+    p.send(3600, 0);
+    p.folder();
+    assert_eq!((p.sent(FIRST), p.sent(LATE)), ((0, 1), (1, 0)));
+}
+
+/// The switch turned, the program closed and opened, and any answer, at any moment, with a late line in
+/// every period: none goes both ways.
+#[test]
+fn whatever_the_switch_and_the_server_do_no_line_goes_both_ways() {
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut r = move |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    for round in 0..15 {
+        let mut p = Split::new();
+        for m in 0..60 {
+            for (msg, now) in [("CQ Q0A", 50), ("CQ Q0B", 56)] {
+                let l = |x: u64| (b'A' + (x % 26) as u8) as char;
+                p.read(60 * m, &format!("{msg}{}{} FN42", l(m / 26), l(m)), 60 * m + now);
+                match r(16) {
+                    0 | 1 => p.off_and_on(),
+                    2 => p.t.s.reopen(),
+                    _ => {}
+                }
+                p.t.server.set_down(r(6) == 0);
+                p.t.server.deaf.store(r(6) == 0, std::sync::atomic::Ordering::Relaxed);
+                p.send(60 * m + now + 1, [0, 0, 0, 403, 503, 429, 500][r(7) as usize]);
+            }
+        }
+        p.t.server.set_down(false);
+        p.t.server.deaf.store(false, std::sync::atomic::Ordering::Relaxed);
+        p.folder();
+        if r(2) == 0 {
+            p.send(2 * DAY, 0);
+        } else {
+            p.send(9 * DAY, 0);
+        }
+        p.folder();
+        let live: BTreeSet<Line> = p.t.server.live_lines().into_iter().collect();
+        let held: BTreeSet<Line> = p.t.server.all_held().into_iter().collect();
+        assert!(live.len() > 10 && held.len() > 3, "round {round}: {} live, {} held", live.len(), held.len());
+        assert_eq!(live.intersection(&held).next(), None, "round {round}");
+    }
+}
+
 /// A failure of the server's own (500, 502) does not say whether it took the batch: dropped for its
 /// age later, it is left out of the history.
 #[test]
@@ -2418,8 +2588,8 @@ fn note_of(t: &Trip) -> serde_json::Value {
 }
 
 /// On all the time, the note is written once an hour and stays small: hours in a row are kept as
-/// the first and the last. What was posted without an answer yet is in a file of its own, which
-/// holds one request at most.
+/// the first and the last. What was posted lately is in a file of its own, which holds one request
+/// and ten minutes at most.
 #[test]
 fn the_note_is_written_once_an_hour_and_stays_small() {
     let mut t = Trip::new();
@@ -2441,7 +2611,7 @@ fn the_note_is_written_once_an_hour_and_stays_small() {
     assert_eq!(note_of(&t)["hours"], serde_json::json!([[first, start / 3600 + 2]]));
     assert!(texts.iter().all(|text| text.len() < 200), "{texts:?}");
     let posted: serde_json::Value = serde_json::from_str(&fs::read_to_string(t.s.dir.join("data").join("live-posted.json")).unwrap()).unwrap();
-    assert!(posted.as_array().unwrap().len() <= 15, "{posted}");
+    assert!(posted.as_array().unwrap().len() <= 41, "{posted}");
     // Not only the same text: not written at all.
     let old = std::time::SystemTime::UNIX_EPOCH;
     hear(&mut t, start + 180 * 60, 1);
