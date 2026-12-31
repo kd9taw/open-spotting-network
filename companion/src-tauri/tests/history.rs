@@ -2203,11 +2203,11 @@ fn what_was_dropped_is_known_after_a_restart() {
     }
 }
 
-/// The server refused for now (503, 429): what it did not take is not "perhaps sent", also after
-/// a restart.
+/// The server refused for now (503, 429), or did not take it for a reason of its own that leaves
+/// it waiting: what it did not take is not "perhaps sent", also after a restart.
 #[test]
 fn what_the_server_did_not_take_is_known_after_a_restart() {
-    for status in [503, 429] {
+    for status in [503, 429, 302, 401, 403, 404, 405, 408, 409] {
         for restarts in [false, true] {
             dropped_after(restarts, |t, away| t.server.says.store(if away { status } else { 0 }, std::sync::atomic::Ordering::Relaxed));
         }
@@ -2302,6 +2302,64 @@ fn a_refusal_that_keeps_the_batch_is_no_answer_for_an_earlier_post() {
             }
             t.server.says.store(0, std::sync::atomic::Ordering::Relaxed);
         });
+    }
+}
+
+/// Five minutes posted, the replies lost; then refused with ten more, all in one hour, and dropped
+/// for their age: the ten go from the folder, the five do not.
+#[test]
+fn a_refusal_takes_back_only_what_its_own_request_added() {
+    use std::sync::atomic::Ordering::Relaxed;
+    for restart in [false, true] {
+        let mut t = Trip::new();
+        t.live(2);
+        let start = at(5) / 3600 * 3600;
+        t.server.deaf.store(true, Relaxed);
+        let mut wrote = hear(&mut t, start, 5);
+        t.server.deaf.store(false, Relaxed);
+        t.server.says.store(403, Relaxed);
+        wrote.extend(hear(&mut t, start + 300, 10));
+        if restart {
+            t.s.reopen();
+        }
+        core::heard_pass(&t.s.core, &t.server, start + 9 * DAY);
+        t.server.says.store(0, Relaxed);
+        core::history_folder(&t.s.core, t.s.folder.to_str().unwrap(), &day(4), &day(8)).unwrap();
+        t.press();
+        for row in t.s.view().locate {
+            t.s.core().history_locate(&row.call, "", &row.from, &row.to, "AJ10").unwrap();
+        }
+        t.press();
+        let (live, held): (BTreeSet<Line>, BTreeSet<Line>) = (t.server.live_lines().into_iter().collect(), t.server.all_held().into_iter().collect());
+        assert!(live.len() > 3, "{live:?}");
+        assert_eq!(live.intersection(&held).count(), 0, "both ways");
+        let missing: Vec<&Line> = wrote.iter().filter(|l| !live.contains(*l) && !held.contains(*l)).collect();
+        assert!(missing.is_empty(), "{} never sent, first {:?}", missing.len(), missing.first());
+    }
+}
+
+/// A failure of the server's own (500, 502) does not say whether it took the batch: dropped for its
+/// age later, it is left out of the history.
+#[test]
+fn what_a_failing_server_may_have_taken_is_left_out() {
+    for status in [500, 502] {
+        let mut t = Trip::new();
+        t.live(2);
+        let start = at(5) / 3600 * 3600;
+        t.server.says.store(status, std::sync::atomic::Ordering::Relaxed);
+        let wrote = hear(&mut t, start, 10);
+        t.server.says.store(0, std::sync::atomic::Ordering::Relaxed);
+        core::heard_pass(&t.s.core, &t.server, start + 9 * DAY);
+        core::history_folder(&t.s.core, t.s.folder.to_str().unwrap(), &day(4), &day(8)).unwrap();
+        t.press();
+        for row in t.s.view().locate {
+            t.s.core().history_locate(&row.call, "", &row.from, &row.to, "AJ10").unwrap();
+        }
+        t.press();
+        let held: BTreeSet<Line> = t.server.all_held().into_iter().collect();
+        // The first line was in the first request; those no request carried go.
+        let left_out: Vec<&Line> = wrote.difference(&held).collect();
+        assert!(left_out.contains(&wrote.first().unwrap()) && left_out.len() < 10, "{status}: {left_out:?}");
     }
 }
 
