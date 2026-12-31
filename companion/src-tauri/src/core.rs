@@ -519,6 +519,7 @@ impl Core {
             if let Err(e) = self.heard_outbox.clear() {
                 self.heard_note = words::note_unwritten(&e.to_string());
             }
+            self.note_dropped();
         }
         Ok(moved)
     }
@@ -669,6 +670,11 @@ impl Core {
             Ok(n) => self.heard_counts.dropped += n,
             Err(e) => self.heard_note = words::note_unwritten(&e.to_string()),
         }
+        self.note_dropped();
+    }
+
+    /// Notes what was dropped from the outbox as not sent live.
+    fn note_dropped(&mut self) {
         let dropped = self.heard_outbox.take_dropped();
         if !dropped.is_empty() {
             self.live_hours.dropped(&dropped, &self.heard_outbox.text());

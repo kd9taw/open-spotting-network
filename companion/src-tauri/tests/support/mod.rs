@@ -86,6 +86,45 @@ impl Http for Fake {
     }
 }
 
+/// A server on this machine that answers every request with `status` and, for `located`, a
+/// Location on itself; there it answers 200 with a score reply, as a page in between might. Gives
+/// its address, and the first line of every request it had.
+pub fn redirecting(status: u16, located: bool) -> (String, std::sync::Arc<Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let had = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let (seen, location) = (had.clone(), if located { format!("location: {server}/elsewhere\r\n") } else { String::new() });
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = BufReader::new(stream.unwrap());
+            let (mut first, mut length) = (String::new(), 0);
+            stream.read_line(&mut first).unwrap();
+            loop {
+                let mut line = String::new();
+                stream.read_line(&mut line).unwrap();
+                if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+                if line.trim().is_empty() {
+                    break;
+                }
+            }
+            stream.read_exact(&mut vec![0; length]).unwrap();
+            let elsewhere = first.contains("/elsewhere");
+            seen.lock().unwrap().push(first.trim().to_string());
+            let answer = if elsewhere {
+                let body = empty_score_reply().unwrap().body;
+                format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len())
+            } else {
+                format!("HTTP/1.1 {status} Elsewhere\r\n{location}content-length: 0\r\nconnection: close\r\n\r\n")
+            };
+            stream.get_mut().write_all(answer.as_bytes()).unwrap();
+        }
+    });
+    (server, had)
+}
+
 /// A successful score reply with no scores in it. A call makes a record only if one came in
 /// the three minutes before it.
 pub fn empty_score_reply() -> Result<Reply, String> {

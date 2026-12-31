@@ -133,7 +133,10 @@ impl Default for Ureq {
 
 impl Http for Ureq {
     fn post_json(&self, url: &str, body: &str) -> Result<Reply, NoReply> {
-        let sent = self.0.post(url).header("content-type", "application/json").send(body);
+        // No redirect is followed: the POST would become a GET, and the page it led to would answer
+        // for the server.
+        let request = self.0.post(url).config().max_redirects(0).build();
+        let sent = request.header("content-type", "application/json").send(body);
         let never_left = matches!(&sent, Err(ureq::Error::Other(e)) if e.is::<NeverLeft>());
         reply(sent).map_err(|why| NoReply { why, never_left })
     }

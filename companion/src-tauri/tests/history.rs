@@ -2305,20 +2305,42 @@ fn a_refusal_that_keeps_the_batch_is_no_answer_for_an_earlier_post() {
     }
 }
 
-/// Five minutes posted, the replies lost; then refused with ten more, all in one hour, and dropped
-/// for their age: the ten go from the folder, the five do not.
+/// With the real client: a redirect leaves the batch waiting, and noted as not taken.
+#[test]
+fn a_redirect_leaves_the_batch_waiting_and_not_perhaps_sent() {
+    for (status, located) in [(302, true), (302, false), (307, true), (308, true)] {
+        let (server, had) = support::redirecting(status, located);
+        let t = Trip::new();
+        t.s.set(|s| s.server = server);
+        let slot = format!(r#"{{"band":"20m","slots":[{{"t":{},"dec":[]}}]}}"#, at(3)) + "\n";
+        let waits = t.s.dir.join("data").join("heard.jsonl");
+        append(&waits, &slot);
+        core::heard_pass(&t.s.core, &osn_companion::http::Ureq::default(), at(3) + 60);
+        assert_eq!(had.lock().unwrap().len(), 1, "{status}");
+        assert_eq!(fs::read_to_string(&waits).unwrap(), slot, "{status}");
+        assert_eq!(fs::read_to_string(list(&t)).unwrap(), "[]", "{status}");
+    }
+}
+
+/// Five minutes posted, the replies lost; then refused with ten more, all in one hour, and dropped:
+/// for their age, or as "Send what my radio decodes" is turned off and on. The ten go from the
+/// folder, the five do not.
 #[test]
 fn a_refusal_takes_back_only_what_its_own_request_added() {
     use std::sync::atomic::Ordering::Relaxed;
-    for restart in [false, true] {
+    for (status, restart, switch) in [(403, false, false), (403, true, false), (403, false, true), (403, true, true), (503, false, true)] {
         let mut t = Trip::new();
         t.live(2);
         let start = at(5) / 3600 * 3600;
         t.server.deaf.store(true, Relaxed);
         let mut wrote = hear(&mut t, start, 5);
         t.server.deaf.store(false, Relaxed);
-        t.server.says.store(403, Relaxed);
+        t.server.says.store(status, Relaxed);
         wrote.extend(hear(&mut t, start + 300, 10));
+        if switch {
+            t.s.set(|s| s.send_heard = Some(false));
+            t.s.set(|s| s.send_heard = Some(true));
+        }
         if restart {
             t.s.reopen();
         }
@@ -2334,7 +2356,7 @@ fn a_refusal_takes_back_only_what_its_own_request_added() {
         assert!(live.len() > 3, "{live:?}");
         assert_eq!(live.intersection(&held).count(), 0, "both ways");
         let missing: Vec<&Line> = wrote.iter().filter(|l| !live.contains(*l) && !held.contains(*l)).collect();
-        assert!(missing.is_empty(), "{} never sent, first {:?}", missing.len(), missing.first());
+        assert!(missing.is_empty(), "{status}, switched {switch}: {} never sent, first {:?}", missing.len(), missing.first());
     }
 }
 

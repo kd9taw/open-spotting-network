@@ -1,5 +1,6 @@
 //! The real client against a one-reply server on this machine: the Retry-After header of a
 //! 429 reaches the program.
+mod support;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
@@ -76,6 +77,17 @@ fn a_redirect_is_not_followed_with_the_install_key() {
         assert_eq!(reply.status, status[..3].parse::<u16>().unwrap());
         // Given time to arrive, nothing reached the other address.
         assert!(heard.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "{status} was followed");
+    }
+}
+
+// Followed, a POST would become a GET, and the page it lands on would answer for the server.
+#[test]
+fn a_redirect_of_a_json_post_comes_back_as_the_reply() {
+    for (status, located) in [(301, true), (302, true), (302, false), (303, true), (307, true), (307, false), (308, true)] {
+        let (server, had) = support::redirecting(status, located);
+        let reply = Ureq::default().post_json(&format!("{server}/v0/heard"), "{}").map_err(|e| e.why).unwrap();
+        assert_eq!((reply.status, reply.ok()), (status, false), "located: {located}");
+        assert_eq!(*had.lock().unwrap(), ["POST /v0/heard HTTP/1.1"], "{status}");
     }
 }
 

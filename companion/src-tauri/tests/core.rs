@@ -2,7 +2,7 @@ mod support;
 use std::sync::Mutex;
 
 use osn_companion::core::{network_pass, save_station, Core, UpdateView, SCORE_EVERY_S, UPDATE_EVERY_S, UPLOAD_EVERY_S};
-use osn_companion::http::Reply;
+use osn_companion::http::{Reply, Ureq};
 use osn_companion::listener::BindError;
 use osn_companion::settings::Settings;
 use osn_companion::wsjtx_ini::Sender;
@@ -307,6 +307,45 @@ fn a_failed_upload_leaves_the_details_saved_here_and_is_not_retried_by_itself() 
     // A failed send is not a send: the same details go on the next Save.
     save_with(&f, &fake, |_| {}).unwrap();
     assert_eq!(fake.requests().len(), 3);
+}
+
+/// With the real client: a redirect is a refusal like any other, for scores, records and station
+/// details. Nothing is taken for sent, and it is tried again no sooner.
+#[test]
+fn a_redirect_is_a_refusal_tried_again_later() {
+    for status in [302, 307, 308] {
+        let (server, had) = support::redirecting(status, true);
+        let f = fixture(|s| (s.send_outcomes, s.show_scores, s.server) = (true, true, server));
+        let (http, posts) = (Ureq::default(), |path: &str| had.lock().unwrap().iter().filter(|l| l.contains(path)).count());
+        f.core.lock().unwrap().score_done(T0, support::empty_score_reply());
+        contact(&f, T0);
+        let waiting = || f.core.lock().unwrap().view(T0 + 100).outbox;
+        let before = waiting();
+        assert_eq!(before.lines().count(), 1);
+        for dt in 0..UPLOAD_EVERY_S {
+            if dt % 60 == 0 {
+                hear(&f, T0 + 100 + dt, &["K1ABC"]);
+            }
+            network_pass(&f.core, &http, T0 + 100 + dt);
+        }
+        // The scores at 0 and 120 seconds, the next at 360.
+        assert_eq!((posts("/v0/outcome"), posts("/v0/score")), (1, 2), "{status}");
+        network_pass(&f.core, &http, T0 + 100 + UPLOAD_EVERY_S);
+        assert_eq!(posts("/v0/outcome"), 2, "{status}: tried again");
+        assert_eq!(waiting(), before);
+        let view = f.core.lock().unwrap().view(T0 + 401);
+        assert_eq!(view.last_sent, None);
+        assert!(view.score_note.contains(&format!("he server answered {status}")), "{}", view.score_note);
+        // Not taken for sent: the same details go on the next "Save".
+        for n in 1..3 {
+            let settings = f.core.lock().unwrap().settings().clone();
+            let (_, saved) = save_station(&f.core, &http, settings, T0 + 401).unwrap();
+            assert_eq!(saved.note, format!("Saved on this computer but not sent. The server answered {status}. Nothing was saved there."));
+            assert!(!saved.good);
+            assert_eq!(posts("/v0/station"), n);
+        }
+        assert_eq!(posts("/elsewhere"), 0, "{status} was followed");
+    }
 }
 
 #[test]

@@ -53,7 +53,7 @@ pub struct HeardOutbox {
     waiting: u64,
     /// How many times everything waiting was deleted.
     clears: u64,
-    /// Batches `trim` dropped since last asked.
+    /// Batches `trim` and `clear` dropped since last asked.
     dropped: Vec<String>,
 }
 
@@ -189,7 +189,10 @@ impl HeardOutbox {
     /// Deletes every unsent batch.
     pub fn clear(&mut self) -> io::Result<()> {
         self.clears += 1;
-        self.write(&[])
+        let gone: Vec<String> = self.text().lines().map(str::to_string).collect();
+        self.write(&[])?;
+        self.dropped.extend(gone);
+        Ok(())
     }
 
     fn write(&mut self, lines: &[&str]) -> io::Result<()> {
