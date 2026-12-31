@@ -3231,13 +3231,13 @@ fn spare_path(t: &Trip) -> PathBuf {
     t.s.dir.join("data").join("live-sent-spare.jsonl")
 }
 
-/// Started again, the usual files emptied and home's own among the trip's, days 3 to 8 are sent:
+/// Started again, the usual files emptied and home's own among the trip's, days 4 to 8 are sent:
 /// nothing goes twice, and the window says the note is lost.
 fn nothing_twice_and_said(t: &mut Trip) {
     t.s.reopen();
     t.own_copy();
     fs::write(t.s.folder.join("ALL.TXT"), "").unwrap();
-    t.choose(3, 8);
+    t.choose(4, 8);
     t.press();
     for row in t.s.view().locate {
         t.s.core().history_locate(&row.call, "", &row.from, &row.to, "AJ10").unwrap();
@@ -3402,4 +3402,44 @@ fn a_note_without_its_setting_is_unsure_until_live_goes_on_and_no_longer() {
     t.choose(3, 8);
     t.press();
     assert_eq!(t.proof(), whole_trip().into_iter().filter(|l| l.0 > at(7) + 60).collect());
+}
+
+/// Days 5 and 6 sent live, then the settings lost and the first screen passed again; `goes_on`:
+/// day 7 is heard after that.
+fn settings_lost(goes_on: bool) -> Trip {
+    let mut t = Trip::new();
+    t.live(5);
+    t.live(6);
+    fs::remove_file(t.s.dir.join("config").join("settings.json")).unwrap();
+    t.s.reopen();
+    t.s.core().answer_first_run_heard(false, true).unwrap();
+    if goes_on {
+        t.reader = Reader::new(&t.s.dir.join("data"));
+        t.live(7);
+    }
+    t
+}
+
+/// The settings lost, and with them when live sending began: the note still says it. Of a folder all
+/// goes from before that, and what is heard after live went on.
+#[test]
+fn with_the_settings_lost_nothing_sent_live_goes_from_a_folder() {
+    for goes_on in [false, true] {
+        let mut t = settings_lost(goes_on);
+        nothing_twice_and_said(&mut t);
+        let goes = |l: &Line| l.0 < at(5) || goes_on && l.0 > at(7) + 60;
+        assert_eq!(t.proof(), whole_trip().into_iter().filter(goes).collect(), "goes on: {goes_on}");
+    }
+}
+
+/// The usual files stop where live sending first began then too.
+#[test]
+fn with_the_settings_lost_the_usual_files_stop_where_live_first_began() {
+    for goes_on in [false, true] {
+        let t = settings_lost(goes_on);
+        t.press();
+        t.proof();
+        let days: BTreeSet<u64> = t.server.all_held().iter().map(|l| (l.0 - D1) / DAY).collect();
+        assert_eq!(days, BTreeSet::from([1]), "goes on: {goes_on}");
+    }
 }

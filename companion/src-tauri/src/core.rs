@@ -54,6 +54,12 @@ pub const UPDATE_EVERY_S: u64 = 24 * 60 * 60;
 pub const HEARD_FIRST_WAIT_S: u64 = 120;
 pub const HEARD_LONGEST_WAIT_S: u64 = 900;
 
+/// Where history stops when live sending begins at `now`: a minute back, as a line read now may be
+/// stamped up to then.
+fn live_from(now: u64) -> u64 {
+    (now / 60 * 60).saturating_sub(60)
+}
+
 pub fn url(server: &str, path: &str) -> String {
     format!("{}{path}", server.trim_end_matches('/'))
 }
@@ -576,10 +582,10 @@ impl Core {
         // from UDP. Reading UDP alone, the moment holds nothing back.
         let floor = if key.3 { 0 } else { self.settings.files_from.unwrap_or(0) };
         if self.heard.as_ref().is_none_or(|(k, _)| *k != key) {
-            // The first reader marks where history stops: a minute back, as a line read now
-            // may be stamped up to then. Kept once; if it cannot be, history stops here anyway.
+            // The first reader marks where history stops. Kept once; if it cannot be, history
+            // stops here anyway.
             if self.settings.heard_from.is_none() {
-                self.settings.heard_from = Some((now / 60 * 60).saturating_sub(60));
+                self.settings.heard_from = Some(live_from(now));
                 let _ = self.settings.save(&self.settings_path);
             }
             // If the note cannot be written now, it is tried again before anything is sent.
@@ -856,7 +862,9 @@ impl Core {
         // The note is read together with what waits: a batch is noted before it leaves.
         let mut noted = self.live_sent.noted();
         noted.waiting(&self.heard_outbox.text());
-        Some(HistoryJob { url: history_url, key, call, grid, before: self.settings.heard_from.unwrap_or(now), folder, noted, data_dir: self.data_dir.clone() })
+        // With the settings lost `heard_from` is too, or set anew: the note still says when live began.
+        let before = self.settings.heard_from.into_iter().chain(noted.from.map(live_from)).min().unwrap_or(now);
+        Some(HistoryJob { url: history_url, key, call, grid, before, folder, noted, data_dir: self.data_dir.clone() })
     }
 
     /// The first reading is done.
