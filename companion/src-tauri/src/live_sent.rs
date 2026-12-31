@@ -5,6 +5,9 @@
 //! - What a request holds is noted, by period and band, before it is posted, never after: what the
 //!   server took and whose reply was lost is noted too. It comes out again only if that request added
 //!   it and the server certainly did not take it. Nothing else ever comes out.
+//! - Heard over UDP, a period can be placed wrongly here, and ALL.TXT brought later has it right. So
+//!   the period after a transmission is noted with it ([`Runs::of`]), and one in which the dial was
+//!   turned counts under every band ([`Noted::has`]).
 //! - The file is one JSON object a line: the [`Head`], which holds all noted when it was written,
 //!   then a [`Line`] for each change since. A line is on the disk before the post, so one cut off is
 //!   of a request that never went. The whole is written again after [`LINES`] lines, or when a line
@@ -105,14 +108,17 @@ impl Runs {
         other.all().for_each(|(band, a, b)| self.remove(band, a, b));
     }
 
-    /// What the `heard` batches in `lines` hold, one JSON object a line.
+    /// What the `heard` batches in `lines` hold, one JSON object a line. A transmission heard over UDP
+    /// is placed by this computer's clock, a period early if that is slow: the next counts with it.
     fn of<'a>(lines: impl IntoIterator<Item = &'a str>) -> Runs {
         let mut out = Runs::default();
         for b in lines.into_iter().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
             let units = if b["mode"] == "FT4" { 1 } else { 2 };
-            for t in b["slots"].as_array().into_iter().flatten().filter_map(|s| s["t"].as_f64()) {
+            for s in b["slots"].as_array().into_iter().flatten() {
+                let Some(t) = s["t"].as_f64() else { continue };
                 let first = (t * 2.0) as u64 / UNIT;
-                out.add(b["band"].as_str().unwrap_or_default(), first, first + units - 1);
+                let periods = if s["tx"] == true { 2 } else { 1 };
+                out.add(b["band"].as_str().unwrap_or_default(), first, first + periods * units - 1);
             }
         }
         out
@@ -130,9 +136,14 @@ pub struct Noted {
 
 impl Noted {
     /// Whether the period starting at `half`, in half seconds since 1970, was sent on `band`, or
-    /// may have been.
+    /// may have been: if it was sent on another band, and the 15 s before were not on that band alone,
+    /// the dial may have been turned in it. WSJT-X 2.6 and 2.7 then write its decodes with the old
+    /// band, and say the new over UDP.
     pub fn has(&self, half: u64, band: &str) -> bool {
-        self.sent.has(band, half / UNIT)
+        let unit = half / UNIT;
+        let before = [unit.saturating_sub(1), unit.saturating_sub(2)];
+        let turned_to = |other: &String| self.sent.has(other, unit) && before.iter().any(|u| self.sent.has(band, *u) || !self.sent.has(other, *u));
+        self.sent.has(band, unit) || self.sent.0.keys().any(turned_to)
     }
 
     /// The days since 1970 something was sent on.

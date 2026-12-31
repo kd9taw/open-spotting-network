@@ -3041,7 +3041,7 @@ fn ft4_periods_are_noted_one_by_one_also_beside_ft8_and_by_band() {
     t.live(2);
     let (start, waits) = (at(5), t.s.dir.join("data").join("heard.jsonl"));
     let batch = |mode: &str, slots: &str| format!(r#"{{"band":"20m","mode":"{mode}","slots":[{slots}]}}"#) + "\n";
-    append(&waits, &batch("FT8", &format!(r#"{{"t":{start},"dec":[]}}"#)));
+    append(&waits, &batch("FT8", &format!(r#"{{"t":{},"dec":[]}},{{"t":{start},"dec":[]}}"#, start - 15)));
     append(&waits, &batch("FT4", &format!(r#"{{"t":{}.5,"dec":[]}},{{"t":{},"dec":[]}}"#, start + 22, start + 60)));
     core::heard_pass(&t.s.core, &t.server, start + 120);
     let heard = |after: u64, mode: &str| format!("{}    14.074 Rx {mode}    -12  0.1 1234 CQ Q0A{}{mode} FN42\n", stamp(start + after), (b'A' + (after / 7) as u8) as char);
@@ -3147,4 +3147,81 @@ fn a_note_read_again_during_a_request_keeps_all_it_held() {
     p.off_and_on();
     p.folder();
     assert_eq!(p.sent(FIRST), (1, 0));
+}
+
+/// WSJT-X on another computer, heard over UDP from `at(5)` for a minute, and its file brought here
+/// later: what of `file` goes from the folder, as seconds after `at(5)` and band. `refused`: the
+/// server took nothing live, and the switch was then turned off and on.
+fn over_udp_then_the_file(datagrams: &[(u64, Vec<u8>)], file: &str, refused: bool) -> Vec<(u64, String)> {
+    let mut t = Trip::new();
+    let start = at(5);
+    for (after, bytes) in datagrams {
+        t.s.core().datagram(start + after, bytes);
+    }
+    t.server.says.store(if refused { 403 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
+    for after in [100, 170, 240] {
+        t.s.core().tick(start + after);
+        core::heard_pass(&t.s.core, &t.server, start + after + 1);
+    }
+    assert_eq!(t.server.live.lock().unwrap().is_empty(), refused);
+    if refused {
+        for on in [false, true] {
+            t.s.set(|s| s.send_heard = Some(on));
+        }
+    }
+    t.live(6);
+    fs::write(t.chosen.join("laptop").join("ALL.TXT"), file.to_string() + &tx(start + 600, "CQ Q0RX AJ10")).unwrap();
+    fs::write(t.s.folder.join("ALL.TXT"), "").unwrap();
+    t.choose(5, 5);
+    t.press();
+    let mut held: Vec<(u64, String)> = t.server.held("Q0RX/5").into_iter().map(|l| (l.0 - start, l.1)).collect();
+    assert_eq!(held.pop(), Some((600, "20m".to_string())));
+    held
+}
+
+/// The dial turned from 20m to 40m ten seconds into a period: over UDP its decodes come with 40m, and
+/// WSJT-X 2.6 and 2.7 write them to ALL.TXT with 20m. They do not go again, also when nothing was
+/// heard here before that period. Another band a period later does go: that is another receiver.
+#[test]
+fn a_period_in_which_the_dial_was_turned_is_not_sent_again_under_the_band_before() {
+    use support::wsjtx::{decode, status, StatusFields};
+    let of_day = |after: u64| ((at(5) + after) % DAY) as u32;
+    let says = |after: u64, dial_hz: u64, decoding: bool| (after, status(StatusFields { dial_hz, decoding, ..Default::default() }));
+    let datagrams = [
+        says(12, 14_074_000, true),
+        (14, decode(of_day(0), -12, "CQ Q0AAA FN42")),
+        says(25, 7_074_000, false),
+        says(27, 7_074_000, true),
+        (29, decode(of_day(15), -12, "CQ Q0BBB FN42")),
+        says(42, 7_074_000, true),
+        (44, decode(of_day(30), -12, "CQ Q0CCC FN42")),
+    ];
+    let start = at(5);
+    let file = rx(start, "CQ Q0AAA FN42") + &rx(start + 15, "CQ Q0BBB FN42") + &rx(start + 30, "CQ Q0EEE FN42");
+    let on = |after: u64| (after, "20m".to_string());
+    assert_eq!(over_udp_then_the_file(&datagrams, &file, false), [on(30)]);
+    assert_eq!(over_udp_then_the_file(&datagrams[2..], &file, false), [on(0), on(30)]);
+    assert_eq!(over_udp_then_the_file(&datagrams, &file, true), [on(0), on(15), on(30)]);
+    // To 40m as a period ends, and back ten seconds into the next, which the file has with 40m.
+    let back = [
+        says(12, 14_074_000, true),
+        says(14, 7_074_000, true),
+        says(25, 14_074_000, false),
+        says(27, 14_074_000, true),
+        (29, decode(of_day(15), -12, "CQ Q0BBB FN42")),
+    ];
+    let file = rx(start + 15, "CQ Q0BBB FN42").replace("   14.074", "    7.074");
+    assert_eq!(over_udp_then_the_file(&back, &file, false), []);
+}
+
+/// This computer's clock two seconds behind the other's: over UDP a transmission is placed one period
+/// early. It does not go again under its own time, and the period after it does go.
+#[test]
+fn a_transmission_placed_a_period_early_by_a_slow_clock_is_not_sent_again() {
+    use support::wsjtx::{status, StatusFields};
+    let sending = status(StatusFields { dial_hz: 14_074_000, transmitting: true, tx_message: Some("CQ Q0RX AJ10"), ..Default::default() });
+    let file = tx(at(5) + 15, "CQ Q0RX AJ10") + &rx(at(5) + 30, "CQ Q0AAA FN42");
+    let on = |after: u64| (after, "20m".to_string());
+    assert_eq!(over_udp_then_the_file(&[(13, sending.clone())], &file, false), [on(30)]);
+    assert_eq!(over_udp_then_the_file(&[(13, sending)], &file, true), [on(15), on(30)]);
 }
