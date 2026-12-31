@@ -710,3 +710,15 @@ fn reading_udp_alone_the_moment_holds_no_slot_back_as_before() {
     let slots = waiting_slots(&s);
     assert!(slots.iter().any(|x| x["t"] == T0 + 15 && x["tx"] == true), "{slots:?}");
 }
+
+/// However long the server asks to wait, it is a day at most, and nothing overflows.
+#[test]
+fn a_huge_retry_after_is_a_day_at_most() {
+    for asked in ["86401", "18446744073709551615"] {
+        let mut s = one_waiting();
+        let (_, batch) = s.core.heard_request(T0 + 60).unwrap();
+        s.core.heard_done(T0 + 60, &batch, reply(429, r#"{"why":"wait"}"#, Some(asked)));
+        assert_eq!(s.core.heard_request(T0 + 60 + 86_399), None, "{asked}");
+        assert!(s.core.heard_request(T0 + 60 + 86_400).is_some(), "{asked}");
+    }
+}

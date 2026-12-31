@@ -38,7 +38,7 @@ impl Reply {
         if self.status != 429 {
             return None;
         }
-        self.retry_after.as_deref()?.trim().parse().ok()
+        self.retry_after.as_deref()?.trim().parse().ok().map(|s: u64| s.min(crate::core::UPDATE_EVERY_S))
     }
 
     /// The server's own reason for a refusal, when it gave one: plain text, kept short.

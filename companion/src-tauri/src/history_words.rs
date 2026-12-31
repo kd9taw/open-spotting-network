@@ -3,7 +3,7 @@
 //!
 //! Approved by the owner (decisions 165 and 167; the install-key notes and the other-server note
 //! on 2026-12-14), but for what decision 212 added, marked DRAFT below: the owner approves it
-//! before any release. `tests/history_words.rs` pins each string so that a change is deliberate.
+//! before any release. The words of decisions 270 and 273 were approved with decision 275. `tests/history_words.rs` pins each string so that a change is deliberate.
 
 use serde::Serialize;
 
@@ -18,7 +18,10 @@ pub const TITLE: &str = "Send my decode history.";
 /// (section 5), but for "exactly as sent" taken out and its locator sentence replaced, as
 /// decision 210 cuts a locator of 6 characters or more to 4 (an 8-character one too, since the
 /// review of 8cabdca).
-pub const TEXT: &str = "This reads the ALL.TXT files WSJT-X or JTDX has kept on this computer and sends the server every FT8 and FT4 message in them, as \"Send what my radio decodes\" does, marked as history. It stops where sending what your radio decodes began. While \"Send contact outcomes\" is on, your own transmissions are sent too: the text of each and its audio offset. From them the server works out which stations you called in the past and whether a contact followed, and keeps that with your callsign. These past calls carry no score and are never part of the score's public test. Any locator of six characters or more in a message is cut to its first four characters before it is sent. While \"Send contact outcomes\" is off, your transmissions are read only to learn your callsign and locator on each day, and their text is not sent. A day with no transmission is sent with your callsign and locator as they are set now, and marked so. Days under another callsign are listed here and sent only if you tick them. The files themselves never leave this computer. It runs only when you press the button, and only while \"Take part in OSN\" and \"Send what my radio decodes\" are on; turning either off pauses it. It can be paused, and never runs by itself.";
+///
+/// Approved (decision 275): the folder in the first two sentences, and the one on days that show
+/// no locator.
+pub const TEXT: &str = "This reads the ALL.TXT files WSJT-X or JTDX has kept on this computer, and those in a folder you choose, and sends the server every FT8 and FT4 message in them, as \"Send what my radio decodes\" does, marked as history. It stops where sending what your radio decodes began, except for files in a folder you choose: from those it sends the days you name, but not what this program already sent as it was heard. While \"Send contact outcomes\" is on, your own transmissions are sent too: the text of each and its audio offset. From them the server works out which stations you called in the past and whether a contact followed, and keeps that with your callsign. These past calls carry no score and are never part of the score's public test. Any locator of six characters or more in a message is cut to its first four characters before it is sent. While \"Send contact outcomes\" is off, your transmissions are read only to learn your callsign and locator on each day, and their text is not sent. A day whose transmissions show no locator is sent only once you have confirmed or typed one, and marked so; a day with no transmission goes under the callsign set now. Days under another callsign are listed here and sent only if you tick them. The files themselves never leave this computer. It runs only when you press the button, and only while \"Take part in OSN\" and \"Send what my radio decodes\" are on; turning either off pauses it. It can be paused, and never runs by itself.";
 
 pub const BUTTON: &str = "Send history";
 pub const PAUSE: &str = "Pause";
@@ -29,7 +32,7 @@ pub const UNAVAILABLE: &str = "To send your decode history, turn on \"Take part 
 /// Over the list of days under other callsigns.
 pub const GROUPS_HEADING: &str = "Days under another callsign, sent only if ticked:";
 
-/// DRAFT (decision 270): over the days whose own transmissions show no locator, and under it.
+/// Approved (decisions 270 and 275): over the days whose own transmissions show no locator, and under it.
 pub const LOCATE_HEADING: &str = "Days that do not show where you were:";
 pub const LOCATE_TEXT: &str = "On these days your transmissions show no locator. Nothing of them is sent until you give it. Each box starts with the locator set in WSJT-X or JTDX now: correct it if you were somewhere else, change the dates if you moved, and press \"Use this locator\". Then press \"Send history\" again. Once a day has been sent, its locator cannot be changed here.";
 pub const LOCATE_FROM: &str = "From";
@@ -37,7 +40,7 @@ pub const LOCATE_TO: &str = "to";
 pub const LOCATE_GRID: &str = "Locator";
 pub const LOCATE_BUTTON: &str = "Use this locator";
 
-/// DRAFT (decision 270): the folder the operator can choose.
+/// Approved (decisions 270 and 275): the folder the operator can choose.
 pub const FOLDER_SUMMARY: &str = "Files from a trip or another computer";
 pub const FOLDER_TEXT: &str = "Copy the ALL.TXT files, names unchanged, into one folder on this computer, or folders directly inside it. Give its path and the first and last day of the trip (UTC). Lines already sent are left out. This program keeps a copy of each day sent, with your own transmissions if those were sent, on this computer, and deletes it when it runs 30 days after that or later.";
 pub const FOLDER_NOT_USED: &str = "Nothing was sent: what is in these boxes is not in use yet. Press \"Use this folder\", then \"Send history\" again.";
@@ -73,15 +76,15 @@ pub fn note_unreadable_file(why: &str) -> String {
     format!("The files could not be read: {why}")
 }
 
-/// DRAFT (decision 270): what was typed is not a locator.
+/// Approved (decisions 270 and 275): what was typed is not a locator.
 pub fn not_a_locator(typed: &str) -> String {
     format!("\"{typed}\" is not a locator. Type two letters from A to R and two digits, such as FN31.")
 }
 
-/// DRAFT (decision 270): no listed day is between the two dates.
+/// Approved (decisions 270 and 275): no listed day is between the two dates.
 pub const NO_SUCH_DAYS: &str = "None of the days listed is between those dates.";
 
-/// DRAFT (decision 270): the folder typed is not there, or holds no file to read.
+/// Approved (decisions 270 and 275): the folder typed is not there, or holds no file to read.
 pub fn no_folder(path: &str) -> String {
     format!("There is no folder at {path}.")
 }
@@ -89,33 +92,33 @@ pub fn no_files_in(path: &str) -> String {
     format!("No ALL.TXT file of WSJT-X or JTDX was found in {path}, or in the folders directly inside it. The files must have the names the programs give them, such as ALL.TXT, 2026-11-ALL.TXT or 202611_ALL.TXT.")
 }
 
-/// DRAFT (decision 273): the trip's dates.
+/// Approved (decisions 273 and 275): the trip's dates.
 pub const NEED_DATES: &str = "Give the first and the last day of the trip, as UTC dates. Without both, nothing in the folder is read.";
 pub const DATES_REVERSED: &str = "The first day of the trip is after the last. Put them in order.";
 
 pub const TRIP_TOO_LONG: &str = "A trip can be at most 366 days long. Send a longer one in parts.";
 
-/// DRAFT (decisions 270 and 273): the folder chosen.
+/// Approved (decisions 270, 273 and 275): the folder chosen.
 pub fn folder_now(path: &str, first: &str, last: &str) -> String {
     format!("Also read when you press \"Send history\", until this program is closed: {path}, from {first} to {last}")
 }
 
-/// DRAFT (decision 273): the note of the hours sent live was lost.
+/// Approved (decisions 273 and 275): the note of the hours sent live was lost.
 pub const NOTE_HOURS_LOST: &str = "This program's note of the hours it sent as they were heard was lost or cannot be read. For the time before that, a line in the folder is left out wherever it may have been sent already.";
 
-/// DRAFT (decision 273): why a run stopped before a day with the trip's lines, the middle of
+/// Approved (decisions 273 and 275): why a run stopped before a day with the trip's lines, the middle of
 /// [`note_stopped`].
 pub fn day_not_kept(why: &str) -> String {
     format!("a copy of the day could not be kept on this computer ({why})")
 }
 
-/// DRAFT (decision 273): days of a trip the server already holds in part, and which cannot be
+/// Approved (decisions 273 and 275): days of a trip the server already holds in part, and which cannot be
 /// added to without the risk of losing some of that.
 pub fn note_left_as_held(days: u64) -> String {
     format!("{days} day(s) of the trip were not sent. The server already holds a part of them that this program can no longer check, or must not send again while \"Send contact outcomes\" is off. What it holds is left as it is.")
 }
 
-/// DRAFT (decision 273): whole days in the usual files that were never sent.
+/// Approved (decisions 273 and 275): whole days in the usual files that were never sent.
 pub fn note_not_sent_live(days: u64) -> String {
     format!("The files on this computer hold {days} day(s) that were not sent, because this program was closed or not sending then. To send them, give the folder they are in and the first and last day under \"{FOLDER_SUMMARY}\".")
 }
@@ -166,7 +169,7 @@ pub fn locate(call: &str, days: u64, from: &str, to: &str, grid: &str) -> String
     }
 }
 
-/// DRAFT (decision 273): added to a callsign whose days are from the chosen folder.
+/// Approved (decisions 273 and 275): added to a callsign whose days are from the chosen folder.
 pub const FROM_FOLDER: &str = " (from the folder)";
 
 /// The static words, as the window is given them.

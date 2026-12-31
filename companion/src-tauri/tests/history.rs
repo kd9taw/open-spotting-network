@@ -2136,6 +2136,7 @@ fn a_clock_years_wrong_deletes_copies_at_most() {
     t.s.reopen();
     core::forget_old_copies(&t.s.core, T0);
     assert!(!t.s.core.is_poisoned());
+    assert_eq!(names(&t.s.dir.join("data").join("history-trips")).len(), 5);
 }
 
 /// A letter of two bytes at any place of a line stops neither the live reading nor the history.
@@ -2229,6 +2230,81 @@ fn switched_off_before_the_post_the_hour_is_not_noted() {
     assert_eq!(hours(), serde_json::json!([at(2) / 3600]));
 }
 
+/// Ten minutes of an hour posted, the replies lost; then what waits is dropped for its age, after a
+/// restart or without. The folder may not send those lines again. `harm`: what happens in between.
+fn posted_then_dropped(restart: bool, before: impl Fn(&Trip), harm: impl Fn(&Trip)) {
+    let mut t = Trip::new();
+    t.live(2);
+    let start = at(5) / 3600 * 3600;
+    before(&t);
+    t.server.deaf.store(true, std::sync::atomic::Ordering::Relaxed);
+    hear(&mut t, start, 10);
+    t.server.deaf.store(false, std::sync::atomic::Ordering::Relaxed);
+    let live: BTreeSet<Line> = t.server.live_lines().into_iter().collect();
+    assert!(live.len() > 3, "{live:?}");
+    harm(&t);
+    if restart {
+        t.s.reopen();
+    }
+    core::heard_pass(&t.s.core, &t.server, start + 9 * DAY);
+    core::history_folder(&t.s.core, t.s.folder.to_str().unwrap(), &day(4), &day(8)).unwrap();
+    t.press();
+    for row in t.s.view().locate {
+        t.s.core().history_locate(&row.call, "", &row.from, &row.to, "AJ10").unwrap();
+    }
+    t.press();
+    assert_eq!(t.server.all_held().iter().filter(|l| live.contains(l)).count(), 0);
+}
+
+fn list(t: &Trip) -> PathBuf {
+    t.s.dir.join("data").join("live-posted.json")
+}
+
+/// The first start after an update, or a list damaged: what the next request would send counts as
+/// posted.
+#[test]
+fn without_its_list_what_waits_first_counts_as_posted() {
+    posted_then_dropped(true, |_| (), |t| fs::remove_file(list(t)).unwrap());
+    posted_then_dropped(true, |_| (), |t| fs::write(list(t), "[[17").unwrap());
+}
+
+/// A list that cannot be written over is removed: an old one would say that nothing was posted.
+#[cfg(unix)]
+#[test]
+fn a_list_that_cannot_be_written_is_not_left_behind() {
+    use std::os::unix::fs::PermissionsExt;
+    let closed = |t: &Trip| {
+        fs::write(list(t), "[]").unwrap();
+        fs::set_permissions(list(t), fs::Permissions::from_mode(0o444)).unwrap();
+    };
+    posted_then_dropped(true, closed, |_| ());
+}
+
+/// The note as 81629b8 wrote it names what was posted itself.
+#[test]
+fn what_was_posted_is_read_from_a_note_of_the_first_form() {
+    posted_then_dropped(true, |_| (), |t| {
+        let mut note = note_of(t);
+        note["posted"] = serde_json::from_str(&fs::read_to_string(list(t)).unwrap()).unwrap();
+        fs::write(t.s.dir.join("config").join("live-hours.json"), note.to_string()).unwrap();
+        fs::write(list(t), "[]").unwrap();
+    });
+}
+
+/// A reply that leaves the batch waiting says nothing of an earlier post whose reply was lost.
+#[test]
+fn a_refusal_that_keeps_the_batch_is_no_answer_for_an_earlier_post() {
+    for status in [302, 401, 403, 404] {
+        posted_then_dropped(false, |_| (), |t| {
+            t.server.says.store(status, std::sync::atomic::Ordering::Relaxed);
+            for k in 1..4 {
+                core::heard_pass(&t.s.core, &t.server, at(5) + 3600 * k);
+            }
+            t.server.says.store(0, std::sync::atomic::Ordering::Relaxed);
+        });
+    }
+}
+
 /// The note was lost, and then a part of an hour is dropped for its age and the rest sent:
 /// whether the server had that part before is not known, so it is left out, not sent as "never
 /// sent".
@@ -2298,7 +2374,7 @@ fn the_note_is_written_once_an_hour_and_stays_small() {
 /// A run of hours that cannot be is a damaged note, not years of work.
 #[test]
 fn a_note_with_impossible_hours_counts_as_lost() {
-    for hours in ["[[0,18446744073709551615]]", "[[9,3]]", "[18446744073709551615]"] {
+    for hours in ["[[0,1000001]]", "[[9,3]]", "[18446744073709551615]"] {
         let mut t = Trip::new();
         t.live(2);
         fs::write(t.s.dir.join("config").join("live-hours.json"), format!(r#"{{"from":5,"hours":{hours}}}"#)).unwrap();

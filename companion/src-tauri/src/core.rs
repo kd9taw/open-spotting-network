@@ -1753,8 +1753,8 @@ pub fn heard_send(core: &Mutex<Core>, http: &dyn Http, now: u64, (url, batch): (
         Err(e) if e.never_left => core.live_hours.never_left(),
         // Off, or held back for a limit.
         Ok(r) if r.status == 503 || r.status == 429 => core.live_hours.not_taken(),
-        Ok(r) if r.status < 500 => core.live_hours.answered(&batch),
-        // It may have been taken: it stays noted as posted.
+        Ok(r) if matches!(r.status, 200..=299 | 400 | 413 | 422) => core.live_hours.answered(&batch),
+        // It waits on, and an earlier post may have been taken: it stays noted as posted.
         _ => {}
     }
     core.heard_done(now, &batch, result.map_err(|e| e.why));

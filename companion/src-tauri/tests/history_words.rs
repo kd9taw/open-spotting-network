@@ -1,6 +1,6 @@
 //! Every word the window shows about the history upload is pinned here, as written in
-//! `src/history_words.rs`. All of it is DRAFT until the owner approves it (decisions 165 and
-//! 167): a change to any of it has to change this file too, so it cannot pass unnoticed.
+//! `src/history_words.rs`. What is still DRAFT is marked so there; the owner approves it (decisions
+//! 165, 167 and 275): a change to any of it has to change this file too, so it cannot pass unnoticed.
 
 use osn_companion::history_words::*;
 
@@ -10,7 +10,7 @@ fn the_draft_wording_is_exactly_this() {
     // DRAFT (decision 212, 2026-12-16): the five sentences from "While \"Send contact
     // outcomes\" is on" to "their text is not sent." are new, from the design's section 5,
     // with its locator sentence changed for decision 210.
-    assert_eq!(TEXT, "This reads the ALL.TXT files WSJT-X or JTDX has kept on this computer and sends the server every FT8 and FT4 message in them, as \"Send what my radio decodes\" does, marked as history. It stops where sending what your radio decodes began. While \"Send contact outcomes\" is on, your own transmissions are sent too: the text of each and its audio offset. From them the server works out which stations you called in the past and whether a contact followed, and keeps that with your callsign. These past calls carry no score and are never part of the score's public test. Any locator of six characters or more in a message is cut to its first four characters before it is sent. While \"Send contact outcomes\" is off, your transmissions are read only to learn your callsign and locator on each day, and their text is not sent. A day with no transmission is sent with your callsign and locator as they are set now, and marked so. Days under another callsign are listed here and sent only if you tick them. The files themselves never leave this computer. It runs only when you press the button, and only while \"Take part in OSN\" and \"Send what my radio decodes\" are on; turning either off pauses it. It can be paused, and never runs by itself.");
+    assert_eq!(TEXT, "This reads the ALL.TXT files WSJT-X or JTDX has kept on this computer, and those in a folder you choose, and sends the server every FT8 and FT4 message in them, as \"Send what my radio decodes\" does, marked as history. It stops where sending what your radio decodes began, except for files in a folder you choose: from those it sends the days you name, but not what this program already sent as it was heard. While \"Send contact outcomes\" is on, your own transmissions are sent too: the text of each and its audio offset. From them the server works out which stations you called in the past and whether a contact followed, and keeps that with your callsign. These past calls carry no score and are never part of the score's public test. Any locator of six characters or more in a message is cut to its first four characters before it is sent. While \"Send contact outcomes\" is off, your transmissions are read only to learn your callsign and locator on each day, and their text is not sent. A day whose transmissions show no locator is sent only once you have confirmed or typed one, and marked so; a day with no transmission goes under the callsign set now. Days under another callsign are listed here and sent only if you tick them. The files themselves never leave this computer. It runs only when you press the button, and only while \"Take part in OSN\" and \"Send what my radio decodes\" are on; turning either off pauses it. It can be paused, and never runs by itself.");
     assert_eq!(BUTTON, "Send history");
     assert_eq!(PAUSE, "Pause");
     assert_eq!(UNAVAILABLE, "To send your decode history, turn on \"Take part in OSN\" and \"Send what my radio decodes\".");
@@ -36,9 +36,9 @@ fn the_draft_wording_is_exactly_this() {
     assert_eq!(group("", 1, "2021-01-01", "2021-01-01"), "No callsign in the transmissions: 1 day(s), 2021-01-01 to 2021-01-01");
 }
 
-/// DRAFT (decision 270): days that show no locator, and the folder the operator can choose.
+/// Approved (decisions 270, 273 and 275): days that show no locator, and the folder the operator can choose.
 #[test]
-fn the_draft_wording_of_decision_270_is_exactly_this() {
+fn the_wording_approved_with_decision_275_is_exactly_this() {
     assert_eq!(LOCATE_HEADING, "Days that do not show where you were:");
     assert_eq!(LOCATE_TEXT, "On these days your transmissions show no locator. Nothing of them is sent until you give it. Each box starts with the locator set in WSJT-X or JTDX now: correct it if you were somewhere else, change the dates if you moved, and press \"Use this locator\". Then press \"Send history\" again. Once a day has been sent, its locator cannot be changed here.");
     assert_eq!((LOCATE_FROM, LOCATE_TO, LOCATE_GRID, LOCATE_BUTTON), ("From", "to", "Locator", "Use this locator"));

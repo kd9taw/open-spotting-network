@@ -1,7 +1,7 @@
 //! Every word the window shows about the `heard` record ("what my radio decodes"), in one
 //! place. The window's HTML holds none of them: it is given them in `View::heard`.
 //!
-//! DRAFT: none of this wording is approved yet. The owner approves it before any release
+//! DRAFT, but for what is marked approved below: the owner approves it before any release
 //! (decision 167); `tests/heard_words.rs` pins each string so that a change is deliberate.
 
 use serde::Serialize;
@@ -24,8 +24,8 @@ pub const NOTICE_TEXT: &str = "About once a minute it sends the server every FT8
 /// Under the switch in "What is sent". DRAFT (decisions 202, 210 and 212, 2026-12-16): "It
 /// also says in which periods you were transmitting and in which periods ..." lost ", but not
 /// what you sent,", and the sentence after it, from "While \"Send contact outcomes\" is on", is
-/// new.
-pub const WHAT_IS_SENT: &str = "On unless you turn it off. While it is off, nothing is kept or sent. While it is on, about once a minute this program sends the server every FT8 and FT4 message your radio decoded since the last time: the time, band and dial frequency, the message exactly as decoded, its signal report, time offset and audio offset, and whether the decoding program marked it as decoded with a-priori help or as low confidence. With them go your callsign (without prefix or suffix), your four-character locator, the decoding program's name (WSJT-X or JTDX) and this program's name and version. It also says in which periods you were transmitting and in which periods your radio was decoding and heard nothing; some of those empty periods are inferred from the log files rather than seen. While \"Send contact outcomes\" is on, a period you were transmitting in also carries what you sent: the message, with any locator of six characters or more in it cut to four characters, its audio offset, and the transmit power you entered under \"Station details\". Other modes, audio and your logbook are never sent. These are kept with no time limit as part of an open record of propagation, and may be published with your callsign as the receiver, much as PSK Reporter shows who heard whom. WSJT-X or JTDX keeps reporting to PSK Reporter as before. If the server cannot be reached they wait on this computer and are sent later, for up to seven days, or less while very many are waiting; older ones are dropped.";
+/// new. Approved (decision 275): what is kept while it is off.
+pub const WHAT_IS_SENT: &str = "On unless you turn it off. While it is off, nothing new is kept or sent. A note of the hours sent before, and the copies of days sent from a folder, stay on this computer; the copies are deleted when this program runs 30 days after the day was sent or later. While it is on, about once a minute this program sends the server every FT8 and FT4 message your radio decoded since the last time: the time, band and dial frequency, the message exactly as decoded, its signal report, time offset and audio offset, and whether the decoding program marked it as decoded with a-priori help or as low confidence. With them go your callsign (without prefix or suffix), your four-character locator, the decoding program's name (WSJT-X or JTDX) and this program's name and version. It also says in which periods you were transmitting and in which periods your radio was decoding and heard nothing; some of those empty periods are inferred from the log files rather than seen. While \"Send contact outcomes\" is on, a period you were transmitting in also carries what you sent: the message, with any locator of six characters or more in it cut to four characters, its audio offset, and the transmit power you entered under \"Station details\". Other modes, audio and your logbook are never sent. These are kept with no time limit as part of an open record of propagation, and may be published with your callsign as the receiver, much as PSK Reporter shows who heard whom. WSJT-X or JTDX keeps reporting to PSK Reporter as before. If the server cannot be reached they wait on this computer and are sent later, for up to seven days, or less while very many are waiting; older ones are dropped.";
 
 /// Under the "Send contact outcomes" consent text, in "What is sent". DRAFT (decisions 202, 210
 /// and 212, 2026-12-16): new, so that switch's own text says what it adds to the decode record.
@@ -59,7 +59,7 @@ pub fn note_failed(why: &str, minutes: u64) -> String {
     format!("Decodes not sent: {why}. They are kept and will be tried again in {minutes} minutes.")
 }
 
-/// DRAFT (decision 273): why batches wait when the hour they are from cannot be noted; the
+/// Approved (decisions 273 and 275): why batches wait when the hour they are from cannot be noted; the
 /// middle of [`note_failed`].
 pub fn hour_not_noted(why: &str) -> String {
     format!("the hour they are from could not be noted on this computer ({why})")
