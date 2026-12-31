@@ -50,7 +50,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::files::Program;
 use crate::history_words;
-use crate::live_hours::Noted;
+use crate::live_sent::Noted;
 
 /// The format every part is sent as (`?fmt=`, rev 56, decision 212): the server holds a part
 /// of a higher format over one of a lower, whatever their lengths, so a day 0.4.0 sent as
@@ -190,14 +190,14 @@ enum Verdict {
     Usual,
     /// Sent live, waiting to be, or perhaps sent.
     Live,
-    /// As `Live`, only because the note of the hours was lost.
+    /// As `Live`, only because the note of what was sent live was lost.
     Unsure,
 }
 
-/// Which lines of a trip's files are taken (decision 273). After live sending began: not a line
-/// of an hour sent live, or waiting to be, that the usual files hold too, and none of such an
-/// hour the usual files do not hold whole, as nobody can tell then which were sent. Nor a line
-/// the usual files hold from before the hours were noted.
+/// Which lines of a trip's files are taken (decisions 273 and 282). After live sending began: not a
+/// line of a period sent live on its band, or waiting to be, unless the usual files hold that
+/// hour whole without it: another receiver heard it then. Nor a line the usual files hold from
+/// before the noting began.
 pub struct Sift {
     from: u64,
     to: u64,
@@ -212,7 +212,7 @@ pub struct Sift {
 }
 
 impl Sift {
-    /// `noted`: the hours sent live, with those still waiting.
+    /// `noted`: what was sent live, with what still waits.
     pub fn new(trip: &Trip, before: u64, noted: Noted, now: u64) -> Sift {
         let to = ((trip.last + 1) * DAY).min(now.saturating_sub(LIVE_MAY_YET_S));
         Sift { from: trip.first * DAY, to, before, noted, usual: HashSet::new(), whole: BTreeSet::new() }
@@ -228,10 +228,7 @@ impl Sift {
             return if usual { Verdict::Usual } else { Verdict::Taken };
         }
         let (half, band) = slot_of(line);
-        if self.noted.never_sent.contains(&(half, band.to_string())) {
-            return Verdict::Taken;
-        }
-        let sent = self.noted.hours.contains(&(t / 3600));
+        let sent = self.noted.has(half, band);
         if sent || t < self.noted.unsure_until {
             let left = usual || !self.whole.contains(&(t / 3600));
             return if !left { Verdict::Taken } else if sent { Verdict::Live } else { Verdict::Unsure };
@@ -315,7 +312,7 @@ pub struct Scan {
     pub hours_after: BTreeSet<u64>,
     /// Lines of the trip's days left out as sent live, or perhaps.
     pub left_out: u64,
-    /// Some of them only because the note of the hours sent live was lost.
+    /// Some of them only because the note of what was sent live was lost.
     pub unsure: bool,
 }
 
@@ -385,10 +382,10 @@ pub fn scan(files: &[PathBuf], mut trip: Option<(&[PathBuf], &mut Sift)>, my_cal
 }
 
 /// The days before today whose lines, of the hours `hours_after` live began, were never sent:
-/// none of a day's hours was, since the hours are noted.
+/// nothing of the day was, since it is noted.
 pub fn days_not_live(hours_after: &BTreeSet<u64>, noted: &Noted, now: u64) -> BTreeSet<u64> {
     let Some(from) = noted.from else { return BTreeSet::new() };
-    let sent: BTreeSet<u64> = noted.hours.iter().map(|h| h / 24).collect();
+    let sent = noted.days();
     let since = from.max(noted.unsure_until) / 3600;
     hours_after.iter().filter(|h| **h > since).map(|h| h / 24).filter(|d| *d < now / DAY && !sent.contains(d)).collect()
 }

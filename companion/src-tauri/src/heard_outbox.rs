@@ -53,8 +53,6 @@ pub struct HeardOutbox {
     waiting: u64,
     /// How many times everything waiting was deleted.
     clears: u64,
-    /// Batches `trim` and `clear` dropped since last asked.
-    dropped: Vec<String>,
 }
 
 /// The request body for a batch: the lines themselves, not a re-encoding of them.
@@ -85,18 +83,13 @@ impl HeardOutbox {
     /// Opens the file in `dir`. A last line cut off part-way is ended, so that the next
     /// batch added starts a line of its own; `trim` removes the damaged line.
     pub fn new(dir: &Path) -> Self {
-        let mut out = Self { file: dir.join("heard.jsonl"), waiting: 0, clears: 0, dropped: Vec::new() };
+        let mut out = Self { file: dir.join("heard.jsonl"), waiting: 0, clears: 0 };
         let text = out.text();
         if !text.is_empty() && !text.ends_with('\n') {
             let _ = std::fs::OpenOptions::new().append(true).open(&out.file).and_then(|mut f| f.write_all(b"\n"));
         }
         out.waiting = slots_in(text.lines());
         out
-    }
-
-    /// The batches dropped since last asked.
-    pub fn take_dropped(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.dropped)
     }
 
     /// Half as many wait as can: the other half is for what comes in while they are sent.
@@ -151,9 +144,7 @@ impl HeardOutbox {
         let keep = &fresh[fresh.len().saturating_sub(MAX_BATCHES)..];
         let dropped = lines.len() - keep.len();
         if dropped > 0 {
-            let gone: Vec<String> = lines.iter().filter(|l| !keep.contains(l)).map(|l| l.to_string()).collect();
             self.write(keep)?;
-            self.dropped.extend(gone);
         }
         Ok(dropped as u64)
     }
@@ -189,10 +180,7 @@ impl HeardOutbox {
     /// Deletes every unsent batch.
     pub fn clear(&mut self) -> io::Result<()> {
         self.clears += 1;
-        let gone: Vec<String> = self.text().lines().map(str::to_string).collect();
-        self.write(&[])?;
-        self.dropped.extend(gone);
-        Ok(())
+        self.write(&[])
     }
 
     fn write(&mut self, lines: &[&str]) -> io::Result<()> {

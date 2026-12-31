@@ -76,7 +76,7 @@ pub struct Settings {
     /// stops there, so live and history never hold the same period (decision 167 e). Set by
     /// the program once, never by the window.
     pub heard_from: Option<u64>,
-    /// When the hours sent live began to be noted (`live_hours`, decision 273): with this set
+    /// When what is sent live began to be noted (`live_sent`, decision 273): with this set
     /// and the note gone, the note was lost. Set by the program once, never by the window.
     pub hours_from: Option<u64>,
     /// The notice asking an install that pressed "Send history" under 0.4.0 to send it again,

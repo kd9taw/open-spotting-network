@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use crate::history::{self, Group, Kept as KeptDay, Ledger, Trip};
 use crate::history_words as history_words;
-use crate::live_hours::{LiveHours, Noted, HOLD_S};
+use crate::live_sent::{LiveSent, Noted, HOLD_S};
 
 use crate::files::{Event, FileState, Program, Reader};
 use crate::heard_outbox::{HeardOutbox, Kept, Settled};
@@ -213,7 +213,7 @@ pub struct HistoryJob {
     /// Nothing stamped at or after this is sent: live `heard` holds it.
     pub before: u64,
     pub folder: Option<Trip>,
-    /// The hours sent live, with those waiting to be.
+    /// What was sent live, with what waits to be.
     pub noted: Noted,
     pub data_dir: PathBuf,
 }
@@ -328,8 +328,8 @@ pub struct Core {
     /// When a decode last came over UDP.
     last_udp_decode: Option<u64>,
     heard_outbox: HeardOutbox,
-    /// The hours whose decodes were sent live (decision 273).
-    live_hours: LiveHours,
+    /// The note of what was sent live (decision 273).
+    live_sent: LiveSent,
     /// Builds the `heard` batches while sending them is on, for one station, decoding
     /// program and source at a time.
     heard: Option<(HeardKey, HeardReader)>,
@@ -403,7 +403,7 @@ impl Core {
         // first opening after the first screen, from the ledger 0.4.0 left; kept at once.
         let ledger = Ledger::load(data_dir);
         let heard_outbox = HeardOutbox::new(data_dir);
-        let live_hours = LiveHours::open(config_dir, data_dir, settings.hours_from, &heard_outbox.batch());
+        let live_sent = LiveSent::open(config_dir, data_dir, settings.hours_from);
         if settings.first_run_seen && settings.history_notice.is_none() {
             settings.history_notice = Some(!ledger.done.is_empty());
             let _ = settings.save(&settings_path);
@@ -449,7 +449,7 @@ impl Core {
             programs: HashMap::new(),
             last_udp_decode: None,
             heard_outbox,
-            live_hours,
+            live_sent,
             heard: None,
             heard_counts: HeardCounts::default(),
             heard_note: String::new(),
@@ -519,7 +519,6 @@ impl Core {
             if let Err(e) = self.heard_outbox.clear() {
                 self.heard_note = words::note_unwritten(&e.to_string());
             }
-            self.note_dropped();
         }
         Ok(moved)
     }
@@ -584,7 +583,7 @@ impl Core {
                 let _ = self.settings.save(&self.settings_path);
             }
             // If the note cannot be written now, it is tried again before anything is sent.
-            let _ = self.live_hours.begin(now).map(|()| self.keep_hours_from());
+            let _ = self.live_sent.begin(now).map(|()| self.keep_hours_from());
             self.let_heard_go();
             let builder = HeardBuilder::new(&key.0, &key.1, APP, key.2);
             let reader = if key.3 { HeardReader::from_udp(builder) } else { HeardReader::new(builder) };
@@ -622,11 +621,11 @@ impl Core {
         if batch.is_empty() {
             return None;
         }
-        // An hour that cannot be noted waits, a day after it was heard at most, or until very many
+        // What cannot be noted waits, a day after it was heard at most, or until very many
         // wait: then it goes, and is noted at the next write that works.
-        let noted = self.note_live_hours(now, &batch);
+        let noted = self.note_live(now, &batch);
         if let Err(e) = noted.or_else(|e| if self.heard_outbox.half_full() || self.heard_outbox.oldest().is_some_and(|t| now >= t.saturating_add(HOLD_S)) { Ok(()) } else { Err(e) }) {
-            self.live_hours.never_left();
+            self.live_sent.not_taken(&[]);
             let wait = self.heard_waits();
             self.next_heard_at = now + wait;
             self.heard_note = words::note_failed(&words::hour_not_noted(&e.to_string()), wait.div_ceil(60));
@@ -638,15 +637,15 @@ impl Core {
     }
 
     /// Notes `batch`, about to be sent, and that the noting has begun.
-    fn note_live_hours(&mut self, now: u64, batch: &[String]) -> io::Result<()> {
-        self.live_hours.note(now, batch)?;
+    fn note_live(&mut self, now: u64, batch: &[String]) -> io::Result<()> {
+        self.live_sent.note(now, batch)?;
         self.keep_hours_from();
         Ok(())
     }
 
     fn keep_hours_from(&mut self) {
         if self.settings.hours_from.is_none() {
-            self.settings.hours_from = self.live_hours.noted().from;
+            self.settings.hours_from = self.live_sent.noted().from;
             // If it cannot be kept, it is tried again at the next start.
             let _ = self.settings.save(&self.settings_path);
         }
@@ -669,15 +668,6 @@ impl Core {
         match self.heard_outbox.trim(now) {
             Ok(n) => self.heard_counts.dropped += n,
             Err(e) => self.heard_note = words::note_unwritten(&e.to_string()),
-        }
-        self.note_dropped();
-    }
-
-    /// Notes what was dropped from the outbox as not sent live.
-    fn note_dropped(&mut self) {
-        let dropped = self.heard_outbox.take_dropped();
-        if !dropped.is_empty() {
-            self.live_hours.dropped(&dropped);
         }
     }
 
@@ -863,8 +853,8 @@ impl Core {
         let grid: String = grid.chars().take(4).collect();
         let HistoryRun { ledger, unlocated, folder, .. } = std::mem::take(&mut self.history);
         self.history = HistoryRun { phase: Phase::Reading, busy: true, ledger, unlocated, folder: folder.clone(), grid: grid.to_ascii_uppercase(), ..HistoryRun::default() };
-        // The hours are read together with what waits: a batch is noted before it leaves.
-        let mut noted = self.live_hours.noted();
+        // The note is read together with what waits: a batch is noted before it leaves.
+        let mut noted = self.live_sent.noted();
         noted.waiting(&self.heard_outbox.text());
         Some(HistoryJob { url: history_url, key, call, grid, before: self.settings.heard_from.unwrap_or(now), folder, noted, data_dir: self.data_dir.clone() })
     }
@@ -1750,7 +1740,7 @@ pub fn heard_send(core: &Mutex<Core>, http: &dyn Http, now: u64, (url, batch): (
     {
         let mut core = core.lock().unwrap();
         if !core.heard_may_send() {
-            return core.live_hours.never_left();
+            return core.live_sent.not_taken(&[]);
         }
     }
     let result = http.post_json(&url, &crate::heard_outbox::body(&batch));
@@ -1760,12 +1750,12 @@ pub fn heard_send(core: &Mutex<Core>, http: &dyn Http, now: u64, (url, batch): (
     let refused = matches!(&result, Ok(r) if matches!(r.status, 300..=499 | 503));
     core.heard_done(now, &batch, result.map_err(|e| e.why));
     if never_left {
-        core.live_hours.never_left();
+        core.live_sent.not_taken(&[]);
     } else if refused {
         // A 429 may hold back a part: what no longer waits was taken.
         let waiting = core.heard_outbox.text();
         let gone: Vec<String> = batch.into_iter().filter(|b| !waiting.lines().any(|l| l == b)).collect();
-        core.live_hours.not_taken(&gone);
+        core.live_sent.not_taken(&gone);
     }
 }
 
