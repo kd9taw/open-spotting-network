@@ -86,6 +86,15 @@ fn decoding_lag_halves(mode: &str) -> u64 {
     if mode == "FT4" { 6 } else { 12 }
 }
 
+/// What the last UDP Status said of my own transmitting.
+enum Own {
+    /// None has come yet: a transmission under way may have begun long before.
+    Unknown,
+    Silent,
+    /// Under way, with the slot it is in, in half seconds, and the mode.
+    Sending(u64, String),
+}
+
 pub struct HeardReader {
     builder: HeardBuilder,
     /// Dial and mode from the last UDP Status, when it was FT8 or FT4 on a band.
@@ -103,6 +112,7 @@ pub struct HeardReader {
     dx_call: String,
     /// Each station decoded sending in the last `WORKED_HEARD_S`, by base call: its latest slot.
     heard: HashMap<String, u64>,
+    own: Own,
     /// No slot a datagram places before this is used, as no line stamped before it is.
     floor: u64,
 }
@@ -110,7 +120,7 @@ pub struct HeardReader {
 impl HeardReader {
     /// Decodes come from ALL.TXT; UDP only shows the program decoding or transmitting.
     pub fn new(builder: HeardBuilder) -> Self {
-        Self { builder, station: None, whole: true, udp_decodes: false, unmarked: 0, power_w: None, dx_call: String::new(), heard: HashMap::new(), floor: 0 }
+        Self { builder, station: None, whole: true, udp_decodes: false, unmarked: 0, power_w: None, dx_call: String::new(), heard: HashMap::new(), own: Own::Unknown, floor: 0 }
     }
 
     /// Decodes come from UDP, for a client that reads no files; ALL.TXT's decodes are left out.
@@ -214,6 +224,25 @@ impl HeardReader {
         }
     }
 
+    /// The slot, in half seconds, of my transmission that a Status arriving at `now` shows,
+    /// when the decodes come over UDP, so perhaps from another computer, whose clock this one
+    /// may be behind. A transmission is placed once, by the Status that shows it begin, and
+    /// keeps its slot until one says it ended. One seen to begin in the last 3 s of a slot
+    /// (FT4: 2 s) is the next slot's: WSJT-X begins none after three quarters of a slot, 11.25
+    /// or 5.6 s in (mainwindow.cpp, `fTR < 0.75`). So FT8 is placed right up to 3 s behind, and
+    /// FT4 up to 1.5 s, as `now` is in whole seconds. One not seen to begin, or that outlasts
+    /// its slot (Tune), is placed by the clock alone.
+    fn own_slot(&mut self, now: u64, mode: &str) -> u64 {
+        let (period, grace) = if mode == "FT4" { (15, 4) } else { (30, 6) };
+        let slot = match &self.own {
+            Own::Sending(slot, m) if m == mode && 2 * now < slot + period + grace => *slot,
+            Own::Silent => (2 * now + grace) / period * period,
+            _ => tx_slot(now, mode),
+        };
+        self.own = Own::Sending(slot, mode.to_string());
+        slot
+    }
+
     /// One datagram from WSJT-X or JTDX, and the time it arrived.
     pub fn feed(&mut self, now: u64, datagram: &[u8]) {
         if !self.whole {
@@ -221,12 +250,15 @@ impl HeardReader {
         }
         match parse(datagram) {
             Ok(Message::Status(s)) => {
+                if !s.transmitting {
+                    self.own = Own::Silent;
+                }
                 let band = band_of(s.dial_hz).filter(|_| matches!(s.mode.as_str(), "FT8" | "FT4"));
                 self.station = band.map(|band| (band, s.dial_hz, s.mode.clone()));
                 let Some((band, dial, mode)) = self.station.clone() else { return };
                 self.dx_call = s.dx_call.clone();
                 if s.transmitting {
-                    let slot = tx_slot(now, &mode) / 2;
+                    let slot = if self.udp_decodes { self.own_slot(now, &mode) } else { tx_slot(now, &mode) } / 2;
                     if slot < self.floor {
                         return;
                     }

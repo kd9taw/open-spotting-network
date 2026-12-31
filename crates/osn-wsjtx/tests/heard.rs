@@ -434,3 +434,145 @@ fn turned_off_a_transmission_carries_nothing_of_what_was_sent() {
     line(&mut r, "261203_000031    14.074 Tx FT8      0  0.0 1712 Q0BBB Q0AAA R-05\n");
     assert_eq!(slots(&r.tick(T0 + 120)), vec![json!({"t":T0 + 15,"tx":true}), json!({"t":T0 + 30,"tx":true})]);
 }
+
+/// One exchange as WSJT-X's own source orders it (times in seconds after T0, on the other
+/// computer's clock): period 0 is received, my transmission in period 1 begins at `start` in
+/// it, period 2 is received. `behind` is how far this computer's clock is behind the other's.
+fn exchange(r: &mut HeardReader, mode: &str, start: f64, behind: f64) -> Vec<Value> {
+    let (len, decoding, end) = if mode == "FT4" { (7.5, 6.05, 6.04) } else { (15.0, 11.8, 13.64) };
+    let st = |transmitting, decoding| status(StatusFields { mode, tx_enabled: true, transmitting, decoding, tx_message: Some("Q0BBB Q0AAA EN52"), ..Default::default() });
+    let mut sent = vec![(0.05, st(false, false))];
+    for p in [0.0, 2.0 * len] {
+        sent.push((p + decoding, st(false, true)));
+        sent.push((p + decoding + 0.4, decode(p as u32, -12, "CQ Q0BBB FN42")));
+        sent.push((p + len - 0.2, decode(p as u32, -15, "CQ Q0CCC FN42")));
+        sent.push((p + len - 0.1, st(false, false)));
+    }
+    // The Status is repeated for as long as the transmission lasts.
+    let mut t = start;
+    while t < end {
+        sent.push((len + t, st(true, false)));
+        t += 0.7;
+    }
+    sent.push((len + end, st(true, false)));
+    sent.push((len + end + 0.05, st(false, false)));
+    sent.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (t, datagram) in sent {
+        r.feed((T0 as f64 + t - behind).floor() as u64, &datagram);
+    }
+    // Two periods received, and mine between them: `[start, true]` where transmitting, else
+    // `[start, number of decodes]`.
+    slots(&r.tick(T0 + 120)).iter().map(|s| if s["tx"] == json!(true) { json!([s["t"], true]) } else { json!([s["t"], s["dec"].as_array().unwrap().len()]) }).collect()
+}
+
+fn as_sent(mode: &str) -> Vec<Value> {
+    if mode == "FT4" { vec![json!([T0, 2]), json!([T0 as f64 + 7.5, true]), json!([T0 + 15, 2])] } else { vec![json!([T0, 2]), json!([T0 + 15, true]), json!([T0 + 30, 2])] }
+}
+
+// Decodes over UDP from another computer: with this clock behind, my transmission is still
+// put in its own period, and the period before keeps its decodes.
+#[test]
+fn over_udp_with_this_clock_behind_an_ft8_transmission_is_in_its_own_period() {
+    for behind in [0.5, 1.0, 1.1, 1.5, 2.0, 2.5, 3.0] {
+        assert_eq!(exchange(&mut udp_reader(), "FT8", 0.05, behind), as_sent("FT8"), "{behind} s behind");
+    }
+}
+
+#[test]
+fn over_udp_with_this_clock_up_to_a_second_and_a_half_behind_an_ft4_transmission_is_in_its_own_period() {
+    for behind in [0.5, 0.6, 1.0, 1.25, 1.5] {
+        assert_eq!(exchange(&mut udp_reader(), "FT4", 0.05, behind), as_sent("FT4"), "{behind} s behind");
+        // A transmission in the period that starts on a whole second.
+        let mut r = udp_reader();
+        let on = |transmitting| status(StatusFields { mode: "FT4", transmitting, ..Default::default() });
+        r.feed(T0 + 8, &on(false));
+        r.feed((T0 as f64 + 15.05 - behind) as u64, &on(true));
+        assert_eq!(slots(&r.tick(T0 + 120)), vec![json!({"t":T0 + 15,"tx":true})], "{behind} s behind");
+    }
+}
+
+#[test]
+fn over_udp_with_the_clocks_equal_or_this_one_ahead_a_transmission_is_in_its_own_period() {
+    for ahead in [0.0, 1.0, 2.0, 3.0] {
+        for mode in ["FT8", "FT4"] {
+            assert_eq!(exchange(&mut udp_reader(), mode, 0.05, -ahead), as_sent(mode), "{mode}, {ahead} s ahead");
+        }
+    }
+}
+
+// WSJT-X begins none after three quarters of a period (mainwindow.cpp, `fTR < 0.75`).
+#[test]
+fn over_udp_a_transmission_begun_late_stays_in_the_period_it_began_in() {
+    for (mode, start, behind) in [("FT8", 5.0, 3.0), ("FT8", 11.25, 0.0), ("FT8", 11.25, 3.0), ("FT8", 8.9, -3.0), ("FT4", 2.0, 1.5), ("FT4", 5.4, 0.0), ("FT4", 5.6, 1.5)] {
+        assert_eq!(exchange(&mut udp_reader(), mode, start, behind), as_sent(mode), "{mode} begun {start} s in, {behind} s behind");
+    }
+}
+
+// The price: one begun in the last 3 s of a period (FT4: 2 s) is taken for the next one's.
+// JTDX can begin one so late (FT8 to 13.6 s in, FT4 to 6), WSJT-X only in FT4's 5.5 to 5.6 s.
+#[test]
+fn over_udp_a_transmission_begun_in_a_periods_last_seconds_is_taken_for_the_next() {
+    let begun = |at, mode| own_periods(udp_reader(), &[(at - 1, false, D20, mode), (at, true, D20, mode), (at + 1, false, D20, mode)]);
+    assert_eq!((begun(26, "FT8"), begun(27, "FT8")), (vec![(D20, 15.0)], vec![(D20, 30.0)]));
+    assert_eq!((begun(5, "FT4"), begun(6, "FT4")), (vec![(D20, 0.0)], vec![(D20, 7.5)]));
+    assert_eq!((begun(12, "FT4"), begun(13, "FT4")), (vec![(D20, 7.5)], vec![(D20, 15.0)]));
+}
+
+/// The transmitting periods, as (dial, seconds after T0), of Statuses that arrive at `at`
+/// seconds after T0 saying (transmitting, dial, mode).
+fn own_periods(mut r: HeardReader, statuses: &[(u64, bool, u64, &str)]) -> Vec<(u64, f64)> {
+    for &(at, transmitting, dial_hz, mode) in statuses {
+        r.feed(T0 + at, &status(StatusFields { dial_hz, mode, transmitting, ..Default::default() }));
+    }
+    let batches = json(&r.tick(T0 + 300));
+    let own = |b: &Value| b["slots"].as_array().unwrap().iter().filter(|s| s["tx"] == json!(true)).map(|s| (b["dial"].as_u64().unwrap(), s["t"].as_f64().unwrap() - T0 as f64)).collect::<Vec<_>>();
+    batches.iter().flat_map(own).collect()
+}
+
+const D20: u64 = 14_074_000;
+const D40: u64 = 7_074_000;
+
+#[test]
+fn over_udp_one_transmission_is_never_in_two_periods() {
+    let ft8 = |s: &[(u64, bool)]| own_periods(udp_reader(), &s.iter().map(|&(at, on)| (at, on, D20, "FT8")).collect::<Vec<_>>());
+    // Stopped early and begun again, this clock equal and 3 s behind.
+    assert_eq!(ft8(&[(10, false), (15, true), (18, false), (21, true), (28, false)]), vec![(D20, 15.0)]);
+    assert_eq!(ft8(&[(8, false), (12, true), (15, false), (18, true), (25, false)]), vec![(D20, 15.0)]);
+    // Repeated to its end, this clock 3 s ahead: the last arrives in the next period by it.
+    assert_eq!(ft8(&[(10, false), (18, true), (24, true), (31, true), (32, false)]), vec![(D20, 15.0)]);
+    // First seen when it was well under way: where the clock says, never the next period.
+    assert_eq!(ft8(&[(27, true), (28, true), (29, false)]), vec![(D20, 15.0)]);
+    // Two transmissions, the Status that ended the first lost.
+    assert_eq!(ft8(&[(10, false), (15, true), (45, true), (58, false)]), vec![(D20, 15.0), (D20, 45.0)]);
+}
+
+// Tune is not one period's transmission: each period a Status shows it in is marked.
+#[test]
+fn over_udp_tune_marks_the_periods_a_status_shows_it_in() {
+    let tune = [(3, false, D20, "FT8"), (5, true, D20, "FT8"), (9, true, D20, "FT8"), (27, true, D20, "FT8"), (40, true, D20, "FT8"), (50, false, D20, "FT8")];
+    assert_eq!(own_periods(udp_reader(), &tune), vec![(D20, 0.0), (D20, 15.0), (D20, 30.0)]);
+}
+
+#[test]
+fn over_udp_a_band_or_mode_change_while_transmitting_keeps_the_period() {
+    // 3 s behind: the one period, on each band a Status gave.
+    let band = [(8, false, D20, "FT8"), (12, true, D20, "FT8"), (14, true, D40, "FT8"), (20, true, D40, "FT8"), (25, false, D40, "FT8")];
+    assert_eq!(own_periods(udp_reader(), &band), vec![(D20, 15.0), (D40, 15.0)]);
+    // To the other mode: that mode's period, by the clock.
+    let mode = [(14, false, D20, "FT8"), (15, true, D20, "FT8"), (24, true, D20, "FT4"), (25, true, D20, "FT4"), (26, false, D20, "FT4")];
+    assert_eq!(own_periods(udp_reader(), &mode), vec![(D20, 22.5), (D20, 15.0)]);
+}
+
+// With ALL.TXT read on the same computer there is one clock: a Status puts a transmission
+// where its line does, however late it began (JTDX begins one up to 13.6 s in).
+#[test]
+fn reading_all_txt_a_status_puts_a_transmission_where_its_line_does() {
+    for at in [0, 5, 11, 12, 13] {
+        let mut r = reader("JTDX");
+        line(&mut r, &format!("261203_0000{:02}    14.074 Tx FT8      0  0.0 1500 Q0BBB Q0AAA EN52\n", 15 + at));
+        let on = |transmitting| status(StatusFields { transmitting, ..Default::default() });
+        r.feed(T0 + 14, &on(false));
+        r.feed(T0 + 15 + at, &on(true));
+        assert_eq!(slots(&r.tick(T0 + 120)), vec![json!({"t":T0 + 15,"tx":true})], "{at} s in");
+    }
+}
