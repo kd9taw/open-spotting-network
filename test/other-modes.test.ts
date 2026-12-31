@@ -29,7 +29,7 @@ vi.mock("cloudflare:sockets", () => ({
 }));
 
 const { Bridge, MAX_ARCHIVE_BATCH, topicMatches } = await import("../src/bridge");
-const { FeedBridge, MAX_ARCHIVE_PUTS } = await import("../src/feed-bridge");
+const { FeedBridge, MAX_ARCHIVE_PUTS, MAX_HELD_BATCHES } = await import("../src/feed-bridge");
 const { gunzipSpots } = await import("../src/band-store");
 
 const CONNACK = Uint8Array.from([0x20, 2, 0, 0]);
@@ -282,6 +282,8 @@ describe("the bridge object with other modes on", () => {
   /** The same for capture rows. */
   let refuseCapture: string[] = [];
   let captureAttempts = 0;
+  /** What a put waits for, by its key. */
+  let onPut: ((key: string) => Promise<void> | undefined) | undefined;
   const START = Date.UTC(2027, 0, 15, 8);
   type Inside = { storing: Promise<void>; archiveOthers(spots: Spot[]): void; store: { stats(): { ringSpots: number } } };
   let feed: InstanceType<typeof FeedBridge>;
@@ -306,12 +308,14 @@ describe("the bridge object with other modes on", () => {
     const ARCHIVE = {
       put: async (key: string, data: Uint8Array) => {
         if (key.startsWith("other-modes/")) attempts++;
-        if (key.startsWith("capture/") && (captureAttempts++, refuseCapture.length)) throw new Error(refuseCapture.shift());
+        const noCapture = key.startsWith("capture/") && (captureAttempts++, refuseCapture.shift());
+        if (noCapture) throw new Error(noCapture);
         if (failOthers && key.startsWith("other-modes/")) throw new Error("bucket down");
         const no = key.startsWith("other-modes/") && refuse.shift();
         if (no) throw new Error(no);
         puts.push({ key, data });
         await hold;
+        await onPut?.(key);
       },
       get: async () => null,
     };
@@ -334,6 +338,7 @@ describe("the bridge object with other modes on", () => {
     attempts = 0;
     refuseCapture = [];
     captureAttempts = 0;
+    onPut = undefined;
     sockets = [];
   });
   afterEach(() => vi.useRealTimers());
@@ -455,18 +460,189 @@ describe("the bridge object with other modes on", () => {
     expect(db.prepare("SELECT detail FROM events WHERE kind = 'archive-failed'").all()).toEqual([]);
   });
 
-  it("R2's internal error (10001) twice: one retry only, then counted as failed and said, as before", async () => {
+  /** Hands on a batch of `n` spots at START + `i` ticks and lets its two tries, a second apart, end. */
+  async function others(i: number, n = 1) {
+    vi.setSystemTime(START + i * 30_000);
+    inside().archiveOthers(Array.from({ length: n }, () => ({ ...SPOT, sq: i })));
+    await ended(() => archiving() === 0 && !retrying());
+  }
+  /** Runs the clock on until `done`: compression ends in its own time, the retry's wait on the clock. */
+  async function ended(done: () => boolean) {
+    await until(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+      expect(done()).toBe(true);
+    });
+  }
+  const retrying = () => (inside() as unknown as { retrying: boolean }).retrying;
+  const archive = () => feed.status().live!.archive;
+  const events = (kind: string) => (db.prepare("SELECT detail FROM events WHERE kind = ? ORDER BY id").all(kind) as { detail: string }[]).map((e) => e.detail);
+  const otherKey = (i: number, day = "2027-01-15") => `other-modes/${day}/${START + i * 30_000}.gz`;
+  const refusals = (n: number) => Array.from({ length: n }, () => INTERNAL);
+
+  it("R2's internal error (10001) twice: the batch is held, not lost, and goes in after the next batch under its own name", async () => {
     await start();
     vi.useFakeTimers({ now: START, toFake: ["Date", "setTimeout"] });
-    refuse = [INTERNAL, INTERNAL];
-    inside().archiveOthers([SPOT, SPOT]);
-    await until(() => expect(attempts).toBe(1));
-    await vi.advanceTimersByTimeAsync(1_000);
-    await until(() => expect(archiving()).toBe(0));
-    expect(attempts).toBe(2);
-    expect(puts).toEqual([]);
-    expect(feed.status().live!.archive).toMatchObject({ behind: 0, failed: 2 });
-    expect(db.prepare("SELECT detail FROM events WHERE kind = 'archive-failed'").all()).toEqual([{ detail: `other modes: ${INTERNAL}` }]);
+    refuse = refusals(2);
+    await others(0, 2);
+    expect([attempts, puts.length]).toEqual([2, 0]);
+    expect(archive()).toMatchObject({ behind: 0, failed: 0, held: 1 });
+    expect(events("archive-held")).toEqual([`other modes: ${INTERNAL}`]);
+    expect(events("archive-failed")).toEqual([]);
+    await others(1);
+    expect(puts.map((p) => p.key)).toEqual([otherKey(1), otherKey(0)]);
+    expect(await gunzipSpots(puts[1]!.data)).toEqual([{ ...SPOT, sq: 0 }, { ...SPOT, sq: 0 }]);
+    expect(archive()).toMatchObject({ behind: 0, failed: 0, held: 0 });
+    await others(2);
+    expect(puts).toHaveLength(3); // each file once
+  });
+
+  it("a batch held over midnight keeps the folder of its own day", async () => {
+    await start();
+    const last = (Date.UTC(2027, 0, 16) - START) / 30_000 - 1;
+    vi.useFakeTimers({ now: START, toFake: ["Date", "setTimeout"] });
+    refuse = refusals(2);
+    await others(last);
+    await others(last + 1);
+    expect(puts.map((p) => p.key)).toEqual([otherKey(last + 1, "2027-01-16"), otherKey(last)]);
+  });
+
+  it("a bucket that refuses for longer: MAX_HELD_BATCHES are held, the oldest given up and counted, and no more is tried than the new batch", async () => {
+    await start();
+    vi.useFakeTimers({ now: START, toFake: ["Date", "setTimeout"] });
+    const n = MAX_HELD_BATCHES + 3;
+    refuse = refusals(2 * n);
+    // Batch i has i + 1 spots, so the count says which were given up.
+    for (let i = 0; i < n; i++) {
+      await others(i, i + 1);
+      if (i === MAX_HELD_BATCHES - 1) expect(archive()).toMatchObject({ failed: 0, held: MAX_HELD_BATCHES });
+    }
+    expect([attempts, puts.length]).toEqual([2 * n, 0]);
+    expect(archive()).toMatchObject({ behind: 0, failed: 1 + 2 + 3, held: MAX_HELD_BATCHES });
+    expect(events("archive-held")).toHaveLength(1);
+    expect(events("archive-failed")).toHaveLength(1);
+    await others(n);
+    expect(puts.map((p) => p.key)).toEqual([otherKey(n), ...Array.from({ length: MAX_HELD_BATCHES }, (_, k) => otherKey(3 + k))]);
+    expect(archive()).toMatchObject({ failed: 6, held: 0 });
+  });
+
+  it("a held batch refused again stays first in line, and the others wait for the next batch", async () => {
+    await start();
+    vi.useFakeTimers({ now: START, toFake: ["Date", "setTimeout"] });
+    refuse = refusals(4);
+    await others(0);
+    await others(1);
+    refuse = ["", INTERNAL]; // the new batch goes in, the first held one does not
+    await others(2);
+    expect(puts.map((p) => p.key)).toEqual([otherKey(2)]);
+    expect(attempts).toBe(6);
+    expect(archive()).toMatchObject({ failed: 0, held: 2 });
+    await others(3);
+    expect(puts.map((p) => p.key)).toEqual([2, 3, 0, 1].map((i) => otherKey(i)));
+  });
+
+  it("a held batch refused with another error is given up and counted", async () => {
+    await start();
+    vi.useFakeTimers({ now: START, toFake: ["Date", "setTimeout"] });
+    refuse = refusals(2);
+    await others(0, 5);
+    refuse = ["", "put: no such bucket (10006)"];
+    await others(1);
+    expect(archive()).toMatchObject({ failed: 5, held: 0 });
+    expect(events("archive-failed")).toEqual(["other modes: put: no such bucket (10006)"]);
+  });
+
+  it("a slow retry takes no slot from new batches, and only one runs at a time", async () => {
+    await start();
+    vi.useFakeTimers({ now: START, toFake: ["Date", "setTimeout"] });
+    refuse = refusals(4);
+    await others(0);
+    await others(1);
+    let release!: () => void;
+    const slow = new Promise<void>((r) => (release = r));
+    onPut = (key) => (key === otherKey(0) ? slow : undefined);
+    const send = async (i: number) => {
+      vi.setSystemTime(START + i * 30_000);
+      inside().archiveOthers([SPOT]);
+      await ended(() => archiving() === 0);
+    };
+    for (let i = 2; i < 6; i++) await send(i);
+    expect(puts.map((p) => p.key)).toEqual([2, 0, 3, 4, 5].map((i) => otherKey(i)));
+    expect(archive()).toMatchObject({ behind: 0, failed: 0 });
+    release();
+    await ended(() => !retrying());
+    expect(puts.map((p) => p.key)).toEqual([2, 0, 3, 4, 5, 1].map((i) => otherKey(i)));
+  });
+
+  /** Starts the object on a clock that only `ended` moves: the store keeps the clock it was made with. */
+  async function startAt(i: number) {
+    vi.useFakeTimers({ now: START + i * 30_000, toFake: ["Date", "setTimeout"] });
+    let done = false;
+    void start().finally(() => (done = true));
+    await ended(() => done);
+  }
+  /** Stores one FT8 batch at START + `i` ticks and lets its bucket copy, and any retry, end. */
+  async function ft8(i: number) {
+    vi.setSystemTime(START + i * 30_000);
+    let done = false;
+    void (inside().store as unknown as { add(spots: Spot[]): Promise<void> }).add([{ ...SPOT, sq: i, mode: "FT8", band: "20m" }]).finally(() => (done = true));
+    await ended(() => done && !retrying() && (puts.some((p) => p.key === captureKey(i)) || db.prepare("SELECT 1 FROM uncopied WHERE at = ?").all(START + i * 30_000).length > 0));
+  }
+  const captureKey = (i: number) => `capture/2027-01-15/${START + i * 30_000}.gz`;
+  const uncopied = () => feed.status().store.uncopiedRows;
+
+  it("capture rows refused for an hour are all copied from the object's own store once the bucket takes files, each under its own name", async () => {
+    await startAt(0);
+    refuseCapture = refusals(2 * 120);
+    for (let i = 0; i < 120; i++) await ft8(i);
+    expect([captureAttempts, puts.length, uncopied()]).toEqual([240, 0, 120]);
+    await ft8(120);
+    expect(puts.map((p) => p.key)).toEqual([captureKey(120), ...Array.from({ length: 120 }, (_, i) => captureKey(i))]);
+    expect((await gunzipSpots(puts[8]!.data)).map((s) => s.sq)).toEqual([7]);
+    expect(uncopied()).toBe(0);
+  }, 60_000);
+
+  it("refused capture rows are still copied after a restart", async () => {
+    await startAt(0);
+    refuseCapture = refusals(2);
+    await ft8(0);
+    await startAt(1);
+    expect(uncopied()).toBe(1);
+    await ft8(1);
+    expect(puts.map((p) => p.key)).toEqual([captureKey(1), captureKey(0)]);
+  });
+
+  it("a noted capture row refused again keeps its note, and is copied after a later batch", async () => {
+    await startAt(0);
+    refuseCapture = refusals(2);
+    await ft8(0);
+    refuseCapture = ["", INTERNAL]; // the new row goes in, the noted one does not
+    await ft8(1);
+    expect(puts.map((p) => p.key)).toEqual([captureKey(1)]);
+    expect([captureAttempts, uncopied()]).toEqual([4, 1]);
+    await ft8(2);
+    expect(puts.map((p) => p.key)).toEqual([1, 2, 0].map(captureKey));
+    expect(uncopied()).toBe(0);
+  });
+
+  it("a capture row refused with another error is said, not noted, and not tried again", async () => {
+    await startAt(0);
+    refuseCapture = ["put: no such bucket (10006)"];
+    void (inside().store as unknown as { add(spots: Spot[]): Promise<void> }).add([{ ...SPOT, mode: "FT8", band: "20m" }]);
+    await ended(() => events("archive-failed").length > 0);
+    expect([captureAttempts, uncopied()]).toEqual([1, 0]);
+    await ft8(1);
+    expect(puts.map((p) => p.key)).toEqual([captureKey(1)]);
+  });
+
+  it("a refused capture row that has left the object's own store is let go, and the next is copied", async () => {
+    await startAt(0);
+    refuseCapture = refusals(4);
+    await ft8(0);
+    await ft8(1);
+    db.prepare("DELETE FROM capture WHERE at = ?").all(START);
+    await ft8(2);
+    expect(puts.map((p) => p.key)).toEqual([captureKey(2), captureKey(1)]);
+    expect(uncopied()).toBe(0);
   });
 
   it("a capture row refused with R2's internal error (10001) once is put again a second later, and the spots are held", async () => {

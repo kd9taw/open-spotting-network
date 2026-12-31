@@ -8,7 +8,7 @@ what it built.
 
 - Give the agent this whole file, not a part of it. Section 1 holds the rules it must not break.
   Section 3 is the list you check the result against.
-- It describes version 0 of the public API as of 2026-12-30 (rev 76 of `api-changes.json`, the
+- It describes version 0 of the public API as of 2026-12-31 (rev 77 of `api-changes.json`, the
   record of changes). OSN is in a trial and no notice period is promised: a change may take effect
   on the day the server is deployed. Note the rev you built against and read the entries after it.
 - It is a practical guide, not a standard. Where it and the server disagree, the server is right.
@@ -1080,9 +1080,8 @@ A program or server may send the `asOf` of the reply it holds for the same addre
 double quotes as the `If-None-Match` header (`If-None-Match: "1796428800"`). It gets a 304 with no body
 while no newer figures are out. Never send the `asOf` of another address: the card without `band` and
 the card of one band have the same `asOf`, so a 304 would confirm a reply the program does not hold.
-The `ETag` of a compressed reply has `W/` in front. Sent back like that, it gets a 304 too once rev 70
-of `api-changes.json` is in effect, and the whole reply until then. From that rev on, the `ETag` of a
-reply whose `stale` is true ends in `-stale`, and the form made from `asOf` gets the whole reply. A page in a browser leaves the header out: the preflight does not allow it.
+The `ETag` of a compressed reply has `W/` in front. Sent back like that, it gets a 304 too. The `ETag`
+of a reply whose `stale` is true ends in `-stale`: the form made from `asOf` then gets the whole reply. A page in a browser leaves the header out: the preflight does not allow it.
 
 **Errors.** 400 when the callsign or the band cannot be read. 503 when the server has no cards at all.
 Both carry `why` and nothing else; a 404 (an unknown address) or a 405 (a method other than `GET`) is
@@ -1166,11 +1165,14 @@ only some of Tasks H to L ticks items 1 to 4 and 25 to 28.
 25. Tasks H to L, if built: no request with their switch off, or while the figures are off the screen
     (Tasks H to K: for more than 90 seconds) and no notice the operator set up needs them (Tasks J
     and L: no notice); no second request for the same
-    square or field and band before `nextAsOf`, or for the same card and band within the hour (15
+    square or field and band sooner than the table in "When to ask" allows (Task J: `nextAsOf`, and 60
+    seconds after the last request), or for the same card and band within the hour (15
     minutes when provisional), unless the last one failed; the operator is told that the square or field
     and the band are sent, that a report card's request sends the callsign it is about and, if `offset`
-    is used, the figure from the card. A site or server with many users: one kept copy of each reply
-    serves them all, and only places its users ask about are fetched, never every area on a timer.
+    is used, the figure from the card. If `offset` is used: no figure from a card more than 12 days old,
+    counted from its `asOf`, and no `offset=none` later than 15 minutes after the reply with the `status`
+    `none`. A site or server with many users: one kept copy of each reply serves them all, and only
+    places its users ask about are fetched, never every area on a timer.
 26. Tasks H to L, if built: the attribution, the modes and the time of the figures are beside them.
     With a mock answering null figures, an empty `fields`, `entities`, `regions` or `bands`,
     `"measured": false` or 503, no percentage appears and nothing reads as "0%", "0 dB", "closed",
