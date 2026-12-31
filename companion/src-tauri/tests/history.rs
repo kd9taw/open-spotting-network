@@ -15,6 +15,7 @@ use osn_companion::files::{Program, Reader};
 use osn_companion::history;
 use osn_companion::history_words as words;
 use osn_companion::http::Reply;
+use osn_companion::live_sent::LiveSent;
 use osn_companion::settings::{install_key, Settings};
 use osn_wsjtx::ProgramSettings;
 use support::{Dir, Fake, T0};
@@ -3224,4 +3225,112 @@ fn a_transmission_placed_a_period_early_by_a_slow_clock_is_not_sent_again() {
     let on = |after: u64| (after, "20m".to_string());
     assert_eq!(over_udp_then_the_file(&[(13, sending.clone())], &file, false), [on(30)]);
     assert_eq!(over_udp_then_the_file(&[(13, sending)], &file, true), [on(15), on(30)]);
+}
+
+fn spare_path(t: &Trip) -> PathBuf {
+    t.s.dir.join("data").join("live-sent-spare.jsonl")
+}
+
+/// Started again, the usual files emptied and home's own among the trip's, days 3 to 8 are sent:
+/// nothing goes twice, and the window says the note is lost.
+fn nothing_twice_and_said(t: &mut Trip) {
+    t.s.reopen();
+    t.own_copy();
+    fs::write(t.s.folder.join("ALL.TXT"), "").unwrap();
+    t.choose(3, 8);
+    t.press();
+    for row in t.s.view().locate {
+        t.s.core().history_locate(&row.call, "", &row.from, &row.to, "AJ10").unwrap();
+    }
+    t.press();
+    t.proof();
+    assert_eq!(t.s.view().note, words::NOTE_HOURS_LOST);
+}
+
+/// The note gone and a second file there, which need not hold all: one that could not be removed is
+/// old, and one written while the note could not be opened lacks what that held.
+#[test]
+fn a_lost_note_is_lost_although_a_second_file_is_there() {
+    let mut t = Trip::new();
+    t.live(2);
+    fs::copy(note_path(&t), spare_path(&t)).unwrap();
+    for d in 3..7 {
+        t.live(d);
+    }
+    assert!(spare_path(&t).exists());
+    fs::remove_file(note_path(&t)).unwrap();
+    nothing_twice_and_said(&mut t);
+}
+
+#[cfg(unix)]
+fn closed(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+    fs::read(path).is_err() // Not when run as root: nothing is closed to it.
+}
+
+#[cfg(unix)]
+#[test]
+fn a_second_file_written_while_the_note_was_closed_does_not_stand_for_it() {
+    let mut t = Trip::new();
+    for d in 2..6 {
+        t.live(d);
+    }
+    if !closed(&note_path(&t)) {
+        return;
+    }
+    t.s.reopen();
+    t.reader = Reader::new(&t.s.dir.join("data"));
+    t.live(6);
+    assert!(spare_path(&t).exists());
+    fs::remove_file(note_path(&t)).unwrap();
+    nothing_twice_and_said(&mut t);
+}
+
+/// The note, or the second file that alone holds the last days, cannot be opened as the button is
+/// pressed: anything may have been sent.
+#[cfg(unix)]
+#[test]
+fn a_file_of_the_note_closed_at_the_press_counts_all_as_perhaps_sent() {
+    for second in [false, true] {
+        let mut t = Trip::new();
+        t.live(2);
+        if second {
+            fs::create_dir(&blocked(&t)[0]).unwrap();
+            close_to_writing(&t);
+        }
+        for d in 3..7 {
+            t.live(d);
+        }
+        assert_eq!(spare_path(&t).exists(), second);
+        if !closed(&if second { spare_path(&t) } else { note_path(&t) }) {
+            return;
+        }
+        nothing_twice_and_said(&mut t);
+    }
+}
+
+/// A station on for days without a break is one run in the note: each of its days was sent live.
+#[test]
+fn every_day_of_a_run_over_several_days_counts_as_sent_live() {
+    let dir = Dir::new("days");
+    let mut note = LiveSent::open(dir.path(), dir.path(), None);
+    let first = D1 / DAY + 3;
+    let slots: Vec<String> = (0..3 * DAY / 15).map(|k| format!(r#"{{"t":{},"dec":[]}}"#, first * DAY + 15 * k)).collect();
+    note.note(first * DAY, &[format!(r#"{{"band":"20m","mode":"FT8","slots":[{}]}}"#, slots.join(","))]).unwrap();
+    let hours: BTreeSet<u64> = (first..first + 4).map(|d| d * 24 + 5).collect();
+    assert_eq!(history::days_not_live(&hours, &note.noted(), T0), BTreeSet::from([first + 3]));
+}
+
+/// Two files, of which either may know of the later loss.
+#[test]
+fn of_the_two_files_the_later_loss_counts() {
+    for (main, spare) in [(at(5), 0), (0, at(5)), (at(4), at(5)), (at(5), at(4))] {
+        let dir = Dir::new("losses");
+        for (name, until) in [("live-sent.jsonl", main), ("live-sent-spare.jsonl", spare)] {
+            fs::write(dir.path().join(name), format!("{{\"v\":1,\"from\":{},\"unsure_until\":{until},\"sent\":{{}}}}\n", at(2))).unwrap();
+        }
+        let mut note = LiveSent::open(dir.path(), dir.path(), Some(at(2)));
+        assert_eq!(note.noted().unsure_until, at(5), "{main} {spare}");
+    }
 }

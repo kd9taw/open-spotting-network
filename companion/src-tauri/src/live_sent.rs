@@ -4,7 +4,8 @@
 //!
 //! - What a request holds is noted, by period and band, before it is posted, never after: what the
 //!   server took and whose reply was lost is noted too. It comes out again only if that request added
-//!   it and the server certainly did not take it. Nothing else ever comes out.
+//!   it and the server certainly did not take it. But a batch refused for what it is (400, 413, 422,
+//!   or by name) stays noted: it does not go from a folder either. Nothing else ever comes out.
 //! - Heard over UDP, a period can be placed wrongly here, and ALL.TXT brought later has it right. So
 //!   the period after a transmission is noted with it ([`Runs::of`]), and one in which the dial was
 //!   turned counts under every band ([`Noted::has`]).
@@ -265,13 +266,13 @@ impl LiveSent {
         let main = read(&path);
         let closed = matches!(main, Found::Closed);
         let (mut noted, mut kept) = (Noted { from: began, ..Noted::default() }, None);
-        // The second file holds all that was known when it was written, the first file's too
-        // unless that was closed.
+        // The second file does not stand for a first that is gone: it may be an old one that could not
+        // be removed, or written while the first was closed, without what that held.
         let second = read(&spare);
         match (main, &second) {
             (Found::Note(n, lines), _) => (_, kept) = (noted.join(n), lines),
             (Found::Missing, Found::Missing) if began.is_none() => {}
-            (Found::Closed, _) | (Found::Missing, Found::Note(..)) => {}
+            (Found::Closed, _) => {}
             _ => noted = lost.clone(),
         }
         match second {
