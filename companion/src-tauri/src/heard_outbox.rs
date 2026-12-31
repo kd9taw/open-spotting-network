@@ -99,9 +99,9 @@ impl HeardOutbox {
         std::mem::take(&mut self.dropped)
     }
 
-    /// One batch more, and the oldest is dropped.
-    pub fn full(&self) -> bool {
-        self.text().lines().count() >= MAX_BATCHES
+    /// Half as many wait as can: the other half is for what comes in while they are sent.
+    pub fn half_full(&self) -> bool {
+        self.text().lines().count() >= MAX_BATCHES / 2
     }
 
     /// The oldest period waiting, Unix seconds.

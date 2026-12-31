@@ -147,7 +147,11 @@ impl Http for Ureq {
 }
 
 fn reply(sent: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Reply, String> {
-    let mut response = sent.map_err(|e| e.to_string())?;
+    let mut response = sent.map_err(|e| match e {
+        // Said as ureq says it without the mark.
+        ureq::Error::Other(e) if e.is::<NeverLeft>() => e.to_string(),
+        e => e.to_string(),
+    })?;
     let status = response.status().as_u16();
     let retry_after = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).map(str::to_string);
     let body = response.body_mut().read_to_string().map_err(|e| e.to_string())?;

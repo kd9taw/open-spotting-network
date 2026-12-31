@@ -1398,6 +1398,8 @@ struct Server {
     down: std::sync::atomic::AtomicBool,
     /// Takes what is posted live, and the reply is lost.
     deaf: std::sync::atomic::AtomicBool,
+    /// Answers every live request with this status, and takes nothing; 0 for none.
+    says: std::sync::atomic::AtomicU16,
     live: Mutex<Vec<serde_json::Value>>,
     history: Mutex<BTreeMap<String, Parts>>,
     /// Every history text posted, taken or not.
@@ -1455,6 +1457,10 @@ impl Http for Server {
     fn post_json(&self, _: &str, body: &str) -> Result<Reply, NoReply> {
         if self.is_down() {
             return Err(NoReply { why: "host not found".into(), never_left: true });
+        }
+        let status = self.says.load(std::sync::atomic::Ordering::Relaxed);
+        if status != 0 {
+            return Ok(Reply { status, body: "{}".into(), retry_after: None });
         }
         let v: serde_json::Value = serde_json::from_str(body).unwrap();
         self.live.lock().unwrap().extend(v["batches"].as_array().unwrap().clone());
@@ -1836,14 +1842,14 @@ fn with_no_place_for_the_note_a_full_outbox_goes_before_the_day_is_over() {
     let fill = |n: u64| fs::write(&outbox, (0..n).map(|i| slot(i) + "\n").collect::<String>()).unwrap();
     let now = at(3) + 15 * 2000;
     let waiting = || fs::read_to_string(&outbox).unwrap().lines().count();
-    fill(1999);
+    fill(999);
     t.s.reopen();
     core::heard_pass(&t.s.core, &t.server, now);
-    assert_eq!(waiting(), 1999);
-    fill(2000);
+    assert_eq!(waiting(), 999);
+    fill(1000);
     t.s.reopen();
     core::heard_pass(&t.s.core, &t.server, now);
-    assert!(waiting() < 2000);
+    assert!(waiting() < 1000);
     assert_eq!(t.server.live_lines().len(), sent);
 }
 
@@ -2034,6 +2040,299 @@ fn a_copy_never_answered_for_is_deleted_and_the_day_is_not_sent_over() {
     t.server.set_down(false);
     t.press();
     assert_eq!((t.server.posts(), t.s.view().note), (0, words::note_left_as_held(1)));
+}
+
+fn names(dir: &Path) -> BTreeSet<String> {
+    fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect()
+}
+
+/// Looks at the copies now, and again after `days`.
+fn forget_after(t: &Trip, days: u64) {
+    core::forget_old_copies(&t.s.core, T0);
+    core::forget_old_copies(&t.s.core, T0 + days * DAY);
+}
+
+/// Only a file this program makes is ever deleted: a plain file directly in its folder, named by
+/// a callsign and a real date.
+#[test]
+fn only_copies_this_program_made_are_deleted() {
+    let t = Trip::new();
+    let copies = t.s.dir.join("data").join("history-trips");
+    fs::create_dir_all(copies.join("Q0RX-2026-11-09.gz")).unwrap();
+    let ours = ["Q0RX-2026-11-05.gz", "Q0RX-2026-11-06.new", "KH1_Q0DX-2026-11-05.gz"];
+    let others = [
+        "my notes of the trip.txt", "photo-of-the-antenna.jpg", "log-2026-11-05.adi", "short.gz", "notes",
+        "Q0RX-2026-11-05 (1).gz", "Q0RX-2026-11-05.txt", "Q0RX-2026-11-05.gz.bak", "Q0RX-2026-11-05.GZ", "Q0RX-2026-11-05",
+        "Q0RX-2026-02-30.gz", "Q0RX-2026-11-5.gz", "q0rx-2026-11-05.gz", "NOTES-2026-11-05.gz", "Q0RX/2026-11-05.gz", "-2026-11-05.gz",
+    ];
+    for name in ours.iter().chain(&others).filter(|n| !n.contains('/')) {
+        fs::write(copies.join(name), "mine").unwrap();
+    }
+    forget_after(&t, 30);
+    let left: BTreeSet<String> = others.iter().filter(|n| !n.contains('/')).map(|n| n.to_string()).chain(["Q0RX-2026-11-09.gz".to_string()]).collect();
+    assert_eq!(names(&copies), left);
+    let trips: Vec<String> = t.s.core().history_ledger().trips.keys().cloned().collect();
+    assert_eq!(trips, ["KH1/Q0DX/2026-11-05", "Q0RX/2026-11-05", "Q0RX/2026-11-06"]);
+}
+
+/// Neither a link nor what it leads to is touched, and nothing at all where the folder is one.
+#[cfg(unix)]
+#[test]
+fn a_linked_copy_or_folder_is_left_alone() {
+    use std::os::unix::fs::symlink;
+    let t = Trip::new();
+    let (copies, other) = (t.s.dir.join("data").join("history-trips"), t.s.dir.join("elsewhere"));
+    fs::create_dir_all(&copies).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("Q0RX-2026-11-05.gz"), "mine").unwrap();
+    symlink(other.join("Q0RX-2026-11-05.gz"), copies.join("Q0RX-2026-11-05.gz")).unwrap();
+    forget_after(&t, 30);
+    assert_eq!((names(&copies).len(), names(&other).len()), (1, 1));
+    fs::remove_dir_all(&copies).unwrap();
+    symlink(&other, &copies).unwrap();
+    forget_after(&t, 30);
+    assert_eq!(names(&other).len(), 1);
+}
+
+/// A letter of two bytes anywhere in a name stops nothing.
+#[test]
+fn a_name_with_a_two_byte_letter_stops_nothing() {
+    let t = Trip::new();
+    let copies = t.s.dir.join("data").join("history-trips");
+    fs::create_dir_all(&copies).unwrap();
+    let whole = "Reise 123456789012.gz";
+    for at in 0..=whole.len() {
+        fs::write(copies.join(format!("{}\u{e9}{}", &whole[..at], &whole[at..])), "mine").unwrap();
+    }
+    let before = names(&copies);
+    forget_after(&t, 30);
+    assert_eq!(names(&copies), before);
+    assert!(!t.s.core.is_poisoned());
+}
+
+/// A clock years behind deletes nothing. Years ahead, the copies go early: nothing is sent twice
+/// for it. A time in the ledger that cannot be stops nothing.
+#[test]
+fn a_clock_years_wrong_deletes_copies_at_most() {
+    for (clock, left) in [(DAY, 5), (T0 + 5 * 365 * DAY, 0), (u64::MAX, 0)] {
+        let t = Trip::new();
+        t.choose(4, 8);
+        t.press();
+        let held = t.server.all_held();
+        core::forget_old_copies(&t.s.core, clock);
+        assert_eq!(names(&t.s.dir.join("data").join("history-trips")).len(), left);
+        t.press();
+        assert_eq!(t.server.all_held(), held);
+    }
+    let mut t = Trip::new();
+    t.choose(4, 8);
+    t.press();
+    let ledger = t.s.dir.join("data").join("history.json");
+    let mut v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&ledger).unwrap()).unwrap();
+    let time = &mut v["copies"][format!("Q0RX/{}", day(5))];
+    assert!(time.is_u64());
+    *time = u64::MAX.into();
+    fs::write(&ledger, v.to_string()).unwrap();
+    t.s.reopen();
+    core::forget_old_copies(&t.s.core, T0);
+    assert!(!t.s.core.is_poisoned());
+}
+
+/// A letter of two bytes at any place of a line stops neither the live reading nor the history.
+#[test]
+fn a_two_byte_letter_anywhere_in_a_line_stops_nothing() {
+    let mut t = Trip::new();
+    let lines = laptop(5) + "20261105_120000  14.074 MHz  FT8\n20261105_120015 -10  0.1 1500 ~ CQ Q2AAA FN42\n2026-11-05 12:00  14.074 MHz  FT8\n120015 -10  0.1 1500 ~  CQ Q2AAA FN42\n261105_120015  Transmitting 14.074 MHz  FT8:  CQ Q0RX AJ10\n";
+    let mut text = String::new();
+    for line in lines.lines() {
+        for at in 0..=line.len() {
+            text += &format!("{}\u{e9}{}\n", &line[..at], &line[at..]);
+            text += &format!("{}\u{e9}{}\n", &line[..at], line.get(at + 2..).unwrap_or(""));
+        }
+    }
+    let found: Vec<(Program, PathBuf)> = Program::ALL.map(|p| (p, t.s.folder.clone())).to_vec();
+    t.s.core().poll_files(&mut t.reader, at(5) - 5, &found);
+    for name in ["ALL.TXT", "202611_ALL.TXT"] {
+        append(&t.s.folder.join(name), &text);
+        append(&t.chosen.join("laptop").join(name), &text);
+    }
+    t.s.core().poll_files(&mut t.reader, at(5) + 5, &found);
+    t.choose(4, 8);
+    t.press();
+    assert!(!t.s.core.is_poisoned());
+    assert_eq!(t.s.view().phase, "done");
+}
+
+/// Twenty minutes sent, thirty not, all in one hour; the thirty are dropped for their age while
+/// the program is off or on, and then go from the folder.
+fn dropped_after(restarts: bool, mut away: impl FnMut(&Trip, bool)) {
+    let mut t = Trip::new();
+    t.live(2);
+    let start = at(3) / 3600 * 3600;
+    let mut wrote = hear(&mut t, start, 20);
+    away(&t, true);
+    wrote.extend(hear(&mut t, start + 1200, 30));
+    for step in 0..2 {
+        if restarts {
+            t.s.reopen();
+        }
+        t.server.set_down(true);
+        if step == 0 {
+            core::heard_pass(&t.s.core, &t.server, start + 9 * DAY);
+        }
+    }
+    away(&t, false);
+    t.server.set_down(false);
+    core::history_folder(&t.s.core, t.s.folder.to_str().unwrap(), &day(3), &day(8)).unwrap();
+    t.press();
+    for row in t.s.view().locate {
+        t.s.core().history_locate(&row.call, "", &row.from, &row.to, "AJ10").unwrap();
+    }
+    t.press();
+    let (live, held): (BTreeSet<Line>, BTreeSet<Line>) = (t.server.live_lines().into_iter().collect(), t.server.all_held().into_iter().collect());
+    assert_eq!(live.intersection(&held).count(), 0, "both ways");
+    let missing: Vec<&Line> = wrote.iter().filter(|l| !live.contains(*l) && !held.contains(*l)).collect();
+    assert!(missing.is_empty(), "{} never sent, first {:?}", missing.len(), missing.first());
+}
+
+#[test]
+fn what_was_dropped_is_known_after_a_restart() {
+    for restarts in [false, true] {
+        dropped_after(restarts, |t, away| t.server.set_down(away));
+    }
+}
+
+/// The server refused for now (503, 429): what it did not take is not "perhaps sent", also after
+/// a restart.
+#[test]
+fn what_the_server_did_not_take_is_known_after_a_restart() {
+    for status in [503, 429] {
+        for restarts in [false, true] {
+            dropped_after(restarts, |t, away| t.server.says.store(if away { status } else { 0 }, std::sync::atomic::Ordering::Relaxed));
+        }
+    }
+}
+
+/// "Off" pressed between the note and the post: nothing left, so the hour comes out again.
+#[test]
+fn switched_off_before_the_post_the_hour_is_not_noted() {
+    let mut t = Trip::new();
+    t.live(2);
+    let slot = format!(r#"{{"band":"20m","slots":[{{"t":{},"dec":[]}}]}}"#, at(3));
+    append(&t.s.dir.join("data").join("heard.jsonl"), &(slot + "\n"));
+    let request = t.s.core().heard_request(at(3) + 60).unwrap();
+    let hours = || note_of(&t)["hours"].clone();
+    assert_eq!(hours(), serde_json::json!([at(2) / 3600, at(3) / 3600]));
+    let off = Settings { send_heard: Some(false), ..t.s.core().settings().clone() };
+    t.s.core().save_settings(off).unwrap();
+    core::heard_send(&t.s.core, &t.server, at(3) + 60, request);
+    assert_eq!(hours(), serde_json::json!([at(2) / 3600]));
+}
+
+/// The note was lost, and then a part of an hour is dropped for its age and the rest sent:
+/// whether the server had that part before is not known, so it is left out, not sent as "never
+/// sent".
+#[test]
+fn what_was_dropped_after_the_note_was_lost_is_left_out() {
+    let mut t = Trip::new();
+    t.live(2);
+    let start = at(5) / 3600 * 3600;
+    t.server.deaf.store(true, std::sync::atomic::Ordering::Relaxed);
+    hear(&mut t, start, 40);
+    t.server.deaf.store(false, std::sync::atomic::Ordering::Relaxed);
+    fs::write(t.s.dir.join("config").join("live-hours.json"), "damaged").unwrap();
+    fs::write(t.s.dir.join("data").join("live-posted.json"), "[]").unwrap();
+    t.s.reopen();
+    // The oldest twenty minutes are too old by now.
+    for k in 0..5 {
+        core::heard_pass(&t.s.core, &t.server, start + 7 * DAY - 3600 + 1200 + 61 * k);
+    }
+    core::history_folder(&t.s.core, t.s.folder.to_str().unwrap(), &day(4), &day(8)).unwrap();
+    t.press();
+    for row in t.s.view().locate {
+        t.s.core().history_locate(&row.call, "", &row.from, &row.to, "AJ10").unwrap();
+    }
+    t.press();
+    let live: BTreeSet<Line> = t.server.live_lines().into_iter().collect();
+    assert_eq!(t.server.all_held().iter().filter(|l| live.contains(l)).count(), 0);
+}
+
+fn note_of(t: &Trip) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(t.s.dir.join("config").join("live-hours.json")).unwrap()).unwrap()
+}
+
+/// On all the time, the note is written once an hour and stays small: hours in a row are kept as
+/// the first and the last. What was posted without an answer yet is in a file of its own, which
+/// holds one request at most.
+#[test]
+fn the_note_is_written_once_an_hour_and_stays_small() {
+    let mut t = Trip::new();
+    t.live(2);
+    let start = at(3) / 3600 * 3600;
+    let path = t.s.dir.join("config").join("live-hours.json");
+    // Three years, in the form of 81629b8: every hour, and what was posted beside them.
+    let first = start / 3600 - 3 * 8766;
+    let hours: Vec<u64> = (first..start / 3600).collect();
+    fs::write(&path, serde_json::json!({"from": first * 3600, "unsure_until": 0, "hours": hours, "never_sent": [], "posted": [[7200 * first, "20m"]]}).to_string()).unwrap();
+    t.s.reopen();
+    t.reader = Reader::new(&t.s.dir.join("data"));
+    let mut texts = BTreeSet::new();
+    for m in 0..180 {
+        hear(&mut t, start + 60 * m, 1);
+        texts.insert(fs::read_to_string(&path).unwrap());
+    }
+    assert_eq!(texts.len(), 3, "one for each hour");
+    assert_eq!(note_of(&t)["hours"], serde_json::json!([[first, start / 3600 + 2]]));
+    assert!(texts.iter().all(|text| text.len() < 200), "{texts:?}");
+    let posted: serde_json::Value = serde_json::from_str(&fs::read_to_string(t.s.dir.join("data").join("live-posted.json")).unwrap()).unwrap();
+    assert!(posted.as_array().unwrap().len() <= 15, "{posted}");
+    // Not only the same text: not written at all.
+    let old = std::time::SystemTime::UNIX_EPOCH;
+    hear(&mut t, start + 180 * 60, 1);
+    fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+    let sent = t.server.live_lines().len();
+    hear(&mut t, start + 181 * 60, 10);
+    assert_eq!((t.server.live_lines().len(), fs::metadata(&path).unwrap().modified().unwrap()), (sent + 10, old));
+}
+
+/// A run of hours that cannot be is a damaged note, not years of work.
+#[test]
+fn a_note_with_impossible_hours_counts_as_lost() {
+    for hours in ["[[0,18446744073709551615]]", "[[9,3]]", "[18446744073709551615]"] {
+        let mut t = Trip::new();
+        t.live(2);
+        fs::write(t.s.dir.join("config").join("live-hours.json"), format!(r#"{{"from":5,"hours":{hours}}}"#)).unwrap();
+        t.s.reopen();
+        t.reader = Reader::new(&t.s.dir.join("data"));
+        t.live(3);
+        assert!(note_of(&t)["unsure_until"].as_u64().unwrap() >= at(3), "{hours}");
+        assert!(!t.s.core.is_poisoned());
+    }
+}
+
+/// The note cannot be written anywhere for a day and a half, with several receivers: every batch
+/// goes live all the same.
+#[test]
+fn with_no_place_for_the_note_no_batch_of_several_receivers_is_lost() {
+    for receivers in [2, 8] {
+        let mut t = Trip::new();
+        t.live(2);
+        let sent = t.server.live_lines().len() as u64;
+        for path in blocked(&t) {
+            fs::create_dir(path).unwrap();
+        }
+        let outbox = t.s.dir.join("data").join("heard.jsonl");
+        let minutes = 36 * 60;
+        for m in 0..minutes {
+            let slot = at(3) + 60 * m;
+            append(&outbox, &(0..receivers).map(|r| format!("{{\"band\":\"{}m\",\"slots\":[{{\"t\":{slot},\"dec\":[{{\"msg\":\"CQ\"}}]}}]}}\n", 10 + r)).collect::<String>());
+            core::heard_pass(&t.s.core, &t.server, slot + 55);
+        }
+        for k in 0..1500 {
+            core::heard_pass(&t.s.core, &t.server, at(3) + 36 * 3600 + DAY + 61 * k);
+        }
+        assert_eq!(t.server.live_lines().len() as u64 - sent, receivers * minutes, "{receivers} receivers");
+    }
 }
 
 /// A copy cut in the middle of its last line: the stump is not sent as a message.

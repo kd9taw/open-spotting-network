@@ -402,7 +402,8 @@ impl Core {
         // so an install that had sent some is asked, once, to send it again. Decided on the
         // first opening after the first screen, from the ledger 0.4.0 left; kept at once.
         let ledger = Ledger::load(data_dir);
-        let live_hours = LiveHours::open(config_dir, data_dir, settings.hours_from);
+        let heard_outbox = HeardOutbox::new(data_dir);
+        let live_hours = LiveHours::open(config_dir, data_dir, settings.hours_from, &heard_outbox.batch());
         if settings.first_run_seen && settings.history_notice.is_none() {
             settings.history_notice = Some(!ledger.done.is_empty());
             let _ = settings.save(&settings_path);
@@ -447,7 +448,7 @@ impl Core {
             chosen: None,
             programs: HashMap::new(),
             last_udp_decode: None,
-            heard_outbox: HeardOutbox::new(data_dir),
+            heard_outbox,
             live_hours,
             heard: None,
             heard_counts: HeardCounts::default(),
@@ -620,10 +621,10 @@ impl Core {
         if batch.is_empty() {
             return None;
         }
-        // An hour that cannot be noted waits, a day after it was heard at most, or until no more can
+        // An hour that cannot be noted waits, a day after it was heard at most, or until very many
         // wait: then it goes, and is noted at the next write that works.
         let noted = self.note_live_hours(now, &batch);
-        if let Err(e) = noted.or_else(|e| if self.heard_outbox.full() || self.heard_outbox.oldest().is_some_and(|t| now >= t + HOLD_S) { Ok(()) } else { Err(e) }) {
+        if let Err(e) = noted.or_else(|e| if self.heard_outbox.half_full() || self.heard_outbox.oldest().is_some_and(|t| now >= t.saturating_add(HOLD_S)) { Ok(()) } else { Err(e) }) {
             self.live_hours.never_left();
             let wait = self.heard_waits();
             self.next_heard_at = now + wait;
@@ -943,7 +944,7 @@ impl Core {
 
     fn forget_old_copies(&mut self, now: u64) {
         if !self.history.busy && history::forget_old_copies(&self.data_dir, &mut self.history.ledger, now) {
-            // Not written, the same is found again.
+            // Not written, the copies are gone all the same: a later sending finds none to add to.
             let _ = self.history.ledger.save(&self.data_dir);
         }
     }

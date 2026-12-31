@@ -47,7 +47,7 @@ fn the_draft_wording_of_decision_270_is_exactly_this() {
     assert_eq!(not_a_locator("AJ1"), "\"AJ1\" is not a locator. Type two letters from A to R and two digits, such as FN31.");
     assert_eq!(NO_SUCH_DAYS, "None of the days listed is between those dates.");
     assert_eq!(FOLDER_SUMMARY, "Files from a trip or another computer");
-    assert_eq!(FOLDER_TEXT, "Copy the ALL.TXT files, names unchanged, into one folder here, or folders directly inside it. Give its path and the first and last day of the trip (UTC). Lines already sent are left out. A copy of each day sent is kept here, and deleted when this program runs 30 days after that or later.");
+    assert_eq!(FOLDER_TEXT, "Copy the ALL.TXT files, names unchanged, into one folder on this computer, or folders directly inside it. Give its path and the first and last day of the trip (UTC). Lines already sent are left out. This program keeps a copy of each day sent, with your own transmissions if those were sent, on this computer, and deletes it when it runs 30 days after that or later.");
     assert_eq!(FOLDER_NOT_USED, "Nothing was sent: what is in these boxes is not in use yet. Press \"Use this folder\", then \"Send history\" again.");
     assert_eq!(TRIP_TOO_LONG, "A trip can be at most 366 days long. Send a longer one in parts.");
     assert_eq!(FOLDER_BUTTON, "Use this folder");

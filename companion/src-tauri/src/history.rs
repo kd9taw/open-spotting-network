@@ -655,21 +655,33 @@ fn copies_in(data_dir: &Path) -> PathBuf {
     data_dir.join("history-trips")
 }
 
+/// The day a file in that folder is the copy of, as the ledger names it: `<callsign>-<date>.gz`,
+/// or `.new` for one whose writing was cut off. `None` for a file this program did not make.
+fn copy_of(name: &str) -> Option<String> {
+    let (call, date) = name.strip_suffix(".gz").or(name.strip_suffix(".new"))?.split_once('-')?;
+    let call = call.replace('_', "/");
+    (osn_outcome::is_amateur_call(&call) && day_of(date).is_some()).then(|| format!("{call}/{date}"))
+}
+
 /// Deletes the kept days last sent [`KEEP_COPY_S`] or longer before `now`, by the ledger's times.
 /// The ledger then says of each only that the server may hold it with a trip's lines. Says whether
-/// the ledger changed.
+/// the ledger changed. Nothing but a plain file of this program's own is touched, and nothing at
+/// all where the folder is a link to another.
 pub fn forget_old_copies(data_dir: &Path, ledger: &mut Ledger, now: u64) -> bool {
+    let dir = copies_in(data_dir);
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
     let mut changed = false;
-    for path in std::fs::read_dir(copies_in(data_dir)).into_iter().flatten().filter_map(Result::ok).map(|e| e.path()) {
-        // `<callsign>-<yyyy-MM-dd>.gz`, or `.new` for one whose writing was cut off.
-        let named = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.split_at_checked(s.len().checked_sub(11)?));
-        let Some(day) = named.map(|(call, date)| format!("{call}/{}", &date[1..])) else { continue };
+    for file in std::fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok) {
+        // The type is the entry's own: a link is not followed.
+        let Some(day) = file.file_name().to_str().and_then(copy_of).filter(|_| file.file_type().is_ok_and(|t| t.is_file())) else { continue };
         if !ledger.copies.contains_key(&day) {
             // The ledger was lost: its thirty days begin now.
             ledger.copies.insert(day.clone(), now);
             changed = true;
         }
-        if now >= ledger.copies[&day] + KEEP_COPY_S && std::fs::remove_file(&path).is_ok() {
+        if now >= ledger.copies[&day].saturating_add(KEEP_COPY_S) && std::fs::remove_file(file.path()).is_ok() {
             ledger.trips.entry(day).or_default();
             changed = true;
         }

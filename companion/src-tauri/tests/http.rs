@@ -87,6 +87,11 @@ fn a_request_that_never_left_is_told_from_a_reply_lost() {
     let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     assert_eq!(never_left(&format!("http://{closed}/")), Some(true));
     assert_eq!(never_left("http://no-such-host.invalid/"), Some(true));
+    // Said as it always was.
+    for url in [format!("http://{closed}/"), "http://no-such-host.invalid/".into()] {
+        let said = [Ureq::default().post_json(&url, "{}").err().unwrap().why, Ureq::default().post_gzip(&url, "k", b"").err().unwrap()];
+        assert!(said.iter().all(|w| w.starts_with("io: ")), "{said:?}");
+    }
     // Taken and never answered, and answered with something that is not HTTP.
     assert_eq!(never_left(&serve_once("")), Some(false));
     assert_eq!(never_left(&serve_once("nonsense\r\n\r\n")), Some(false));

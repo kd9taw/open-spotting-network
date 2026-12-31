@@ -36,6 +36,7 @@ class El {
     await Promise.all((this.listeners[type] ?? []).map((f) => f({ target: this, preventDefault: () => undefined })));
   }
   appendChild(child: El) {
+    this.children.push(child);
     return child;
   }
   children: El[] = [];
@@ -222,6 +223,28 @@ describe("the days that show no locator, and the folder", () => {
     refused("");
     await $("history-folder-form").fire("submit");
     expect($("history-folder-note").textContent).toBe("");
+  });
+
+  it("does not count a refused folder as in use", async () => {
+    history = { phase: "idle", groups: [] };
+    const $ = await openWindow(answered());
+    $("history-folder").value = "/trip";
+    refused("no dates");
+    await $("history-folder-form").fire("submit");
+    refused("");
+    await $("history-send").fire("click");
+    expect(calls).not.toContain("history_send");
+    expect($("history-folder-note").textContent).toBe("not in use");
+  });
+
+  it("says a wrong locator under its own row, not at the side", async () => {
+    const row = { call: "Q0DX", label: "", from: "2026-11-01", to: "2026-11-05", given: "", grid: "AJ1" };
+    history = { phase: "done", groups: [], locate: [row, { ...row, call: "Q0RX" }] };
+    const $ = await openWindow(answered());
+    refused("not a locator");
+    const [one, two] = $("history-locate-rows").children;
+    await one!.fire("submit");
+    expect([one!.children.at(-1)!.textContent, two!.children.at(-1)!.textContent, msg.textContent]).toEqual(["not a locator", "", ""]);
   });
 
   it("sends nothing while the boxes hold a folder or dates not in use, and says so under them", async () => {

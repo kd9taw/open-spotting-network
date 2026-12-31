@@ -39,7 +39,7 @@ pub const LOCATE_BUTTON: &str = "Use this locator";
 
 /// DRAFT (decision 270): the folder the operator can choose.
 pub const FOLDER_SUMMARY: &str = "Files from a trip or another computer";
-pub const FOLDER_TEXT: &str = "Copy the ALL.TXT files, names unchanged, into one folder here, or folders directly inside it. Give its path and the first and last day of the trip (UTC). Lines already sent are left out. A copy of each day sent is kept here, and deleted when this program runs 30 days after that or later.";
+pub const FOLDER_TEXT: &str = "Copy the ALL.TXT files, names unchanged, into one folder on this computer, or folders directly inside it. Give its path and the first and last day of the trip (UTC). Lines already sent are left out. This program keeps a copy of each day sent, with your own transmissions if those were sent, on this computer, and deletes it when it runs 30 days after that or later.";
 pub const FOLDER_NOT_USED: &str = "Nothing was sent: what is in these boxes is not in use yet. Press \"Use this folder\", then \"Send history\" again.";
 pub const FOLDER_FIRST: &str = "First day";
 pub const FOLDER_LAST: &str = "Last day";

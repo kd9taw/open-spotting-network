@@ -5,8 +5,9 @@
 //! - An hour is noted before its batch is posted, never after: a batch the server took and
 //!   whose reply was lost is noted too. It comes out again only when the request certainly never
 //!   left ([`crate::http::NoReply`]).
-//! - Its periods are listed (`posted`) before it is posted, until something says what became of
-//!   them.
+//! - Its periods are listed before it is posted, until something says what became of them, in
+//!   `live-posted.json` beside the outbox: that changes with every request, so it is a small file
+//!   of its own, and the note is written only when something in it changes, about once an hour.
 //! - A batch dropped unsent from an hour that is noted for others is listed by its periods
 //!   (`never_sent`), so a trip without internet loses nothing of the hours it begins and ends in.
 //! - If the note cannot be written, or not opened just now, it is kept in a second file beside
@@ -32,14 +33,58 @@ pub struct Noted {
     /// The note was lost: any hour before this may have been sent.
     #[serde(default)]
     pub unsure_until: u64,
-    /// Hours since 1970 holding a period sent, or about to be.
+    /// Hours since 1970 holding a period sent, or about to be. In the file, hours in a row are
+    /// their first and last.
+    #[serde(with = "runs")]
     pub hours: BTreeSet<u64>,
     /// Periods of those hours dropped unsent.
     #[serde(default)]
     pub never_sent: BTreeSet<Period>,
-    /// Periods still waiting that the server may have all the same.
-    #[serde(default)]
+    /// Periods still waiting that the server may have all the same. Kept in a file of their own;
+    /// read here from a note of the first form.
+    #[serde(default, skip_serializing)]
     posted: BTreeSet<Period>,
+}
+
+/// Hours as `[first, last]` for those in a row, or the one hour.
+mod runs {
+    use std::collections::BTreeSet;
+
+    use serde::{de::Error, Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Run {
+        One(u64),
+        Row(u64, u64),
+    }
+
+    pub fn serialize<S: Serializer>(hours: &BTreeSet<u64>, s: S) -> Result<S::Ok, S::Error> {
+        let mut rows: Vec<(u64, u64)> = Vec::new();
+        for &h in hours {
+            match rows.last_mut() {
+                Some((_, last)) if *last + 1 == h => *last = h,
+                _ => rows.push((h, h)),
+            }
+        }
+        s.collect_seq(rows.into_iter().map(|(a, b)| if a == b { Run::One(a) } else { Run::Row(a, b) }))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeSet<u64>, D::Error> {
+        let mut hours = BTreeSet::new();
+        for run in Vec::<Run>::deserialize(d)? {
+            let (a, b) = match run {
+                Run::One(h) => (h, h),
+                Run::Row(a, b) => (a, b),
+            };
+            // Over a hundred years in a row, or an hour no clock shows: the file is damaged.
+            if a > b || b - a > 1_000_000 || b > u64::from(u32::MAX) {
+                return Err(D::Error::custom("not hours"));
+            }
+            hours.extend(a..=b);
+        }
+        Ok(hours)
+    }
 }
 
 /// The start in half seconds since 1970, and the band.
@@ -85,9 +130,13 @@ pub struct LiveHours {
     path: PathBuf,
     /// The second place, used only while the first cannot be written or opened.
     spare: PathBuf,
+    /// What was posted and not answered for, in its own file.
+    posted: PathBuf,
     noted: Noted,
     /// The file at `path` holds `noted`.
     kept: bool,
+    /// The one at `spare` does.
+    spared: bool,
     /// The file at `path` has not been read yet: it could not be opened.
     closed: bool,
     /// What the last request added to the note.
@@ -115,8 +164,9 @@ fn periods_of<'a>(lines: impl IntoIterator<Item = &'a str>) -> BTreeSet<Period> 
 }
 
 impl LiveHours {
-    /// `began`: when the settings say the noting began.
-    pub fn open(config_dir: &Path, data_dir: &Path, began: Option<u64>) -> LiveHours {
+    /// `began`: when the settings say the noting began. `next`: the batches the next request would
+    /// send, which are those an earlier one may have.
+    pub fn open(config_dir: &Path, data_dir: &Path, began: Option<u64>, next: &[String]) -> LiveHours {
         let (path, spare) = (config_dir.join("live-hours.json"), data_dir.join("live-hours-spare.json"));
         let lost = Noted { from: began, unsure_until: u64::MAX, ..Noted::default() };
         let main = read(&path);
@@ -136,7 +186,10 @@ impl LiveHours {
             Found::Missing => {}
             Found::Damaged | Found::Closed => (_, kept) = (noted.join(lost), false),
         }
-        LiveHours { path, spare, noted, kept, closed, new: Default::default() }
+        let posted = data_dir.join("live-posted.json");
+        let listed = std::fs::read(&posted).ok().and_then(|bytes| serde_json::from_slice::<BTreeSet<Period>>(&bytes).ok());
+        noted.posted.extend(listed.unwrap_or_else(|| periods_of(next.iter().map(String::as_str))));
+        LiveHours { path, spare, posted, noted, kept, spared: false, closed, new: Default::default() }
     }
 
     /// What is noted. While the note cannot be opened, any hour may have been sent.
@@ -158,7 +211,8 @@ impl LiveHours {
             Found::Note(n) => self.noted.join(n),
             Found::Missing | Found::Damaged => self.noted.unsure_until = u64::MAX,
         }
-        (self.closed, self.kept) = (false, false);
+        self.closed = false;
+        self.changed();
     }
 
     /// Notes that the noting has begun: with the first batch, or again after the note was lost.
@@ -166,10 +220,12 @@ impl LiveHours {
     pub fn begin(&mut self, now: u64) -> io::Result<()> {
         self.read_again();
         if self.noted.from.is_none() {
-            (self.noted.from, self.kept) = (Some(now), false);
+            self.noted.from = Some(now);
+            self.changed();
         }
         if self.noted.unsure_until == u64::MAX {
-            (self.noted.unsure_until, self.kept) = (now, false);
+            self.noted.unsure_until = now;
+            self.changed();
         }
         self.save()
     }
@@ -180,16 +236,24 @@ impl LiveHours {
         let periods = periods_of(batch.iter().map(String::as_str));
         let hours: BTreeSet<u64> = periods.iter().map(hour_of).collect();
         self.new = (&hours - &self.noted.hours, &periods - &self.noted.posted);
-        self.kept &= self.new.0.is_empty() && self.new.1.is_empty();
+        if !self.new.0.is_empty() {
+            self.changed();
+        }
         self.noted.hours.extend(hours);
         self.noted.posted.extend(periods);
+        if !self.new.1.is_empty() {
+            self.save_posted();
+        }
         self.begin(now)
     }
 
     /// The request last noted certainly never left: what it added comes out again.
     pub fn never_left(&mut self) {
         let hours = std::mem::take(&mut self.new.0);
-        self.noted.hours = &self.noted.hours - &hours;
+        if !hours.is_empty() {
+            self.noted.hours = &self.noted.hours - &hours;
+            self.changed();
+        }
         self.not_taken();
         // Not written, it is tried again at the next noting; until then more is noted, not less.
         let _ = self.save();
@@ -198,27 +262,48 @@ impl LiveHours {
     /// The server said it did not take the request last noted.
     pub fn not_taken(&mut self) {
         let periods = std::mem::take(&mut self.new.1);
-        self.noted.posted = &self.noted.posted - &periods;
-        self.kept = false;
+        if !periods.is_empty() {
+            self.noted.posted = &self.noted.posted - &periods;
+            self.save_posted();
+        }
     }
 
-    /// The server answered for `batch`.
+    /// The server answered for `batch`. The list is written with the next request: until then it
+    /// names periods that no longer wait.
     pub fn answered(&mut self, batch: &[String]) {
         self.noted.posted = &self.noted.posted - &periods_of(batch.iter().map(String::as_str));
-        self.kept = false;
     }
 
     /// `batches` were dropped, with `waiting` still to go. A period the server may have all the
-    /// same is not counted as unsent. Written with the next noting.
+    /// same is not counted as unsent.
     pub fn dropped(&mut self, batches: &[String], waiting: &str) {
         let periods = periods_of(batches.iter().map(String::as_str));
         let unsure = self.noted.unsure_until;
-        self.noted.never_sent.extend((&periods - &self.noted.posted).into_iter().filter(|(half, _)| half / 2 >= unsure));
+        let mut never_sent = self.noted.never_sent.clone();
+        never_sent.extend((&periods - &self.noted.posted).into_iter().filter(|(half, _)| half / 2 >= unsure));
         self.noted.posted = &self.noted.posted - &periods;
         // Of an hour of which nothing was or will be sent, nothing need be said.
         let waiting = hours_of(waiting.lines());
-        self.noted.never_sent.retain(|p| waiting.contains(&hour_of(p)) || self.noted.hours.contains(&hour_of(p)));
-        self.kept = false;
+        never_sent.retain(|p| waiting.contains(&hour_of(p)) || self.noted.hours.contains(&hour_of(p)));
+        if never_sent != self.noted.never_sent {
+            self.noted.never_sent = never_sent;
+            self.changed();
+            // Not written, it is tried again at the next noting.
+            let _ = self.save();
+        }
+    }
+
+    fn changed(&mut self) {
+        (self.kept, self.spared) = (false, false);
+    }
+
+    /// Not forced onto the disk: it is needed after the program stops, not after a power cut.
+    fn save_posted(&self) {
+        let text = serde_json::to_string(&self.noted.posted).expect("periods are plain data");
+        if std::fs::write(&self.posted, text).is_err() {
+            // An old list would be wrong; without one, what is sent next counts as posted.
+            let _ = std::fs::remove_file(&self.posted);
+        }
     }
 
     /// `Ok` once a file holds the note: the one beside the settings, or else the second.
@@ -234,7 +319,12 @@ impl LiveHours {
                 self.kept = true;
                 Ok(())
             }
-            Err(e) => write(&self.spare, &self.noted).map_err(|_| e),
+            Err(_) if self.spared => Ok(()),
+            Err(e) => {
+                write(&self.spare, &self.noted).map_err(|_| e)?;
+                self.spared = true;
+                Ok(())
+            }
         }
     }
 }
