@@ -66,3 +66,12 @@ pub fn qso_logged(time_off: u64, dx_call: &str, dial_hz: u64, mode: &str, power:
         .str(power).str("").str("").datetime(time_on).str("").str("W9XYZ").str("EN52").str("").str("").str("");
     p.0
 }
+
+/// `datagram` as the program with this id sends it: WSJT-X gives its own name, with the rig
+/// name of an instance started with one ("WSJT-X - xxx"); JTDX the same.
+pub fn sent_by(id: &str, datagram: &[u8]) -> Vec<u8> {
+    let mut p = Packet(datagram[..12].to_vec());
+    p.str(id);
+    p.0.extend(&datagram[16 + "WSJT-X".len()..]);
+    p.0
+}
