@@ -520,9 +520,14 @@ fn over_udp_a_transmission_begun_in_a_periods_last_seconds_is_taken_for_the_next
 
 /// The transmitting periods, as (dial, seconds after T0), of Statuses that arrive at `at`
 /// seconds after T0 saying (transmitting, dial, mode).
-fn own_periods(mut r: HeardReader, statuses: &[(u64, bool, u64, &str)]) -> Vec<(u64, f64)> {
-    for &(at, transmitting, dial_hz, mode) in statuses {
-        r.feed(T0 + at, &status(StatusFields { dial_hz, mode, transmitting, ..Default::default() }));
+fn own_periods(r: HeardReader, statuses: &[(u64, bool, u64, &str)]) -> Vec<(u64, f64)> {
+    own_periods_of(r, &statuses.iter().map(|&(at, on, dial, mode)| ("WSJT-X", at, on, dial, mode)).collect::<Vec<_>>())
+}
+
+/// The same, each Status with the id of the program that sent it first.
+fn own_periods_of(mut r: HeardReader, statuses: &[(&str, u64, bool, u64, &str)]) -> Vec<(u64, f64)> {
+    for &(id, at, transmitting, dial_hz, mode) in statuses {
+        r.feed(T0 + at, &sent_by(id, &status(StatusFields { dial_hz, mode, transmitting, ..Default::default() })));
     }
     let batches = json(&r.tick(T0 + 300));
     let own = |b: &Value| b["slots"].as_array().unwrap().iter().filter(|s| s["tx"] == json!(true)).map(|s| (b["dial"].as_u64().unwrap(), s["t"].as_f64().unwrap() - T0 as f64)).collect::<Vec<_>>();
@@ -561,6 +566,96 @@ fn over_udp_a_band_or_mode_change_while_transmitting_keeps_the_period() {
     // To the other mode: that mode's period, by the clock.
     let mode = [(14, false, D20, "FT8"), (15, true, D20, "FT8"), (24, true, D20, "FT4"), (25, true, D20, "FT4"), (26, false, D20, "FT4")];
     assert_eq!(own_periods(udp_reader(), &mode), vec![(D20, 22.5), (D20, 15.0)]);
+}
+
+// Two programs sending to one port: each one's Statuses say nothing of the other's transmission.
+#[test]
+fn over_udp_another_program_receiving_moves_no_transmission() {
+    // Mine is sent from `begin` to `end` by this clock, its Status repeated every second.
+    for (mode, begin, end, period) in [("FT8", 15, 28, 15.0), ("FT8", 12, 25, 15.0), ("FT4", 15, 20, 15.0), ("FT4", 7, 13, 7.5), ("FT4", 6, 12, 7.5)] {
+        for dial in [D20, D40] {
+            let seconds = begin - 2..=end + 4;
+            // The other's Status, just before or just after mine, in one second or in all.
+            for other in seconds.clone().map(Some).chain([None]) {
+                for first in [true, false] {
+                    let mut all = vec![];
+                    for at in seconds.clone() {
+                        let mine = ("WSJT-X", at, (begin..end).contains(&at), D20, mode);
+                        let b = ("JTDX", at, false, dial, mode);
+                        match (other.is_none_or(|o| o == at), first) {
+                            (false, _) => all.push(mine),
+                            (true, true) => all.extend([b, mine]),
+                            (true, false) => all.extend([mine, b]),
+                        }
+                    }
+                    assert_eq!(own_periods_of(udp_reader(), &all), vec![(D20, period)], "{mode} from {begin}, the other at {other:?} on {dial}, before mine: {first}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn over_udp_two_programs_transmitting_in_different_periods_are_both_marked() {
+    for (mode, behind) in [("FT8", 0.0), ("FT8", 1.0), ("FT8", 2.0), ("FT8", 3.0), ("FT4", 0.0), ("FT4", 0.5), ("FT4", 1.5)] {
+        let (len, lasts) = if mode == "FT4" { (7.5, 6.0) } else { (15.0, 13.6) };
+        for first in [true, false] {
+            let mut all = vec![];
+            // Both repeat their Status twice a second.
+            for t in (8..120).map(|h| f64::from(h) / 2.0) {
+                let on = |n: f64| (n * len..n * len + lasts).contains(&t);
+                let at = (t - behind).floor() as u64;
+                let mut two = [("WSJT-X - A", at, on(1.0), D20, mode), ("WSJT-X - B", at, on(2.0), D40, mode)];
+                if first {
+                    two.reverse();
+                }
+                all.extend(two);
+            }
+            assert_eq!(own_periods_of(udp_reader(), &all), vec![(D20, len), (D40, 2.0 * len)], "{mode}, {behind} s behind, {first}");
+        }
+    }
+}
+
+#[test]
+fn over_udp_a_program_gone_while_transmitting_marks_no_later_period() {
+    // A is gone at 20 s. B is first seen when under way; A comes back, and goes and comes again.
+    let all = [
+        ("A", 10, false, D20, "FT8"), ("A", 15, true, D20, "FT8"), ("A", 20, true, D20, "FT8"),
+        ("B", 31, true, D40, "FT8"), ("B", 43, false, D40, "FT8"),
+        ("A", 50, false, D20, "FT8"), ("A", 60, true, D20, "FT8"), ("A", 65, true, D20, "FT8"),
+        ("A", 92, true, D20, "FT8"), ("A", 103, false, D20, "FT8"),
+    ];
+    assert_eq!(own_periods_of(udp_reader(), &all), vec![(D20, 15.0), (D20, 60.0), (D20, 90.0), (D40, 30.0)]);
+}
+
+// The ids come from the network: 16 are remembered, the last heard from.
+#[test]
+fn over_udp_sixteen_programs_are_remembered() {
+    // Mine is not transmitting, and is heard again before each run of `others`, all new ones.
+    // Then it begins 3 s before 0:15 by this clock: the next period's if it was seen to begin,
+    // else the one the clock says.
+    let begun = |others: &[usize]| {
+        let ids: Vec<String> = (0..others.iter().sum()).map(|n| format!("WSJT-X - {n}")).collect();
+        let (mut all, mut ids) = (vec![], ids.iter());
+        for &run in others {
+            all.push(("WSJT-X", 5, false, D20, "FT8"));
+            all.extend(ids.by_ref().take(run).map(|id| (id.as_str(), 6, false, D40, "FT8")));
+        }
+        all.push(("WSJT-X", 12, true, D20, "FT8"));
+        own_periods_of(udp_reader(), &all)
+    };
+    assert_eq!(begun(&[15]), vec![(D20, 15.0)], "remembered");
+    assert_eq!(begun(&[10, 10]), vec![(D20, 15.0)], "remembered, as it goes on sending");
+    assert_eq!(begun(&[16]), vec![(D20, 0.0)], "forgotten");
+}
+
+// An end counts whatever the Status that tells it says of the mode and band.
+#[test]
+fn over_udp_an_end_told_on_another_mode_or_band_ends_the_transmission() {
+    for (dial, mode) in [(D20, "MSK144"), (D20, "FT4"), (D40, "FT8"), (13_000_000, "FT8")] {
+        let all = [(10, false, D20, "FT8"), (15, true, D20, "FT8"), (18, false, dial, mode), (27, true, D20, "FT8"), (35, false, D20, "FT8")];
+        assert_eq!(own_periods(udp_reader(), &all), vec![(D20, 15.0), (D20, 30.0)], "{mode} on {dial}");
+    }
 }
 
 // With ALL.TXT read on the same computer there is one clock: a Status puts a transmission

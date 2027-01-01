@@ -31,6 +31,8 @@ pub enum Error {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
+    /// The program that sent it: "WSJT-X", "JTDX", or "WSJT-X - xxx" for a named instance.
+    pub id: String,
     pub dial_hz: u64,
     pub mode: String,
     pub dx_call: String,
@@ -131,7 +133,7 @@ pub fn parse(datagram: &[u8]) -> Result<Message, Error> {
     }
     let _schema = r.u32()?;
     let kind = r.u32()?;
-    let _id = r.str()?;
+    let id = r.str()?;
     Ok(match kind {
         1 => {
             let dial_hz = r.u64()?;
@@ -157,7 +159,7 @@ pub fn parse(datagram: &[u8]) -> Result<Message, Error> {
                 r.str()
             })()
             .ok();
-            Message::Status(Status { dial_hz, mode, dx_call, tx_enabled, transmitting, decoding, de_call, de_grid, tx_df, tx_message })
+            Message::Status(Status { id, dial_hz, mode, dx_call, tx_enabled, transmitting, decoding, de_call, de_grid, tx_df, tx_message })
         }
         2 => {
             let _new = r.bool()?;
