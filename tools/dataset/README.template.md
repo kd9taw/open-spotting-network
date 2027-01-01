@@ -12,7 +12,7 @@ PSK Reporter. It holds no callsign, no locator finer than a field, and no single
 - An **area** is a Maidenhead field: the first two letters of a grid locator, 20 degrees of
   longitude by 10 of latitude. `JO` is central Europe, `FN` the north-east of North America.
   `from` is where the sender was, `to` where the receiver was. The direction matters.
-- Bands are named by wavelength (`20m`). A band name outside the usual list is `other`.
+- Bands are named by wavelength (`20m`). A band name outside the usual list is `other`, in `hourly` only.
 
 ## The files
 
@@ -42,13 +42,14 @@ All are plain CSV with a header line; the larger ones are gzipped.
   ratio, in dB as the receiving program gives it (in 2.5 kHz for these modes), nearest rank.
 
 A row with `from` and `to` both `*` is the whole world for that hour, band and mode,
-including reports that had no usable locator.
+including reports that had no usable locator. Leave these rows out when you add up cells.
 
 **What is left out, on purpose.** A cell is published only if it has at least 5 senders and
 at least 5 receivers, and no single sender or receiver made more than half its reports. A
 world row is left out if what remains outside the published cells would fail the same test.
-So a missing row means "too few stations to publish", never "nothing was heard". This month
-{{SHARE}} of all reports fall in published cells.
+So a missing row does not say why: nothing heard, too few stations, one station making most of
+the reports, or our copy of the feed broken (see `coverage`). Never read it as "nothing was
+heard". This month {{SHARE}} of all reports fall in published cells.
 
 ### ledger
 
@@ -63,7 +64,7 @@ several receiving areas do not count. `open` is 1 when the pair's own cell passe
 directions, and a station that both sent and received counts on both sides. The row includes
 stations close to each other, heard without any help from the ionosphere, which is one reason it is
 open far more often than a row between two areas: count the two kinds apart. The same holds in
-`hourly` and `reliability`.
+`hourly`, `reliability` and `forecast_bands`.
 
 `open` has three states, and they are different:
 
@@ -90,10 +91,11 @@ means "at least about 79% of days".
 `v`, `issued`, `band`, `from`, `to`, `measured`, `open_now`, `next`, `usual_days`,
 `measured_days`, `then_open`. {{FORECASTS_FROM}}
 
-Every 15 minutes the server issues, for FT8, per band and pair of areas: whether the pair was
-open in the 60 minutes ending at `issued` (`open_now`), the chance it will be open in the 60
-minutes after (`next`, 0 to 1), and on how many of the earlier days it was open in that hour
-(`usual_days` of `measured_days`). These are the figures exactly as issued; they are also
+Every 15 minutes the server issues, for FT8 on 160 m to 6 m, per band and pair of areas: whether
+the pair was open in the 60 minutes ending at `issued` (`open_now`), the chance it will be open in
+the 60 minutes after (`next`, 0 to 1), and on how many earlier days (at most 28) it was open in the
+same 60 minutes ending at this time of day (`usual_days` of `measured_days`): the hour before
+`issued`, not the hour `next` is about. These are the figures exactly as issued; they are also
 fingerprinted daily. `measured` is 1 when our copy of the feed was whole for the 60 minutes ending
 at `issued`, by the rule `full` uses; when it is 0, `open_now` and `next` are empty. `next` alone is
 empty when an earlier hour the forecast needs is missing.
@@ -105,8 +107,8 @@ The chance is worked out from all the stations counted, also in pairs under the 
 chance can hint at activity too small to be published; it names no station and gives no count.
 
 `then_open` is what the server itself said 60 minutes later about those
-60 minutes: 1, 0, or empty when that later hour was not a full measure. The windows here go
-by the time a report reached us and run to any quarter hour; `hourly` and `ledger` go by the
+60 minutes: 1, 0, or empty when that later hour was not a full measure or no forecast was kept for
+it. The windows here go by the time a report reached us and run to any quarter hour; `hourly` and `ledger` go by the
 time the receiver heard the signal and run on the clock hour. The two agree closely but not
 exactly.
 
@@ -116,21 +118,23 @@ exactly.
 `longest_hole_s`, `quietest_300s` (the fewest reports that reached us in any 300 s of the
 hour, all bands together), `reports_received` (by the time they reached us, so not the same
 number as `reports` in `hourly`), `full`. `full` is 1 when no hole is longer than 300 s and no
-300 s held under 5,000 reports. An hour that is not full is still in `hourly` and `ledger`
-with what was received, and is left out of `reliability`; treat its counts as too low.
+300 s held under 5,000 reports. An hour that is not full is in `hourly` and `ledger` with
+what was received, which can be no row at all, and is left out of `reliability`; treat its counts
+as too low.
 
 ### spacewx
 
 `time`, `quantity`, `value`, `unit`, `note`. `kp`: NOAA's estimated planetary K index, one per
 3 hours. `xray_long_peak`: the highest one-minute GOES X-ray flux (0.1 to 0.8 nm) in the hour,
-W/m2, rounded to four significant digits. They are taken from NOAA's files once an hour and are
-not corrected later; for science use NOAA's own archive.
+W/m2, rounded to four significant digits. They come from hourly copies of NOAA's files, up to 12
+hours after the month's end; where the copies differ, the last one's value is kept. Later
+corrections by NOAA are not taken in; for science use NOAA's own archive.
 
 ## Known gaps and limits
 
 - **It measures the crowd as well as the path.** "Open" means enough FT8 or FT4 stations
-  were on the air at both ends, and enough of those in the first area were heard in the second. The
-  other direction is a row of its own. A band nobody was using is "no measure".
+  were on the air at both ends, and enough of those in the first area were heard in the second. Between
+  two areas, the other direction is a row of its own. A band nobody was using is "no measure".
 {{GAPS}}
 - **Within one area, "open" can mean local.** An area is about 1,100 km from south to north and up
   to 2,200 km from west to east, and its row does not tell stations in the same town from a path by
