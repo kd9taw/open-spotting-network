@@ -196,7 +196,7 @@ Fanning M0LTE.
 ## Licence
 
 The code is Apache-2.0. See `LICENSE`. `LICENSE` covers the code, not the data the API
-serves. In the monthly open dataset (first issue not yet published) each file names its
+serves. In the monthly open dataset (<https://openspotting.org/data>) each file names its
 licence: CC BY 4.0 for OSN's own tables, public domain for NOAA's space weather. The live API, station report cards included,
 is covered by its [terms of use](https://openspotting.org/terms), not by a data licence.
 
