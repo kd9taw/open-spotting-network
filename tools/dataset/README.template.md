@@ -63,7 +63,7 @@ several receiving areas do not count. `open` is 1 when the pair's own cell passe
 directions, and a station that both sent and received counts on both sides. The row includes
 stations close to each other, heard without any help from the ionosphere, which is one reason it is
 open far more often than a row between two areas: count the two kinds apart. The same holds in
-`hourly` and `reliability`.
+`hourly`, `reliability` and `forecast_bands`.
 
 `open` has three states, and they are different:
 
