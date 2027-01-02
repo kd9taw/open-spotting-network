@@ -232,11 +232,21 @@ describe("spaceReply", () => {
     expect(spaceReply(d, NOW)).toEqual({ ...d, credit: "NOAA Space Weather Prediction Center" } satisfies SpaceReply);
   });
 
-  it.each([["flux", 48], ["k", 6], ["blackout", 1], ["absorption", 1], ["aurora", 2]] as const)("too old: %s after %i hours", (part, hours) => {
+  it.each([["flux", 48], ["k", 9], ["blackout", 1], ["absorption", 1], ["aurora", 2]] as const)("too old: %s after %i hours", (part, hours) => {
     const fresh = doc(NOW / 1000), limit = NOW / 1000 - hours * 3600;
     const one = (at: number) => spaceReply({ ...fresh, [part]: doc(at)[part] }, NOW);
     expect(one(limit)[part]).toEqual(doc(limit)[part]);
     expect(one(limit - 1)).toEqual({ ...spaceReply(fresh, NOW), [part]: null });
+  });
+});
+
+describe("spaceReply, the K index between two periods", () => {
+  it("is still given when the next three hours have just ended and their value is not out", () => {
+    const from = sec("2027-01-02T03:00:00Z"), k = { value: 2, from };
+    const at = (iso: string) => spaceReply({ ...doc(from), k }, Date.parse(iso)).k;
+    expect(at("2027-01-02T09:10:00Z")).toEqual(k);
+    expect(at("2027-01-02T12:00:00Z")).toEqual(k);
+    expect(at("2027-01-02T12:00:01Z")).toBeNull();
   });
 });
 

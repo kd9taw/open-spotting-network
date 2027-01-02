@@ -131,7 +131,8 @@ export function spaceReply(doc: SpaceDoc, now: number): SpaceReply {
     v: 1,
     asOf: doc.asOf,
     flux: fresh(doc.flux?.at, 48) ? doc.flux : null,
-    k: fresh(doc.k?.from, 6) ? doc.k : null,
+    // 6 hours from the end of its three: the next value is out only after the next three have ended.
+    k: fresh(doc.k?.from, 9) ? doc.k : null,
     blackout: fresh(doc.blackout?.at, 1) ? doc.blackout : null,
     absorption: fresh(doc.absorption?.at, 1) ? doc.absorption : null,
     aurora: fresh(doc.aurora?.at, 2) ? doc.aurora : null,
