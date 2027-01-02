@@ -34,7 +34,7 @@ const QUARTERS_KEPT_MS = 26 * HOUR_MS;
 const WINDOWS_KEPT_MS = KEEP_DAYS * DAY_MS + 2 * HOUR_MS;
 export const BANDS_NOW_KEY = "bands/now.json";
 const qKey = (end: number) => `bands/q/${end}.json`;
-const wKey = (end: number) => `bands/w/${end}.json`;
+export const wKey = (end: number) => `bands/w/${end}.json`;
 
 export interface Bucket {
   get(key: string): Promise<{ json<T>(): Promise<T> } | null>;
