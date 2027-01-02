@@ -110,6 +110,9 @@ export default {
         refreshSpace(at, { bucket: env.ARCHIVE, fetch }),
         new Date(at).getUTCMinutes() === 25 && refreshDays(at, { bucket: env.ARCHIVE }),
       ]);
+      done.forEach((r, i) => {
+        if (r.status === "rejected") console.error(`front page: ${i ? "refreshDays" : "refreshSpace"} failed:`, r.reason instanceof Error ? r.reason.message : String(r.reason));
+      });
       const failed = done.find((r) => r.status === "rejected");
       if (failed) throw failed.reason;
       return;

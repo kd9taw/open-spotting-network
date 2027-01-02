@@ -279,6 +279,38 @@ describe("refreshDays", () => {
     expect(await opened(back(-1))).toEqual(expected(back(-1), () => false));
   });
 
+  it("not one window could be read: the run fails and leaves the document as it is", async () => {
+    storeBack(0, 168);
+    await run(back(1), 168);
+    const before = held.get(DAYS_KEY);
+    const failing = (...ends: number[]) => (onRead = (key) => {
+      if (ends.some((e) => key === wKey(e))) throw new Error("get: internal error");
+    });
+    asked();
+    failing(END);
+    await expect(run()).rejects.toThrow("not one window"); // the newest hour alone is asked for
+    expect(asked()).toEqual([END]);
+    expect(held.get(DAYS_KEY)).toBe(before);
+    held.delete(DAYS_KEY);
+    failing(...Array.from({ length: 24 }, (_, k) => back(k)));
+    await expect(run()).rejects.toThrow("not one window");
+    expect(asked().length).toBe(24);
+    expect(held.has(DAYS_KEY)).toBe(false);
+  });
+
+  it("a missing window is no failed read: the run stores the gap, beside a failed read too", async () => {
+    storeBack(1, 168);
+    await run(back(1), 168);
+    await run(); // the newest hour alone is asked for, and is not there
+    expect(JSON.parse(held.get(DAYS_KEY)!)).toMatchObject({ end: END, hours: { [END]: null } });
+    onRead = (key) => {
+      if (key === wKey(back(-1))) throw new Error("get: internal error");
+    };
+    await run(back(-1)); // the newest fails, the gap is still not there
+    const doc = JSON.parse(held.get(DAYS_KEY)!) as { end: number; hours: Record<number, string | null> };
+    expect([doc.end, doc.hours[END], doc.hours[back(-1)]]).toEqual([back(-1), null, undefined]);
+  });
+
   it("is stored through R2's passing error", async () => {
     vi.useFakeTimers();
     storeBack(0, 167);

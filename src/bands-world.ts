@@ -22,8 +22,8 @@ export interface WorldReply {
   /** from, to, band, open (1 or 0), chance for the next hour in percent (-1: none given); repeated */
   rows: number[];
   /**
-   * band, field, receivers in the hour; repeated. Their `asOf` can be a quarter of an hour
-   * before the reply's. Null when that hour was not measured, is too old or cannot be read.
+   * band, field, receivers in the hour; repeated. `asOf` is its own time, which can differ from the
+   * reply's asOf; go by this one. Null when that hour was not measured, is too old or cannot be read.
    */
   receivers: { asOf: number; rows: number[] } | null;
   /** No count under this is given. */

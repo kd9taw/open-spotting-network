@@ -549,7 +549,7 @@
       "title": "Three read calls for the front page of openspotting.org",
       "what": "Three read calls made for the front page of openspotting.org. Until they are part of the standard they may change without notice; build on /v0/bands/now instead. The server does this from its next deploy.",
       "do": "Nothing.",
-      "effective": null, "sunset": null, "surface": "sha256:1b631c572b6b0e3be35603bb84f614112273b564a6705ff9c7ad26832477945f"
+      "effective": null, "sunset": null, "surface": "sha256:90521c5d6a43ba8e1adb888b8156de8c3fb2a2040e79e93dbf97915f74396c24"
     }
   ]
 }

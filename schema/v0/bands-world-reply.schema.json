@@ -75,7 +75,7 @@
           ],
           "properties": {
             "asOf": {
-              "description": "Unix time in whole seconds when the 60 minutes counted ended. It can be 15 minutes before the reply's own asOf.",
+              "description": "Unix time in whole seconds when the 60 minutes counted ended. Its own time, which can differ from the reply's asOf; go by this one.",
               "type": "integer",
               "minimum": 0
             },

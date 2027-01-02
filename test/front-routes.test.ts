@@ -130,6 +130,13 @@ describe("the trigger", () => {
     expect(held.has(other)).toBe(true);
   });
 
+  it("both failing: each is logged with its job's name, and the run fails with the first", async () => {
+    vi.mocked(refreshSpace).mockRejectedValueOnce(new Error("no space"));
+    vi.mocked(refreshDays).mockRejectedValueOnce(new Error("no days"));
+    await expect(tick("07:25")).rejects.toThrow("no space");
+    expect(vi.mocked(console.error).mock.calls).toEqual([["front page: refreshSpace failed:", "no space"], ["front page: refreshDays failed:", "no days"]]);
+  });
+
   it.each([["space", refreshSpace, DAYS_KEY], ["days", refreshDays, SPACE_KEY]] as const)("%s waiting keeps nothing of the other waiting", async (_, job, other) => {
     let go = () => {};
     vi.mocked(job).mockReturnValueOnce(new Promise<void>((done) => (go = done)));

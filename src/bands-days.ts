@@ -80,7 +80,8 @@ async function hourAt(bucket: Bucket, end: number): Promise<string | null> {
  * The run after the full hour at or before `at`, reading at most `budget` windows: first the hours
  * never asked for, then the gaps young enough to be asked for again, each newest first. In that
  * order gaps cannot use up the budget of the older hours after a cold start. A window that cannot
- * be had is logged and its hour left as it was: never asked for, or a gap.
+ * be read is logged and its hour left as it was: never asked for, or a gap. When that is every one
+ * asked for, the run fails and what is stored stays; a window that is not there is no failed read.
  */
 export async function refreshDays(at: number, d: { bucket: Bucket }, budget = 24): Promise<void> {
   const end = Math.floor(at / HOUR_MS) * HOUR_MS;
@@ -89,7 +90,9 @@ export async function refreshDays(at: number, d: { bucket: Bucket }, budget = 24
   const never = ends.filter((e) => before[e] === undefined);
   const gaps = ends.slice(0, ASK_AGAIN_HOURS).filter((e) => before[e] === null);
   const asked = new Map<number, string | null>();
-  for (const e of [...never, ...gaps].slice(0, budget)) await attempt(`days: reading ${wKey(e)}`, hourAt(d.bucket, e).then((hour) => asked.set(e, hour)));
+  const wanted = [...never, ...gaps].slice(0, budget);
+  for (const e of wanted) await attempt(`days: reading ${wKey(e)}`, hourAt(d.bucket, e).then((hour) => asked.set(e, hour)));
+  if (wanted.length && !asked.size) throw new Error("days: not one window asked for could be read");
   // Runs can overlap: what another has stored since is read again, and never undone.
   const stored = await readJson<DaysDoc>(d.bucket, DAYS_KEY);
   if (stored && stored.end > end) return;
