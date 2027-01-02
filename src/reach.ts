@@ -32,7 +32,7 @@ export const REACH_CUTS = { field: "2026-12-12T00:00:00Z", offset: "2026-12-12T0
 export const INPUTS_KEPT_MS = 8 * DAY_MS;
 /** The offset a request may give, dB either way. */
 export const MAX_OFFSET = 30;
-const NOW_KEY = "reach/now.json";
+export const REACH_NOW_KEY = "reach/now.json";
 export const inputsKey = (asOf: number) => `reach/in/${asOf}.json`;
 const FIELDS = 18 * 18;
 // ASCII only, checked before capitals: "ı".toUpperCase() is "I".
@@ -177,10 +177,10 @@ export async function storeReach(bucket: Bucket, now: number, window: Window, ye
   const doc = reachDoc(now, window, yesterday, sides, counts);
   const text = JSON.stringify(doc);
   await attempt(`reach: storing ${inputsKey(doc.asOf)}`, putThrice(() => bucket.put(inputsKey(doc.asOf), text)));
-  const kept = await bucket.get(NOW_KEY);
+  const kept = await bucket.get(REACH_NOW_KEY);
   const keptAsOf = kept ? (await kept.json<ReachDoc>()).asOf : -Infinity;
   if (keptAsOf <= doc.asOf) {
-    await putThrice(() => bucket.put(NOW_KEY, text));
+    await putThrice(() => bucket.put(REACH_NOW_KEY, text));
     // The inputs every reply is made from, kept as issued (src/issued.ts) after the models' cuts,
     // one line each; never throws.
     await keepIssued(bucket, "reach", String(doc.asOf), `${JSON.stringify({ cuts: REACH_CUTS, ...(needsReduced(doc) && { reduced: true }) })}\n${text}\n`);
@@ -328,7 +328,7 @@ export async function reachRoute(request: Request, d: { bucket: Bucket; cache: P
   const key = new Request(new URL(`/v0/reach?square=${square}&band=${band}${offset === null ? "" : `&offset=${offset}`}`, url.origin));
   const kept = await d.cache.match(key);
   if (kept) return kept;
-  const o = await d.bucket.get(NOW_KEY);
+  const o = await d.bucket.get(REACH_NOW_KEY);
   const doc = o ? await o.json<ReachDoc>() : null;
   const unavailable = (why: string) => Response.json({ why, asOf: doc?.asOf ?? null }, { status: 503, headers: { "cache-control": "no-store", "retry-after": "60" } });
   if (!doc) return unavailable(WHY.none);

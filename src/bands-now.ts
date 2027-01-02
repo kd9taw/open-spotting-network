@@ -32,7 +32,7 @@ export const STALE_MS = 45 * 60_000;
 export const BEST_MIN = 0.5;
 const QUARTERS_KEPT_MS = 26 * HOUR_MS;
 const WINDOWS_KEPT_MS = KEEP_DAYS * DAY_MS + 2 * HOUR_MS;
-const NOW_KEY = "bands/now.json";
+export const BANDS_NOW_KEY = "bands/now.json";
 const qKey = (end: number) => `bands/q/${end}.json`;
 const wKey = (end: number) => `bands/w/${end}.json`;
 
@@ -200,14 +200,14 @@ export async function refreshBands(at: number, d: { bucket: Bucket; capture: Cap
   const reduced = window.measured && missing.length > 0 && missing.every((e) => yesterdayEnds(now).includes(e));
   const doc = buildDoc(d.model, history, now, reduced ? await reducedModel("bands", d.reduced, FEATURES) : null);
   // Runs can overlap: one that finishes after a later run's must not put older figures back.
-  const stored = await d.bucket.get(NOW_KEY);
+  const stored = await d.bucket.get(BANDS_NOW_KEY);
   const storedAsOf = stored ? (await stored.json<BandsDoc>()).asOf : -Infinity;
   // Bands that cannot be stored fail the run only once reach, whose figures stand by themselves, is stored.
   let failed: { reason: unknown } | null = null;
   if (storedAsOf <= doc.asOf) {
     const text = JSON.stringify(doc);
     try {
-      await putThrice(() => d.bucket.put(NOW_KEY, text));
+      await putThrice(() => d.bucket.put(BANDS_NOW_KEY, text));
       // The document every reply is made from, kept as issued (src/issued.ts); never throws.
       await keepIssued(d.bucket, "bands", String(doc.asOf), text);
     } catch (reason) {
@@ -353,7 +353,7 @@ export async function bandsNow(url: URL, d: { bucket: Bucket; cache: Pick<Cache,
   const key = new Request(new URL(`/v0/bands/now?field=${field}`, url.origin));
   const kept = await d.cache.match(key);
   if (kept) return kept;
-  const o = await d.bucket.get(NOW_KEY);
+  const o = await d.bucket.get(BANDS_NOW_KEY);
   const doc = o ? await o.json<BandsDoc>() : null;
   // Never old figures presented as now: a clear refusal the program can show as such.
   const unavailable = (why: string) => Response.json({ why, asOf: doc?.asOf ?? null }, { status: 503, headers: { "cache-control": "no-store", "retry-after": "60" } });
