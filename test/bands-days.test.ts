@@ -256,18 +256,27 @@ describe("refreshDays", () => {
     }
   });
 
-  it("an unreadable window is a gap and stops no other; any other error ends the run", async () => {
+  it("an unreadable window is a gap and stops no other", async () => {
     storeBack(0, 167);
     held.set(wKey(back(2)), '{"end":17');
     await run(END, 168);
     expect(console.error).toHaveBeenCalled();
     expect(await opened()).toEqual(expected(END, (k) => k === 2));
-    const before = held.get(DAYS_KEY);
+  });
+
+  it("any other error in reading a window is logged, leaves the hour as never asked for, and the other hours are stored", async () => {
+    storeBack(-1, 167);
     onRead = (key) => {
-      if (key === wKey(back(2))) throw new Error("get: internal error");
+      if (key === wKey(back(2)) || key === wKey(back(100))) throw new Error("get: internal error");
     };
-    await expect(run()).rejects.toThrow("internal error");
-    expect(held.get(DAYS_KEY)).toBe(before);
+    await run(END, 168);
+    expect(console.error).toHaveBeenCalledTimes(2);
+    expect(await opened()).toEqual(expected(END, (k) => k === 2 || k === 100));
+    onRead = () => {};
+    asked();
+    await run(back(-1));
+    expect(asked()).toEqual([back(-1), back(2), back(100)]); // no gap, or the one of 100 hours would not be asked for again
+    expect(await opened(back(-1))).toEqual(expected(back(-1), () => false));
   });
 
   it("is stored through R2's passing error", async () => {

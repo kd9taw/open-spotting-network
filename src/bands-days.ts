@@ -4,8 +4,9 @@
 
 import { HOUR_MS, NOW_BANDS, windowFromJson, type Window, type WindowJson } from "./bands";
 import { wKey, type Bucket } from "./bands-now";
+import { figures, readJson, unavailable } from "./front-page";
 import { ATTRIBUTION } from "./intake";
-import { putThrice } from "./r2-retry";
+import { attempt, putThrice } from "./r2-retry";
 
 const DAYS_KEY = "bands/days.json";
 const HOURS = 168;
@@ -30,7 +31,10 @@ export interface DaysReply {
   asOf: number;
   /** The start of the first. */
   start: number;
-  /** 168, oldest first: the open links as packHour() packs them, null for no measure. */
+  /**
+   * 168, oldest first: the open links as packHour() packs them. "" is a measured hour with nothing
+   * open; null is an hour without a measure, or one not asked for yet.
+   */
   hours: (string | null)[];
   bands: string[];
   attribution: typeof ATTRIBUTION;
@@ -66,18 +70,6 @@ export function unpackHour(s: string): [cell: number, stations: number][] {
   return out;
 }
 
-/** What is stored under `key`. Text that is not JSON counts as nothing stored, and is logged; any other error is the caller's. */
-async function readJson<T>(bucket: Bucket, key: string): Promise<T | null> {
-  const o = await bucket.get(key);
-  try {
-    return o && (await o.json<T>());
-  } catch (e) {
-    if (!(e instanceof SyntaxError)) throw e;
-    console.error(`days: ${key} cannot be read:`, e.message);
-    return null;
-  }
-}
-
 /** The hour ending at `end`, packed; null without a measure. A function of its own so that its window is let go when it returns. */
 async function hourAt(bucket: Bucket, end: number): Promise<string | null> {
   const j = await readJson<WindowJson>(bucket, wKey(end));
@@ -87,7 +79,8 @@ async function hourAt(bucket: Bucket, end: number): Promise<string | null> {
 /**
  * The run after the full hour at or before `at`, reading at most `budget` windows: first the hours
  * never asked for, then the gaps young enough to be asked for again, each newest first. In that
- * order gaps cannot use up the budget of the older hours after a cold start.
+ * order gaps cannot use up the budget of the older hours after a cold start. A window that cannot
+ * be had is logged and its hour left as it was: never asked for, or a gap.
  */
 export async function refreshDays(at: number, d: { bucket: Bucket }, budget = 24): Promise<void> {
   const end = Math.floor(at / HOUR_MS) * HOUR_MS;
@@ -96,7 +89,7 @@ export async function refreshDays(at: number, d: { bucket: Bucket }, budget = 24
   const never = ends.filter((e) => before[e] === undefined);
   const gaps = ends.slice(0, ASK_AGAIN_HOURS).filter((e) => before[e] === null);
   const asked = new Map<number, string | null>();
-  for (const e of [...never, ...gaps].slice(0, budget)) asked.set(e, await hourAt(d.bucket, e));
+  for (const e of [...never, ...gaps].slice(0, budget)) await attempt(`days: reading ${wKey(e)}`, hourAt(d.bucket, e).then((hour) => asked.set(e, hour)));
   // Runs can overlap: what another has stored since is read again, and never undone.
   const stored = await readJson<DaysDoc>(d.bucket, DAYS_KEY);
   if (stored && stored.end > end) return;
@@ -113,9 +106,8 @@ export async function bandsDays(url: URL, d: { bucket: Bucket; cache: Pick<Cache
   const kept = await d.cache.match(key);
   if (kept) return kept;
   const doc = await readJson<DaysDoc>(d.bucket, DAYS_KEY);
-  const unavailable = (why: string) => Response.json({ why, asOf: doc ? doc.end / 1000 : null }, { status: 503, headers: { "cache-control": "no-store", "retry-after": "60" } });
-  if (!doc) return unavailable("no figures of the last days yet");
-  if (d.now - doc.end > STALE_MS) return unavailable("the figures of the last days are out of date");
+  if (!doc) return unavailable("no figures of the last days yet", null);
+  if (d.now - doc.end > STALE_MS) return unavailable("the figures of the last days are out of date", doc.end / 1000);
   const body: DaysReply = {
     v: 1,
     asOf: doc.end / 1000,
@@ -124,8 +116,7 @@ export async function bandsDays(url: URL, d: { bucket: Bucket; cache: Pick<Cache
     bands: [...NOW_BANDS],
     attribution: ATTRIBUTION,
   };
-  const age = Math.min(3600, Math.max(60, Math.round((doc.end + HOUR_MS + RUN_AFTER_MS + 60_000 - d.now) / 1000)));
-  const reply = Response.json(body, { headers: { "cache-control": `public, max-age=${age}` } });
+  const reply = figures(body, doc.end + HOUR_MS + RUN_AFTER_MS, d.now, 3600);
   await d.cache.put(key, reply.clone());
   return reply;
 }

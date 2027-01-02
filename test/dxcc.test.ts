@@ -190,10 +190,10 @@ const get = (query: string) => worker.fetch(new Request(`https://api.openspottin
 describe("its own cron trigger, hourly, never in the way of bands (owner's answer 2)", () => {
   const tick = (at: number, cron: string) => worker.scheduled!({ scheduledTime: at, cron, noRetry() {} } as never, env);
 
-  it("the published configuration has the crons, the DXCC one 7 minutes after each quarter, its rebuild once an hour, the kept forecasts' fingerprint once a day, and names nothing secret", () => {
+  it("the published configuration has the crons, the DXCC one 7 minutes after each quarter, its rebuild once an hour, the kept forecasts' fingerprint once a day, the front page's 5 minutes before each quarter, and names nothing secret", () => {
     const text = readFileSync("wrangler.jsonc", "utf8");
     const config = JSON.parse(text.replace(/^\s*\/\/.*$/gm, "")) as { triggers?: { crons?: string[] }; vars: Record<string, string> };
-    expect(config.triggers?.crons).toEqual(["*/15 * * * *", DXCC_CRON, REBUILD_CRON, "40 0 * * *"]);
+    expect(config.triggers?.crons).toEqual(["*/15 * * * *", DXCC_CRON, REBUILD_CRON, "40 0 * * *", "10,25,40,55 * * * *"]);
     expect(X.DXCC_CRON).toBe(DXCC_CRON);
     expect(X.REBUILD_CRON).toBe(REBUILD_CRON);
     expect(config.vars).not.toHaveProperty("CLIENT_CONTACT");

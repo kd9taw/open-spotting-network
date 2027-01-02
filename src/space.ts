@@ -4,6 +4,7 @@
 
 import { QUARTER_MS } from "./bands";
 import type { Bucket } from "./bands-now";
+import { figures, readJson, unavailable } from "./front-page";
 import { attempt, putThrice } from "./r2-retry";
 
 const SPACE_KEY = "space/now.json";
@@ -135,9 +136,7 @@ function readAurora(text: string): NonNullable<SpaceDoc["aurora"]> {
  */
 export async function refreshSpace(at: number, d: { bucket: Bucket; fetch: typeof fetch }): Promise<void> {
   const { fetch } = d; // the Worker's own refuses to be called as d's method
-  const o = await d.bucket.get(SPACE_KEY);
-  let doc: SpaceDoc = { v: 1, asOf: 0, flux: null, k: null, blackout: null, absorption: null, aurora: null };
-  if (o) await attempt(`space: reading ${SPACE_KEY}`, o.json<SpaceDoc>().then((stored) => (doc = stored))); // unreadable: made again
+  const doc: SpaceDoc = (await readJson<SpaceDoc>(d.bucket, SPACE_KEY)) ?? { v: 1, asOf: 0, flux: null, k: null, blackout: null, absorption: null, aurora: null };
   const ahead = (part: NonNullable<SpaceDoc[Part]>) => timeOf(part) - at > AHEAD_MS;
   const renew = <P extends Part>(name: P, path: string, read: (text: string) => NonNullable<SpaceDoc[P]>) =>
     attempt(`space: ${path}`, (async () => {
@@ -183,11 +182,9 @@ export async function spaceNow(url: URL, d: { bucket: Bucket; cache: Pick<Cache,
   const key = new Request(new URL("/v0/space", url.origin));
   const kept = await d.cache.match(key);
   if (kept) return kept;
-  const o = await d.bucket.get(SPACE_KEY);
-  if (!o) return Response.json({ why: "no space weather yet", asOf: null }, { status: 503, headers: { "cache-control": "no-store", "retry-after": "60" } });
-  const doc = await o.json<SpaceDoc>();
-  const age = Math.min(900, Math.max(60, Math.round((doc.asOf * 1000 + QUARTER_MS + 60_000 - d.now) / 1000)));
-  const reply = Response.json(spaceReply(doc, d.now), { headers: { "cache-control": `public, max-age=${age}` } });
+  const doc = await readJson<SpaceDoc>(d.bucket, SPACE_KEY);
+  if (!doc) return unavailable("no space weather yet", null);
+  const reply = figures(spaceReply(doc, d.now), doc.asOf * 1000 + QUARTER_MS, d.now, 900);
   await d.cache.put(key, reply.clone());
   return reply;
 }

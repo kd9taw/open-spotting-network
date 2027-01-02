@@ -1,0 +1,217 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/space-reply.schema.json",
+  "title": "GET /v0/space reply",
+  "description": "Space weather from the NOAA Space Weather Prediction Center: solar flux, K index, radio blackout, and the absorption and the aurora over the whole Earth. Fetched every 15 minutes. Each part has NOAA's own time for it and is null when it could not be had or is too old. Made for the front page of openspotting.org. Until it is part of the standard it may change without notice; build on /v0/bands/now instead. Errors are a 503 with {\"why\": ..., \"asOf\": ...} or a 405 in plain text: go by the status; why is for display only, and the body may be missing. asOf in a 503 is the time of the last figures, or null.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "asOf",
+    "flux",
+    "k",
+    "blackout",
+    "absorption",
+    "aurora",
+    "credit"
+  ],
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "asOf": {
+      "description": "Unix time in whole seconds when NOAA's files were last fetched.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "flux": {
+      "description": "The 10.7 cm solar flux; null when older than 48 hours.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "value",
+            "at"
+          ],
+          "properties": {
+            "value": {
+              "description": "In solar flux units.",
+              "type": "number",
+              "minimum": 0,
+              "maximum": 400
+            },
+            "at": {
+              "description": "Unix time in whole seconds of the measurement.",
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "k": {
+      "description": "The planetary K index of the newest finished three hours; null 6 hours after they ended.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "value",
+            "from"
+          ],
+          "properties": {
+            "value": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 9
+            },
+            "from": {
+              "description": "Unix time in whole seconds when the three hours began.",
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "blackout": {
+      "description": "NOAA's radio blackout scale now; null when older than 1 hour.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "r",
+            "text",
+            "at"
+          ],
+          "properties": {
+            "r": {
+              "description": "R0 (none) to R5 (extreme).",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 5
+            },
+            "text": {
+              "description": "NOAA's word for it.",
+              "type": "string"
+            },
+            "at": {
+              "description": "Unix time in whole seconds of NOAA's figure.",
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "absorption": {
+      "description": "How far the D layer absorbs HF; null when older than 1 hour.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "at",
+            "w",
+            "h",
+            "v"
+          ],
+          "properties": {
+            "at": {
+              "description": "Unix time in whole seconds the map is valid at.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "w": {
+              "description": "Boxes from west to east, 4 degrees of longitude each.",
+              "const": 90
+            },
+            "h": {
+              "description": "Boxes from south to north, 2 degrees of latitude each.",
+              "const": 90
+            },
+            "v": {
+              "description": "The highest frequency absorbed by 1 dB, in tenths of MHz. Row by row from the south, each row from 180 degrees west eastward.",
+              "type": "array",
+              "minItems": 8100,
+              "maxItems": 8100,
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 350
+              }
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "aurora": {
+      "description": "The chance of aurora; null when older than 2 hours.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "at",
+            "until",
+            "w",
+            "h",
+            "v"
+          ],
+          "properties": {
+            "at": {
+              "description": "Unix time in whole seconds of the observation.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "until": {
+              "description": "Unix time in whole seconds the forecast is for.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "w": {
+              "description": "Boxes from west to east, 4 degrees of longitude each.",
+              "const": 90
+            },
+            "h": {
+              "description": "Boxes from south to north, 2 degrees of latitude each.",
+              "const": 90
+            },
+            "v": {
+              "description": "The chance in whole percent. Row by row from the south, each row from 180 degrees west eastward.",
+              "type": "array",
+              "minItems": 8100,
+              "maxItems": 8100,
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              }
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "credit": {
+      "description": "Whose figures these are. Show it wherever they are shown.",
+      "const": "NOAA Space Weather Prediction Center"
+    }
+  }
+}

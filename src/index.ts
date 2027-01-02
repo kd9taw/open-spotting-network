@@ -15,12 +15,18 @@ import { timingId, timingRecord } from "./timing";
 import { startJobs } from "./jobs";
 import { DAILY_CRON, fingerprintIssued } from "./issued";
 import { copyRoute } from "./copy";
+import { FRONT_CRON } from "./front-page";
+import { bandsWorld } from "./bands-world";
+import { refreshSpace, spaceNow } from "./space";
+import { bandsDays, refreshDays } from "./bands-days";
 
 export { FeedBridge } from "./feed-bridge";
 export { Outcomes } from "./outcomes";
 export { Heard } from "./heard-object";
 
 const HOUR_MS = 3600_000;
+/** The calls made for the website's front page, which reads the whole world at once (src/front-page.ts). */
+const FRONT: Record<string, typeof bandsWorld> = { "/v0/bands/world": bandsWorld, "/v0/space": spaceNow, "/v0/bands/days": bandsDays };
 // GET /v0/reach's trees, some 7.5 MB of heap once parsed: loaded by the first request that needs
 // them and kept in the isolate, never at load, since every isolate loads this module, the cron's
 // and each Durable Object's included. Checked as they load: a model whose features are not the
@@ -96,6 +102,18 @@ export default {
     if (controller.cron === REBUILD_CRON) return void (await rebuildDxcc(at, { bucket: env.ARCHIVE, capture }));
     // Once a day, alone: the fingerprint of the forecasts kept as issued (src/issued.ts).
     if (controller.cron === DAILY_CRON) return void (await fingerprintIssued(at, env.ARCHIVE));
+    // For the website's front page, alone: NOAA's space weather each time, and the last seven days at
+    // minute 25, when the full hour's window has been stored again with its late rows. Side by side:
+    // neither waits for the other or stops it, and the failure of either fails the run.
+    if (controller.cron === FRONT_CRON) {
+      const done = await Promise.allSettled([
+        refreshSpace(at, { bucket: env.ARCHIVE, fetch }),
+        new Date(at).getUTCMinutes() === 25 && refreshDays(at, { bucket: env.ARCHIVE }),
+      ]);
+      const failed = done.find((r) => r.status === "rejected");
+      if (failed) throw failed.reason;
+      return;
+    }
     const first = await Promise.allSettled([
       refreshBands(at, { bucket: env.ARCHIVE, capture, model: bandsModel as Model, reduced: () => unpacked<Model>(import("./bands-reduced-model.json.gz")) }),
       at % 86_400_000 < 15 * 60_000 && env.OUTCOMES.getByName("log").writeCardsWithheld(at),
@@ -160,6 +178,11 @@ async function v0(request: Request, env: Env, url: URL): Promise<Response> {
   if (url.pathname === "/v0/dxcc/next") {
     if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
     return dxccNext(url, { bucket: env.ARCHIVE, cache: caches.default, now: Date.now() });
+  }
+  const front = FRONT[url.pathname];
+  if (front) {
+    if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
+    return front(url, { bucket: env.ARCHIVE, cache: caches.default, now: Date.now() });
   }
   // How long ago each entity was last heard in a field: from the bridge's memory (src/dxcc-heard.ts).
   if (url.pathname === "/v0/dxcc/heard") {

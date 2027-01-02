@@ -1,6 +1,6 @@
 // GET /v0/bands/world: what is open and what has an even chance, every area at once, from the
 // document bands/now is made from, with reach's receiver counts.
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NOW_BANDS, QUARTER_MS, cellOf, fieldCode, fieldIndex } from "../src/bands";
 import { BANDS_NOW_KEY, STALE_MS, fieldReply, type BandEntry, type BandsDoc } from "../src/bands-now";
 import { bandsWorld, worldReply, type WorldReply } from "../src/bands-world";
@@ -112,6 +112,7 @@ describe("bandsWorld", () => {
     held.set(BANDS_NOW_KEY, doc);
     held.set(REACH_NOW_KEY, reach);
   });
+  afterEach(() => void vi.restoreAllMocks());
 
   it("is worldReply of the two stored documents", async () => {
     const r = await ask(END + 60_000);
@@ -144,6 +145,23 @@ describe("bandsWorld", () => {
     expect(((await (await ask(END + QUARTER_MS)).json()) as WorldReply).receivers?.asOf).toBe(ASOF - 2 * 900);
     cached.clear();
     expect(((await (await ask(END + QUARTER_MS + 1)).json()) as WorldReply).receivers).toBeNull();
+  });
+
+  it("receiver counts that cannot be read are logged and left out, and the bands still given", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { get } = bucket;
+    for (const broken of [
+      async () => Promise.reject(new Error("get: internal error")),
+      async () => ({ json: async () => Promise.reject(new Error("Network connection lost.")) }),
+      async () => ({ json: async () => JSON.parse('{"v":1,') }),
+    ]) {
+      cached.clear();
+      log.mockClear();
+      const r = await bandsWorld(new URL("https://api.openspotting.org/v0/bands/world"), { bucket: { ...bucket, get: (key: string) => (key === REACH_NOW_KEY ? broken() : get(key)) }, cache, now: END });
+      expect(r.status).toBe(200);
+      expect(await r.json()).toEqual(worldReply(doc, null));
+      expect(log).toHaveBeenCalledTimes(1);
+    }
   });
 
   it("kept: one copy whatever the query, and the second call reads no bucket", async () => {

@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/kd9taw/open-spotting-network/main/schema/v0/bands-world-reply.schema.json",
+  "title": "GET /v0/bands/world reply",
+  "description": "FT8 between every two Maidenhead fields at once: the links open over the last 60 minutes, and those with a chance of at least one half of being open over the next 60, with the receivers of each field. Built every 15 minutes from the figures of /v0/bands/now and /v0/reach. Area figures only: never a callsign or a locator, and no count under floor. An area is a Maidenhead field as a number from 0 to 323: 18 times its first letter plus its second, with A as 0 (EN is 85). Made for the front page of openspotting.org. Until it is part of the standard it may change without notice; build on /v0/bands/now instead. Errors are a 503 with {\"why\": ..., \"asOf\": ...} or a 405 in plain text: go by the status; why is for display only, and the body may be missing. asOf in a 503 is the time of the last figures, or null.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "asOf",
+    "nextAsOf",
+    "measured",
+    "bands",
+    "rows",
+    "receivers",
+    "floor",
+    "attribution"
+  ],
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "asOf": {
+      "description": "Unix time in whole seconds when the last 60 minutes ended: a quarter hour.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "nextAsOf": {
+      "description": "Unix time in whole seconds when the next figures are due, 15 minutes after asOf.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "measured": {
+      "description": "Whether the last 60 minutes were measured. false when the server's capture of the feed had a hole in them or held too few spots: rows is then empty, which does not mean that nothing was open.",
+      "type": "boolean"
+    },
+    "reduced": {
+      "description": "true when the server lacked part of yesterday's figures and made every chance without them. Absent otherwise.",
+      "const": true
+    },
+    "bands": {
+      "description": "The bands' names, by the index used in the figures.",
+      "const": [
+        "160m",
+        "80m",
+        "60m",
+        "40m",
+        "30m",
+        "20m",
+        "17m",
+        "15m",
+        "12m",
+        "10m",
+        "6m"
+      ]
+    },
+    "rows": {
+      "description": "Five numbers a link, one link after the other: the sender's field, the receiver's field, the band, 1 when open or 0, and the chance in whole percent that it is open over the next 60 minutes, or -1 when none is given.",
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": -1,
+        "maximum": 323
+      }
+    },
+    "receivers": {
+      "description": "The stations that reported anything on a band, by field. null when that hour was not measured, or its figures are missing or out of date.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "asOf",
+            "rows"
+          ],
+          "properties": {
+            "asOf": {
+              "description": "Unix time in whole seconds when the 60 minutes counted ended. It can be 15 minutes before the reply's own asOf.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "rows": {
+              "description": "Three numbers a field and band, one after the other: the band, the field, and the receivers in those 60 minutes, never fewer than floor.",
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "floor": {
+      "description": "The fewest stations a count may describe; a smaller one is left out.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "attribution": {
+      "description": "The credit OSN's terms of use and PSK Reporter ask for. Show it wherever the figures are shown, exactly as sent.",
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

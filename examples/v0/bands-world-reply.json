@@ -1,0 +1,35 @@
+{
+  "v": 1,
+  "asOf": 1798872300,
+  "nextAsOf": 1798873200,
+  "measured": true,
+  "bands": ["160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m", "6m"],
+  "rows": [
+    102, 176, 0, 1, 27,
+    175, 102, 1, 1, 100,
+    102, 84, 2, 1, 40,
+    175, 157, 2, 0, 83,
+    95, 85, 3, 1, 89,
+    192, 100, 3, 1, 49,
+    83, 175, 4, 1, 39,
+    212, 158, 4, 0, 50,
+    229, 282, 5, 1, 31,
+    248, 261, 7, 1, 14
+  ],
+  "receivers": {
+    "asOf": 1798872300,
+    "rows": [
+      0, 176, 87,
+      1, 102, 45,
+      2, 84, 50,
+      3, 85, 187,
+      3, 100, 20,
+      4, 158, 30,
+      4, 175, 62,
+      5, 282, 170,
+      7, 261, 10
+    ]
+  },
+  "floor": 5,
+  "attribution": "Data from the Open Spotting Network (openspotting.org). Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE."
+}

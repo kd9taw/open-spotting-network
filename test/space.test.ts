@@ -246,6 +246,17 @@ describe("refreshSpace", () => {
     expect(console.error).toHaveBeenCalledTimes(2); // the document and the K index
   });
 
+  it("any other error in reading the stored document ends the run and leaves it as it is", async () => {
+    for (const get of [
+      async () => Promise.reject(new Error("get: internal error")),
+      async () => ({ json: async () => Promise.reject(new Error("Network connection lost.")) }),
+    ]) {
+      held.set("space/now.json", "kept");
+      await expect(refreshSpace(NOW, { bucket: { ...bucket, get }, fetch: serve(real()) })).rejects.toThrow();
+      expect(held.get("space/now.json")).toBe("kept");
+    }
+  });
+
   it.each(["112", '"2027-01-01T20:00:00"'])("a log line holds at most 80 characters of a bad value: %s", async (good) => {
     await refresh({ ...real(), [FLUX]: edit(FLUX, good, `"${"x".repeat(5000)}"`) });
     const [[, message]] = vi.mocked(console.error).mock.calls as [[string, string]];

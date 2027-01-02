@@ -5,6 +5,7 @@
 
 import { NOW_BANDS, QUARTER_MS, cellParts } from "./bands";
 import { BANDS_NOW_KEY, BEST_MIN, STALE_MS, type BandsDoc, type Bucket } from "./bands-now";
+import { figures, readJson, unavailable } from "./front-page";
 import { ATTRIBUTION } from "./intake";
 import { REACH_NOW_KEY, type ReachDoc } from "./reach";
 import { FLOOR } from "./stats";
@@ -20,7 +21,10 @@ export interface WorldReply {
   bands: string[];
   /** from, to, band, open (1 or 0), chance for the next hour in percent (-1: none given); repeated */
   rows: number[];
-  /** band, field, receivers in the hour; repeated. Null when that hour was not measured or is too old. */
+  /**
+   * band, field, receivers in the hour; repeated. Their `asOf` can be a quarter of an hour
+   * before the reply's. Null when that hour was not measured, is too old or cannot be read.
+   */
   receivers: { asOf: number; rows: number[] } | null;
   /** No count under this is given. */
   floor: number;
@@ -62,17 +66,16 @@ export async function bandsWorld(url: URL, d: { bucket: Bucket; cache: Pick<Cach
   const key = new Request(new URL("/v0/bands/world", url.origin));
   const kept = await d.cache.match(key);
   if (kept) return kept;
-  const o = await d.bucket.get(BANDS_NOW_KEY);
-  const doc = o ? await o.json<BandsDoc>() : null;
-  const unavailable = (why: string) => Response.json({ why, asOf: doc?.asOf ?? null }, { status: 503, headers: { "cache-control": "no-store", "retry-after": "60" } });
-  if (!doc) return unavailable("no band figures yet");
+  const doc = await readJson<BandsDoc>(d.bucket, BANDS_NOW_KEY);
+  if (!doc) return unavailable("no band figures yet", null);
   const old = (asOf: number) => d.now - asOf * 1000 > STALE_MS;
-  if (old(doc.asOf)) return unavailable("the band figures are out of date");
-  const r = await d.bucket.get(REACH_NOW_KEY);
-  const reach = r ? await r.json<ReachDoc>() : null;
-  const age = Math.min(900, Math.max(60, Math.round((doc.asOf * 1000 + QUARTER_MS + 60_000 - d.now) / 1000)));
-  // Counts GET /v0/reach would refuse as out of date are left out; the bands stand without them.
-  const reply = Response.json(worldReply(doc, reach && !old(reach.asOf) ? reach : null), { headers: { "cache-control": `public, max-age=${age}` } });
+  if (old(doc.asOf)) return unavailable("the band figures are out of date", doc.asOf);
+  // The bands stand without the receivers: when those cannot be read, or GET /v0/reach would refuse them as out of date.
+  const reach = await readJson<ReachDoc>(d.bucket, REACH_NOW_KEY).catch((e: unknown) => {
+    console.error(`front page: reading ${REACH_NOW_KEY} failed:`, e instanceof Error ? e.message : String(e));
+    return null;
+  });
+  const reply = figures(worldReply(doc, reach && !old(reach.asOf) ? reach : null), doc.asOf * 1000 + QUARTER_MS, d.now, 900);
   await d.cache.put(key, reply.clone());
   return reply;
 }
