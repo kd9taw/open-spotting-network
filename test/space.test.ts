@@ -132,6 +132,7 @@ describe("refreshSpace", () => {
     ["a refused connection", SCALES, "blackout", () => () => Promise.reject(new TypeError("fetch failed"))],
     ["a table of 89 rows", DRAP, "absorption", () => edit(DRAP, /^ 27 \|.*\n/m, "")],
     ["a table without its last row", DRAP, "absorption", () => edit(DRAP, /^-89 \|.*\n/m, "")],
+    ["a table cut inside its last number", DRAP, "absorption", () => edit(DRAP, /\d\n*$/, "")],
     ["a row of 89 values", DRAP, "absorption", () => edit(DRAP, /^( 27 \|) +0\.0/m, "$1")],
     ["rows from the south", DRAP, "absorption", () => {
       const lines = saved(DRAP).split("\n"), rows = lines.filter((l) => l.includes("|"));
@@ -147,6 +148,7 @@ describe("refreshSpace", () => {
     ["an R scale of null", SCALES, "blackout", () => edit(SCALES, '"Scale": "0"', '"Scale": null')],
     ["an R scale of nothing", SCALES, "blackout", () => edit(SCALES, '"Scale": "0"', '"Scale": ""')],
     ["an R text of null", SCALES, "blackout", () => edit(SCALES, '"Text": "none"', '"Text": null')],
+    ["a time of 2099", FLUX, "flux", () => edit(FLUX, "2027-01-01", "2099-01-01")],
     ["a time in another zone", FLUX, "flux", () => edit(FLUX, "20:00:00", "20:00:00-06:00")],
     ["flux 401", FLUX, "flux", () => edit(FLUX, "112", "401")],
     ["flux -1", FLUX, "flux", () => edit(FLUX, "112", "-1")],
@@ -181,6 +183,74 @@ describe("refreshSpace", () => {
       await refresh({ ...real(), [DRAP]: slow });
       expect(stored()).toEqual({ ...good, absorption: before.absorption });
     }
+  });
+
+  it("one file fails: a body without end is read to the cap and no further", async () => {
+    await refresh(real());
+    const good = stored();
+    held.set("space/now.json", JSON.stringify(before));
+    const CAP = 4_000_000, CHUNK = 64 * 1024;
+    let read = 0, cancelled = false;
+    const endless = () => new Response(new ReadableStream({
+      pull(c) {
+        if (read > 2 * CAP) return c.close(); // so that a reader without a cap ends too
+        read += CHUNK;
+        c.enqueue(new Uint8Array(CHUNK).fill(32));
+      },
+      cancel: () => void (cancelled = true),
+    }, { highWaterMark: 0 }));
+    await refresh({ ...real(), [FLUX]: endless });
+    expect(stored()).toEqual({ ...good, flux: before.flux });
+    expect(read).toBeGreaterThan(CAP);
+    expect(read).toBeLessThanOrEqual(CAP + CHUNK);
+    expect(cancelled).toBe(true);
+  });
+
+  it("a file's time may be 10 minutes ahead of the clock, and no more; the aurora's forecast is exempt", async () => {
+    const last = sec("2027-01-02T06:51:00Z") * 1000; // the blackout's, the newest of the five
+    await refresh(real(), last - 600_000);
+    expect(PARTS.filter((p) => stored()[p] === null)).toEqual([]);
+    held.clear();
+    await refresh(real(), last - 601_000);
+    expect(PARTS.filter((p) => stored()[p] === null)).toEqual(["blackout"]);
+  });
+
+  it("an older file does not replace a newer value, and one of the same time does", async () => {
+    const at = sec("2027-01-01T20:00:00Z"), from = sec("2027-01-02T03:00:00Z");
+    const put = (by: number) => held.set("space/now.json", JSON.stringify({ ...before, flux: { value: 99, at: at + by }, k: { value: 9, from: from + by } }));
+    put(1);
+    await refresh(real());
+    expect(stored()).toMatchObject({ asOf: NOW / 1000, flux: { value: 99, at: at + 1 }, k: { value: 9, from: from + 1 } });
+    put(0);
+    await refresh(real());
+    expect(stored()).toMatchObject({ flux: { value: 112, at }, k: { value: 2, from } });
+  });
+
+  it("a stored time more than 10 minutes ahead is replaced by the next good file", async () => {
+    const put = (at: number) => held.set("space/now.json", JSON.stringify({ ...before, flux: { value: 99, at } }));
+    put(sec("2099-01-01T20:00:00Z"));
+    await refresh(real());
+    expect(stored().flux).toEqual({ value: 112, at: sec("2027-01-01T20:00:00Z") });
+    put(NOW / 1000 + 600);
+    await refresh(real());
+    expect(stored().flux!.value).toBe(99);
+    put(NOW / 1000 + 601);
+    await refresh(real());
+    expect(stored().flux!.value).toBe(112);
+  });
+
+  it("an unreadable stored document is logged and made again", async () => {
+    held.set("space/now.json", '{"v":1,"asOf":');
+    await refresh({ ...real(), [K]: "" });
+    expect(PARTS.filter((p) => stored()[p] === null)).toEqual(["k"]);
+    expect(console.error).toHaveBeenCalledTimes(2); // the document and the K index
+  });
+
+  it.each(["112", '"2027-01-01T20:00:00"'])("a log line holds at most 80 characters of a bad value: %s", async (good) => {
+    await refresh({ ...real(), [FLUX]: edit(FLUX, good, `"${"x".repeat(5000)}"`) });
+    const [[, message]] = vi.mocked(console.error).mock.calls as [[string, string]];
+    expect(message).toMatch(/^"x{79} is not /);
+    expect(message.length).toBeLessThan(120);
   });
 
   it("the limits themselves are good values", async () => {
@@ -237,6 +307,14 @@ describe("spaceReply", () => {
     const one = (at: number) => spaceReply({ ...fresh, [part]: doc(at)[part] }, NOW);
     expect(one(limit)[part]).toEqual(doc(limit)[part]);
     expect(one(limit - 1)).toEqual({ ...spaceReply(fresh, NOW), [part]: null });
+  });
+});
+
+describe("spaceReply, times ahead of the clock", () => {
+  it.each(PARTS)("%s is given up to 10 minutes ahead, and no further", (part) => {
+    const fresh = doc(NOW / 1000), one = (ahead: number) => spaceReply({ ...fresh, [part]: doc(NOW / 1000 + ahead)[part] }, NOW);
+    expect(one(600)[part]).not.toBeNull();
+    expect(one(601)).toEqual({ ...spaceReply(fresh, NOW), [part]: null });
   });
 });
 

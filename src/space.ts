@@ -10,6 +10,10 @@ const SPACE_KEY = "space/now.json";
 const HOST = "https://services.swpc.noaa.gov/";
 const USER_AGENT = "open-spotting-network (+https://openspotting.org)";
 const FETCH_MS = 10_000;
+/** The longest file taken in: the aurora's, the largest, is about 0.9 MB. */
+const MAX_BYTES = 4_000_000;
+/** How far ahead of the clock a part's time may lie before it is taken for wrong. */
+const AHEAD_MS = 10 * 60_000;
 /** Both grids: boxes of 4 degrees of longitude by 2 of latitude. */
 const W = 90, H = 90;
 /** The aurora file's latitudes, -90 to 90. */
@@ -40,9 +44,29 @@ export interface SpaceReply extends SpaceDoc {
   credit: "NOAA Space Weather Prediction Center";
 }
 
+type Part = "flux" | "k" | "blackout" | "absorption" | "aurora";
+
+/** A part's own time in ms. */
+const timeOf = (part: NonNullable<SpaceDoc[Part]>) => ("from" in part ? part.from : part.at) * 1000;
+
+/** A bad value as a log line gives it. */
+const shown = (v: unknown) => String(JSON.stringify(v)).slice(0, 80);
+
+/** The body as text. Above MAX_BYTES it is an error, and leaving the loop cancels the rest. */
+async function textOf(res: Response): Promise<string> {
+  const decoder = new TextDecoder();
+  let text = "", bytes = 0;
+  for await (const chunk of res.body!) {
+    bytes += chunk.length;
+    if (bytes > MAX_BYTES) throw new Error(`more than ${MAX_BYTES} bytes`);
+    text += decoder.decode(chunk, { stream: true });
+  }
+  return text + decoder.decode();
+}
+
 /** A value of a file, or the error that makes it a broken one. */
 function within(v: unknown, max: number): number {
-  if (typeof v !== "number" || !(v >= 0 && v <= max)) throw new Error(`${JSON.stringify(v)} is not within 0 to ${max}`);
+  if (typeof v !== "number" || !(v >= 0 && v <= max)) throw new Error(`${shown(v)} is not within 0 to ${max}`);
   return v;
 }
 
@@ -50,21 +74,21 @@ function within(v: unknown, max: number): number {
 function seconds(time: unknown): number {
   const m = /^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d(:\d\d)?)Z?$/.exec(String(time));
   const ms = m ? Date.parse(`${m[1]}T${m[2]}Z`) : NaN;
-  if (Number.isNaN(ms)) throw new Error(`${JSON.stringify(time)} is not a time`);
+  if (Number.isNaN(ms)) throw new Error(`${shown(time)} is not a time`);
   return ms / 1000;
 }
 
-function readFlux(text: string): SpaceDoc["flux"] {
+function readFlux(text: string): NonNullable<SpaceDoc["flux"]> {
   const [row] = JSON.parse(text);
   return { value: within(row.flux, 400), at: seconds(row.time_tag) };
 }
 
-function readK(text: string): SpaceDoc["k"] {
+function readK(text: string): NonNullable<SpaceDoc["k"]> {
   const row = JSON.parse(text).at(-1);
   return { value: within(row.Kp, 9), from: seconds(row.time_tag) };
 }
 
-function readBlackout(text: string): SpaceDoc["blackout"] {
+function readBlackout(text: string): NonNullable<SpaceDoc["blackout"]> {
   const now = JSON.parse(text)["0"];
   const { Scale: scale, Text: words } = now.R;
   if (!/^\d$/.test(scale) || typeof words !== "string") throw new Error("no R scale");
@@ -72,15 +96,18 @@ function readBlackout(text: string): SpaceDoc["blackout"] {
 }
 
 /** The table's rows run from 89 to -89, its columns from -178 to 178: the boxes' middles. */
-function readAbsorption(text: string): SpaceDoc["absorption"] {
+function readAbsorption(text: string): NonNullable<SpaceDoc["absorption"]> {
   const lines = text.split("\n");
   const rows = lines.filter((l) => l.includes("|")).map((l) => l.split("|") as [string, string]);
-  const numbers = (s: string) => s.trim().split(/\s+/).map(Number);
-  const columns = numbers(lines.find((l) => /^\s+-178\s/.test(l)) ?? "");
+  const words = (s: string) => s.trim().split(/\s+/);
+  const columns = words(lines.find((l) => /^\s+-178\s/.test(l)) ?? "").map(Number);
   if (columns.length !== W || columns.some((lon, i) => lon !== 4 * i - 178)) throw new Error("other columns");
   if (rows.length !== H || rows.some(([lat], i) => Number(lat) !== 89 - 2 * i)) throw new Error("other rows");
   const v = rows.reverse().flatMap(([lat, cells]) => {
-    const row = numbers(cells).map((mhz) => within(Math.round(mhz * 10), 350));
+    const row = words(cells).map((mhz) => {
+      if (!/^\d+\.\d$/.test(mhz)) throw new Error(`${shown(mhz)} is not a number with one decimal`); // or cut short
+      return within(Math.round(Number(mhz) * 10), 350);
+    });
     if (row.length !== W) throw new Error(`${row.length} values in row ${lat.trim()}`);
     return row;
   });
@@ -88,7 +115,7 @@ function readAbsorption(text: string): SpaceDoc["absorption"] {
 }
 
 /** Points of whole degrees, longitude 0 to 359 and in each latitude -90 to 90; the pole's are of the last row. */
-function readAurora(text: string): SpaceDoc["aurora"] {
+function readAurora(text: string): NonNullable<SpaceDoc["aurora"]> {
   const file = JSON.parse(text);
   const points: [number, number, number][] = file.coordinates;
   if (points.length !== 360 * LATS) throw new Error(`${points.length} points`);
@@ -102,16 +129,24 @@ function readAurora(text: string): SpaceDoc["aurora"] {
   return { at: seconds(file["Observation Time"]), until: seconds(file["Forecast Time"]), w: W, h: H, v };
 }
 
-/** Fetches NOAA's files and stores what they say. A file that fails is logged, and its part stays as stored. */
+/**
+ * Fetches NOAA's files and stores what they say. A file that fails, has a time ahead of the clock
+ * or is older than what is stored is logged, and its part stays as stored.
+ */
 export async function refreshSpace(at: number, d: { bucket: Bucket; fetch: typeof fetch }): Promise<void> {
   const { fetch } = d; // the Worker's own refuses to be called as d's method
   const o = await d.bucket.get(SPACE_KEY);
-  const doc: SpaceDoc = o ? await o.json<SpaceDoc>() : { v: 1, asOf: 0, flux: null, k: null, blackout: null, absorption: null, aurora: null };
-  const renew = <P extends "flux" | "k" | "blackout" | "absorption" | "aurora">(part: P, path: string, read: (text: string) => SpaceDoc[P]) =>
+  let doc: SpaceDoc = { v: 1, asOf: 0, flux: null, k: null, blackout: null, absorption: null, aurora: null };
+  if (o) await attempt(`space: reading ${SPACE_KEY}`, o.json<SpaceDoc>().then((stored) => (doc = stored))); // unreadable: made again
+  const ahead = (part: NonNullable<SpaceDoc[Part]>) => timeOf(part) - at > AHEAD_MS;
+  const renew = <P extends Part>(name: P, path: string, read: (text: string) => NonNullable<SpaceDoc[P]>) =>
     attempt(`space: ${path}`, (async () => {
       const res = await fetch(HOST + path, { headers: { "user-agent": USER_AGENT }, signal: AbortSignal.timeout(FETCH_MS) });
       if (!res.ok) throw new Error(`status ${res.status}`);
-      doc[part] = read(await res.text());
+      const part = read(await textOf(res)), stored = doc[name];
+      if (ahead(part)) throw new Error("its time is ahead of the clock");
+      if (stored && !ahead(stored) && timeOf(part) < timeOf(stored)) throw new Error("older than what is stored");
+      doc[name] = part;
     })());
   const renewed = await Promise.all([
     renew("flux", "products/summary/10cm-flux.json", readFlux),
@@ -126,16 +161,19 @@ export async function refreshSpace(at: number, d: { bucket: Bucket; fetch: typeo
 }
 
 export function spaceReply(doc: SpaceDoc, now: number): SpaceReply {
-  const fresh = (at: number | undefined, hours: number) => at !== undefined && now - at * 1000 <= hours * 3600_000;
+  const fresh = <P extends Part>(name: P, hours: number): SpaceDoc[P] | null => {
+    const part = doc[name], age = part && now - timeOf(part);
+    return age !== null && age >= -AHEAD_MS && age <= hours * 3600_000 ? part : null;
+  };
   return {
     v: 1,
     asOf: doc.asOf,
-    flux: fresh(doc.flux?.at, 48) ? doc.flux : null,
+    flux: fresh("flux", 48),
     // 6 hours from the end of its three: the next value is out only after the next three have ended.
-    k: fresh(doc.k?.from, 9) ? doc.k : null,
-    blackout: fresh(doc.blackout?.at, 1) ? doc.blackout : null,
-    absorption: fresh(doc.absorption?.at, 1) ? doc.absorption : null,
-    aurora: fresh(doc.aurora?.at, 2) ? doc.aurora : null,
+    k: fresh("k", 9),
+    blackout: fresh("blackout", 1),
+    absorption: fresh("absorption", 1),
+    aurora: fresh("aurora", 2),
     credit: "NOAA Space Weather Prediction Center",
   };
 }
